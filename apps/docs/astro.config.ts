@@ -3,6 +3,7 @@
 
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
+import { premierDarkTheme, premierLightTheme } from "./src/styles/premier-theme";
 
 export default defineConfig({
   site: "https://premier.dev",
@@ -17,6 +18,31 @@ export default defineConfig({
       logo: {
         src: "./src/assets/premier-mark.svg",
         alt: "premier",
+      },
+      expressiveCode: {
+        themes: [premierDarkTheme, premierLightTheme],
+        styleOverrides: {
+          borderRadius: "8px",
+          borderColor: "rgba(255, 255, 255, 0.08)",
+          codeBackground: "#0e0e13",
+          frames: {
+            editorActiveTabBackground: "#14141c",
+            editorTabBarBackground: "#0b0b0f",
+            editorTabBarBorderBottomColor: "rgba(255, 255, 255, 0.08)",
+            editorActiveTabIndicatorTopColor: "#7c6bff",
+            terminalTitlebarBackground: "#0b0b0f",
+            terminalBackground: "#0e0e13",
+            frameBoxShadowCssValue: "none",
+          },
+          textMarkers: {
+            markBackground: "rgba(124, 107, 255, 0.14)",
+            markBorderColor: "#7c6bff",
+            insBackground: "rgba(52, 211, 153, 0.13)",
+            insBorderColor: "#34d399",
+            delBackground: "rgba(248, 113, 113, 0.13)",
+            delBorderColor: "#f87171",
+          },
+        },
       },
       head: [
         { tag: "meta", attrs: { property: "og:image", content: "https://premier.dev/og-image.jpg" } },

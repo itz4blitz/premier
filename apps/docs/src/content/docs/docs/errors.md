@@ -1,11 +1,29 @@
 ---
 title: Error Codes
-description: Sorted reference for Premier Rust compiler and runtime diagnostics (PREMIER_E101 through PREMIER_E519).
+description: Sorted reference for Premier Rust compiler and runtime diagnostics (PREMIER_E101 through PREMIER_E519) with inline before-and-after fixes.
 ---
 
-Premier fails fast at compile time (and in IDE editors via `premier_lsp`) whenever durable code violates replay-free, determinism, secret-boundary, SQLite, or deploy-evolution invariants. Run `premier-compile --json` for machine-readable diagnostics with spans and quick-fix edits.
+Premier fails fast at compile time (and in editors via `premier_lsp`) whenever durable code violates replay-free, determinism, secret-boundary, SQLite, or deploy-evolution invariants. Run `premier-compile --json` for spans and quick-fix edits.
 
-## Diagnostic Catalog
+## Common Fixes at a Glance
+
+```ts title="PREMIER_E101 & PREMIER_E243 (Raw await and non-determinism)" del={1-2} ins={4-5}
+const id = crypto.randomUUID();
+const res = await fetch("https://api.stripe.com/v1/charges");
+
+const id = ctx.uuid();
+const res = await ctx.step("charge", () => fetch("https://api.stripe.com/v1/charges"));
+```
+
+```ts title="PREMIER_E231 (Mutating outer durable state inside ctx.step)" del={2} ins={5}
+const items: string[] = [];
+await ctx.step("add", () => { items.push("a"); return true; });
+
+let items: string[] = [];
+items = await ctx.step("add", () => [...items, "a"]);
+```
+
+## Full Diagnostic Catalog
 
 | Code | Trigger | Fix |
 | :--- | :--- | :--- |
@@ -22,6 +40,4 @@ Premier fails fast at compile time (and in IDE editors via `premier_lsp`) whenev
 | `PREMIER_E506` | Forbidden SQLite syntax, stacked queries, `PRAGMA`, `pragma_*` TVFs, `ATTACH`, `VACUUM`, triggers, or access to `_premier_*` / `__cf_*` / `sqlite_*`. | Use only allowlisted DML/DDL (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`) on user tables. |
 | `PREMIER_E519` | Per-Cell Tier-1 vector scan budget exceeded (`chunks x dims > 20,000,000`). | Route the tenant's vector index to Tier-2 Cloudflare Vectorize. |
 
-## Compiler IR Verification
-
-Before code emission, `premier_lower` runs `verify_ir(&CfgFunction)` to verify every jump target, laminar exception range, and `replayPlanHash` consistency, preventing malformed state machines from ever reaching production.
+Before code emission, `premier_lower` runs `verify_ir(&CfgFunction)` to verify every jump target, laminar exception range, and `replayPlanHash`.

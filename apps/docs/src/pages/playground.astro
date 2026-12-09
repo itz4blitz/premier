@@ -51,7 +51,13 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
         padding: 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; resize: none; outline: none;
       }
       .right { border-left: 1px solid var(--border); display: flex; flex-direction: column; }
-      pre { padding: 16px; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #d4d4d8; overflow: auto; flex: 1; max-height: 480px; }
+      pre { padding: 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; color: #e4e4e7; overflow: auto; flex: 1; max-height: 480px; }
+      .tok-com { color: #64748b; font-style: italic; }
+      .tok-str { color: #6ee7b7; }
+      .tok-kw  { color: #9d8cff; }
+      .tok-fn  { color: #67e8f9; }
+      .tok-num { color: #fde68a; }
+      .tok-err { color: #f87171; font-weight: 600; }
     </style>
   </head>
   <body>
@@ -114,6 +120,32 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
         void runCompile();
       }
 
+      function escapeHtml(s) {
+        return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      }
+
+      function highlightOutput(text) {
+        const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\bPREMIER_E\d+\b|\b(?:export|import|from|const|let|var|async|await|return|if|else|switch|case|default|break|continue|while|for|try|catch|finally|throw|new|delete|typeof|true|false|null|undefined)\b|\b\d+(?:_\d+)*n?\b|\b([a-zA-Z_$][\w$]*)(?=\s*\())/g;
+        let out = '';
+        let last = 0;
+        for (const m of text.matchAll(re)) {
+          const idx = m.index ?? 0;
+          if (idx > last) out += escapeHtml(text.slice(last, idx));
+          const tok = m[0];
+          let cls = '';
+          if (tok.startsWith('//') || tok.startsWith('/*')) cls = 'tok-com';
+          else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith('`')) cls = 'tok-str';
+          else if (tok.startsWith('PREMIER_E')) cls = 'tok-err';
+          else if (/^\d/.test(tok)) cls = 'tok-num';
+          else if (m[1]) cls = 'tok-fn';
+          else cls = 'tok-kw';
+          out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
+          last = idx + tok.length;
+        }
+        if (last < text.length) out += escapeHtml(text.slice(last));
+        return out;
+      }
+
       async function runCompile() {
         const code = srcEl ? srcEl.value : '';
         if (statusEl) statusEl.textContent = 'compiling...';
@@ -126,10 +158,11 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           if (statusEl) statusEl.textContent = data.ok ? `${data.ms} ms (rust)` : `${data.diagnostics?.length ?? 1} error(s)`;
-          if (outEl) outEl.textContent = data.ok ? data.js : (data.diagnostics || []).map((d) => `${d.code}: ${d.message}`).join('\n');
+          const rendered = data.ok ? data.js : (data.diagnostics || []).map((d) => `${d.code}: ${d.message}`).join('\n');
+          if (outEl) outEl.innerHTML = highlightOutput(rendered);
         } catch {
           if (statusEl) statusEl.textContent = 'static preview';
-          if (outEl) outEl.textContent = PRESETS[currentPreset]?.fallback || '';
+          if (outEl) outEl.innerHTML = highlightOutput(PRESETS[currentPreset]?.fallback || '');
         }
       }
 

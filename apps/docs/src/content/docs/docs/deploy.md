@@ -1,15 +1,13 @@
 ---
 title: Deploy with cf 1.0
-description: Configure and deploy Premier Workers, SQLite Durable Objects, and static assets using Cloudflare's cf 1.0 CLI and typed cloudflare.config.ts.
+description: Configure and deploy Premier Workers, SQLite Durable Objects, and static assets using Cloudflare's cf 1.0 CLI and cloudflare.config.ts.
 ---
 
 Premier targets Cloudflare's **`cf 1.0` GA CLI** and typed **`cloudflare.config.ts`** natively.
 
-## `cloudflare.config.ts`
+## 1. Configure `cloudflare.config.ts`
 
-Declare your Worker entrypoint, SQLite Durable Objects, and bindings with `cf/config`:
-
-```ts
+```ts title="cloudflare.config.ts" {1,10-15}
 import { defineConfig, bindings, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
 
@@ -27,13 +25,11 @@ export default defineConfig({
 });
 ```
 
-## Wiring the Durable Object and Worker
+## 2. Wire the Durable Object and Worker
 
-`@premier/runtime` exports `createPremierCellClass`, `createPremierWorkerHandler`, `createWorkerdStorageAdapter`, and `SingleAlarmMultiplexer`.
+Cloudflare Durable Objects expose a single `setAlarm` slot per object. `createPremierCellClass` wires `SingleAlarmMultiplexer` automatically so sleeps, retries, and cron wakeups never overwrite each other and re-arm in `finally` after every commit:
 
-Because Cloudflare Durable Objects expose a single `setAlarm` slot per object, `createPremierCellClass` wires `SingleAlarmMultiplexer` automatically so sleeps, retries, and cron wakeups never overwrite each other and always re-arm in `finally` after commit.
-
-```ts
+```ts title="src/worker.ts" {7-9,11-13}
 import {
   createPremierCellClass,
   createPremierWorkerHandler,
@@ -49,17 +45,14 @@ export default createPremierWorkerHandler({
 });
 ```
 
-## Local Dev and Deploy
+## 3. Run Locally and Deploy
 
-```bash
-# Run locally on workerd
+```bash title="terminal"
 npx cf dev
-
-# Deploy Workers + SQLite Durable Objects
 npx cf deploy
 ```
 
-## Safe Rollouts With `types.lock`
+## 4. Safe Rollouts With `types.lock`
 
 Run `checkFile` / `inspectFile` via `@premier/cli` in CI to diff your build against `types.lock` before `cf deploy`:
 

@@ -7,19 +7,19 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
 
 ## 1. Scaffold a Project
 
-```bash
+```bash title="terminal"
 npx create-premier my-app
 cd my-app
 pnpm install
 ```
 
-Or clone the monorepo at `https://github.com/itz4blitz/premier` to run the full Rust compiler and example suite from source.
+Or clone the monorepo at `https://github.com/itz4blitz/premier` to run the Rust compiler and examples from source.
 
 ## 2. Write a Durable Workflow
 
-Write standard TypeScript inside a `.cell.ts` file (no `"use server"` directives or decorators):
+Write standard TypeScript in a `.cell.ts` file. Highlighted lines mark the secret boundary, automatic rollback, and `$0` idle hibernation:
 
-```ts
+```ts title="src/refund.cell.ts" {11,14-16,19}
 import { premier, type DurableContext } from "@premier/core";
 
 export interface RefundInput {
@@ -49,29 +49,28 @@ export const refund = premier.durable(
 
 ## 3. Compile
 
-`@premier/vite` compiles `.cell.ts` modules automatically during Vite builds, or invoke `@premier/cli` directly:
+`@premier/vite` compiles `.cell.ts` modules automatically during Vite builds, or call `@premier/cli` directly:
 
-```ts
+```ts title="scripts/build.ts"
 import { compileFile } from "@premier/cli";
 
 const result = compileFile("src/refund.cell.ts", "src/generated/refund.compiled.ts");
 ```
 
-The Rust compiler (`premier-compile`) lowers `refund` into a replay-free `switch ($f.$pc)` state machine, deletes dead slots before persisting, and fails fast on secret leaks (`PREMIER_E301`) or non-deterministic globals (`PREMIER_E243`). Try it interactively in the [Playground](/playground).
+The Rust compiler (`premier-compile`) lowers `refund` into a replay-free `switch ($f.$pc)` state machine, deletes dead slots before persisting, and rejects secret leaks (`PREMIER_E301`) or non-deterministic globals (`PREMIER_E243`). Try it live in the [Playground](/playground).
 
 ## 4. Test Crash Recovery Locally (<20 ms)
 
-Run the compiled workflow on in-memory `node:sqlite` with simulated Durable Object evictions:
+Run the compiled workflow on in-memory `node:sqlite` and wipe isolate RAM mid-flight:
 
-```ts
+```ts title="test/refund.test.ts" {7-9}
 import { createTestRuntime } from "@premier/testing";
-import { Refund } from "./generated/refund.compiled.ts";
+import { Refund } from "../src/generated/refund.compiled.ts";
 
 const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_123" } });
 
 const handle = await rt.start(Refund, { orderId: "ord_1", amountCents: 4200 });
 await rt.simulateEviction(handle); // Destroy isolate RAM completely
-
 await rt.deliverEvent(handle, "approval", { approved: true });
 const out = await handle.result();
 // "hold" ran exactly once across the eviction.
@@ -80,9 +79,9 @@ rt.close();
 
 ## 5. Deploy With Cloudflare `cf 1.0`
 
-```bash
+```bash title="terminal"
 npx cf dev
 npx cf deploy
 ```
 
-See [Deploy with cf 1.0](/docs/deploy) for `cloudflare.config.ts` and `SingleAlarmMultiplexer` setup, or read [Explained Simply](/docs/explained-simply) for the high-level mental model.
+Next: [Durable Workflows](/docs/workflows), [Deploy with cf 1.0](/docs/deploy), or [Explained Simply](/docs/explained-simply).

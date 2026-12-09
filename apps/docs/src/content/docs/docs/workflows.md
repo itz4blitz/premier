@@ -1,26 +1,41 @@
 ---
 title: Durable Workflows
-description: Core ctx primitives, supported TypeScript control flow, retry policies, structured concurrency, and compile-time safety rules.
+description: Core ctx primitives, retries, structured concurrency, and compile-time safety rules with runnable examples.
 ---
 
-`premier.durable(...)` compiles plain `async` TypeScript into replay-free state machines. Waking from a crash, eviction, or multi-week sleep resumes at the exact checkpoint in O(1) without re-running prior steps.
+`premier.durable(...)` compiles plain `async` TypeScript into replay-free state machines. Waking from a crash, eviction, or multi-week sleep jumps straight to the saved checkpoint in O(1).
 
 ## Core `ctx` Primitives
 
-| Primitive | Behavior |
-| :--- | :--- |
-| `ctx.step(label, fn \| { run, compensate, retry })` | Runs side-effecting I/O outside any SQLite transaction, commits the result atomically, and optionally registers retries or a LIFO compensation. |
-| `ctx.mutate(label, fn, args)` | Runs a co-transactional SQLite write inside the Cell's Phase 3 `transactionSync()` commit. |
-| `ctx.sleep(label, duration)` | Arms a DO alarm (`"30s"`, `"15m"`, `"7d"`, or ms) and hibernates at `$0` idle. |
-| `ctx.waitEvent(label, eventName, { timeout })` | Suspends until an external event arrives or the DO alarm timeout fires. |
-| `ctx.uuid()` / `ctx.now()` | Deterministic UUID (backed by persisted `rng_seq`) and committed turn clock. |
-| `ctx.continueAsNew(nextInput)` | Rolls long-running actors into a fresh generation in O(1). |
+```ts title="src/subscription.cell.ts" {5,8,11,14,17}
+import { premier, type DurableContext } from "@premier/core";
+
+export const billingCycle = premier.durable(
+  { name: "billing-cycle" },
+  async (ctx: DurableContext, sub: { customerId: string; planCents: number }) => {
+    const invoiceId = ctx.uuid(); // Deterministic across crashes
+
+    // External I/O runs outside SQLite tx; result commits atomically
+    await ctx.step("charge", () => stripe.charge(sub.customerId, sub.planCents, invoiceId));
+
+    // Co-transactional SQLite write inside Phase 3 transactionSync
+    await ctx.mutate("record-invoice", (sql, row) => sql.run("INSERT INTO invoices VALUES (?, ?)", [row.id, row.at]), {
+      id: invoiceId,
+      at: ctx.now(),
+    });
+
+    // Hibernates at $0 idle for 30 days, then rolls cleanly into next generation
+    await ctx.sleep("next-month", "30d");
+    return ctx.continueAsNew(sub);
+  },
+);
+```
 
 ## Step Retries and Typed Errors
 
-Configure exponential backoff on `ctx.step`, and register recoverable domain errors with `premier.error` (`Tag 40962`) so typed errors survive checkpoints intact:
+Configure exponential backoff on `ctx.step`, and register domain errors with `premier.error` so error types survive checkpoints:
 
-```ts
+```ts title="src/retries.cell.ts" {3,7}
 import { premier } from "@premier/core";
 
 export const DeclinedError = premier.error("DeclinedError");
@@ -32,21 +47,11 @@ const charge = await ctx.step("charge", {
 });
 ```
 
-## Supported Control Flow
-
-All standard TypeScript control flow lowers cleanly across suspension points with lexical block scoping (`SymbolId`-keyed frame slots) and automatic dead-slot deletion before persistence:
-
-- `if` / `else`, ternaries (`?:`), and short-circuit `&&`, `||`, `??` containing `await ctx.*`
-- `for`, `for..of`, `while`, `do..while`, `switch` (including fallthrough and mid-positioned `default:`)
-- Labeled `break` and `continue`
-- Object and array destructuring with defaults and rest elements
-- `try` / `catch` / `finally` (including `try { return x } finally { await ctx.step(...) }`)
-
 ## Structured Concurrency
 
 Fan out parallel branches with deterministic join and rollback order:
 
-```ts
+```ts title="src/parallel.cell.ts" {2,9,17}
 // Parallel fan-out; fails fast and cancels siblings on error
 const [flight, hotel] = await ctx.all("book-trip", [
   (c) => c.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
@@ -68,10 +73,19 @@ const fastest = await ctx.race("quote", [
 ]);
 ```
 
-## Compile-Time and Runtime Purity Rules
+## Supported Control Flow
+
+All standard TypeScript control flow lowers cleanly across suspension points with lexical block scoping and automatic dead-slot deletion before persistence:
+
+- `if` / `else`, ternaries (`?:`), and short-circuit `&&`, `||`, `??` containing `await ctx.*`
+- `for`, `for..of`, `while`, `do..while`, `switch` (fallthrough and mid-positioned `default:`)
+- Labeled `break` and `continue`, plus object/array destructuring with defaults and rest elements
+- `try` / `catch` / `finally` (including `try { return x } finally { await ctx.step(...) }`)
+
+## Compile-Time Rules
 
 - **No raw `await` (`PREMIER_E101`):** Wrap external async I/O in `ctx.step(...)`.
-- **No non-deterministic globals (`PREMIER_E243`):** Use `ctx.now()` and `ctx.uuid()` instead of `Date.now()`, `new Date()`, `Math.random()`, or `crypto.randomUUID()`.
-- **No outer state mutation (`PREMIER_E231` / `PREMIER_E221`):** Return new values from `ctx.step(...)` instead of mutating outer objects, arrays, or module-level containers. A deep CDE snapshot guard also catches runtime mutations if bypassed dynamically.
+- **No non-deterministic globals (`PREMIER_E243`):** Use `ctx.now()` and `ctx.uuid()`.
+- **No outer state mutation (`PREMIER_E231` / `PREMIER_E221`):** Return new values from `ctx.step(...)`; a deep CDE runtime guard also catches dynamic mutations.
 
-See [Error Codes](/docs/errors) for the full diagnostic reference.
+See [Error Codes](/docs/errors) for before-and-after fixes.

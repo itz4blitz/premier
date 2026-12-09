@@ -3,25 +3,14 @@
 // premier.dev: quiet, editorial, zero-bloat landing page
 import { Code } from "astro:components";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
+import { premierDarkTheme } from "../styles/premier-theme";
 
 const premierTheme = {
-  name: "premier-dark",
-  type: "dark" as const,
+  ...premierDarkTheme,
   colors: {
+    ...premierDarkTheme.colors,
     "editor.background": "transparent",
-    "editor.foreground": "#E4E4E7",
   },
-  tokenColors: [
-    { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "#52525B", fontStyle: "italic" } },
-    { scope: ["keyword", "storage.type", "storage.modifier"], settings: { foreground: "#8B7CFF" } },
-    { scope: ["keyword.operator"], settings: { foreground: "#A1A1AA" } },
-    { scope: ["string", "punctuation.definition.string"], settings: { foreground: "#86EFAC" } },
-    { scope: ["entity.name.function", "support.function", "meta.function-call"], settings: { foreground: "#7DD3FC" } },
-    { scope: ["support.class", "entity.name.type", "support.type"], settings: { foreground: "#C4B5FD" } },
-    { scope: ["variable.parameter"], settings: { foreground: "#A5B4FC" } },
-    { scope: ["variable.other.property", "meta.object-literal.key"], settings: { foreground: "#E4E4E7" } },
-    { scope: ["punctuation"], settings: { foreground: "#71717A" } },
-  ],
 };
 
 const snippet = `export const refund = premier.durable(async (ctx, req) => {
