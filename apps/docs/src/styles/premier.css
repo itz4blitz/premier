@@ -4,7 +4,7 @@
 :root,
 [data-theme='dark'] {
   --sl-color-bg: #09090b;
-  --sl-color-bg-nav: rgba(9, 9, 11, 0.85);
+  --sl-color-bg-nav: rgba(9, 9, 11, 0.88);
   --sl-color-bg-sidebar: #09090b;
   --sl-color-bg-inline-code: #141418;
   --sl-color-hairline-light: rgba(255, 255, 255, 0.08);
@@ -16,14 +16,24 @@
   --sl-color-gray-4: #3f3f46;
   --sl-color-gray-5: #27272a;
   --sl-color-gray-6: #18181b;
-  --sl-color-accent-low: rgba(124, 107, 255, 0.16);
+  /* Must be opaque: Starlight uses --sl-color-accent-low as --sl-color-text-invert */
+  --sl-color-accent-low: #1b1834;
   --sl-color-accent: #7c6bff;
   --sl-color-accent-high: #c4b5fd;
+  --sl-color-text-invert: #09090b;
   --sl-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ede9fe;
+  --sl-color-accent: #5b4bff;
+  --sl-color-accent-high: #312e81;
+  --sl-color-text-invert: #ffffff;
+}
+
 .site-title {
+  color: var(--sl-color-white);
   font-weight: 600;
   letter-spacing: -0.025em;
   gap: 0.55rem;
@@ -32,4 +42,21 @@
 .site-title img {
   height: 22px;
   width: auto;
+}
+
+/* Understated, high-contrast active sidebar item */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background-color: rgba(124, 107, 255, 0.16);
+  color: #e4e0ff;
+  font-weight: 500;
+  border-radius: 6px;
+}
+
+:root[data-theme='light'] .sidebar-content a[aria-current='page'],
+:root[data-theme='light'] .sidebar-content a[aria-current='page']:hover,
+:root[data-theme='light'] .sidebar-content a[aria-current='page']:focus {
+  background-color: #ede9fe;
+  color: #3730a3;
 }
