@@ -3,7 +3,14 @@ title: Secrets & Security
 description: Compile-time secret boundaries, active-secret scrubbing, ALS fencing, WebCrypto SealedRef tokens, and SQLite AST guards.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 Premier enforces security invariants at compile time (`premier_oxc` + `premier_analyzer`) and runtime (`@premier/cde` + `@premier/runtime`).
+
+<PipSpot
+  variant="vault"
+  caption="Raw secrets are blocked at compile time (PREMIER_E301) from ever crossing a durable checkpoint, SQLite table, or browser bundle."
+/>
 
 ## 1. `SecretRef` vs `Secret<T>` (`PREMIER_E301`)
 

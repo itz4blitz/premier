@@ -19,6 +19,9 @@ export default defineConfig({
         src: "./src/assets/premier-mark.svg",
         alt: "premier",
       },
+      components: {
+        Footer: "./src/components/PremierFooter.astro",
+      },
       expressiveCode: {
         themes: [premierDarkTheme, premierLightTheme],
         styleOverrides: {

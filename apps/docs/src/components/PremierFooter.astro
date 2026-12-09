@@ -1,0 +1,135 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Custom Starlight Footer override adding a subtle global "evict" Easter egg
+import Default from "@astrojs/starlight/components/Footer.astro";
+---
+
+<Default {...Astro.props}><slot /></Default>
+
+<div class="pip-footer-hint not-content">
+  <button type="button" id="pip-evict-trigger" class="pip-hint-btn" title="Simulate a Durable Object eviction">
+    <img src="/mascot/pip-sleeping.jpg" alt="Pip" width="24" height="24" />
+    <span>Cell idle ($0) · type <code>evict</code> or click</span>
+  </button>
+</div>
+
+<div id="pip-toast" class="pip-toast not-content" role="status" aria-live="polite" hidden>
+  <img src="/mascot/pip-bookmark.jpg" alt="Pip awake" width="44" height="44" />
+  <div>
+    <strong>Isolate evicted.</strong>
+    <span>Resumed at <code>$pc</code> in 0.4 ms (0 steps replayed).</span>
+  </div>
+</div>
+
+<script>
+  const toast = document.getElementById("pip-toast");
+  const trigger = document.getElementById("pip-evict-trigger");
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let buffer = "";
+
+  function fireEvictEgg() {
+    if (!toast) return;
+    toast.hidden = false;
+    toast.classList.add("show");
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      toast.classList.remove("show");
+      setTimeout(() => {
+        toast.hidden = true;
+      }, 220);
+    }, 3600);
+  }
+
+  trigger?.addEventListener("click", fireEvictEgg);
+
+  window.addEventListener("keydown", (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+    if (ev.key.length !== 1) return;
+    buffer = (buffer + ev.key.toLowerCase()).slice(-5);
+    if (buffer === "evict") {
+      buffer = "";
+      fireEvictEgg();
+    }
+  });
+</script>
+
+<style>
+  .pip-footer-hint {
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    justify-content: flex-end;
+  }
+  .pip-hint-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: transparent;
+    border: none;
+    color: #71717a;
+    font-size: 12px;
+    font-family: var(--sl-font-mono);
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 6px;
+    transition: color 0.15s;
+  }
+  .pip-hint-btn:hover {
+    color: #c4b5fd;
+  }
+  .pip-hint-btn img {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    mix-blend-mode: lighten;
+  }
+  .pip-hint-btn code {
+    color: #9d8cff;
+    background: rgba(124, 107, 255, 0.12);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  .pip-toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 999;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: #111118;
+    border: 1px solid rgba(124, 107, 255, 0.5);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    transform: translateY(10px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .pip-toast.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .pip-toast img {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    mix-blend-mode: lighten;
+  }
+  .pip-toast div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12.5px;
+    color: #d4d4d8;
+  }
+  .pip-toast strong {
+    color: #fafafa;
+  }
+  .pip-toast code {
+    color: #c4b5fd;
+    font-family: var(--sl-font-mono);
+  }
+</style>

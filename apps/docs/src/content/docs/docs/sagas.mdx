@@ -3,7 +3,14 @@ title: Sagas & Rollback
 description: Automatic promoted LIFO compensations, un-swallowable cancellation, and crash-safe rollbacks across parallel branches.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 Attach a `compensate` handler to any side-effecting `ctx.step`. If a later step throws or the workflow is canceled, Premier automatically rolls back completed steps in reverse order (LIFO), even across isolate crashes.
+
+<PipSpot
+  variant="saga"
+  caption="When step 3 fails, Pip hits rewind: compensations persist atomically alongside step results and unwind in strict last-done, first-undone order."
+/>
 
 ## Registering Compensations
 

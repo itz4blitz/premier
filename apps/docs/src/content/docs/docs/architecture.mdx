@@ -1,0 +1,56 @@
+---
+title: Architecture
+description: Interactive tour of Premier's 4-tier Rust compiler, 3-phase Durable Object SQLite turn, and types.lock deploy evolution.
+---
+
+import CompilerPipeline from "../../../components/CompilerPipeline.astro";
+import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
+import PipSpot from "../../../components/PipSpot.astro";
+
+Premier compiles one standard TypeScript codebase (zero directives, zero decorators) across four execution tiers using a Rust toolchain (`Oxc 0.160`, `sqlparser 0.64`, `Rolldown`) and a replay-free TypeScript actor runtime backed by Cloudflare Durable Object SQLite.
+
+<PipSpot
+  variant="sleeping"
+  caption="Every customer or workflow gets its own private SQLite Cell. When idle, it hibernates at $0 and wakes directly at its saved bookmark in milliseconds."
+/>
+
+## 1. 4-Tier Compilation Pipeline
+
+Click any compiler stage or output tier to inspect its compile-time guarantee:
+
+<CompilerPipeline />
+
+- **Single-primitive storage:** Every Cell uses only its embedded SQLite tables (zero Cloudflare KV, zero Queues), eliminating cross-store consistency glue.
+- **Deterministic codec (`@premier/cde`, `<= 4 KiB` gzip):** Canonical RFC 8949 section 4.2 CBOR (`PC\x01`) gated by explicit `DecodeProfile` (`WIRE_EXTERNAL`, `WIRE_SANDBOX`, `STORAGE_LOCAL`).
+
+## 2. 3-Phase Co-Transactional Turn
+
+External I/O never holds a SQLite transaction lock. Try running a normal turn or injecting a hard Durable Object eviction mid-flight:
+
+<ThreePhaseTurn />
+
+- **Zero-churn cold boot:** Reads synchronous `ctx.storage.kv.get("_premier:schema_watermark")` instead of unsupported `PRAGMA user_version`.
+- **Single-alarm multiplexing:** `SingleAlarmMultiplexer` schedules sleeps, retries, and V8-ICU `h23` cron timers over Cloudflare's single DO alarm slot and re-arms in `finally` after every commit.
+
+## 3. Concurrency, Sagas, and Continuity
+
+- **Structured fiber tree:** `ctx.all`, `ctx.race`, and `ctx.map` spawn deterministic child fibers; see [Durable Workflows](/docs/workflows).
+- **Promoted LIFO sagas:** Completed child compensations promote to their parent in deterministic `branchIdx` order; cancellation uses `CompRecord { t: 4 }` to skip user `catch {}` blocks while draining `finally` and LIFO compensations. See [Sagas & Rollback](/docs/sagas).
+- **O(1) continuity:** `ctx.continueAsNew(nextInput)` rolls infinite-horizon actors into a fresh generation without bulk-updating historical event rows.
+
+## 4. Deploy Evolution (`types.lock`)
+
+At deploy time, `premier_lock` diffs the candidate build's STIR (Semantic Type IR) graph and suspension labels against the committed `types.lock`:
+
+| Class | Meaning | Runtime Behavior |
+| :--- | :--- | :--- |
+| **Class A** | Bisimilar types and labels | Hot-swaps in place on running Cells. |
+| **Class B** | State shape changed | Runs a pure `premier.upgrade` forward lens inside Phase 1 `transactionSync` (`PREMIER_E402` if missing). |
+| **Class C** | Breaking CFG or label change | Keeps in-flight executions pinned to their Ed25519-signed bundle in Tiered Dynamic Workers until completion or `continueAsNew` (`PREMIER_E403` if unacknowledged). |
+
+Tiered Dynamic Workers cap isolate slots (Tier A: hot current + canary; Tier B: bounded regional LRU; Tier C: hard split between signed legacy bundles and zero-secret untrusted sandboxes).
+
+## 5. Scope: Shipped v0.1 vs. Post-v0.1 Roadmap
+
+- **Shipped in `v0.1`:** 9 Rust compiler crates, replay-free runtime, promoted LIFO sagas, `@premier/cde`, `@premier/client`, `@premier/ai` `usd_nanos` ledger, V8-ICU cron, GCRA rate limiting, Hibernatable WebSockets, `SingleAlarmMultiplexer`, `< 20 ms` `node:sqlite` + `verifyCrashSafety` testing, and `cf 1.0` deployment.
+- **Post-v0.1 roadmap (designed and conformance-verified in repo ADRs):** `napi-rs` native Rust bridge + live `tsgo` TypeOracle daemon, self-hosted Kubernetes `celld` daemon (S3 `If-Match` CAS leases), R2 spillover streaming daemon, zero-DO-buffering `premier.upload`, in-Cell FTS5 + Int8 vector RAG, MCP Code Mode v2, and automated `eu`/`fedramp` PITR + `< 2s` GDPR key shredding.

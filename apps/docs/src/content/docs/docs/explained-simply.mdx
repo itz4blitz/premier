@@ -3,6 +3,8 @@ title: Explained Simply
 description: Plain-English mental models for how Premier replaces multi-service glue with compiled TypeScript and sleeping SQLite Cells.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 Premier is an open-source Rust compiler and TypeScript runtime (MIT / Apache-2.0) built around one idea: write a single standard TypeScript app, and let the compiler split it across the browser, edge, and durable stateful actors automatically.
 
 ## 1. The Glue Problem
@@ -36,9 +38,12 @@ Instead of routing every user to one shared database across a network hop, Premi
 
 ## 4. Bookmarks, Not Replay (Plus Automatic Undo)
 
-Traditional workflow engines recover from a crash or multi-day sleep by re-running your function from line 1 against an event log. Edit the code mid-flight, and replaying old history through new code can break.
+<PipSpot
+  variant="bookmark"
+  caption="Traditional workflow engines re-run your function from line 1 every time it wakes. Premier jumps straight to your saved bookmark in O(1)."
+/>
 
-Premier compiles `async`/`await` workflows into **bookmarkable state machines**. Before every external call, it saves your exact line bookmark and live variables to SQLite. Waking after a crash or a 7-day pause jumps straight to that bookmark in O(1), with zero replay.
+Before every external call, Premier saves your exact line bookmark and live variables to SQLite. Waking after a crash or a 7-day pause jumps straight to that bookmark with zero replay.
 
 When a multi-step flow fails halfway through, attached **Saga** undo handlers automatically run in reverse order (last done, first undone) until prior side effects are cleanly rolled back, even across crashes.
 
@@ -60,5 +65,5 @@ Before each deploy, Premier diffs your build against a committed `types.lock` co
 ## Next Steps
 
 - Run your first workflow in [Quickstart](/docs/quickstart)
-- Inspect the compiler and runtime internals in [Architecture](/docs/architecture)
+- Try the interactive diagrams in [Architecture](/docs/architecture)
 - Read engineering trade-offs in the [FAQ](/docs/faq)

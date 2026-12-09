@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCAN_DIRS = ["apps", "crates", "packages", "scripts", "tests", "conformance", "examples", "docs"];
 const ROOT_FILES = ["README.md", "CONTRIBUTING.md", "SECURITY.md", "Cargo.toml"];
-const TEXT_EXTS = new Set([".rs", ".ts", ".md", ".astro", ".css", ".txt", ".sql", ".toml"]);
+const TEXT_EXTS = new Set([".rs", ".ts", ".md", ".mdx", ".astro", ".css", ".txt", ".sql", ".toml"]);
 
 function walk(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
