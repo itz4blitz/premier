@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Astro + Starlight configuration for premier.dev (Cloudflare Workers Static Assets + Live API)
+
+import { defineConfig } from "astro/config";
+import starlight from "@astrojs/starlight";
+
+export default defineConfig({
+  site: "https://premier.dev",
+  build: {
+    inlineStylesheets: "always",
+  },
+  integrations: [
+    starlight({
+      title: "premier",
+      description: "Durable TypeScript compiler & replay-free actor runtime for Cloudflare Workers and Durable Objects.",
+      disable404Route: true,
+      social: [
+        { icon: "github", label: "GitHub", href: "https://github.com/premier-dev/premier" },
+      ],
+      customCss: ["./src/styles/premier.css"],
+      sidebar: [
+        {
+          label: "Start Here",
+          items: [
+            { label: "Quickstart", slug: "docs/quickstart" },
+            { label: "Explained Simply", slug: "docs/explained-simply" },
+            { label: "Architecture", slug: "docs/architecture" },
+          ],
+        },
+        {
+          label: "Core Concepts",
+          items: [
+            { label: "Durable Workflows", slug: "docs/workflows" },
+            { label: "Sagas & Rollback", slug: "docs/sagas" },
+            { label: "Secrets & Security", slug: "docs/security" },
+            { label: "Testing (<20 ms)", slug: "docs/testing" },
+            { label: "Deploy with cf 1.0", slug: "docs/deploy" },
+          ],
+        },
+        {
+          label: "Reference",
+          items: [
+            { label: "Error Codes", slug: "docs/errors" },
+            { label: "FAQ", slug: "docs/faq" },
+            { label: "Glossary", slug: "docs/glossary" },
+          ],
+        },
+      ],
+    }),
+  ],
+});

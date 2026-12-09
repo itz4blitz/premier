@@ -1,6 +1,7 @@
 # Build & dependencies
 node_modules/
 dist/
+.astro/
 target/
 *.node
 

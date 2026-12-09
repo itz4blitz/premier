@@ -6,12 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SCAN_DIRS = ["crates", "packages", "scripts", "tests", "conformance", "examples"];
+const SCAN_DIRS = ["apps", "crates", "packages", "scripts", "tests", "conformance", "examples"];
 
 function walk(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "target" || entry.name === ".git") continue;
+    if (entry.name === "node_modules" || entry.name === "target" || entry.name === ".git" || entry.name === "dist" || entry.name === ".astro") continue;
     const p = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(p, out);
     else out.push(p);

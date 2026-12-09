@@ -16,6 +16,13 @@ import { decode as cdeDecode, encode as cdeEncode } from "../../cde/src/index.ts
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 
 export { ensureRuntimeSchema, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter } from "./schema.ts";
+export {
+  createWorkerdStorageAdapter,
+  type WorkerdDoStorageLike,
+  type WorkerdKvLike,
+  type WorkerdSqlCursorLike,
+  type WorkerdSqlStorageLike,
+} from "./workerd-storage.ts";
 export { sealRef, verifySealedRef, signRpcRequest, verifyRpcRequest, type KeyRing, type SealedRefAad } from "./crypto.ts";
 export { parseCron, getZonedParts, nextCronFireUtcMs, evaluateGcra, type DstPolicy, type GcraDecision } from "./schedulers.ts";
 export {

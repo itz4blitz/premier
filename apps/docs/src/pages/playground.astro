@@ -1,0 +1,140 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// premier.dev/playground — Minimal compiler output inspector
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Playground — premier</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+      :root {
+        --bg: #09090b; --surface: #0e0e11; --border: rgba(255,255,255,0.08);
+        --fg: #fafafa; --muted: #a1a1aa; --dim: #71717a; --accent: #f97316;
+        --sans: 'Inter', -apple-system, sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, monospace;
+      }
+      body { background: var(--bg); color: var(--fg); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+      a { color: inherit; text-decoration: none; }
+      .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 48px; }
+      header {
+        height: 64px; display: flex; align-items: center; justify-content: space-between;
+        border-bottom: 1px solid var(--border); margin-bottom: 24px;
+      }
+      .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+      .mark { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); }
+      nav { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
+      nav a:hover, nav a.active { color: var(--fg); }
+      .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
+      .presets { display: flex; gap: 8px; }
+      .btn {
+        height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14);
+        background: var(--surface); color: var(--fg); font-size: 12.5px; cursor: pointer; font-family: var(--sans);
+      }
+      .btn.active { border-color: var(--accent); color: var(--accent); }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); min-height: 520px; }
+      @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .right { border-left: none !important; border-top: 1px solid var(--border); } }
+      .bar { height: 40px; padding: 0 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+      textarea {
+        width: 100%; height: 480px; background: transparent; border: none; color: #e4e4e7;
+        padding: 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; resize: none; outline: none;
+      }
+      .right { border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+      pre { padding: 16px; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #d4d4d8; overflow: auto; flex: 1; max-height: 480px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="/"><span class="mark"></span><span>premier</span></a>
+        <nav>
+          <a href="/docs/quickstart">Docs</a>
+          <a class="active" href="/playground">Playground</a>
+          <a href="https://github.com/premier-dev/premier" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </header>
+
+      <div class="toolbar">
+        <div class="presets">
+          <button class="btn active" data-preset="refund" type="button">Refund Agent</button>
+          <button class="btn" data-preset="secret" type="button">Secret Leak (E301)</button>
+          <button class="btn" data-preset="mutate" type="button">Step Mutation (E231)</button>
+        </div>
+        <button id="run-compile" class="btn" type="button">Compile &rarr;</button>
+      </div>
+
+      <div class="grid">
+        <div>
+          <div class="bar"><span>input.cell.ts</span><span>TypeScript</span></div>
+          <textarea id="src" spellcheck="false"></textarea>
+        </div>
+        <div class="right">
+          <div class="bar"><span>Compiled CFG / Diagnostics</span><span id="status">ready</span></div>
+          <pre id="out"></pre>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const PRESETS = {
+        refund: {
+          code: `export const Refund = premier.durable({ name: "refund" }, async (ctx, req) => {\n  const key = ctx.secret("STRIPE_KEY");\n  const hold = await ctx.step("hold", ({ secret }) => stripe.hold(secret(key), req.id));\n  const decision = await ctx.waitEvent("approve", "manager-approval", { timeout: "7d" });\n  if (!decision.approved) throw new Error("declined");\n  await ctx.step("capture", ({ secret }) => stripe.capture(secret(key), hold.id));\n  return { ok: true, holdId: hold.id };\n});`,
+          fallback: `// Replay-free switch($f.$pc) state machine (premier_lower)\n// Checkpoints: [hold (PC 0->1), approve (PC 1->2), capture (PC 3->4)]\n// Live slots at capture: ["hold", "key"] — "req" auto-deleted (dead slot)\nexport const Refund = Object.freeze({\n  $kind: "premier.compiled",\n  name: "refund",\n  step($f, ctx, $resumeVal, $hasResume) {\n    while (true) {\n      switch ($f.$pc) {\n        case 0: /* bind key, suspend hold -> PC 1 */\n        case 1: /* delete $f.s.req; suspend waitEvent -> PC 2 */\n        case 2: /* branch decision.approved ? 3 : throw */\n        case 3: /* suspend capture -> PC 4 */\n        case 4: return { kind: "RETURN", value: { ok: true, holdId: $f.s.hold.id } };\n      }\n    }\n  }\n});`,
+        },
+        secret: {
+          code: `export const BadSecret = premier.durable({ name: "bad-secret" }, async (ctx) => {\n  const raw = ctx.secret("STRIPE_KEY").expose("oops");\n  await ctx.sleep("wait", "1m");\n  return raw;\n});`,
+          fallback: `PREMIER_E301 [Error] line 2: Secret<T> value \`raw\` is live across suspension point \`ctx.sleep("wait")\`.\n  Fix: Keep only SecretRef in durable state and call \`secret(ref).expose()\` strictly inside \`ctx.step(...)\`.`,
+        },
+        mutate: {
+          code: `export const BadMutate = premier.durable({ name: "bad-mutate" }, async (ctx) => {\n  const items = [];\n  await ctx.step("add", () => {\n    items.push(1);\n    return true;\n  });\n  return items;\n});`,
+          fallback: `PREMIER_E231 [Error] line 4: Mutating outer durable variable \`items\` via \`.push()\` inside \`ctx.step\` causes replay divergence.\n  Fix: Return the updated value from \`ctx.step\` instead of mutating outer durable bindings.`,
+        },
+      };
+
+      const srcEl = document.getElementById('src');
+      const outEl = document.getElementById('out');
+      const statusEl = document.getElementById('status');
+      let currentPreset = 'refund';
+
+      function loadPreset(name) {
+        currentPreset = name;
+        if (srcEl) srcEl.value = PRESETS[name].code;
+        document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-preset') === name));
+        void runCompile();
+      }
+
+      async function runCompile() {
+        const code = srcEl ? srcEl.value : '';
+        if (statusEl) statusEl.textContent = 'compiling...';
+        try {
+          const res = await fetch('/api/compile', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ source: code }),
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (statusEl) statusEl.textContent = data.ok ? `${data.ms} ms (rust)` : `${data.diagnostics?.length ?? 1} error(s)`;
+          if (outEl) outEl.textContent = data.ok ? data.js : (data.diagnostics || []).map((d) => `${d.code}: ${d.message}`).join('\n');
+        } catch {
+          if (statusEl) statusEl.textContent = 'static preview';
+          if (outEl) outEl.textContent = PRESETS[currentPreset]?.fallback || '';
+        }
+      }
+
+      document.querySelectorAll('[data-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => loadPreset(btn.getAttribute('data-preset')));
+      });
+      document.getElementById('run-compile')?.addEventListener('click', runCompile);
+      loadPreset('refund');
+    </script>
+  </body>
+</html>
