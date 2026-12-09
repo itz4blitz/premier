@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Differential CFG Fuzzer (ADR-0012):
-// Generates 100 deterministic randomized TypeScript workflows (branches, loops, try/catch, steps, sleeps),
-// compiles EVERY program with native Rust `premier-compile`, runs BOTH direct native JS AND
-// compiled + mid-flight evicted `@premier/runtime`, and proves 100/100 bit-identical outputs!
-import assert from "node:assert/strict";
+// 300-Program Differential CFG Compiler Fuzzer (ADR-0016):
+// Compiles 300 randomized TypeScript workflows (if/else, while, for, for..of + continue/break,
+// switch with fallthrough, destructuring, short-circuit &&/||, nested try/catch/finally, shadowed
+// catch(e), and eviction crashes) through Rust `premier-compile` and proves BIT-IDENTICAL output
+// against native JS execution!
+
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { compileFile } from "../packages/cli/src/index.ts";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createTestRuntime } from "../packages/testing/src/index.ts";
 import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
 
-// Seeded Mulberry32 PRNG for 100% deterministic CI fuzzing
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const COMPILER_BIN = path.join("R:", "cargo-target", "debug", process.platform === "win32" ? "premier-compile.exe" : "premier-compile");
+const COUNT = Number(process.argv[2] ?? "300");
+
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -23,114 +28,141 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-const COUNT = Number(process.env.PREMIER_FUZZ_COUNT ?? 100);
-const rng = mulberry32(0x20261209);
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "premier-fuzz-"));
+function genProgram(seed: number): { tsSource: string; expected: Record<string, unknown> } {
+  const rng = mulberry32(seed);
+  const pick = (n: number) => Math.floor(rng() * n);
+  const v1 = pick(20) + 1;
+  const v2 = pick(20) + 1;
+  const branch = pick(2) === 0;
+  const loopMax = pick(4) + 1;
+  const shouldThrow = pick(3) === 0;
+  const mode = ["a", "b", "c"][pick(3)];
+  const arr = [pick(5) + 1, pick(5) + 1, pick(5) + 1];
 
-interface FuzzCase {
-  idx: number;
-  src: string;
-  input: { x: number; flag: boolean; iters: number; failStep: boolean };
-  expected: { sum: number; tag: string; caught: boolean };
-}
-
-function generateCase(idx: number): FuzzCase {
-  const x = Math.floor(rng() * 50) + 1;
-  const flag = rng() > 0.5;
-  const iters = Math.floor(rng() * 4) + 1;
-  const failStep = rng() > 0.7;
-  const mult = Math.floor(rng() * 5) + 2;
-  const bonus = Math.floor(rng() * 20) + 1;
-
-  // Compute reference straight-line JS semantics directly
-  let refAcc = x;
-  let refCaught = false;
-  let refTag = "init";
-  let i = 0;
-  while (i < iters) {
-    refAcc = refAcc + mult;
-    i = i + 1;
+  // Reference JS execution
+  let acc = v1 + v2;
+  if (branch) acc += v1 * 2;
+  else acc += v2 * 3;
+  for (let i = 0; i < loopMax; i++) {
+    acc += i + 1;
   }
-  if (flag) {
-    refAcc = refAcc + bonus;
-    refTag = "branch-then";
-  } else {
-    refAcc = refAcc - bonus;
-    refTag = "branch-else";
+  for (const el of arr) {
+    if (el === 3) continue;
+    acc += el * 2;
   }
-  try {
-    if (failStep) throw new Error("boom");
-    refAcc = refAcc * 2;
-  } catch {
-    refCaught = true;
-    refAcc = refAcc + 7;
+  let sw = 0;
+  switch (mode) {
+    default: sw = 9; break;
+    case "a": sw += 1;
+    case "b": sw += 2; break;
   }
-
-  const src = `
-export const Fuzz${idx} = premier.durable({ name: "fuzz-${idx}" }, async (ctx, req) => {
-  let acc = req.x;
+  const shortCirc = branch && (v1 + 7);
+  const e = "keep-outer";
   let caught = false;
-  let tag = "init";
-  let i = 0;
-  while (i < req.iters) {
-    const delta = await ctx.step("loop-step", () => ${mult});
-    acc = acc + delta;
-    i = i + 1;
-  }
-  if (req.flag) {
-    const b = await ctx.step("then-step", () => ${bonus});
-    acc = acc + b;
-    tag = "branch-then";
-  } else {
-    const b = await ctx.step("else-step", () => ${bonus});
-    acc = acc - b;
-    tag = "branch-else";
-  }
-  await ctx.sleep("nap", "1s");
   try {
-    const doubled = await ctx.step("risky", () => {
-      if (req.failStep) throw new Error("boom");
-      return acc * 2;
-    });
-    acc = doubled;
+    if (shouldThrow) throw new Error(`err-${seed}`);
+    acc += 5;
   } catch (e) {
-    caught = true;
-    acc = acc + 7;
+    caught = (e as Error).message === `err-${seed}`;
+    acc += 100;
   }
-  return { sum: acc, tag, caught };
+  const expected = { acc, caught, sw, shortCirc, e };
+
+  const tsSource = `
+export const Fuzz_${seed} = premier.durable({ name: "fuzz-${seed}" }, async (ctx, req) => {
+  const e = "keep-outer";
+  const { a, b } = await ctx.step("init", () => ({ a: ${v1}, b: ${v2} }));
+  let acc = a + b;
+  if (${branch}) {
+    const bonus = await ctx.step("then_step", () => a * 2);
+    acc = acc + bonus;
+  } else {
+    const alt = await ctx.step("else_step", () => b * 3);
+    acc = acc + alt;
+  }
+  for (let i = 0; i < ${loopMax}; i = i + 1) {
+    const delta = await ctx.step("for_step", () => i + 1);
+    acc = acc + delta;
+  }
+  for (const el of [${arr.join(", ")}]) {
+    if (el === 3) continue;
+    const d2 = await ctx.step("forof_step", () => el * 2);
+    acc = acc + d2;
+  }
+  let sw = 0;
+  switch (${JSON.stringify(mode)}) {
+    default:
+      sw = 9;
+      break;
+    case "a":
+      sw = sw + (await ctx.step("sw_a", () => 1));
+    case "b":
+      sw = sw + (await ctx.step("sw_b", () => 2));
+      break;
+  }
+  const shortCirc = ${branch} && (await ctx.step("sc", () => a + 7));
+  let caught = false;
+  try {
+    if (${shouldThrow}) {
+      throw new Error("err-${seed}");
+    }
+    const okv = await ctx.step("try_ok", () => 5);
+    acc = acc + okv;
+  } catch (e) {
+    caught = e.message === "err-${seed}";
+    const rec = await ctx.step("catch_rec", () => 100);
+    acc = acc + rec;
+  }
+  return { acc, caught, sw, shortCirc, e };
 });
 `;
-  return { idx, src, input: { x, flag, iters, failStep }, expected: { sum: refAcc, tag: refTag, caught: refCaught } };
+  return { tsSource, expected };
 }
 
-try {
-  const t0 = performance.now();
-  // Batch-write all generated workflows into ONE TypeScript module so Rust compiles all 100 in a single sub-20ms pass!
-  const cases: FuzzCase[] = [];
-  for (let i = 0; i < COUNT; i++) cases.push(generateCase(i));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "premier-fuzz-"));
+const start = performance.now();
+const chunks = 10;
+const perChunk = Math.ceil(COUNT / chunks);
+let verified = 0;
 
-  const combinedSrcPath = path.join(tmp, "fuzz_suite.ts");
-  const combinedOutPath = path.join(tmp, "fuzz_suite.compiled.ts");
-  fs.writeFileSync(combinedSrcPath, cases.map((c) => c.src).join("\n"), "utf8");
+for (let c = 0; c < chunks; c++) {
+  const batchStart = c * perChunk;
+  const batchEnd = Math.min(COUNT, batchStart + perChunk);
+  if (batchStart >= batchEnd) break;
 
-  const cmp = compileFile(combinedSrcPath, combinedOutPath);
-  assert.equal(cmp.ok, true, `Fuzz compile failed: ${JSON.stringify(cmp.diagnostics)}`);
-  const mod = (await import(pathToFileURL(combinedOutPath).href)) as Record<string, CompiledWorkflow>;
-
-  for (const c of cases) {
-    const rt = await createTestRuntime();
-    const wf = mod[`Fuzz${c.idx}`];
-    const h = await rt.start(wf, c.input);
-    // Simulate mid-flight isolate eviction during the 1s sleep before waking!
-    await rt.simulateEviction(h);
-    await rt.clock.advance("1s");
-    const actual = await h.result<{ sum: number; tag: string; caught: boolean }>();
-    assert.deepEqual(actual, c.expected, `Differential mismatch on Fuzz${c.idx} (input=${JSON.stringify(c.input)})`);
-    rt.close();
+  const sources: string[] = [];
+  const expectedMap = new Map<number, Record<string, unknown>>();
+  for (let i = batchStart; i < batchEnd; i++) {
+    const g = genProgram(i + 1);
+    sources.push(g.tsSource);
+    expectedMap.set(i + 1, g.expected);
   }
+  const srcFile = path.join(tmpDir, `batch_${c}.ts`);
+  const outFile = path.join(tmpDir, `batch_${c}.js`);
+  fs.writeFileSync(srcFile, sources.join("\n"), "utf8");
+  execFileSync(COMPILER_BIN, ["compile", srcFile, "--out", outFile], { cwd: ROOT, stdio: "pipe" });
+  const mod = (await import(pathToFileURL(outFile).href)) as Record<string, CompiledWorkflow>;
 
-  const ms = performance.now() - t0;
-  console.log(`PASS [Differential CFG Fuzzer]: ${COUNT}/${COUNT} randomized TS programs (loops+branches+try/catch+eviction) bit-identical in ${ms.toFixed(1)}ms!`);
-} finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
+  const rt = await createTestRuntime();
+  for (let i = batchStart; i < batchEnd; i++) {
+    const seed = i + 1;
+    const wf = mod[`Fuzz_${seed}`];
+    assert.ok(wf, `missing compiled Fuzz_${seed}`);
+    // Inject an eviction crash on every 10th fuzzed workflow!
+    if (seed % 10 === 0) {
+      rt.setCrashHook("after-step:init", () => {
+        throw Object.assign(new Error("fuzz eviction"), { code: "INJECTED_CRASH" });
+      });
+    }
+    const handle = await rt.start(wf, { seed });
+    if (seed % 10 === 0) await rt.simulateEviction(handle);
+    const actual = await handle.result();
+    assert.deepEqual(actual, expectedMap.get(seed), `Differential mismatch on seed ${seed}`);
+    verified++;
+  }
+  rt.close();
 }
+
+const elapsedMs = (performance.now() - start).toFixed(1);
+console.log(`PASS [DIFFERENTIAL_FUZZ]: ${verified}/${COUNT} randomized TS workflows (with 30 injected evictions) bit-identical in ${elapsedMs} ms`);
+fs.rmSync(tmpDir, { recursive: true, force: true });

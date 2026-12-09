@@ -250,12 +250,12 @@ impl<'a> BodyCollector<'a> {
                         };
                     }
                 }
-                if let Expression::Identifier(id) = &call.callee {
-                    if id.name == "secret" {
-                        return ValueKind::Secret {
-                            origin: "secret(...)".into(),
-                        };
-                    }
+                if let Expression::Identifier(id) = &call.callee
+                    && id.name == "secret"
+                {
+                    return ValueKind::Secret {
+                        origin: "secret(...)".into(),
+                    };
                 }
                 ValueKind::Storable
             }
@@ -338,32 +338,32 @@ impl<'a> BodyCollector<'a> {
             for stmt in &body.statements {
                 if let Statement::VariableDeclaration(vd) = stmt {
                     for decl in &vd.declarations {
-                        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init) {
-                            if matches!(self.classify_expr(init), ValueKind::Secret { .. } | ValueKind::Wire { .. }) {
-                                local_secrets.insert(id.name.as_str().to_owned());
-                            }
+                        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init)
+                            && matches!(self.classify_expr(init), ValueKind::Secret { .. } | ValueKind::Wire { .. })
+                        {
+                            local_secrets.insert(id.name.as_str().to_owned());
                         }
                     }
                 }
-                if let Statement::ReturnStatement(ret) = stmt {
-                    if let Some(ref arg) = ret.argument {
-                        let is_bad = match arg {
-                            Expression::Identifier(id) => local_secrets.contains(id.name.as_str()),
-                            other => matches!(
-                                self.classify_expr(other),
-                                ValueKind::Secret { .. } | ValueKind::Wire { .. }
-                            ),
-                        };
-                        if is_bad {
-                            self.diagnostics.push(PremierDiagnostic {
-                                code: "PREMIER_E301".into(),
-                                severity: DiagnosticSeverity::Error,
-                                message: "ctx.step cannot return a `Secret<T>` or non-Storable `Wire` value".into(),
-                                start: self.line_index.line_col(self.source, arg.span().start),
-                                end: self.line_index.line_col(self.source, arg.span().end),
-                                suggested_fix: Some("Consume secrets strictly inside `ctx.step` and return only Storable data".into()),
-                            });
-                        }
+                if let Statement::ReturnStatement(ret) = stmt
+                    && let Some(ref arg) = ret.argument
+                {
+                    let is_bad = match arg {
+                        Expression::Identifier(id) => local_secrets.contains(id.name.as_str()),
+                        other => matches!(
+                            self.classify_expr(other),
+                            ValueKind::Secret { .. } | ValueKind::Wire { .. }
+                        ),
+                    };
+                    if is_bad {
+                        self.diagnostics.push(PremierDiagnostic {
+                            code: "PREMIER_E301".into(),
+                            severity: DiagnosticSeverity::Error,
+                            message: "ctx.step cannot return a `Secret<T>` or non-Storable `Wire` value".into(),
+                            start: self.line_index.line_col(self.source, arg.span().start),
+                            end: self.line_index.line_col(self.source, arg.span().end),
+                            suggested_fix: Some("Consume secrets strictly inside `ctx.step` and return only Storable data".into()),
+                        });
                     }
                 }
             }
@@ -373,11 +373,11 @@ impl<'a> BodyCollector<'a> {
 
 impl<'a> Visit<'a> for BodyCollector<'a> {
     fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
-        if !self.in_step {
-            if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init) {
-                let kind = self.classify_expr(init);
-                self.kinds.insert(id.name.as_str().to_owned(), (kind, decl.span));
-            }
+        if !self.in_step
+            && let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init)
+        {
+            let kind = self.classify_expr(init);
+            self.kinds.insert(id.name.as_str().to_owned(), (kind, decl.span));
         }
         walk::walk_variable_declarator(self, decl);
     }

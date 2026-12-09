@@ -46,6 +46,8 @@ export interface DurableContext {
   uuid(): string;
   secret(keyName: string): SecretRef;
   all<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T[]>;
+  race<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
+  map<T, R>(items: readonly T[], fn: (item: T, index: number) => DurablePromise<R>, opts?: { concurrency?: number }): DurablePromise<R[]>;
   continueAsNew(nextInput: unknown): DurablePromise<never>;
 }
 
@@ -150,6 +152,50 @@ export function createRegisteredError(name: string, code: string): RegisteredErr
 
 export function getRegisteredError(code: string): RegisteredErrorConstructor | undefined {
   return REGISTERED_ERRORS.get(code);
+}
+
+export interface CoercedCause {
+  name: string;
+  message: string;
+  code?: string;
+  status?: number;
+  cause?: CoercedCause;
+  errors?: CoercedCause[];
+}
+
+export function coerceErrorCause(
+  err: unknown,
+  depth = 0,
+  opts: { seen?: WeakSet<object>; scrub?: (s: string) => string } = {},
+): CoercedCause | undefined {
+  const seen = opts.seen ?? new WeakSet<object>();
+  const scrub = opts.scrub ?? ((s: string) => s);
+  const go = (x: unknown, d: number): CoercedCause | undefined => {
+    if (x == null || d >= 5) return undefined;
+    if (typeof x === "object") {
+      if (seen.has(x)) return { name: "CircularError", message: "[Circular]" };
+      seen.add(x);
+    }
+    const e = x as Record<string, unknown>;
+    const out: CoercedCause = {
+      name: typeof e.name === "string" ? e.name : "Error",
+      message: scrub(typeof e.message === "string" ? e.message : String(x)),
+    };
+    if (typeof e.code === "string") out.code = scrub(e.code);
+    if (typeof e.status === "number") out.status = e.status;
+    if (d + 1 < 5 && e.cause !== undefined) {
+      const c = go(e.cause, d + 1);
+      if (c) out.cause = c;
+    }
+    if (d + 1 < 5 && Array.isArray(e.errors)) {
+      out.errors = e.errors
+        .slice(0, 8)
+        .map((sub) => go(sub, d + 1))
+        .filter((v): v is CoercedCause => v !== undefined);
+    }
+    return out;
+  };
+  return go(err, depth);
 }
 
 function durable<I, O>(

@@ -3,9 +3,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import util from "node:util";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { CdeError, coerceErrorCause, decode, encode } from "../src/index.ts";
+import { CdeError, decode, encode } from "../src/index.ts";
+import { Secret, coerceErrorCause, createRegisteredError, getRegisteredError } from "../../core/src/index.ts";
 
 const SPEC_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -62,7 +64,64 @@ test("rejects prototype keys, internal tags on WIRE_EXTERNAL, and non-canonical 
   assert.throws(() => decode(unsorted, "WIRE_EXTERNAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_NON_CANONICAL_MAP_ORDER");
 });
 
-test("coerceErrorCause caps non-Storable cause chains strictly at depth 5", () => {
+test("roundtrips cyclic graphs (Tag 28/29), canonical Set (40960), URL (40968), and RegisteredError (40962)", () => {
+  // Cyclic self-ref + diamond DAG identity
+  const cyc: Record<string, unknown> = { name: "root" };
+  cyc.self = cyc;
+  const shared = { id: 7 };
+  cyc.pair = [shared, shared];
+  const bytes = encode(cyc);
+  assert.throws(() => decode(bytes, "WIRE_EXTERNAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_CYCLES_FORBIDDEN");
+  const out = decode(bytes, "STORAGE_LOCAL") as Record<string, unknown>;
+  assert.equal(out.self, out);
+  const pair = out.pair as unknown[];
+  assert.equal(pair[0], pair[1]);
+
+  // Canonical Set permutation invariance
+  const s1 = encode(new Set(["b", "a", "aa"]));
+  const s2 = encode(new Set(["aa", "a", "b"]));
+  assert.deepEqual(s1, s2);
+  const sOut = decode(s1, "WIRE_EXTERNAL") as Set<string>;
+  assert.ok(sOut instanceof Set && sOut.size === 3 && sOut.has("aa"));
+
+  // URL roundtrip
+  const uBytes = encode(new URL("https://premier.dev/docs?a=1"));
+  const uOut = decode(uBytes, "WIRE_EXTERNAL");
+  assert.ok(uOut instanceof URL && uOut.href === "https://premier.dev/docs?a=1");
+
+  // RegisteredError restores true instanceof
+  const PaymentDeclined = createRegisteredError("PaymentDeclined", "PAYMENT_DECLINED");
+  const errBytes = encode(new PaymentDeclined("insufficient funds"));
+  const decodedErr = decode(errBytes, "STORAGE_LOCAL", {
+    resolveError: (code, _name, msg, cause) => {
+      const Ctor = getRegisteredError(code);
+      return Ctor ? new Ctor(msg, cause ? { cause } : undefined) : new Error(msg);
+    },
+  });
+  assert.ok(decodedErr instanceof PaymentDeclined);
+  assert.equal(decodedErr.message, "insufficient funds");
+});
+
+test("hard-rejects Secret instances, getter accessors, and Proxy traps in encode()", () => {
+  const sec = new Secret("sk_live_supersecret_999");
+  assert.throws(() => encode({ key: sec }), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_SECRET_FORBIDDEN");
+
+  const withGetter = Object.defineProperty({}, "evil", {
+    enumerable: true,
+    get() { return "side-effect"; },
+  });
+  assert.throws(() => encode(withGetter), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_ACCESSOR_FORBIDDEN");
+
+  let trapFired = false;
+  const prox = new Proxy({}, { get() { trapFired = true; return 1; } });
+  assert.throws(
+    () => encode(prox, { isProxy: util.types.isProxy }),
+    (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_PROXY_FORBIDDEN",
+  );
+  assert.equal(trapFired, false);
+});
+
+test("coerceErrorCause caps depth 5, survives cycles, handles AggregateError, and scrubs active secrets", () => {
   let err: Error = Object.assign(new Error("root"), { status: 503 });
   for (let i = 1; i < 8; i++) err = new Error(`wrap-${i}`, { cause: err });
   const coerced = coerceErrorCause(err);
@@ -70,4 +129,20 @@ test("coerceErrorCause caps non-Storable cause chains strictly at depth 5", () =
   let cur = coerced;
   while (cur) { depth++; cur = cur.cause; }
   assert.equal(depth, 5);
+
+  // Cyclic cause chain must never stack overflow
+  const e1 = new Error("cycle-1") as Error & { cause?: unknown };
+  const e2 = new Error("cycle-2", { cause: e1 });
+  e1.cause = e2;
+  const cycCoerced = coerceErrorCause(e1);
+  assert.equal(cycCoerced?.cause?.cause?.name, "CircularError");
+
+  // AggregateError + active secret scrubbing
+  const rawSecret = "sk_live_top_secret_token_999";
+  const agg = new AggregateError([new Error(`failed auth with ${rawSecret}`)], `top ${rawSecret}`);
+  const scrubbed = coerceErrorCause(agg, 0, {
+    scrub: (s) => s.replaceAll(rawSecret, "[REDACTED:Secret]"),
+  });
+  assert.ok(!JSON.stringify(scrubbed).includes(rawSecret));
+  assert.equal(scrubbed?.errors?.[0]?.message, "failed auth with [REDACTED:Secret]");
 });

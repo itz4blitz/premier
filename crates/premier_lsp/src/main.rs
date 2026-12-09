@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 
+#[derive(Default)]
 pub struct LspState {
     docs: HashMap<String, String>,
 }

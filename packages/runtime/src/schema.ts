@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS _premier_executions (
 );
 
 CREATE TABLE IF NOT EXISTS _premier_fibers (
-  fiber_id      TEXT PRIMARY KEY,
+  fiber_id      TEXT NOT NULL,
   execution_id  TEXT NOT NULL,
   parent_id     TEXT,
   status        TEXT NOT NULL DEFAULT 'READY',
@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS _premier_fibers (
   wait_event    TEXT,
   wake_at_ms    INTEGER,
   slots_cde     BLOB NOT NULL,
-  pending_comp  TEXT
+  pending_comp  TEXT,
+  PRIMARY KEY (execution_id, fiber_id)
 );
 
 CREATE TABLE IF NOT EXISTS _premier_steps (
@@ -103,6 +104,44 @@ CREATE TABLE IF NOT EXISTS _premier_generations (
   archived_at   INTEGER NOT NULL,
   PRIMARY KEY (execution_id, generation)
 );
+
+CREATE TABLE IF NOT EXISTS _premier_timers (
+  timer_id      TEXT PRIMARY KEY,
+  execution_id  TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  due_at_ms     INTEGER NOT NULL,
+  payload_cde   BLOB,
+  fired         INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS _premier_idempotency (
+  idempotency_key TEXT PRIMARY KEY,
+  method          TEXT NOT NULL,
+  result_cde      BLOB NOT NULL,
+  created_at_ms   INTEGER NOT NULL,
+  expires_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_rpc_nonces (
+  nonce         TEXT PRIMARY KEY,
+  expires_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_rate_limits (
+  rate_key      TEXT PRIMARY KEY,
+  tat_ms        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_channel_log (
+  seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_name  TEXT NOT NULL,
+  payload_cde   BLOB NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_timers_due
+  ON _premier_timers (due_at_ms ASC)
+  WHERE fired = 0;
 
 CREATE INDEX IF NOT EXISTS idx_events_unconsumed
   ON _premier_events (execution_id, event_key, event_seq, visible_gen)

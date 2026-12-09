@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Lock-step Oxc `0.162.x` frontend, UTF-8/UTF-16 `LineIndex`, `sqlparser 0.64.0` static SQL guard,
-//! and Tier-1 `<5 ms` Premier diagnostics (`ADR-0002`, `ADR-0004`, `ADR-0017`).
+//! Lock-step Oxc `0.162.x` frontend, UTF-8/UTF-16 `LineIndex`, `sqlparser 0.64.0` AST-allowlist
+//! static SQL guard, and Tier-1 `<5 ms` Premier diagnostics (`ADR-0002`, `ADR-0004`, `ADR-0017`).
+
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, CallExpression, ClassElement, Expression, ForOfStatement, MemberExpression,
-    NewExpression, Program, Statement, WithStatement,
+    Argument, ArrowFunctionBody, AssignmentExpression, AssignmentTarget, BindingPattern,
+    BreakStatement, CallExpression, ClassElement, ContinueStatement, Expression, ForInStatement,
+    ForOfStatement, FunctionBody, MemberExpression, NewExpression, Program,
+    ReturnStatement, Statement, TryStatement, UnaryExpression, UnaryOperator, UpdateExpression,
+    VariableDeclaration, VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
+use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{SourceType, Span};
 use serde::{Deserialize, Serialize};
-use sqlparser::ast::Statement as SqlStatement;
+use sqlparser::ast::{
+    Ident, ObjectName, ObjectNamePart, ObjectType, Statement as SqlStatement, Visit as SqlVisit,
+    Visitor as SqlVisitor,
+};
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser as SqlParser;
 
@@ -86,18 +95,25 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
     let ret = Parser::new(&allocator, source, source_type).parse();
     let parse_errors: Vec<String> = ret.diagnostics.iter().map(|e| e.to_string()).collect();
 
-    // Build semantic tables to ensure Oxc semantic pass stays cleanly wired for Tier-2 consumers.
-    let _semantic = SemanticBuilder::new().build(&ret.program);
+    let semantic_ret = SemanticBuilder::new().build(&ret.program);
+    let scoping = semantic_ret.semantic.scoping();
 
     let line_index = LineIndex::new(source);
     let mut visitor = Tier1Visitor {
         source,
         line_index: &line_index,
+        scoping,
         durable_depth: 0,
         step_depth: 0,
+        finally_depth: 0,
+        loop_depth_since_finally: Vec::new(),
         durable_functions_found: 0,
+        outer_mutable_symbols: HashSet::new(),
+        durable_local_symbols: HashSet::new(),
+        nondet_aliases: HashMap::new(),
         diagnostics: Vec::new(),
     };
+    visitor.collect_outer_mutable_symbols(&ret.program);
     visitor.visit_program(&ret.program);
 
     CheckResult {
@@ -107,8 +123,129 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
     }
 }
 
-/// Static SQL guard powered by `sqlparser 0.64.0` (`ADR-0017`, `PREMIER_E506`).
-/// Rejects `PRAGMA user_version`, `ATTACH`, `VACUUM`, and multi-statement stacked queries.
+/// Normalize a SQLite identifier segment by stripping quoting delimiters (`""`, `[]`, `` `` ``, `''`)
+/// and lowercasing ASCII characters.
+fn normalize_sql_ident(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            || (trimmed.starts_with('`') && trimmed.ends_with('`'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    stripped.to_ascii_lowercase()
+}
+
+fn is_forbidden_sql_ident(name: &str) -> bool {
+    let norm = normalize_sql_ident(name);
+    norm.starts_with("_premier_")
+        || norm.starts_with("__cf_")
+        || norm.starts_with("sqlite_")
+}
+
+struct SqlGuardVisitor {
+    violation: Option<(&'static str, String)>,
+}
+
+impl SqlGuardVisitor {
+    fn check_object_name(&mut self, name: &ObjectName) -> ControlFlow<()> {
+        for part in &name.0 {
+            if let ObjectNamePart::Identifier(ident) = part
+                && is_forbidden_sql_ident(&ident.value)
+            {
+                self.violation = Some((
+                    "PREMIER_E303",
+                    format!(
+                        "Direct SQL access to reserved internal/system object `{}` is forbidden",
+                        ident.value
+                    ),
+                ));
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn check_ident(&mut self, ident: &Ident) -> ControlFlow<()> {
+        if is_forbidden_sql_ident(&ident.value) {
+            self.violation = Some((
+                "PREMIER_E303",
+                format!(
+                    "Direct SQL access to reserved internal/system identifier `{}` is forbidden",
+                    ident.value
+                ),
+            ));
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl SqlVisitor for SqlGuardVisitor {
+    type Break = ();
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+        self.check_object_name(relation)
+    }
+
+    fn pre_visit_table_factor(
+        &mut self,
+        table_factor: &sqlparser::ast::TableFactor,
+    ) -> ControlFlow<Self::Break> {
+        if let sqlparser::ast::TableFactor::Table { name, .. } = table_factor {
+            return self.check_object_name(name);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &sqlparser::ast::Expr) -> ControlFlow<Self::Break> {
+        match expr {
+            sqlparser::ast::Expr::Identifier(ident) => self.check_ident(ident),
+            sqlparser::ast::Expr::CompoundIdentifier(idents) => {
+                for ident in idents {
+                    self.check_ident(ident)?;
+                }
+                ControlFlow::Continue(())
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    fn pre_visit_statement(&mut self, stmt: &SqlStatement) -> ControlFlow<Self::Break> {
+        match stmt {
+            SqlStatement::Insert(ins) => {
+                if let sqlparser::ast::TableObject::TableName(name) = &ins.table {
+                    self.check_object_name(name)?;
+                }
+            }
+            SqlStatement::CreateTable(ct) => {
+                self.check_object_name(&ct.name)?;
+            }
+            SqlStatement::CreateIndex(ci) => {
+                self.check_object_name(&ci.table_name)?;
+                if let Some(ref idx_name) = ci.name {
+                    self.check_object_name(idx_name)?;
+                }
+            }
+            SqlStatement::Drop { names, .. } => {
+                for name in names {
+                    self.check_object_name(name)?;
+                }
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// Static SQL guard powered by `sqlparser 0.64.0` (`ADR-0017`, `PREMIER_E506` / `PREMIER_E303`).
+/// Uses a strict AST statement **allowlist** (`SELECT`, `INSERT`, `UPDATE`, `DELETE`,
+/// `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`) plus a full AST walk rejecting any normalized
+/// `_premier_*`, `__cf_*`, or `sqlite_*` identifier regardless of quoting or schema prefix.
 pub fn validate_sqlite_query(sql: &str) -> Result<(), (&'static str, String)> {
     let dialect = SQLiteDialect {};
     let stmts = SqlParser::parse_sql(&dialect, sql)
@@ -124,43 +261,93 @@ pub fn validate_sqlite_query(sql: &str) -> Result<(), (&'static str, String)> {
         ));
     }
 
-    let upper = sql.to_ascii_uppercase();
-    if upper.contains("PRAGMA") && upper.contains("USER_VERSION") {
+    let stmt = &stmts[0];
+    let allowed = match stmt {
+        SqlStatement::Query(_)
+        | SqlStatement::Insert(_)
+        | SqlStatement::Update(_)
+        | SqlStatement::Delete(_)
+        | SqlStatement::CreateTable(_)
+        | SqlStatement::CreateIndex(_) => true,
+        SqlStatement::Drop {
+            object_type: ObjectType::Index,
+            ..
+        } => true,
+        SqlStatement::Pragma { .. } => {
+            return Err((
+                "PREMIER_E506",
+                "PRAGMA statements (including PRAGMA user_version / writable_schema) are forbidden in DO SQLite; use ctx.storage.kv.get(\"_premier:schema_watermark\")"
+                    .into(),
+            ));
+        }
+        SqlStatement::AttachDatabase { .. } => {
+            return Err((
+                "PREMIER_E506",
+                "ATTACH DATABASE is forbidden in DO SQLite".into(),
+            ));
+        }
+        _ => false,
+    };
+
+    if !allowed {
         return Err((
             "PREMIER_E506",
-            "PRAGMA user_version is unsupported in DO SQLite; use ctx.storage.kv.get(\"_premier:schema_watermark\")"
-                .into(),
+            format!(
+                "SQL statement kind is outside the Repository allowlist (only SELECT/INSERT/UPDATE/DELETE/CREATE TABLE/CREATE|DROP INDEX are permitted): {stmt}"
+            ),
         ));
     }
 
-    match &stmts[0] {
-        SqlStatement::Pragma { .. } => Err((
-            "PREMIER_E506",
-            "PRAGMA statements are forbidden in application Repository queries".into(),
-        )),
-        SqlStatement::AttachDatabase { .. } => Err((
-            "PREMIER_E506",
-            "ATTACH DATABASE is forbidden in DO SQLite".into(),
-        )),
-        _ => {
-            if upper.contains("_PREMIER_") || upper.contains("__CF_") {
-                return Err((
-                    "PREMIER_E303",
-                    "Direct queries against internal `_premier_*` or `__cf_*` tables are forbidden"
-                        .into(),
-                ));
-            }
-            Ok(())
-        }
+    let mut guard = SqlGuardVisitor { violation: None };
+    let _ = stmt.visit(&mut guard);
+    if let Some(err) = guard.violation {
+        return Err(err);
     }
+
+    Ok(())
 }
+
+const MUTATING_METHODS: &[&str] = &[
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "delete",
+    "clear",
+    "add",
+];
+
+const UNCOMPILED_HOF_METHODS: &[&str] = &[
+    "map",
+    "forEach",
+    "filter",
+    "reduce",
+    "reduceRight",
+    "flatMap",
+    "some",
+    "every",
+    "find",
+    "findIndex",
+];
 
 struct Tier1Visitor<'a> {
     source: &'a str,
     line_index: &'a LineIndex,
+    scoping: &'a Scoping,
     durable_depth: usize,
     step_depth: usize,
+    finally_depth: usize,
+    loop_depth_since_finally: Vec<usize>,
     durable_functions_found: usize,
+    outer_mutable_symbols: HashSet<SymbolId>,
+    durable_local_symbols: HashSet<SymbolId>,
+    nondet_aliases: HashMap<SymbolId, &'static str>,
     diagnostics: Vec<PremierDiagnostic>,
 }
 
@@ -169,7 +356,17 @@ impl<'a> Tier1Visitor<'a> {
         self.durable_depth > 0 && self.step_depth == 0
     }
 
-    fn push_error(&mut self, code: &'static str, span: Span, msg: impl Into<String>, fix: Option<&str>) {
+    fn in_step_inside_durable(&self) -> bool {
+        self.durable_depth > 0 && self.step_depth > 0
+    }
+
+    fn push_error(
+        &mut self,
+        code: &'static str,
+        span: Span,
+        msg: impl Into<String>,
+        fix: Option<&str>,
+    ) {
         self.diagnostics.push(PremierDiagnostic {
             code: code.to_owned(),
             severity: DiagnosticSeverity::Error,
@@ -180,10 +377,63 @@ impl<'a> Tier1Visitor<'a> {
         });
     }
 
+    fn collect_outer_mutable_symbols(&mut self, program: &Program<'a>) {
+        for stmt in &program.body {
+            let vd = match stmt {
+                Statement::VariableDeclaration(vd) => Some(vd.as_ref()),
+                Statement::ExportDeclaration(exp) => match &exp.declaration {
+                    oxc_ast::ast::Declaration::VariableDeclaration(vd) => Some(vd.as_ref()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(vd) = vd
+                && matches!(
+                    vd.kind,
+                    VariableDeclarationKind::Let | VariableDeclarationKind::Var
+                )
+            {
+                for decl in &vd.declarations {
+                    Self::collect_binding_symbols(&decl.id, &mut self.outer_mutable_symbols);
+                }
+            }
+        }
+    }
+
+    fn collect_binding_symbols(pat: &BindingPattern<'_>, out: &mut HashSet<SymbolId>) {
+        match pat {
+            BindingPattern::BindingIdentifier(id) => {
+                if let Some(sym) = id.symbol_id.get() {
+                    out.insert(sym);
+                }
+            }
+            BindingPattern::ObjectPattern(obj) => {
+                for prop in &obj.properties {
+                    Self::collect_binding_symbols(&prop.value, out);
+                }
+                if let Some(rest) = &obj.rest {
+                    Self::collect_binding_symbols(&rest.argument, out);
+                }
+            }
+            BindingPattern::ArrayPattern(arr) => {
+                for elem in &arr.elements {
+                    if let Some(inner) = elem.as_binding_pattern() {
+                        Self::collect_binding_symbols(inner, out);
+                    }
+                }
+                if let Some(rest) = &arr.rest {
+                    Self::collect_binding_symbols(&rest.argument, out);
+                }
+            }
+            BindingPattern::AssignmentPattern(assign) => {
+                Self::collect_binding_symbols(&assign.left, out);
+            }
+        }
+    }
+
     fn is_premier_durable_call(call: &CallExpression<'_>) -> bool {
         match &call.callee {
             Expression::StaticMemberExpression(m) => {
-                // premier.durable(...) or premier.durable.fn(...)
                 if m.property.name == "durable" {
                     matches!(&m.object, Expression::Identifier(id) if id.name == "premier")
                 } else if m.property.name == "fn" {
@@ -222,6 +472,94 @@ impl<'a> Tier1Visitor<'a> {
             _ => None,
         }
     }
+
+    fn root_identifier<'b>(expr: &'b Expression<'b>) -> Option<&'b oxc_ast::ast::IdentifierReference<'b>> {
+        match expr {
+            Expression::Identifier(id) => Some(id),
+            Expression::StaticMemberExpression(m) => Self::root_identifier(&m.object),
+            Expression::ComputedMemberExpression(m) => Self::root_identifier(&m.object),
+            _ => None,
+        }
+    }
+
+    fn assignment_root_symbol(&self, target: &AssignmentTarget<'_>) -> Option<(SymbolId, String)> {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                let sym = id.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())?;
+                Some((sym, id.name.as_str().to_owned()))
+            }
+            AssignmentTarget::StaticMemberExpression(m) => {
+                let root = Self::root_identifier(&m.object)?;
+                let sym = root.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())?;
+                Some((sym, root.name.as_str().to_owned()))
+            }
+            AssignmentTarget::ComputedMemberExpression(m) => {
+                let root = Self::root_identifier(&m.object)?;
+                let sym = root.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())?;
+                Some((sym, root.name.as_str().to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_contains_ctx_await(expr: &Expression<'_>) -> bool {
+        struct CtxAwaitFinder {
+            found: bool,
+        }
+        impl<'a> Visit<'a> for CtxAwaitFinder {
+            fn visit_await_expression(&mut self, expr: &oxc_ast::ast::AwaitExpression<'a>) {
+                if let Expression::CallExpression(call) = &expr.argument
+                    && let Expression::StaticMemberExpression(m) = &call.callee
+                    && matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+                {
+                    self.found = true;
+                    return;
+                }
+                walk::walk_await_expression(self, expr);
+            }
+        }
+        let mut finder = CtxAwaitFinder { found: false };
+        finder.visit_expression(expr);
+        finder.found
+    }
+
+    fn check_nondet_chain(&mut self, chain: &str, span: Span) {
+        match chain {
+            "Date.now" | "performance.now" => {
+                self.push_error(
+                    "PREMIER_E243",
+                    span,
+                    format!("Ambient non-deterministic `{chain}()` is forbidden inside `premier.durable`"),
+                    Some("Replace with `await ctx.now()`"),
+                );
+            }
+            "Math.random" => {
+                self.push_error(
+                    "PREMIER_E243",
+                    span,
+                    "Ambient non-deterministic `Math.random()` is forbidden inside `premier.durable`",
+                    Some("Replace with `ctx.random()`"),
+                );
+            }
+            "crypto.randomUUID" => {
+                self.push_error(
+                    "PREMIER_E243",
+                    span,
+                    "Ambient non-deterministic `crypto.randomUUID()` is forbidden inside `premier.durable`",
+                    Some("Replace with `ctx.uuid()`"),
+                );
+            }
+            "Promise.race" | "Promise.any" => {
+                self.push_error(
+                    "PREMIER_E221",
+                    span,
+                    format!("Non-deterministic `{chain}()` is forbidden inside `premier.durable`"),
+                    Some("Use `await ctx.race([...])` for deterministic replay-safe racing"),
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 impl<'a> Visit<'a> for Tier1Visitor<'a> {
@@ -229,13 +567,99 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         walk::walk_program(self, program);
     }
 
+    fn visit_variable_declaration(&mut self, decl: &VariableDeclaration<'a>) {
+        if self.in_durable_orchestrator() {
+            for d in &decl.declarations {
+                Self::collect_binding_symbols(&d.id, &mut self.durable_local_symbols);
+                if let Some(init) = &d.init {
+                    // Alias tracking: `const rng = Math.random;`
+                    if let BindingPattern::BindingIdentifier(id) = &d.id
+                        && let Some(sym) = id.symbol_id.get()
+                        && let Some(chain) = Self::static_member_chain(init)
+                    {
+                        match chain.as_str() {
+                            "Math.random" => {
+                                self.nondet_aliases.insert(sym, "Math.random");
+                            }
+                            "Date.now" => {
+                                self.nondet_aliases.insert(sym, "Date.now");
+                            }
+                            "performance.now" => {
+                                self.nondet_aliases.insert(sym, "performance.now");
+                            }
+                            "crypto.randomUUID" => {
+                                self.nondet_aliases.insert(sym, "crypto.randomUUID");
+                            }
+                            _ => {}
+                        }
+                    }
+                    // Destructuring alias tracking: `const { now } = Date; const { random } = Math;`
+                    if let BindingPattern::ObjectPattern(obj) = &d.id
+                        && let Expression::Identifier(src_id) = init
+                    {
+                        for prop in &obj.properties {
+                            if let oxc_ast::ast::PropertyKey::StaticIdentifier(k) = &prop.key
+                                && let BindingPattern::BindingIdentifier(bind_id) = &prop.value
+                                && let Some(sym) = bind_id.symbol_id.get()
+                            {
+                                match (src_id.name.as_str(), k.name.as_str()) {
+                                    ("Date", "now") => {
+                                        self.nondet_aliases.insert(sym, "Date.now");
+                                    }
+                                    ("Math", "random") => {
+                                        self.nondet_aliases.insert(sym, "Math.random");
+                                    }
+                                    ("performance", "now") => {
+                                        self.nondet_aliases.insert(sym, "performance.now");
+                                    }
+                                    ("crypto", "randomUUID") => {
+                                        self.nondet_aliases.insert(sym, "crypto.randomUUID");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_variable_declaration(self, decl);
+    }
+
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.in_durable_orchestrator()
+            && let Some(ref_id) = id.reference_id.get()
+            && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+            && self.outer_mutable_symbols.contains(&sym)
+        {
+            self.push_error(
+                "PREMIER_E202",
+                id.span,
+                format!(
+                    "Mutable module-level binding `{}` cannot be captured inside `premier.durable`; isolate state is wiped across evictions",
+                    id.name
+                ),
+                Some("Move mutable state into durable local variables or Cell SQLite storage"),
+            );
+        }
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if Self::is_premier_durable_call(call) {
             self.durable_functions_found += 1;
             self.durable_depth += 1;
+            let saved_locals = std::mem::take(&mut self.durable_local_symbols);
+            let saved_aliases = std::mem::take(&mut self.nondet_aliases);
             for arg in &call.arguments {
+                if let Argument::ArrowFunctionExpression(arrow) = arg {
+                    for p in &arrow.params.items {
+                        Self::collect_binding_symbols(&p.pattern, &mut self.durable_local_symbols);
+                    }
+                }
                 self.visit_argument(arg);
             }
+            self.durable_local_symbols = saved_locals;
+            self.nondet_aliases = saved_aliases;
             self.durable_depth -= 1;
             return;
         }
@@ -249,93 +673,237 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             return;
         }
 
+        // E231: Mutating outer durable local inside ctx.step(...) (e.g. items.push(1), Object.assign(x, ...))
+        if self.in_step_inside_durable()
+            && let Expression::StaticMemberExpression(m) = &call.callee
+        {
+            if MUTATING_METHODS.contains(&m.property.name.as_str())
+                && let Some(root) = Self::root_identifier(&m.object)
+                && let Some(ref_id) = root.reference_id.get()
+                && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+                && self.durable_local_symbols.contains(&sym)
+            {
+                self.push_error(
+                    "PREMIER_E231",
+                    call.span,
+                    format!(
+                        "Mutating outer durable variable `{}` via `.{}()` inside `ctx.step` causes replay divergence",
+                        root.name, m.property.name
+                    ),
+                    Some("Return the updated value from `ctx.step` instead of mutating outer durable bindings"),
+                );
+            } else if Self::static_member_chain(&call.callee).as_deref() == Some("Object.assign")
+                && let Some(first_arg) = call.arguments.first().and_then(|a| a.as_expression())
+                && let Some(root) = Self::root_identifier(first_arg)
+                && let Some(ref_id) = root.reference_id.get()
+                && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+                && self.durable_local_symbols.contains(&sym)
+            {
+                self.push_error(
+                    "PREMIER_E231",
+                    call.span,
+                    format!(
+                        "Mutating outer durable variable `{}` via `Object.assign` inside `ctx.step` causes replay divergence",
+                        root.name
+                    ),
+                    Some("Return a new merged object from `ctx.step` instead"),
+                );
+            }
+        }
+
         if self.in_durable_orchestrator() {
-            // E240: eval(...)
+            // E240 / E221 / aliased E243 on direct identifier calls
             if let Expression::Identifier(id) = &call.callee {
-                if id.name == "eval" {
-                    self.push_error(
-                        "PREMIER_E240",
-                        call.span,
-                        "Dynamic `eval()` is forbidden inside `premier.durable` scopes",
-                        Some("Remove eval() or isolate dynamic evaluation inside an untrusted container/executor"),
-                    );
+                match id.name.as_str() {
+                    "eval" => {
+                        self.push_error(
+                            "PREMIER_E240",
+                            call.span,
+                            "Dynamic `eval()` is forbidden inside `premier.durable` scopes",
+                            Some("Remove eval() or isolate dynamic evaluation inside an untrusted container/executor"),
+                        );
+                    }
+                    "setTimeout" | "setInterval" | "queueMicrotask" => {
+                        self.push_error(
+                            "PREMIER_E221",
+                            call.span,
+                            format!(
+                                "Unmanaged timer `{}` is forbidden inside `premier.durable` scopes",
+                                id.name
+                            ),
+                            Some("Use `await ctx.sleep(ms)` for durable, hibernation-safe timers"),
+                        );
+                    }
+                    "fetch" => {
+                        self.push_error(
+                            "PREMIER_E221",
+                            call.span,
+                            "Direct `fetch()` inside `premier.durable` must be wrapped in `ctx.step(...)` for idempotent checkpointing",
+                            Some("Wrap network I/O in `await ctx.step(\"fetch\", async () => fetch(...))`"),
+                        );
+                    }
+                    _ => {
+                        if let Some(ref_id) = id.reference_id.get()
+                            && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+                            && let Some(orig) = self.nondet_aliases.get(&sym).copied()
+                        {
+                            self.check_nondet_chain(orig, call.span);
+                        }
+                    }
                 }
             }
 
-            // E243: Ambient non-determinism (Date.now, Math.random, crypto.randomUUID, performance.now)
-            if let Some(chain) = Self::static_member_chain(&call.callee) {
-                match chain.as_str() {
-                    "Date.now" | "performance.now" => {
+            // E202: Uncompiled higher-order array methods containing `await ctx.*`
+            if let Expression::StaticMemberExpression(m) = &call.callee
+                && UNCOMPILED_HOF_METHODS.contains(&m.property.name.as_str())
+                && !matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+            {
+                for arg in &call.arguments {
+                    if let Some(expr) = arg.as_expression()
+                        && matches!(
+                            expr,
+                            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                        )
+                        && Self::expr_contains_ctx_await(expr)
+                    {
                         self.push_error(
-                            "PREMIER_E243",
+                            "PREMIER_E202",
                             call.span,
-                            format!("Ambient non-deterministic `{chain}()` is forbidden inside `premier.durable`"),
-                            Some("Replace with `await ctx.now()`"),
+                            format!(
+                                "Higher-order `.{}()` callback cannot suspend on `ctx.*`; closures passed to array helpers are not CPS-lowered",
+                                m.property.name
+                            ),
+                            Some("Use `await ctx.map(items, async (item) => ...)` or a `for (const item of items)` loop"),
                         );
                     }
-                    "Math.random" => {
-                        self.push_error(
-                            "PREMIER_E243",
-                            call.span,
-                            "Ambient non-deterministic `Math.random()` is forbidden inside `premier.durable`",
-                            Some("Replace with `ctx.random()`"),
-                        );
-                    }
-                    "crypto.randomUUID" => {
-                        self.push_error(
-                            "PREMIER_E243",
-                            call.span,
-                            "Ambient non-deterministic `crypto.randomUUID()` is forbidden inside `premier.durable`",
-                            Some("Replace with `ctx.uuid()`"),
-                        );
-                    }
-                    _ => {}
                 }
+            }
+
+            // E243 / E221 on static member chains
+            if let Some(chain) = Self::static_member_chain(&call.callee) {
+                self.check_nondet_chain(&chain, call.span);
             }
         }
 
         walk::walk_call_expression(self, call);
     }
 
-    fn visit_new_expression(&mut self, expr: &NewExpression<'a>) {
-        if self.in_durable_orchestrator() {
-            if let Expression::Identifier(id) = &expr.callee {
-                if id.name == "Function" {
-                    self.push_error(
-                        "PREMIER_E240",
-                        expr.span,
-                        "Dynamic `new Function(...)` is forbidden inside `premier.durable` scopes",
-                        None,
-                    );
-                } else if id.name == "Date" && expr.arguments.is_empty() {
-                    self.push_error(
-                        "PREMIER_E243",
-                        expr.span,
-                        "Ambient `new Date()` is forbidden inside `premier.durable`",
-                        Some("Use `new Date(await ctx.now())`"),
-                    );
+    fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
+        if self.in_step_inside_durable()
+            && let Some((sym, name)) = self.assignment_root_symbol(&expr.left)
+            && self.durable_local_symbols.contains(&sym)
+        {
+            self.push_error(
+                "PREMIER_E231",
+                expr.span,
+                format!(
+                    "Assigning to outer durable variable `{name}` inside `ctx.step` causes replay divergence"
+                ),
+                Some("Return the computed value from `ctx.step` and assign it in the orchestrator"),
+            );
+        }
+        walk::walk_assignment_expression(self, expr);
+    }
+
+    fn visit_update_expression(&mut self, expr: &UpdateExpression<'a>) {
+        if self.in_step_inside_durable() {
+            let root_sym = match &expr.argument {
+                oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => id
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id())
+                    .map(|s| (s, id.name.as_str().to_owned())),
+                oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                    Self::root_identifier(&m.object).and_then(|root| {
+                        root.reference_id
+                            .get()
+                            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+                            .map(|s| (s, root.name.as_str().to_owned()))
+                    })
                 }
+                oxc_ast::ast::SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                    Self::root_identifier(&m.object).and_then(|root| {
+                        root.reference_id
+                            .get()
+                            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+                            .map(|s| (s, root.name.as_str().to_owned()))
+                    })
+                }
+                _ => None,
+            };
+            if let Some((sym, name)) = root_sym
+                && self.durable_local_symbols.contains(&sym)
+            {
+                self.push_error(
+                    "PREMIER_E231",
+                    expr.span,
+                    format!(
+                        "Updating outer durable variable `{name}` inside `ctx.step` causes replay divergence"
+                    ),
+                    Some("Return the updated value from `ctx.step` instead"),
+                );
+            }
+        }
+        walk::walk_update_expression(self, expr);
+    }
+
+    fn visit_unary_expression(&mut self, expr: &UnaryExpression<'a>) {
+        if self.in_step_inside_durable()
+            && expr.operator == UnaryOperator::Delete
+            && let Some(root) = Self::root_identifier(&expr.argument)
+            && let Some(ref_id) = root.reference_id.get()
+            && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+            && self.durable_local_symbols.contains(&sym)
+        {
+            self.push_error(
+                "PREMIER_E231",
+                expr.span,
+                format!(
+                    "Deleting property on outer durable variable `{}` inside `ctx.step` causes replay divergence",
+                    root.name
+                ),
+                Some("Return a cloned object without the property from `ctx.step`"),
+            );
+        }
+        walk::walk_unary_expression(self, expr);
+    }
+
+    fn visit_new_expression(&mut self, expr: &NewExpression<'a>) {
+        if self.in_durable_orchestrator()
+            && let Expression::Identifier(id) = &expr.callee
+        {
+            if id.name == "Function" {
+                self.push_error(
+                    "PREMIER_E240",
+                    expr.span,
+                    "Dynamic `new Function(...)` is forbidden inside `premier.durable` scopes",
+                    None,
+                );
+            } else if id.name == "Date" && expr.arguments.is_empty() {
+                self.push_error(
+                    "PREMIER_E243",
+                    expr.span,
+                    "Ambient `new Date()` is forbidden inside `premier.durable`",
+                    Some("Use `new Date(await ctx.now())`"),
+                );
             }
         }
         walk::walk_new_expression(self, expr);
     }
 
     fn visit_member_expression(&mut self, expr: &MemberExpression<'a>) {
-        if self.in_durable_orchestrator() {
-            if let MemberExpression::StaticMemberExpression(m) = expr {
-                if m.property.name == "sql" {
-                    if let Some(chain) = Self::static_member_chain(&m.object) {
-                        if chain == "ctx.storage" {
-                            self.push_error(
-                                "PREMIER_E303",
-                                m.span,
-                                "Raw `ctx.storage.sql` is forbidden inside `premier.durable`; use typed Repository `ctx.mutate(...)`",
-                                Some("Move query into a typed Drizzle Repository and call via `ctx.mutate(...)`"),
-                            );
-                        }
-                    }
-                }
-            }
+        if self.in_durable_orchestrator()
+            && let MemberExpression::StaticMemberExpression(m) = expr
+            && m.property.name == "sql"
+            && let Some(chain) = Self::static_member_chain(&m.object)
+            && chain == "ctx.storage"
+        {
+            self.push_error(
+                "PREMIER_E303",
+                m.span,
+                "Raw `ctx.storage.sql` is forbidden inside `premier.durable`; use typed Repository `ctx.mutate(...)`",
+                Some("Move query into a typed Drizzle Repository and call via `ctx.mutate(...)`"),
+            );
         }
         walk::walk_member_expression(self, expr);
     }
@@ -351,6 +919,24 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         }
     }
 
+    fn visit_for_in_statement(&mut self, stmt: &ForInStatement<'a>) {
+        if self.in_durable_orchestrator() {
+            self.push_error(
+                "PREMIER_E221",
+                stmt.span,
+                "`for..in` enumeration order is prototype-sensitive and forbidden inside `premier.durable`",
+                Some("Replace with `for (const key of Object.keys(obj).sort())`"),
+            );
+        }
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d += 1;
+        }
+        walk::walk_for_in_statement(self, stmt);
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d = d.saturating_sub(1);
+        }
+    }
+
     fn visit_for_of_statement(&mut self, stmt: &ForOfStatement<'a>) {
         if self.in_durable_orchestrator() && stmt.r#await {
             self.push_error(
@@ -360,7 +946,93 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 Some("Consume async iterables inside `ctx.step(...)` or paginate via explicit cursor loop"),
             );
         }
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d += 1;
+        }
         walk::walk_for_of_statement(self, stmt);
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d = d.saturating_sub(1);
+        }
+    }
+
+    fn visit_for_statement(&mut self, stmt: &oxc_ast::ast::ForStatement<'a>) {
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d += 1;
+        }
+        walk::walk_for_statement(self, stmt);
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d = d.saturating_sub(1);
+        }
+    }
+
+    fn visit_while_statement(&mut self, stmt: &oxc_ast::ast::WhileStatement<'a>) {
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d += 1;
+        }
+        walk::walk_while_statement(self, stmt);
+        if let Some(d) = self.loop_depth_since_finally.last_mut() {
+            *d = d.saturating_sub(1);
+        }
+    }
+
+    fn visit_try_statement(&mut self, stmt: &TryStatement<'a>) {
+        self.visit_block_statement(&stmt.block);
+        if let Some(handler) = &stmt.handler {
+            self.visit_catch_clause(handler);
+        }
+        if let Some(finalizer) = &stmt.finalizer {
+            if self.in_durable_orchestrator() {
+                self.finally_depth += 1;
+                self.loop_depth_since_finally.push(0);
+                self.visit_block_statement(finalizer);
+                self.loop_depth_since_finally.pop();
+                self.finally_depth -= 1;
+            } else {
+                self.visit_block_statement(finalizer);
+            }
+        }
+    }
+
+    fn visit_return_statement(&mut self, stmt: &ReturnStatement<'a>) {
+        if self.in_durable_orchestrator() && self.finally_depth > 0 {
+            self.push_error(
+                "PREMIER_E231",
+                stmt.span,
+                "Abrupt `return` inside a durable `finally` block silently swallows active exceptions/cancellations",
+                Some("Move `return` outside the `finally` block so Saga rollback semantics remain intact"),
+            );
+        }
+        walk::walk_return_statement(self, stmt);
+    }
+
+    fn visit_break_statement(&mut self, stmt: &BreakStatement<'a>) {
+        if self.in_durable_orchestrator()
+            && self.finally_depth > 0
+            && self.loop_depth_since_finally.last().copied().unwrap_or(0) == 0
+        {
+            self.push_error(
+                "PREMIER_E231",
+                stmt.span,
+                "Abrupt `break` escaping a durable `finally` block silently swallows active exceptions/cancellations",
+                Some("Set a flag in `finally` and `break` after the `try/finally` statement"),
+            );
+        }
+        walk::walk_break_statement(self, stmt);
+    }
+
+    fn visit_continue_statement(&mut self, stmt: &ContinueStatement<'a>) {
+        if self.in_durable_orchestrator()
+            && self.finally_depth > 0
+            && self.loop_depth_since_finally.last().copied().unwrap_or(0) == 0
+        {
+            self.push_error(
+                "PREMIER_E231",
+                stmt.span,
+                "Abrupt `continue` escaping a durable `finally` block silently swallows active exceptions/cancellations",
+                Some("Set a flag in `finally` and `continue` after the `try/finally` statement"),
+            );
+        }
+        walk::walk_continue_statement(self, stmt);
     }
 
     fn visit_with_statement(&mut self, stmt: &WithStatement<'a>) {
@@ -376,50 +1048,70 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
-        // PREMIER_E304: TypeScript `private`/`protected` members erased at runtime on RpcTarget subclasses!
         let extends_rpc_target = class.heritage.as_ref().is_some_and(|h| {
             matches!(&h.expression, Expression::Identifier(id) if id.name == "RpcTarget")
         });
         if extends_rpc_target {
             for elem in &class.body.body {
                 match elem {
-                    ClassElement::MethodDefinition(m) => {
-                        if let Some(acc) = m.accessibility {
-                            if matches!(
-                                acc,
+                    ClassElement::MethodDefinition(m)
+                        if matches!(
+                            m.accessibility,
+                            Some(
                                 oxc_ast::ast::TSAccessibility::Private
                                     | oxc_ast::ast::TSAccessibility::Protected
-                            ) {
-                                self.push_error(
-                                    "PREMIER_E304",
-                                    m.span,
-                                    "TypeScript `private`/`protected` methods on `RpcTarget` are erased at runtime and callable over RPC",
-                                    Some("Use JS native `#privateMethod()` syntax instead"),
-                                );
-                            }
-                        }
+                            )
+                        ) =>
+                    {
+                        self.push_error(
+                            "PREMIER_E304",
+                            m.span,
+                            "TypeScript `private`/`protected` methods on `RpcTarget` are erased at runtime and callable over RPC",
+                            Some("Use JS native `#privateMethod()` syntax instead"),
+                        );
                     }
-                    ClassElement::PropertyDefinition(p) => {
-                        if let Some(acc) = p.accessibility {
-                            if matches!(
-                                acc,
+                    ClassElement::PropertyDefinition(p)
+                        if matches!(
+                            p.accessibility,
+                            Some(
                                 oxc_ast::ast::TSAccessibility::Private
                                     | oxc_ast::ast::TSAccessibility::Protected
-                            ) {
-                                self.push_error(
-                                    "PREMIER_E304",
-                                    p.span,
-                                    "TypeScript `private`/`protected` fields on `RpcTarget` are erased at runtime",
-                                    Some("Use JS native `#privateField` syntax instead"),
-                                );
-                            }
-                        }
+                            )
+                        ) =>
+                    {
+                        self.push_error(
+                            "PREMIER_E304",
+                            p.span,
+                            "TypeScript `private`/`protected` fields on `RpcTarget` are erased at runtime",
+                            Some("Use JS native `#privateField` syntax instead"),
+                        );
                     }
                     _ => {}
                 }
             }
         }
         walk::walk_class(self, class);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
+        // Keep fn-body walking clean; nested arrow functions inside `finally` have their own return scope.
+        let saved_finally = self.finally_depth;
+        if self.in_step_inside_durable() {
+            self.finally_depth = 0;
+        }
+        match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => self.visit_function_body(body),
+            other => {
+                if let Some(expr) = other.as_expression() {
+                    self.visit_expression(expr);
+                }
+            }
+        }
+        self.finally_depth = saved_finally;
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        walk::walk_function_body(self, body);
     }
 
     fn visit_statement(&mut self, stmt: &Statement<'a>) {
@@ -442,7 +1134,6 @@ mod tests {
         let pos_b = src.find("const b").unwrap() as u32;
         assert_eq!(idx.line_col(src, pos_b), LineCol { line: 1, col_utf16: 0 });
         let after_emoji = (src.find("';").unwrap()) as u32;
-        // "const a = '" (11) + '😀' (2 UTF-16 code units) = 13
         assert_eq!(
             idx.line_col(src, after_emoji),
             LineCol {
@@ -479,24 +1170,94 @@ mod tests {
         assert_eq!(
             codes.iter().filter(|&&c| c == "PREMIER_E243").count(),
             3,
-            "expected exactly 3 E243 outside ctx.step (Date.now/Math.random inside ctx.step allowed!): {codes:?}"
+            "expected exactly 3 E243 outside ctx.step: {codes:?}"
         );
     }
 
     #[test]
-    fn sqlparser_blocks_pragma_user_version_and_internal_tables() {
+    fn tier1_enforces_replay_safety_triad_e202_e221_e231_and_aliases() {
+        let src = r#"
+        let globalCounter = 0;
+        export const wf = premier.durable({ name: "triad" }, async (ctx, items: string[]) => {
+            globalCounter++;
+            const rng = Math.random;
+            const { now } = Date;
+            const r = rng() + now();
+            for (const k in items) { void k; }
+            setTimeout(() => {}, 10);
+            const acc: number[] = [];
+            await ctx.step("bad-mutate", async () => {
+                acc.push(1);
+                return 1;
+            });
+            await items.map(async (item) => await ctx.step("hof", async () => item));
+            try {
+                return r;
+            } finally {
+                return 999;
+            }
+        });
+        "#;
+        let res = check_typescript_source("triad.ts", src);
+        assert!(res.parse_errors.is_empty(), "{:?}", res.parse_errors);
+        let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(codes.contains(&"PREMIER_E202"), "expected E202 (mutable outer + HOF): {codes:?}");
+        assert!(codes.contains(&"PREMIER_E221"), "expected E221 (for..in + setTimeout): {codes:?}");
+        assert!(codes.contains(&"PREMIER_E231"), "expected E231 (step mutation + return in finally): {codes:?}");
         assert_eq!(
-            validate_sqlite_query("PRAGMA user_version = 42").unwrap_err().0,
-            "PREMIER_E506"
+            codes.iter().filter(|&&c| c == "PREMIER_E243").count(),
+            2,
+            "expected aliased Math.random and Date.now to trigger E243: {codes:?}"
         );
-        assert_eq!(
-            validate_sqlite_query("SELECT * FROM _premier_executions").unwrap_err().0,
-            "PREMIER_E303"
-        );
-        assert_eq!(
-            validate_sqlite_query("SELECT 1; DROP TABLE users;").unwrap_err().0,
-            "PREMIER_E506"
-        );
-        assert!(validate_sqlite_query("SELECT id, amount FROM refunds WHERE tenant_id = ?").is_ok());
+    }
+
+    #[test]
+    fn sqlparser_allowlist_blocks_all_bypass_vectors() {
+        // Quoted, bracketed, schema-qualified, and mixed-case internal tables
+        for bypass in [
+            "SELECT * FROM main.\"_PREMIER_executions\"",
+            "SELECT * FROM [_premier_executions]",
+            "SELECT * FROM `_premier_steps`",
+            "SELECT * FROM sqlite_master",
+            "SELECT * FROM sqlite_schema",
+            "SELECT * FROM __cf_KV",
+            "WITH x AS (SELECT * FROM main.\"_premier_steps\") SELECT * FROM x",
+        ] {
+            let err = validate_sqlite_query(bypass).expect_err(&format!("must reject: {bypass}"));
+            assert_eq!(err.0, "PREMIER_E303", "expected E303 for {bypass}, got {err:?}");
+        }
+
+        // Disallowed statements (PRAGMA, ATTACH, VACUUM, TRIGGER, DROP TABLE, ALTER, stacked)
+        for bad_stmt in [
+            "PRAGMA user_version = 42",
+            "PRAGMA main.user_version = 42",
+            "PRAGMA writable_schema = ON",
+            "ATTACH DATABASE ':memory:' AS aux",
+            "VACUUM",
+            "CREATE TEMP TRIGGER t AFTER INSERT ON users BEGIN DELETE FROM users; END",
+            "DROP TABLE users",
+            "ALTER TABLE users ADD COLUMN evil TEXT",
+            "SELECT 1; DROP TABLE users;",
+        ] {
+            let err = validate_sqlite_query(bad_stmt).expect_err(&format!("must reject: {bad_stmt}"));
+            assert_eq!(err.0, "PREMIER_E506", "expected E506 for {bad_stmt}, got {err:?}");
+        }
+
+        // Clean application queries still pass
+        for ok_stmt in [
+            "SELECT id, amount FROM refunds WHERE tenant_id = ?",
+            "INSERT INTO refunds (id, amount) VALUES (?, ?)",
+            "UPDATE refunds SET status = 'approved' WHERE id = ?",
+            "DELETE FROM refunds WHERE id = ?",
+            "CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, amount INTEGER)",
+            "CREATE INDEX IF NOT EXISTS idx_refunds_tenant ON refunds(tenant_id)",
+            "DROP INDEX IF EXISTS idx_refunds_tenant",
+        ] {
+            assert!(
+                validate_sqlite_query(ok_stmt).is_ok(),
+                "expected valid query to pass: {ok_stmt} -> {:?}",
+                validate_sqlite_query(ok_stmt)
+            );
+        }
     }
 }

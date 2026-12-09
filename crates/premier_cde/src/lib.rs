@@ -324,10 +324,10 @@ fn encode_item(value: &CdeValue, out: &mut Vec<u8>) -> Result<(), CdeError> {
         CdeValue::Map(entries) => {
             let mut encoded_entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(entries.len());
             for (k, v) in entries {
-                if let CdeValue::Text(s) = k {
-                    if FORBIDDEN_KEYS.contains(&s.as_str()) {
-                        return Err(CdeError::ForbiddenKey(s.clone()));
-                    }
+                if let CdeValue::Text(s) = k
+                    && FORBIDDEN_KEYS.contains(&s.as_str())
+                {
+                    return Err(CdeError::ForbiddenKey(s.clone()));
                 }
                 let mut kb = Vec::new();
                 encode_item(k, &mut kb)?;
@@ -385,10 +385,8 @@ fn streaming_inflate_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, 
         match status {
             Status::StreamEnd => break,
             Status::Ok | Status::BufError => {
-                if consumed == 0 && produced == 0 {
-                    if in_pos >= input.len() {
-                        return Err(CdeError::DecompressFailed("truncated deflate stream".into()));
-                    }
+                if consumed == 0 && produced == 0 && in_pos >= input.len() {
+                    return Err(CdeError::DecompressFailed("truncated deflate stream".into()));
                 }
             }
         }
@@ -587,10 +585,10 @@ impl<'a> Decoder<'a> {
                         }
                     }
                     prev_key_bytes = Some(key_bytes);
-                    if let CdeValue::Text(ref s) = k {
-                        if FORBIDDEN_KEYS.contains(&s.as_str()) {
-                            return Err(CdeError::ForbiddenKey(s.clone()));
-                        }
+                    if let CdeValue::Text(ref s) = k
+                        && FORBIDDEN_KEYS.contains(&s.as_str())
+                    {
+                        return Err(CdeError::ForbiddenKey(s.clone()));
                     }
                     let v = self.decode_item(depth + 1)?;
                     entries.push((k, v));
@@ -625,10 +623,10 @@ impl<'a> Decoder<'a> {
                     }
                 }
                 let payload = self.decode_item(depth + 1)?;
-                if tag == TAG_R2_SPILLOVER_POINTER {
-                    if let Some(scope) = self.scope {
-                        validate_spillover_scope(&payload, scope)?;
-                    }
+                if tag == TAG_R2_SPILLOVER_POINTER
+                    && let Some(scope) = self.scope
+                {
+                    validate_spillover_scope(&payload, scope)?;
                 }
                 Ok(CdeValue::Tag(tag, Box::new(payload)))
             }
@@ -736,13 +734,13 @@ impl SafeCoercedCause {
                 CdeValue::Unsigned(status as u64),
             ));
         }
-        if depth + 1 < Self::MAX_DEPTH {
-            if let Some(ref inner) = self.cause {
-                fields.push((
-                    CdeValue::Text("cause".into()),
-                    inner.to_cde_depth(depth + 1),
-                ));
-            }
+        if depth + 1 < Self::MAX_DEPTH
+            && let Some(ref inner) = self.cause
+        {
+            fields.push((
+                CdeValue::Text("cause".into()),
+                inner.to_cde_depth(depth + 1),
+            ));
         }
         CdeValue::Map(fields)
     }

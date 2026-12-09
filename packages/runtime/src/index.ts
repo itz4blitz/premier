@@ -1,20 +1,50 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/runtime — Replay-Free 3-Phase DO SQLite Actor Runtime (ADR-0004, ADR-0005, ADR-0010, ADR-0014, ADR-0015, ADR-0021)
+// @premier/runtime — Replay-Free 3-Phase DO SQLite Actor Runtime
+// (ADR-0004, ADR-0005, ADR-0010, ADR-0014, ADR-0015, ADR-0021)
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { DurableOp, PremierUncompiledFrameError, Secret, SecretRef } from "../../core/src/index.ts";
-import { coerceErrorCause, decode as cdeDecode, encode as cdeEncode } from "../../cde/src/index.ts";
+import util from "node:util";
+import {
+  DurableOp,
+  PremierUncompiledFrameError,
+  Secret,
+  SecretRef,
+  coerceErrorCause,
+  getRegisteredError,
+} from "../../core/src/index.ts";
+import { decode as cdeDecode, encode as cdeEncode } from "../../cde/src/index.ts";
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 
 export { ensureRuntimeSchema, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter } from "./schema.ts";
+export { sealRef, verifySealedRef, signRpcRequest, verifyRpcRequest, type KeyRing, type SealedRefAad } from "./crypto.ts";
+export { parseCron, getZonedParts, nextCronFireUtcMs, evaluateGcra, type DstPolicy, type GcraDecision } from "./schedulers.ts";
+export {
+  MAX_WS_ATTACHMENT_BYTES,
+  SingleAlarmMultiplexer,
+  createPremierCellClass,
+  createPremierWorkerHandler,
+  type CloudflareDoStateLike,
+  type CloudflareWebSocketLike,
+  type PremierCellClassOptions,
+  type RpcBatchItem,
+  type RpcBatchResult,
+} from "./cloudflare.ts";
 
 export interface CompiledExRegion {
   try_start_pc: number;
   try_end_pc: number;
   catch_pc: number | null;
+  catch_end_pc?: number | null;
   catch_slot: string | null;
   finally_pc: number | null;
   after_finally_pc: number;
+  depth?: number;
+}
+
+export interface PendingComp {
+  t: number; // 1 = return, 2 = break/continue jump
+  v?: unknown;
+  target?: number | null;
 }
 
 export interface CompiledFrame {
@@ -22,6 +52,7 @@ export interface CompiledFrame {
   $loop: number;
   $rng: number;
   $resSlot: string | null;
+  $comp?: PendingComp | null;
   s: Record<string, unknown>;
 }
 
@@ -29,6 +60,7 @@ export interface CompiledWorkflow {
   readonly $kind: "premier.compiled";
   readonly name: string;
   readonly bundleHash: string;
+  readonly replayPlanHash?: string;
   readonly inputSlot: string | null;
   readonly exTable: readonly CompiledExRegion[];
   readonly meta: unknown;
@@ -54,8 +86,101 @@ export interface ExecutionSnapshot {
   wakeAtMs: number | null;
 }
 
-const stepBarrierALS = new AsyncLocalStorage<{ inAtomicStep: boolean; stepLabel: string }>();
+interface TurnToken {
+  readonly turnId: symbol;
+  closed: boolean;
+}
+
+interface StepBarrierState {
+  inAtomicStep: boolean;
+  stepLabel: string;
+  activeSecrets: Set<string>;
+}
+
+const turnTokenALS = new AsyncLocalStorage<TurnToken>();
+const stepBarrierALS = new AsyncLocalStorage<StepBarrierState>();
 const COMPILED_REGISTRY = new WeakSet<CompiledWorkflow>();
+
+const encodeSafe = (v: unknown): Uint8Array => cdeEncode(v, { isProxy: util.types.isProxy });
+
+const decodeSafe = (blob: ArrayLike<number>): unknown =>
+  cdeDecode(new Uint8Array(blob), "STORAGE_LOCAL", {
+    resolveError: (code, name, msg, cause) => {
+      const Ctor = getRegisteredError(code);
+      if (Ctor) return new Ctor(msg, cause ? { cause } : undefined);
+      const err = new Error(msg, cause ? { cause } : undefined) as Error & { code: string };
+      err.name = name;
+      err.code = code;
+      return err;
+    },
+  });
+
+function recordActiveSecret(set: Set<string> | undefined, val: string): void {
+  if (!set || val.length < 8) return;
+  set.add(val);
+  const enc = encodeURIComponent(val);
+  if (enc !== val) set.add(enc);
+  try {
+    set.add(Buffer.from(val, "utf8").toString("base64"));
+  } catch {
+    // ignore
+  }
+}
+
+function makeScrubber(secrets: Set<string> | undefined): (s: string) => string {
+  if (!secrets || secrets.size === 0) return (s) => s;
+  const needles = [...secrets].sort((a, b) => b.length - a.length);
+  return (input: string) => {
+    let out = input;
+    for (const needle of needles) {
+      if (needle.length >= 8 && out.includes(needle)) {
+        out = out.replaceAll(needle, "[REDACTED:Secret]");
+      }
+    }
+    return out;
+  };
+}
+
+function snapshotContainerShallow(obj: Record<string, unknown>): Map<string, { ref: unknown; len?: number; keys?: number }> {
+  const snap = new Map<string, { ref: unknown; len?: number; keys?: number }>();
+  for (const [k, v] of Object.entries(obj)) {
+    if (Array.isArray(v)) snap.set(k, { ref: v, len: v.length });
+    else if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
+      snap.set(k, { ref: v, keys: Object.keys(v).length });
+    } else {
+      snap.set(k, { ref: v });
+    }
+  }
+  return snap;
+}
+
+function verifyOuterPurity(
+  stepLabel: string,
+  before: Map<string, { ref: unknown; len?: number; keys?: number }>,
+  after: Record<string, unknown>,
+): void {
+  for (const [k, prev] of before.entries()) {
+    const cur = after[k];
+    if (cur !== prev.ref) {
+      throw Object.assign(
+        new Error(`PREMIER_E221: step "${stepLabel}" reassigned outer durable binding "${k}"; return updated values from ctx.step`),
+        { code: "PREMIER_E221" },
+      );
+    }
+    if (prev.len !== undefined && Array.isArray(cur) && cur.length !== prev.len) {
+      throw Object.assign(
+        new Error(`PREMIER_E221: step "${stepLabel}" mutated outer durable array "${k}" (len ${prev.len} -> ${cur.length})`),
+        { code: "PREMIER_E221" },
+      );
+    }
+    if (prev.keys !== undefined && cur && typeof cur === "object" && Object.keys(cur).length !== prev.keys) {
+      throw Object.assign(
+        new Error(`PREMIER_E221: step "${stepLabel}" mutated outer durable object "${k}" keys (${prev.keys} -> ${Object.keys(cur).length})`),
+        { code: "PREMIER_E221" },
+      );
+    }
+  }
+}
 
 export function registerCompiledWorkflow(wf: CompiledWorkflow): CompiledWorkflow {
   if (wf && wf.$kind === "premier.compiled") COMPILED_REGISTRY.add(wf);
@@ -129,8 +254,21 @@ function deterministicUuid(execId: string, seq: number): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function deterministicStepKey(execId: string, gen: number, fiberId: string, pc: number, loopIter: number, label: string): string {
+function deterministicStepKey(
+  execId: string,
+  gen: number,
+  fiberId: string,
+  pc: number,
+  loopIter: number,
+  label: string,
+): string {
   return `${execId}:g${gen}:${fiberId}:${pc}:${loopIter}:${label}`;
+}
+
+interface BranchCompensation {
+  label: string;
+  handlerKey: string;
+  argsBlob: Uint8Array;
 }
 
 export class PremierCellRuntime {
@@ -139,10 +277,11 @@ export class PremierCellRuntime {
   readonly secrets: Record<string, string>;
   readonly handlers: Record<string, (arg: unknown, ctx: unknown) => unknown>;
   readonly mockAi: Record<string, unknown>;
+  readonly strictPurity: boolean;
   maxBudgetNanos: bigint;
   readonly workflows = new Map<string, CompiledWorkflow>();
-  inDurableTick = false;
   readonly crashHooks = new Map<string, () => void>();
+  #activeTurnId: symbol | null = null;
 
   constructor({
     storage,
@@ -151,6 +290,7 @@ export class PremierCellRuntime {
     handlers = {},
     mockAi = {},
     maxBudgetNanos = 5_000_000_000n,
+    strictPurity = true,
   }: {
     storage: DoStorageAdapter;
     clock: { now(): number };
@@ -158,6 +298,7 @@ export class PremierCellRuntime {
     handlers?: Record<string, (arg: unknown, ctx: unknown) => unknown>;
     mockAi?: Record<string, unknown>;
     maxBudgetNanos?: bigint;
+    strictPurity?: boolean;
   }) {
     this.storage = storage;
     this.clock = clock;
@@ -165,6 +306,7 @@ export class PremierCellRuntime {
     this.handlers = handlers;
     this.mockAi = mockAi;
     this.maxBudgetNanos = maxBudgetNanos;
+    this.strictPurity = strictPurity;
     ensureRuntimeSchema(this.storage);
   }
 
@@ -189,12 +331,24 @@ export class PremierCellRuntime {
     }
   }
 
+  #runInTurnToken<T>(fn: () => T): T {
+    const token: TurnToken = { turnId: Symbol("premier-turn"), closed: false };
+    const prev = this.#activeTurnId;
+    this.#activeTurnId = token.turnId;
+    try {
+      return turnTokenALS.run(token, fn);
+    } finally {
+      token.closed = true;
+      this.#activeTurnId = prev;
+    }
+  }
+
   startExecution(executionId: string, compiledWorkflow: CompiledWorkflow, input: unknown): void {
     this.register(compiledWorkflow);
     const now = this.clock.now();
     const initialSlots: Record<string, unknown> = Object.create(null);
     if (compiledWorkflow.inputSlot) initialSlots[compiledWorkflow.inputSlot] = input;
-    const slotsBlob = cdeEncode(initialSlots);
+    const slotsBlob = encodeSafe(initialSlots);
 
     this.storage.transactionSync(() => {
       this.storage.run(
@@ -211,7 +365,7 @@ export class PremierCellRuntime {
   }
 
   deliverEvent(executionId: string, eventName: string, payload: unknown): boolean {
-    const blob = cdeEncode(payload);
+    const blob = encodeSafe(payload);
     let woke = false;
     this.storage.transactionSync(() => {
       const exec = this.storage.get(`SELECT active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
@@ -254,9 +408,9 @@ export class PremierCellRuntime {
       status: String(row.status),
       activeGeneration: Number(row.active_generation),
       wakeCount: Number(row.wake_count),
-      result: row.result_cde ? cdeDecode(new Uint8Array(row.result_cde as ArrayLike<number>), "STORAGE_LOCAL") : undefined,
+      result: row.result_cde ? decodeSafe(row.result_cde as ArrayLike<number>) : undefined,
       error: row.error_cde
-        ? (cdeDecode(new Uint8Array(row.error_cde as ArrayLike<number>), "STORAGE_LOCAL") as ExecutionSnapshot["error"])
+        ? (decodeSafe(row.error_cde as ArrayLike<number>) as ExecutionSnapshot["error"])
         : undefined,
       pc: Number(fib?.pc ?? 0),
       waitKind: (fib?.wait_kind as string | null) ?? null,
@@ -285,12 +439,17 @@ export class PremierCellRuntime {
       const wf = this.workflows.get(String(exec.durable_name));
       if (!wf) throw new Error(`Workflow not registered: ${String(exec.durable_name)}`);
 
-      const slots = cdeDecode(new Uint8Array(fib.slots_cde as ArrayLike<number>), "STORAGE_LOCAL") as Record<string, unknown>;
+      const slots = decodeSafe(fib.slots_cde as ArrayLike<number>) as Record<string, unknown>;
+      const pendingCompRaw =
+        typeof fib.pending_comp === "string" && fib.pending_comp.startsWith("{")
+          ? (JSON.parse(fib.pending_comp) as PendingComp)
+          : null;
       const frame: CompiledFrame = {
         $pc: Number(fib.pc),
         $loop: Number(fib.loop_iter),
         $rng: Number(fib.rng_seq),
         $resSlot: (fib.res_slot as string | null) ?? null,
+        $comp: pendingCompRaw,
         s: slots,
       };
 
@@ -351,25 +510,53 @@ export class PremierCellRuntime {
       const ctx = this.#makeDurableCtx(executionId, frame);
       let outcome: ReturnType<CompiledWorkflow["step"]>;
       try {
-        this.inDurableTick = true;
-        outcome = wf.step(frame, ctx, resumeVal, hasResume);
+        outcome = this.#runInTurnToken(() => wf.step(frame, ctx, resumeVal, hasResume));
       } catch (err) {
-        this.inDurableTick = false;
         await this.#unwindUnwindable(executionId, wf, frame, { t: 2, error: err });
         return this.getExecutionState(executionId);
-      } finally {
-        this.inDurableTick = false;
+      }
+
+      if (outcome.kind === "END_FINALLY") {
+        const comp = frame.$comp;
+        frame.$comp = null;
+        if (comp && comp.t === 1) {
+          // Pending `return v` from inside try/catch completes now after finally!
+          this.storage.transactionSync(() => {
+            this.storage.run(
+              `UPDATE _premier_executions SET status = 'COMPLETED', result_cde = ?, updated_at_ms = ? WHERE execution_id = ?`,
+              [encodeSafe(comp.v), this.clock.now(), executionId],
+            );
+            this.storage.run(
+              `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, rng_seq = ?, pending_comp = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+              [frame.$pc, frame.$rng, encodeSafe(frame.s), executionId],
+            );
+          });
+          return this.getExecutionState(executionId);
+        }
+        if (comp && comp.t === 2 && typeof comp.target === "number") {
+          frame.$pc = comp.target;
+        } else {
+          const region = (wf.exTable ?? []).find((r) => r.finally_pc !== null && frame.$pc >= r.finally_pc && frame.$pc < r.after_finally_pc);
+          if (region) frame.$pc = region.after_finally_pc;
+        }
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+            [frame.$pc, frame.$loop, frame.$rng, encodeSafe(frame.s), executionId],
+          );
+        });
+        continue;
       }
 
       if (outcome.kind === "RETURN") {
         this.storage.transactionSync(() => {
           this.storage.run(
             `UPDATE _premier_executions SET status = 'COMPLETED', result_cde = ?, updated_at_ms = ? WHERE execution_id = ?`,
-            [cdeEncode(outcome.value), this.clock.now(), executionId],
+            [encodeSafe(outcome.value), this.clock.now(), executionId],
           );
           this.storage.run(
-            `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, rng_seq = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-            [frame.$pc, frame.$rng, cdeEncode(frame.s), executionId],
+            `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, rng_seq = ?, pending_comp = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+            [frame.$pc, frame.$rng, encodeSafe(frame.s), executionId],
           );
         });
         return this.getExecutionState(executionId);
@@ -400,8 +587,8 @@ export class PremierCellRuntime {
             [nextGen, this.clock.now(), executionId],
           );
           this.storage.run(
-            `UPDATE _premier_fibers SET status = 'READY', pc = 0, loop_iter = 0, res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-            [cdeEncode(nextSlots), executionId],
+            `UPDATE _premier_fibers SET status = 'READY', pc = 0, loop_iter = 0, res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, pending_comp = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+            [encodeSafe(nextSlots), executionId],
           );
         });
         continue;
@@ -412,20 +599,21 @@ export class PremierCellRuntime {
         if (!(op instanceof DurableOp)) {
           throw new PremierUncompiledFrameError(`Expected cold DurableOp at PC ${frame.$pc}`);
         }
-        const suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen);
+        const suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root");
         if (suspendResult.parked) return this.getExecutionState(executionId);
         if (suspendResult.threw) {
           await this.#unwindUnwindable(executionId, wf, frame, { t: 2, error: suspendResult.error });
           return this.getExecutionState(executionId);
         }
+        const compJson = frame.$comp ? JSON.stringify(frame.$comp) : null;
         this.storage.transactionSync(() => {
           if (frame.$resSlot) {
             frame.s[frame.$resSlot] = suspendResult.value;
             frame.$resSlot = null;
           }
           this.storage.run(
-            `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-            [frame.$pc, frame.$loop, frame.$rng, cdeEncode(frame.s), executionId],
+            `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, pending_comp = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+            [frame.$pc, frame.$loop, frame.$rng, compJson, encodeSafe(frame.s), executionId],
           );
         });
       }
@@ -445,10 +633,26 @@ export class PremierCellRuntime {
       if (row) {
         this.storage.run(`UPDATE _premier_events SET consumed = 1 WHERE event_seq = ?`, [row.event_seq]);
         found = true;
-        payload = cdeDecode(new Uint8Array(row.payload_cde as ArrayLike<number>), "STORAGE_LOCAL");
+        payload = decodeSafe(row.payload_cde as ArrayLike<number>);
       }
     });
     return { found, payload };
+  }
+
+  #makeSecretResolver(activeSecrets?: Set<string>): (ref: unknown) => Secret<string> {
+    return (ref: unknown): Secret<string> => {
+      const keyName =
+        ref instanceof SecretRef
+          ? ref.keyName
+          : ref && typeof ref === "object" && (ref as { $tag?: number; payload?: unknown }).$tag === 40965 && typeof (ref as { payload?: unknown }).payload === "string"
+            ? String((ref as { payload: string }).payload)
+            : null;
+      if (!keyName) throw new TypeError("secret() requires a SecretRef from ctx.secret()");
+      const val = this.secrets[keyName];
+      if (val === undefined) throw new Error(`Missing secret: ${keyName}`);
+      recordActiveSecret(activeSecrets, val);
+      return new Secret(val);
+    };
   }
 
   async #handleSuspendOp(
@@ -457,6 +661,9 @@ export class PremierCellRuntime {
     frame: CompiledFrame,
     op: DurableOp,
     activeGen: number,
+    fiberId: string,
+    branchAbortSignal?: AbortSignal,
+    branchComps?: BranchCompensation[],
   ): Promise<{ parked: boolean; threw?: boolean; error?: unknown; value?: unknown }> {
     const kind = op.kind;
     const payload = op.payload as Record<string, unknown>;
@@ -465,10 +672,11 @@ export class PremierCellRuntime {
 
     if (kind === "sleep") {
       const wakeAt = this.clock.now() + parseDurationMs(payload.duration as string | number);
+      const compJson = frame.$comp ? JSON.stringify(frame.$comp) : null;
       this.storage.transactionSync(() => {
         this.storage.run(
-          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'Sleep', wait_label = ?, wake_at_ms = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-          [frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label, wakeAt, cdeEncode(frame.s), executionId],
+          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'Sleep', wait_label = ?, wake_at_ms = ?, pending_comp = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+          [frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label, wakeAt, compJson, encodeSafe(frame.s), executionId],
         );
       });
       this.storage.setAlarm(wakeAt);
@@ -479,10 +687,11 @@ export class PremierCellRuntime {
       const immediate = this.#tryConsumeEvent(executionId, String(payload.eventName), activeGen);
       if (immediate.found) return { parked: false, value: immediate.payload };
       const wakeAt = payload.timeout ? this.clock.now() + parseDurationMs(payload.timeout as string | number) : null;
+      const compJson = frame.$comp ? JSON.stringify(frame.$comp) : null;
       this.storage.transactionSync(() => {
         this.storage.run(
-          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'WaitEvent', wait_label = ?, wait_event = ?, wake_at_ms = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-          [frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label, payload.eventName, wakeAt, cdeEncode(frame.s), executionId],
+          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'WaitEvent', wait_label = ?, wait_event = ?, wake_at_ms = ?, pending_comp = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+          [frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label, payload.eventName, wakeAt, compJson, encodeSafe(frame.s), executionId],
         );
       });
       if (wakeAt !== null) this.storage.setAlarm(wakeAt);
@@ -504,16 +713,19 @@ export class PremierCellRuntime {
     if (kind === "durableGenerate") {
       const label = String(payload.label);
       const worstCaseNanos = BigInt((payload.maxCostNanos as bigint | number | undefined) ?? 500_000_000n);
-      const entryId = `${executionId}:${frame.$pc}:${frame.$loop}:${label}`;
+      const entryId = `${executionId}:g${activeGen}:${fiberId}:${frame.$pc}:${frame.$loop}:${label}`;
 
       try {
         this.storage.transactionSync(() => {
+          const existingEntry = this.storage.get(`SELECT status FROM _premier_ai_ledger WHERE entry_id = ?`, [entryId]);
+          if (existingEntry) return;
           const spentRows = this.storage.all(
             `SELECT status, reserved_nanos, settled_nanos FROM _premier_ai_ledger WHERE execution_id = ?`,
             [executionId],
           );
           let committed = 0n;
           for (const r of spentRows) {
+            if (r.status === "REFUNDED") continue;
             committed += r.status === "SETTLED" ? BigInt(String(r.settled_nanos)) : BigInt(String(r.reserved_nanos));
           }
           if (committed + worstCaseNanos > this.maxBudgetNanos) {
@@ -522,7 +734,7 @@ export class PremierCellRuntime {
             });
           }
           this.storage.run(
-            `INSERT OR IGNORE INTO _premier_ai_ledger (entry_id, execution_id, label, status, reserved_nanos, settled_nanos, created_at_ms)
+            `INSERT INTO _premier_ai_ledger (entry_id, execution_id, label, status, reserved_nanos, settled_nanos, created_at_ms)
              VALUES (?, ?, ?, 'RESERVED', ?, '0', ?)`,
             [entryId, executionId, label, worstCaseNanos.toString(), this.clock.now()],
           );
@@ -547,9 +759,11 @@ export class PremierCellRuntime {
         }
       } catch (err) {
         this.storage.transactionSync(() => {
+          const nextStatus = branchAbortSignal?.aborted ? "REFUNDED" : "AMBIGUOUS_ESTIMATE";
+          const settled = branchAbortSignal?.aborted ? "0" : worstCaseNanos.toString();
           this.storage.run(
-            `UPDATE _premier_ai_ledger SET status = 'AMBIGUOUS_ESTIMATE', settled_nanos = reserved_nanos WHERE entry_id = ?`,
-            [entryId],
+            `UPDATE _premier_ai_ledger SET status = ?, settled_nanos = ? WHERE entry_id = ?`,
+            [nextStatus, settled, entryId],
           );
         });
         return { parked: false, threw: true, error: err };
@@ -566,123 +780,304 @@ export class PremierCellRuntime {
 
     if (kind === "step") {
       const label = String(payload.label);
-      const stepKey = deterministicStepKey(executionId, activeGen, "root", frame.$pc, frame.$loop, label);
+      const stepKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, label);
       const idempotencyKey = `idem:${stepKey}`;
 
       const existing = this.storage.get(
-        `SELECT status, result_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = 'root' AND step_key = ?`,
-        [executionId, stepKey],
+        `SELECT status, result_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+        [executionId, fiberId, stepKey],
       );
       if (existing && existing.status === "COMPLETED") {
-        return { parked: false, value: cdeDecode(new Uint8Array(existing.result_cde as ArrayLike<number>), "STORAGE_LOCAL") };
+        return { parked: false, value: decodeSafe(existing.result_cde as ArrayLike<number>) };
       }
 
-      this.storage.transactionSync(() => {
-        this.storage.run(
-          `UPDATE _premier_fibers SET rng_seq = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-          [frame.$rng, cdeEncode(frame.s), executionId],
-        );
-        this.storage.run(
-          `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts)
-           VALUES (?, 'root', ?, ?, 'RUNNING', 0)`,
-          [executionId, stepKey, idempotencyKey],
-        );
-      });
+      if (fiberId === "root") {
+        // Phase 1: record RUNNING step WITHOUT advancing rng_seq/pc until Phase 3 commit,
+        // so crashing before step commit re-enters the same PC with identical rng_seq (bit-identical ctx.uuid()!).
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts)
+             VALUES (?, ?, ?, ?, 'RUNNING', 0)`,
+            [executionId, fiberId, stepKey, idempotencyKey],
+          );
+        });
+      } else {
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts)
+             VALUES (?, ?, ?, ?, 'RUNNING', 0)`,
+            [executionId, fiberId, stepKey, idempotencyKey],
+          );
+        });
+      }
 
       this.maybeCrash(`before-step:${label}`);
 
       const maxAttempts = (payload.retry as { maxAttempts?: number } | undefined)?.maxAttempts ?? 1;
-      const secretResolver = (ref: unknown): Secret<string> => {
-        const keyName =
-          ref instanceof SecretRef
-            ? ref.keyName
-            : ref && typeof ref === "object" && (ref as { $tag?: number; payload?: unknown }).$tag === 40965 && typeof (ref as { payload?: unknown }).payload === "string"
-              ? String((ref as { payload: string }).payload)
-              : null;
-        if (!keyName) throw new TypeError("secret() requires a SecretRef from ctx.secret()");
-        const val = this.secrets[keyName];
-        if (val === undefined) throw new Error(`Missing secret: ${keyName}`);
-        return new Secret(val);
-      };
+      const activeSecrets = new Set<string>();
+      const secretResolver = this.#makeSecretResolver(activeSecrets);
 
       let lastErr: unknown;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const beforeSnap = this.strictPurity && fiberId === "root" ? snapshotContainerShallow(frame.s) : null;
         try {
           const ac = new AbortController();
-          const res = await stepBarrierALS.run({ inAtomicStep: true, stepLabel: label }, () =>
+          if (branchAbortSignal) {
+            if (branchAbortSignal.aborted) ac.abort(branchAbortSignal.reason);
+            else branchAbortSignal.addEventListener("abort", () => ac.abort(branchAbortSignal.reason), { once: true });
+          }
+          const res = await stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () =>
             (payload.run as (s: unknown) => unknown)({ idempotencyKey, attempt, signal: ac.signal, secret: secretResolver }),
           );
+          if (beforeSnap) verifyOuterPurity(label, beforeSnap, frame.s);
           if (res instanceof Secret) throw new Error("PREMIER_E301: ctx.step cannot return a raw Secret<T>");
 
-          const encodedRes = cdeEncode(res);
+          if (branchAbortSignal?.aborted) {
+            return { parked: false, threw: true, error: new Error("Sibling branch cancelled") };
+          }
+
+          const encodedRes = encodeSafe(res);
           this.storage.transactionSync(() => {
             this.storage.run(
-              `UPDATE _premier_steps SET status = 'COMPLETED', attempts = ?, result_cde = ? WHERE execution_id = ? AND fiber_id = 'root' AND step_key = ?`,
-              [attempt, encodedRes, executionId, stepKey],
+              `UPDATE _premier_steps SET status = 'COMPLETED', attempts = ?, result_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+              [attempt, encodedRes, executionId, fiberId, stepKey],
             );
             if (payload.compensate) {
               const handlerKey = typeof payload.compensate === "string" ? payload.compensate : `step-comp:${label}`;
               if (typeof payload.compensate === "function") {
                 this.handlers[handlerKey] = payload.compensate as (arg: unknown, ctx: unknown) => unknown;
               }
-              this.storage.run(
-                `INSERT INTO _premier_compensations (execution_id, fiber_id, label, handler_name, args_cde, status)
-                 VALUES (?, 'root', ?, ?, ?, 'PENDING')`,
-                [executionId, `compensate:${label}`, handlerKey, encodedRes],
-              );
+              if (branchComps) {
+                branchComps.push({ label: `compensate:${label}`, handlerKey, argsBlob: encodedRes });
+              } else {
+                this.storage.run(
+                  `INSERT INTO _premier_compensations (execution_id, fiber_id, label, handler_name, args_cde, status)
+                   VALUES (?, ?, ?, ?, ?, 'PENDING')`,
+                  [executionId, fiberId, `compensate:${label}`, handlerKey, encodedRes],
+                );
+              }
             }
           });
+          activeSecrets.clear();
           this.maybeCrash(`after-step:${label}`);
           return { parked: false, value: res };
         } catch (err) {
-          if (err && typeof err === "object" && (err as { code?: string }).code === "INJECTED_CRASH") throw err;
+          if (err && typeof err === "object" && (err as { code?: string }).code === "INJECTED_CRASH") {
+            activeSecrets.clear();
+            throw err;
+          }
           lastErr = err;
-          if (attempt < maxAttempts) continue;
+          if (attempt < maxAttempts && !branchAbortSignal?.aborted) continue;
         }
       }
 
+      const scrub = makeScrubber(activeSecrets);
       const e = lastErr as { name?: string; message?: string; code?: string; cause?: unknown } | undefined;
       const safeErr = {
         name: e?.name ?? "Error",
-        message: e?.message ?? String(lastErr),
-        code: e?.code,
-        cause: coerceErrorCause(e?.cause),
+        message: scrub(e?.message ?? String(lastErr)),
+        code: e?.code ? scrub(e.code) : undefined,
+        cause: coerceErrorCause(e?.cause, 0, { scrub }),
       };
+      activeSecrets.clear();
       this.storage.transactionSync(() => {
         this.storage.run(
-          `UPDATE _premier_steps SET status = 'FAILED', error_cde = ? WHERE execution_id = ? AND fiber_id = 'root' AND step_key = ?`,
-          [cdeEncode(safeErr), executionId, stepKey],
+          `UPDATE _premier_steps SET status = 'FAILED', error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+          [encodeSafe(safeErr), executionId, fiberId, stepKey],
         );
       });
       return { parked: false, threw: true, error: safeErr };
     }
 
     if (kind === "all") {
-      const results: unknown[] = [];
-      for (const childOp of payload.ops as DurableOp[]) {
-        const sub = await this.#handleSuspendOp(executionId, wf, frame, childOp, activeGen);
-        if (sub.threw) return sub;
-        results.push(sub.value);
+      // True concurrent fan-out with deterministic branchIdx compensation promotion & sibling cancellation!
+      const ops = payload.ops as DurableOp[];
+      const ac = new AbortController();
+      const perBranchComps: BranchCompensation[][] = ops.map(() => []);
+      const settled = await Promise.all(
+        ops.map((childOp, idx) =>
+          this.#handleSuspendOp(
+            executionId,
+            wf,
+            frame,
+            childOp,
+            activeGen,
+            `${fiberId}.all.${idx}`,
+            ac.signal,
+            perBranchComps[idx],
+          ).then((res) => {
+            if (res.threw && !ac.signal.aborted) ac.abort(res.error);
+            return res;
+          }),
+        ),
+      );
+
+      // Promote ALL committed branch compensations atomically in strict deterministic branchIdx order (0, 1, 2...)
+      // so LIFO unwind runs (...2, 1, 0) regardless of wall-clock completion order!
+      this.storage.transactionSync(() => {
+        for (let idx = 0; idx < perBranchComps.length; idx++) {
+          for (const c of perBranchComps[idx]) {
+            this.storage.run(
+              `INSERT INTO _premier_compensations (execution_id, fiber_id, label, handler_name, args_cde, status)
+               VALUES (?, ?, ?, ?, ?, 'PENDING')`,
+              [executionId, fiberId, c.label, c.handlerKey, c.argsBlob],
+            );
+          }
+        }
+      });
+
+      const firstFailure = settled.find((r) => r.threw);
+      if (firstFailure) return firstFailure;
+      return { parked: false, value: settled.map((r) => r.value) };
+    }
+
+    if (kind === "race") {
+      const ops = payload.ops as DurableOp[];
+      const raceKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, "__race__");
+      const existingWinner = this.storage.get(
+        `SELECT status, result_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+        [executionId, fiberId, raceKey],
+      );
+      if (existingWinner && existingWinner.status === "COMPLETED") {
+        return { parked: false, value: decodeSafe(existingWinner.result_cde as ArrayLike<number>) };
       }
+
+      const ac = new AbortController();
+      const perBranchComps: BranchCompensation[][] = ops.map(() => []);
+      let winnerIdx = -1;
+      let winnerRes: { parked: boolean; threw?: boolean; error?: unknown; value?: unknown } | null = null;
+
+      await new Promise<void>((resolve) => {
+        let remaining = ops.length;
+        if (remaining === 0) { resolve(); return; }
+        ops.forEach((childOp, idx) => {
+          void this.#handleSuspendOp(
+            executionId,
+            wf,
+            frame,
+            childOp,
+            activeGen,
+            `${fiberId}.race.${idx}`,
+            ac.signal,
+            perBranchComps[idx],
+          ).then((res) => {
+            if (winnerIdx === -1 && !res.threw) {
+              winnerIdx = idx;
+              winnerRes = res;
+              ac.abort(new Error(`Lost race to branch ${idx}`));
+              resolve();
+            } else {
+              remaining--;
+              if (remaining === 0 && winnerIdx === -1) {
+                winnerRes = res;
+                resolve();
+              }
+            }
+          });
+        });
+      });
+
+      if (!winnerRes || (winnerRes as { threw?: boolean }).threw) {
+        return winnerRes ?? { parked: false, threw: true, error: new Error("Empty ctx.race") };
+      }
+      const winVal = (winnerRes as { value: unknown }).value;
+      this.storage.transactionSync(() => {
+        this.storage.run(
+          `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde)
+           VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?)`,
+          [executionId, fiberId, raceKey, `idem:${raceKey}`, encodeSafe(winVal)],
+        );
+        for (const c of perBranchComps[winnerIdx] ?? []) {
+          this.storage.run(
+            `INSERT INTO _premier_compensations (execution_id, fiber_id, label, handler_name, args_cde, status)
+             VALUES (?, ?, ?, ?, ?, 'PENDING')`,
+            [executionId, fiberId, c.label, c.handlerKey, c.argsBlob],
+          );
+        }
+      });
+      return { parked: false, value: winVal };
+    }
+
+    if (kind === "map") {
+      const items = payload.items as unknown[];
+      const fn = payload.fn as (item: unknown, idx: number) => DurableOp;
+      const concurrency = Math.max(1, Number((payload.opts as { concurrency?: number } | undefined)?.concurrency ?? 4));
+      const results: unknown[] = new Array(items.length);
+      const perItemComps: BranchCompensation[][] = items.map(() => []);
+      const ac = new AbortController();
+      let cursor = 0;
+      let firstErr: { parked: boolean; threw?: boolean; error?: unknown } | null = null;
+
+      const worker = async (): Promise<void> => {
+        while (true) {
+          if (ac.signal.aborted) return;
+          const idx = cursor++;
+          if (idx >= items.length) return;
+          const childOp = this.#runInTurnToken(() => fn(items[idx], idx));
+          const res = await this.#handleSuspendOp(
+            executionId,
+            wf,
+            frame,
+            childOp,
+            activeGen,
+            `${fiberId}.map.${idx}`,
+            ac.signal,
+            perItemComps[idx],
+          );
+          if (res.threw) {
+            if (!firstErr) firstErr = res;
+            ac.abort(res.error);
+            return;
+          }
+          results[idx] = res.value;
+        }
+      };
+
+      const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+      await Promise.all(workers);
+
+      this.storage.transactionSync(() => {
+        for (let idx = 0; idx < perItemComps.length; idx++) {
+          for (const c of perItemComps[idx]) {
+            this.storage.run(
+              `INSERT INTO _premier_compensations (execution_id, fiber_id, label, handler_name, args_cde, status)
+               VALUES (?, ?, ?, ?, ?, 'PENDING')`,
+              [executionId, fiberId, c.label, c.handlerKey, c.argsBlob],
+            );
+          }
+        }
+      });
+
+      if (firstErr) return firstErr;
       return { parked: false, value: results };
     }
 
     throw new Error(`Unsupported DurableOp kind: ${kind}`);
   }
 
-  async #unwindUnwindable(executionId: string, wf: CompiledWorkflow, frame: CompiledFrame, comp: { t: 2 | 4; error: unknown }): Promise<void> {
+  async #unwindUnwindable(
+    executionId: string,
+    wf: CompiledWorkflow,
+    frame: CompiledFrame,
+    comp: { t: 2 | 4; error: unknown },
+  ): Promise<void> {
     const currentPc = frame.$pc;
     for (const region of wf.exTable ?? []) {
       const insideTry = currentPc >= region.try_start_pc && currentPc <= region.try_end_pc;
-      if (!insideTry) continue;
+      const insideCatch =
+        region.catch_pc !== null &&
+        region.catch_end_pc != null &&
+        currentPc >= region.catch_pc &&
+        currentPc <= region.catch_end_pc;
+      if (!insideTry && !insideCatch) continue;
 
-      if (comp.t === 2 && region.catch_pc !== null && region.catch_pc !== undefined) {
+      if (insideTry && comp.t === 2 && region.catch_pc !== null && region.catch_pc !== undefined) {
         if (region.catch_slot) frame.s[region.catch_slot] = comp.error;
         frame.$pc = region.catch_pc;
         this.storage.transactionSync(() => {
           this.storage.run(
             `UPDATE _premier_fibers SET status = 'READY', pc = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-            [frame.$pc, cdeEncode(frame.s), executionId],
+            [frame.$pc, encodeSafe(frame.s), executionId],
           );
         });
         await this.driveTurn(executionId);
@@ -692,32 +1087,30 @@ export class PremierCellRuntime {
       if (region.finally_pc !== null && region.finally_pc !== undefined) {
         frame.$pc = region.finally_pc;
         const ctx = this.#makeDurableCtx(executionId, frame);
-        this.inDurableTick = true;
-        try {
-          wf.step(frame, ctx, undefined, false);
-        } finally {
-          this.inDurableTick = false;
+        let finOutcome = this.#runInTurnToken(() => wf.step(frame, ctx, undefined, false));
+        // Drive any durable suspends inside finally!
+        while (finOutcome.kind === "SUSPEND" && finOutcome.op instanceof DurableOp) {
+          const exec = this.storage.get(`SELECT active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+          const sub = await this.#handleSuspendOp(executionId, wf, frame, finOutcome.op, Number(exec?.active_generation ?? 1), "root");
+          if (sub.threw) throw sub.error;
+          if (frame.$resSlot) {
+            frame.s[frame.$resSlot] = sub.value;
+            frame.$resSlot = null;
+          }
+          finOutcome = this.#runInTurnToken(() => wf.step(frame, ctx, sub.value, true));
         }
         frame.$pc = region.after_finally_pc;
         this.storage.transactionSync(() => {
           this.storage.run(
             `UPDATE _premier_fibers SET pc = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-            [frame.$pc, cdeEncode(frame.s), executionId],
+            [frame.$pc, encodeSafe(frame.s), executionId],
           );
         });
       }
     }
 
-    const secretResolver = (ref: unknown): Secret<string> => {
-      const keyName =
-        ref instanceof SecretRef
-          ? ref.keyName
-          : ref && typeof ref === "object" && (ref as { $tag?: number }).$tag === 40965
-            ? String((ref as { payload: string }).payload)
-            : null;
-      if (!keyName) throw new TypeError("secret() requires a SecretRef from ctx.secret()");
-      return new Secret(this.secrets[keyName]);
-    };
+    const activeSecrets = new Set<string>();
+    const secretResolver = this.#makeSecretResolver(activeSecrets);
 
     while (true) {
       const nextComp = this.storage.get(
@@ -727,7 +1120,7 @@ export class PremierCellRuntime {
       if (!nextComp) break;
 
       const handler = this.handlers[String(nextComp.handler_name)];
-      const arg = cdeDecode(new Uint8Array(nextComp.args_cde as ArrayLike<number>), "STORAGE_LOCAL");
+      const arg = decodeSafe(nextComp.args_cde as ArrayLike<number>);
       if (typeof handler === "function") {
         await handler(arg, { secret: secretResolver, storage: this.storage });
       }
@@ -737,18 +1130,20 @@ export class PremierCellRuntime {
       this.maybeCrash(`after-comp:${String(nextComp.label)}`);
     }
 
+    const scrub = makeScrubber(activeSecrets);
     const e = comp.error as { name?: string; message?: string; code?: string; cause?: unknown } | undefined;
     const safeErr = {
       name: e?.name ?? (comp.t === 4 ? "CancelledError" : "Error"),
-      message: e?.message ?? String(comp.error),
-      code: e?.code,
-      cause: coerceErrorCause(e?.cause),
+      message: scrub(e?.message ?? String(comp.error)),
+      code: e?.code ? scrub(e.code) : undefined,
+      cause: coerceErrorCause(e?.cause, 0, { scrub }),
     };
+    activeSecrets.clear();
     const finalStatus = comp.t === 4 ? "CANCELLED" : "FAILED";
     this.storage.transactionSync(() => {
       this.storage.run(
         `UPDATE _premier_executions SET status = ?, error_cde = ?, updated_at_ms = ? WHERE execution_id = ?`,
-        [finalStatus, cdeEncode(safeErr), this.clock.now(), executionId],
+        [finalStatus, encodeSafe(safeErr), this.clock.now(), executionId],
       );
       this.storage.run(
         `UPDATE _premier_fibers SET status = ?, pending_comp = NULL, wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
@@ -759,8 +1154,11 @@ export class PremierCellRuntime {
 
   #makeDurableCtx(executionId: string, frame: CompiledFrame) {
     const assertTick = (): void => {
-      if (!this.inDurableTick || stepBarrierALS.getStore()?.inAtomicStep) {
-        throw new PremierUncompiledFrameError("Durable ctx.* called outside compiled state-machine tick or inside ctx.step");
+      const token = turnTokenALS.getStore();
+      if (!token || token.closed || token.turnId !== this.#activeTurnId || stepBarrierALS.getStore()?.inAtomicStep) {
+        throw new PremierUncompiledFrameError(
+          "Durable ctx.* called outside active compiled state-machine turn token (detached microtask or inside ctx.step)",
+        );
       }
     };
     return {
@@ -811,13 +1209,21 @@ export class PremierCellRuntime {
           this.storage.run(
             `INSERT INTO _premier_compensations (execution_id, fiber_id, label, handler_name, args_cde, status)
              VALUES (?, 'root', ?, ?, ?, 'PENDING')`,
-            [executionId, `onRollback:${label}`, handlerName, cdeEncode(args)],
+            [executionId, `onRollback:${label}`, handlerName, encodeSafe(args)],
           );
         });
       },
       all: (ops: readonly DurableOp[]) => {
         assertTick();
         return new DurableOp("all", { ops });
+      },
+      race: (ops: readonly DurableOp[]) => {
+        assertTick();
+        return new DurableOp("race", { ops });
+      },
+      map: (items: readonly unknown[], fn: (item: unknown, idx: number) => DurableOp, opts?: { concurrency?: number }) => {
+        assertTick();
+        return new DurableOp("map", { items, fn, opts });
       },
       continueAsNew: (nextInput: unknown) => {
         assertTick();

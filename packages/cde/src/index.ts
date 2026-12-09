@@ -4,328 +4,245 @@
 export type DecodeProfileName = "WIRE_EXTERNAL" | "WIRE_SANDBOX" | "STORAGE_LOCAL";
 
 export const MAGIC = new Uint8Array([0x50, 0x43, 0x01]);
-export const FLAG_DEFLATE = 0x01;
-export const FLAG_SPILLOVER = 0x02;
-export const FLAG_CYCLES = 0x04;
+export const FLAG_DEFLATE = 1, FLAG_SPILLOVER = 2, FLAG_CYCLES = 4;
 
-export const PROFILES = Object.freeze({
-  WIRE_EXTERNAL: Object.freeze({ allowDeflate: false, allowCycles: false, allowInternalTags: false, maxBytes: 262144, maxDecompressedBytes: 262144, maxDepth: 32, maxNodes: 100000 }),
-  WIRE_SANDBOX: Object.freeze({ allowDeflate: true, allowCycles: false, allowInternalTags: false, maxBytes: 4194304, maxDecompressedBytes: 4194304, maxDepth: 64, maxNodes: 100000 }),
-  STORAGE_LOCAL: Object.freeze({ allowDeflate: true, allowCycles: true, allowInternalTags: true, maxBytes: 4194304, maxDecompressedBytes: 4194304, maxDepth: 64, maxNodes: 100000 }),
+const F = Object.freeze;
+const mkP = (d: boolean, c: boolean, i: boolean, m: number, md: number) =>
+  F({ allowDeflate: d, allowCycles: c, allowInternalTags: i, maxBytes: m, maxDecompressedBytes: m, maxDepth: md, maxNodes: 1e5 });
+
+export const PROFILES = F({
+  WIRE_EXTERNAL: mkP(false, false, false, 262144, 32),
+  WIRE_SANDBOX: mkP(true, false, false, 4194304, 64),
+  STORAGE_LOCAL: mkP(true, true, true, 4194304, 64),
 });
 
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const INTERNAL_TAGS = new Set([40963, 40965, 40966, 40967]);
-const UTF8_ENC = new TextEncoder();
-const UTF8_DEC = new TextDecoder("utf-8", { fatal: true });
+const BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const INT_TAGS = new Set([40963, 40965, 40966, 40967]);
+const PRIM: readonly unknown[] = [false, true, null, undefined];
+const WIRE_SYM = Symbol.for("premier.wire");
+const TE = new TextEncoder(), TD = new TextDecoder("utf-8", { fatal: true });
+const F8 = new Uint8Array(8), DV8 = new DataView(F8.buffer);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
 
 export class CdeError extends Error {
   readonly code: string;
-  constructor(code: string, msg: unknown) {
-    super(`PREMIER_E_CDE_${code}: ${String(msg)}`);
+  constructor(c: string, m: unknown) {
+    super(`PREMIER_E_CDE_${c}: ${m}`);
     this.name = "CdeError";
-    this.code = `PREMIER_E_CDE_${code}`;
+    this.code = `PREMIER_E_CDE_${c}`;
   }
 }
 
-const fail = (code: string, msg: unknown): never => { throw new CdeError(code, msg); };
+const fail = (c: string, m: unknown = 0): never => { throw new CdeError(c, m); };
 
 export function compareCdeKeyBytes(a: Uint8Array, b: Uint8Array): number {
-  if (a.length !== b.length) return a.length - b.length;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
-  return 0;
+  let d = a.length - b.length;
+  for (let i = 0; !d && i < a.length; i++) d = a[i] - b[i];
+  return d;
 }
 
-function writeHead(out: number[], mt: number, n: number): void {
+function wH(o: number[], mt: number, n: number): void {
   const p = mt << 5;
-  if (n < 24) out.push(p | n);
-  else if (n < 256) out.push(p | 24, n);
-  else if (n < 65536) out.push(p | 25, n >>> 8, n & 0xff);
-  else if (n < 4294967296) out.push(p | 26, (n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
-  else {
-    const b = BigInt(n);
-    out.push(p | 27);
-    for (let s = 56n; s >= 0n; s -= 8n) out.push(Number((b >> s) & 0xffn));
+  if (n < 24) o.push(p | n);
+  else if (n < 256) o.push(p | 24, n);
+  else if (n < 65536) o.push(p | 25, n >>> 8, n & 255);
+  else if (n < 4294967296) o.push(p | 26, n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
+  else { const b = BigInt(n); o.push(p | 27); for (let s = 56n; s >= 0n; s -= 8n) o.push(Number((b >> s) & 255n)); }
+}
+
+type EncSt = { c: Map<object, number>; id: Map<object, number>; n: number; cyc: boolean; isProxy?: (v: unknown) => boolean };
+
+function leafTag(v: Record<string, unknown>): [number, unknown] | null {
+  if (v instanceof Date) return [1, v.getTime()];
+  if (v instanceof RegExp) return [35, [v.source, v.flags]];
+  if (v instanceof URL) return [40968, v.href];
+  if (v instanceof Error) {
+    const e = v.cause as Error | undefined;
+    return [40962, { code: (v as { code?: string }).code ?? v.name, name: v.name, message: v.message, ...(isObj(e) ? { cause: { name: String(e.name ?? "Error"), message: String(e.message ?? e) } } : {}) }];
+  }
+  if (v.constructor?.name === "SecretRef") return [40965, v.keyName];
+  if (typeof v.$tag === "number") {
+    const ks = Object.keys(v);
+    if ("payload" in v && ks.length === 2) return [v.$tag, v.payload];
+    const rest: Record<string, unknown> = Object.create(null);
+    for (const k of ks) if (k !== "$tag") rest[k] = v[k];
+    return [v.$tag, rest];
+  }
+  return null;
+}
+
+function scan(v: unknown, st: EncSt): void {
+  if (!isObj(v)) return;
+  if (st.isProxy?.(v)) fail("PROXY_FORBIDDEN");
+  if (WIRE_SYM in v) fail("SECRET_FORBIDDEN");
+  if (v instanceof Uint8Array || leafTag(v)) return;
+  const p = st.c.get(v) ?? 0;
+  st.c.set(v, p + 1);
+  if (p) { st.cyc = true; return; }
+  if (Array.isArray(v) || v instanceof Set) for (const x of v) scan(x, st);
+  else if (v instanceof Map) for (const [k, x] of v) { scan(k, st); scan(x, st); }
+  else for (const k of Object.keys(v)) {
+    if (BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
+    const d = Object.getOwnPropertyDescriptor(v, k);
+    if (!d || !("value" in d)) fail("ACCESSOR_FORBIDDEN", k);
+    scan(d.value, st);
   }
 }
 
-function f64ToHalfBits(v: number): number {
-  if (Number.isNaN(v)) return 0x7e00;
-  if (v === Infinity) return 0x7c00;
-  if (v === -Infinity) return 0xfc00;
-  const f32 = Math.fround(v);
-  if (f32 !== v) return -1;
-  const dv = new DataView(new ArrayBuffer(4));
-  dv.setFloat32(0, f32, false);
-  const x = dv.getUint32(0, false);
-  const exp = ((x >>> 23) & 0xff) - 127;
-  const mant = x & 0x7fffff;
-  if (exp < -14 || exp > 15 || (mant & 0x1fff) !== 0) return -1;
-  return ((x >>> 16) & 0x8000) | ((exp + 15) << 10) | (mant >>> 13);
+const encB = (v: unknown, st: EncSt): number[] => { const b: number[] = []; encI(v, b, st); return b; };
+function wMap(es: Iterable<[unknown, unknown]>, o: number[], st: EncSt): void {
+  const ps = [...es].map(([k, x]) => [new Uint8Array(encB(k, st)), x] as [Uint8Array, unknown]).sort((a, b) => compareCdeKeyBytes(a[0], b[0]));
+  wH(o, 5, ps.length);
+  for (const [k, x] of ps) o.push(...k, ...encB(x, st));
 }
 
-function decodeHalfFloat(bits: number): number {
-  const sign = bits & 0x8000 ? -1 : 1;
-  const exp = (bits >> 10) & 0x1f;
-  const frac = bits & 0x03ff;
-  if (exp === 0) return sign * 2 ** -14 * (frac / 1024);
-  if (exp === 31) return frac === 0 ? sign * Infinity : NaN;
-  return sign * 2 ** (exp - 15) * (1 + frac / 1024);
-}
-
-function writeSortedPairs(pairs: Array<[Uint8Array, number[]]>, out: number[]): void {
-  pairs.sort((a, b) => compareCdeKeyBytes(a[0], b[0]));
-  writeHead(out, 5, pairs.length);
-  for (const [kb, vb] of pairs) {
-    for (let i = 0; i < kb.length; i++) out.push(kb[i]);
-    for (let i = 0; i < vb.length; i++) out.push(vb[i]);
-  }
-}
-
-function encodeItem(v: unknown, out: number[]): void {
-  if (v === false) { out.push(0xf4); return; }
-  if (v === true) { out.push(0xf5); return; }
-  if (v === null) { out.push(0xf6); return; }
-  if (v === undefined) { out.push(0xf7); return; }
+function encI(v: unknown, o: number[], st: EncSt): void {
+  const pi = PRIM.indexOf(v);
+  if (pi >= 0) { o.push(0xf4 + pi); return; }
   if (typeof v === "number") {
-    if (Number.isNaN(v)) { out.push(0xf9, 0x7e, 0x00); return; }
-    if (v === 0) { out.push(0x00); return; }
-    if (Number.isInteger(v) && Math.abs(v) <= 9007199254740991) { writeHead(out, v > 0 ? 0 : 1, v > 0 ? v : -1 - v); return; }
-    const h = f64ToHalfBits(v);
-    if (h >= 0) { out.push(0xf9, h >>> 8, h & 0xff); return; }
-    const f32 = Math.fround(v);
-    const b = new Uint8Array(f32 === v ? 4 : 8);
-    const dv = new DataView(b.buffer);
-    if (f32 === v) { dv.setFloat32(0, f32, false); out.push(0xfa, ...b); }
-    else { dv.setFloat64(0, v, false); out.push(0xfb, ...b); }
+    if (v === 0) { o.push(0); return; }
+    if (Number.isInteger(v) && Math.abs(v) <= 9007199254740991) { wH(o, v > 0 ? 0 : 1, v > 0 ? v : -1 - v); return; }
+    let h = Number.isNaN(v) ? 0x7e00 : !Number.isFinite(v) ? (v > 0 ? 0x7c00 : 0xfc00) : -1;
+    const f = Math.fround(v);
+    if (h < 0 && f === v) {
+      DV8.setFloat32(0, f, false);
+      const x = DV8.getUint32(0, false), e = ((x >>> 23) & 255) - 127, m = x & 0x7fffff;
+      if (e >= -14 && e <= 15 && !(m & 0x1fff)) h = ((x >>> 16) & 0x8000) | ((e + 15) << 10) | (m >>> 13);
+    }
+    if (h >= 0) o.push(0xf9, h >>> 8, h & 255);
+    else if (f === v) { DV8.setFloat32(0, f, false); o.push(0xfa, F8[0], F8[1], F8[2], F8[3]); }
+    else { DV8.setFloat64(0, v, false); o.push(0xfb, ...F8); }
     return;
   }
   if (typeof v === "bigint") {
-    const neg = v < 0n;
-    let mag = neg ? -1n - v : v;
-    const bytes: number[] = [];
-    while (mag > 0n) { bytes.push(Number(mag & 0xffn)); mag >>= 8n; }
-    bytes.reverse();
-    writeHead(out, 6, neg ? 3 : 2);
-    writeHead(out, 2, bytes.length);
-    out.push(...bytes);
-    return;
+    const neg = v < 0n, bs: number[] = [];
+    for (let m = neg ? -1n - v : v; m > 0n; m >>= 8n) bs.push(Number(m & 255n));
+    wH(o, 6, neg ? 3 : 2); wH(o, 2, bs.length); o.push(...bs.reverse()); return;
   }
-  if (typeof v === "string") {
-    const b = UTF8_ENC.encode(v);
-    writeHead(out, 3, b.length);
-    for (let i = 0; i < b.length; i++) out.push(b[i]);
-    return;
+  if (typeof v === "string") { const b = TE.encode(v); wH(o, 3, b.length); o.push(...b); return; }
+  if (v instanceof Uint8Array) { wH(o, 2, v.length); o.push(...v); return; }
+  if (!isObj(v)) fail("UNSUPPORTED_TYPE", typeof v);
+  const lt = leafTag(v);
+  if (lt) { wH(o, 6, lt[0]); encI(lt[1], o, st); return; }
+  if ((st.c.get(v) ?? 0) > 1) {
+    const id = st.id.get(v);
+    if (id !== undefined) { wH(o, 6, 29); wH(o, 0, id); return; }
+    st.id.set(v, st.n++); wH(o, 6, 28);
   }
-  if (v instanceof Uint8Array) {
-    writeHead(out, 2, v.length);
-    for (let i = 0; i < v.length; i++) out.push(v[i]);
-    return;
+  if (v instanceof Set) {
+    wH(o, 6, 40960);
+    const els = [...v].map((el) => new Uint8Array(encB(el, st))).sort(compareCdeKeyBytes);
+    wH(o, 4, els.length); for (const eb of els) o.push(...eb); return;
   }
-  if (v instanceof Date) { writeHead(out, 6, 1); encodeItem(v.getTime(), out); return; }
-  if (v instanceof RegExp) { writeHead(out, 6, 35); encodeItem([v.source, v.flags], out); return; }
-  if (v instanceof Map) {
-    writeHead(out, 6, 40961);
-    const pairs: Array<[Uint8Array, number[]]> = [];
-    for (const [k, val] of v.entries()) {
-      const kb: number[] = []; encodeItem(k, kb);
-      const vb: number[] = []; encodeItem(val, vb);
-      pairs.push([new Uint8Array(kb), vb]);
-    }
-    writeSortedPairs(pairs, out);
-    return;
-  }
-  if (Array.isArray(v)) {
-    writeHead(out, 4, v.length);
-    for (let i = 0; i < v.length; i++) encodeItem(v[i], out);
-    return;
-  }
-  if (typeof v === "object") {
-    const rec = v as Record<string, unknown>;
-    if (rec.constructor?.name === "SecretRef") { writeHead(out, 6, 40965); encodeItem(rec.keyName, out); return; }
-    if (typeof rec.$tag === "number") {
-      writeHead(out, 6, rec.$tag);
-      if ("payload" in rec && Object.keys(rec).length === 2) { encodeItem(rec.payload, out); return; }
-      const rest: Record<string, unknown> = Object.create(null);
-      for (const k of Object.keys(rec)) if (k !== "$tag") rest[k] = rec[k];
-      encodeItem(rest, out);
-      return;
-    }
-    const pairs: Array<[Uint8Array, number[]]> = [];
-    for (const k of Object.keys(rec)) {
-      if (FORBIDDEN_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
-      const desc = Object.getOwnPropertyDescriptor(rec, k);
-      if (!desc || !("value" in desc)) fail("ACCESSOR_FORBIDDEN", k);
-      const kb: number[] = []; encodeItem(k, kb);
-      const vb: number[] = []; encodeItem(desc.value, vb);
-      pairs.push([new Uint8Array(kb), vb]);
-    }
-    writeSortedPairs(pairs, out);
-    return;
-  }
-  fail("UNSUPPORTED_TYPE", typeof v);
+  if (v instanceof Map) { wH(o, 6, 40961); wMap(v, o, st); return; }
+  if (Array.isArray(v)) { wH(o, 4, v.length); for (const x of v) encI(x, o, st); return; }
+  wMap(Object.entries(v), o, st);
 }
 
-export function encode(value: unknown, opts: { spillover?: boolean; cycles?: boolean } = {}): Uint8Array {
-  const cbor: number[] = [];
-  encodeItem(value, cbor);
-  const flags = (opts.spillover ? FLAG_SPILLOVER : 0) | (opts.cycles ? FLAG_CYCLES : 0);
-  const out = new Uint8Array(4 + cbor.length);
-  out[0] = 0x50; out[1] = 0x43; out[2] = 0x01; out[3] = flags;
+export function encode(value: unknown, opts: { spillover?: boolean; cycles?: boolean; isProxy?: (v: unknown) => boolean } = {}): Uint8Array {
+  const st: EncSt = { c: new Map(), id: new Map(), n: 0, cyc: false, isProxy: opts.isProxy };
+  scan(value, st);
+  const cbor = encB(value, st), out = new Uint8Array(4 + cbor.length);
+  out.set(MAGIC, 0);
+  out[3] = (opts.spillover ? 2 : 0) | (opts.cycles || st.cyc ? 4 : 0);
   out.set(cbor, 4);
   return out;
 }
 
 export function decode(
-  rawBytes: Uint8Array,
-  profileName: DecodeProfileName,
-  opts: { inflateRaw?: (buf: Uint8Array, maxBytes: number) => Uint8Array } = {},
+  raw: Uint8Array,
+  profile: DecodeProfileName,
+  opts: {
+    inflateRaw?: (buf: Uint8Array, maxBytes: number) => Uint8Array;
+    resolveError?: (code: string, name: string, message: string, cause?: unknown) => Error;
+  } = {},
 ): unknown {
-  const lim = PROFILES[profileName];
-  if (!lim) fail("MISSING_PROFILE", "profile required");
-  if (rawBytes.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", rawBytes.length);
-  if (rawBytes.length < 4) fail("UNEXPECTED_EOF", "header");
-  if (rawBytes[0] !== 0x50 || rawBytes[1] !== 0x43 || rawBytes[2] !== 0x01) fail("BAD_MAGIC", "magic");
-  const flags = rawBytes[3];
-  if ((flags & 0xf8) !== 0) fail("BAD_FLAGS", flags);
-  if ((flags & FLAG_DEFLATE) && !lim.allowDeflate) fail("DEFLATE_FORBIDDEN", "deflate");
-  if ((flags & FLAG_CYCLES) && !lim.allowCycles) fail("CYCLES_FORBIDDEN", "cycles");
-
-  let body = rawBytes.subarray(4);
-  if (flags & FLAG_DEFLATE) {
-    if (typeof opts.inflateRaw !== "function") fail("INFLATER_REQUIRED", "inflateRaw");
+  const lim = PROFILES[profile] ?? fail("MISSING_PROFILE", profile);
+  if (raw.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", raw.length);
+  if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
+  if (MAGIC.some((m, i) => raw[i] !== m)) fail("BAD_MAGIC");
+  const fl = raw[3];
+  if (fl & 0xf8) fail("BAD_FLAGS", fl);
+  if ((fl & 1) && !lim.allowDeflate) fail("DEFLATE_FORBIDDEN");
+  if ((fl & 4) && !lim.allowCycles) fail("CYCLES_FORBIDDEN");
+  let body = raw.subarray(4);
+  if (fl & 1) {
+    if (typeof opts.inflateRaw !== "function") fail("INFLATER_REQUIRED");
     body = opts.inflateRaw(body, lim.maxDecompressedBytes);
     if (body.length > lim.maxDecompressedBytes) fail("DECOMPRESS_LIMIT_EXCEEDED", body.length);
   }
+  let pos = 0, nodes = 0;
+  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength), sh: unknown[] = [];
+  const need = (n: number): void => { if (pos + n > body.length) fail("UNEXPECTED_EOF", n); };
 
-  let pos = 0;
-  let nodes = 0;
-  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
-  const shared: unknown[] = [];
-  const need = (n: number, tag: string): void => { if (pos + n > body.length) fail("UNEXPECTED_EOF", tag); };
-
-  function readArg(ai: number): number {
+  function rArg(ai: number): number {
     if (ai < 24) return ai;
-    if (ai === 24) { need(1, "u8"); const v = body[pos++]; if (v < 24) fail("NON_CANONICAL_INT", "u8"); return v; }
-    if (ai === 25) { need(2, "u16"); const v = dv.getUint16(pos, false); pos += 2; if (v < 256) fail("NON_CANONICAL_INT", "u16"); return v; }
-    if (ai === 26) { need(4, "u32"); const v = dv.getUint32(pos, false); pos += 4; if (v < 65536) fail("NON_CANONICAL_INT", "u32"); return v; }
-    if (ai === 27) { need(8, "u64"); const hi = dv.getUint32(pos, false); const lo = dv.getUint32(pos + 4, false); pos += 8; if (!hi) fail("NON_CANONICAL_INT", "u64"); return Number((BigInt(hi) << 32n) | BigInt(lo)); }
-    if (ai === 31) fail("INDEFINITE_LENGTH", "indef");
-    return fail("INVALID_AI", ai);
+    if (ai === 31 || ai > 27) fail(ai === 31 ? "INDEFINITE_LENGTH" : "INVALID_AI", ai);
+    const sz = 1 << (ai - 24); need(sz);
+    let v = sz === 1 ? body[pos] : sz === 2 ? dv.getUint16(pos, false) : sz === 4 ? dv.getUint32(pos, false) : 0;
+    if (sz === 8) { const hi = dv.getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = Number((BigInt(hi) << 32n) | BigInt(dv.getUint32(pos + 4, false))); }
+    pos += sz;
+    if (sz < 8 && v < [24, 256, 0, 65536][sz - 1]) fail("NON_CANONICAL_INT", ai);
+    return v;
   }
 
-  function decodePairs(len: number, depth: number, onEntry: (k: unknown, v: unknown) => void): void {
+  function decP(len: number, d: number, fn: (k: unknown, v: unknown) => void): void {
     let prev: Uint8Array | null = null;
     for (let i = 0; i < len; i++) {
-      const ks = pos;
-      const k = item(depth + 1);
-      const kb = body.subarray(ks, pos);
-      if (prev) {
-        const c = compareCdeKeyBytes(prev, kb);
-        if (c === 0) fail("DUPLICATE_KEY", k);
-        if (c > 0) fail("NON_CANONICAL_MAP_ORDER", k);
-      }
-      prev = kb;
-      onEntry(k, item(depth + 1));
+      const ks = pos, k = it(d + 1), kb = body.subarray(ks, pos);
+      if (prev) { const c = compareCdeKeyBytes(prev, kb); if (c >= 0) fail(c ? "NON_CANONICAL_MAP_ORDER" : "DUPLICATE_KEY", k); }
+      prev = kb; fn(k, it(d + 1));
     }
   }
 
-  function item(depth: number, sharedSlot = -1): unknown {
-    if (depth > lim.maxDepth) fail("MAX_DEPTH_EXCEEDED", depth);
+  function it(d: number, slot = -1): unknown {
+    if (d > lim.maxDepth) fail("MAX_DEPTH_EXCEEDED", d);
     if (++nodes > lim.maxNodes) fail("MAX_NODES_EXCEEDED", nodes);
-    need(1, "item");
-    const b = body[pos++];
-    const mt = b >> 5;
-    const ai = b & 0x1f;
-    if (mt === 0) return readArg(ai);
-    if (mt === 1) return -1 - readArg(ai);
-    if (mt === 2) { const len = readArg(ai); need(len, "bstr"); const out = body.slice(pos, pos + len); pos += len; return out; }
-    if (mt === 3) { const len = readArg(ai); need(len, "tstr"); const s = UTF8_DEC.decode(body.subarray(pos, pos + len)); pos += len; return s; }
-    if (mt === 4) {
-      const len = readArg(ai);
-      if (len > body.length - pos) fail("UNEXPECTED_EOF", "arr");
-      const arr: unknown[] = [];
-      if (sharedSlot >= 0) shared[sharedSlot] = arr;
-      for (let i = 0; i < len; i++) arr.push(item(depth + 1));
-      return arr;
-    }
+    need(1);
+    const b = body[pos++], mt = b >> 5, ai = b & 31;
+    const reg = <T>(x: T): T => (slot >= 0 && (sh[slot] = x), x);
+    if (mt < 2) return mt ? -1 - rArg(ai) : rArg(ai);
+    if (mt < 4) { const n = rArg(ai); need(n); const s = body.subarray(pos, pos + n); pos += n; return mt === 2 ? s.slice() : TD.decode(s); }
+    if (mt === 4) { const n = rArg(ai); if (n > body.length - pos) fail("UNEXPECTED_EOF", n); const a = reg<unknown[]>([]); for (let i = 0; i < n; i++) a.push(it(d + 1)); return a; }
     if (mt === 5) {
-      const len = readArg(ai);
-      if (len * 2 > body.length - pos) fail("UNEXPECTED_EOF", "map");
-      const obj: Record<string, unknown> = {};
-      if (sharedSlot >= 0) shared[sharedSlot] = obj;
-      decodePairs(len, depth, (k, v) => {
-        if (typeof k === "string" && FORBIDDEN_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
+      const n = rArg(ai); if (n * 2 > body.length - pos) fail("UNEXPECTED_EOF", n);
+      const obj = reg<Record<string, unknown>>({});
+      decP(n, d, (k, v) => {
+        if (typeof k === "string" && BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
         Object.defineProperty(obj, k as PropertyKey, { value: v, enumerable: true, writable: true, configurable: true });
       });
       return obj;
     }
     if (mt === 6) {
-      const tag = readArg(ai);
-      if (INTERNAL_TAGS.has(tag) && !lim.allowInternalTags) fail("FORBIDDEN_TAG", tag);
-      if (tag === 28) {
-        if (!lim.allowCycles) fail("CYCLES_FORBIDDEN", 28);
-        const slot = shared.length; shared.push(undefined);
-        const val = item(depth + 1, slot); shared[slot] = val;
-        return val;
+      const tag = rArg(ai);
+      if (INT_TAGS.has(tag) && !lim.allowInternalTags) fail("FORBIDDEN_TAG", tag);
+      if (tag === 28 || tag === 29) {
+        if (!lim.allowCycles) fail("CYCLES_FORBIDDEN", tag);
+        if (tag === 28) { const i = sh.length; sh.push(undefined); return (sh[i] = it(d + 1, i)); }
+        const i = it(d + 1);
+        return typeof i === "number" && Number.isInteger(i) && i >= 0 && i < sh.length && sh[i] !== undefined ? sh[i] : fail("INVALID_SHARED_REF", i);
       }
-      if (tag === 29) {
-        if (!lim.allowCycles) fail("CYCLES_FORBIDDEN", 29);
-        const idx = item(depth + 1);
-        if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= shared.length || shared[idx] === undefined) fail("INVALID_SHARED_REF", idx);
-        return shared[idx];
-      }
-      if (tag === 40961) {
-        need(1, "40961");
-        const mb = body[pos++];
-        if ((mb >> 5) !== 5) fail("BAD_TAG_PAYLOAD", 40961);
-        const m = new Map<unknown, unknown>();
-        decodePairs(readArg(mb & 0x1f), depth, (k, v) => m.set(k, v));
-        return m;
-      }
-      const payload = item(depth + 1);
-      if (tag === 1) return new Date(payload as number);
-      if (tag === 2 || tag === 3) {
-        let n = 0n;
-        const p = payload as Uint8Array;
-        for (let i = 0; i < p.length; i++) n = (n << 8n) | BigInt(p[i]);
-        return tag === 2 ? n : -1n - n;
-      }
-      if (tag === 35) { const p = payload as [string, string]; return new RegExp(p[0], p[1]); }
-      return { $tag: tag, payload };
+      if (tag === 40961) { need(1); const mb = body[pos++]; if ((mb >> 5) !== 5) fail("BAD_TAG_PAYLOAD", tag); const m = reg(new Map<unknown, unknown>()); decP(rArg(mb & 31), d, (k, v) => m.set(k, v)); return m; }
+      const p = it(d + 1);
+      if (tag === 40960) return Array.isArray(p) ? reg(new Set(p)) : fail("BAD_TAG_PAYLOAD", tag);
+      if (tag === 1) return new Date(p as number);
+      if (tag === 2 || tag === 3) { let n = 0n; for (const x of p as Uint8Array) n = (n << 8n) | BigInt(x); return tag === 2 ? n : -1n - n; }
+      if (tag === 35) return new RegExp((p as [string, string])[0], (p as [string, string])[1]);
+      if (tag === 40968) return typeof p === "string" ? new URL(p) : fail("BAD_TAG_PAYLOAD", tag);
+      if (tag === 40962 && opts.resolveError && isObj(p) && !Array.isArray(p))
+        return opts.resolveError(String(p.code ?? p.name ?? "Error"), String(p.name ?? "Error"), String(p.message ?? ""), p.cause);
+      return { $tag: tag, payload: p };
     }
-    if (ai === 20) return false;
-    if (ai === 21) return true;
-    if (ai === 22) return null;
-    if (ai === 23) return undefined;
-    if (ai === 25) { need(2, "f16"); const v = decodeHalfFloat(dv.getUint16(pos, false)); pos += 2; return v; }
-    if (ai === 26) { need(4, "f32"); const v = dv.getFloat32(pos, false); pos += 4; return v; }
-    if (ai === 27) { need(8, "f64"); const v = dv.getFloat64(pos, false); pos += 8; return v; }
+    if (ai >= 20 && ai <= 23) return PRIM[ai - 20];
+    if (ai >= 25 && ai <= 27) {
+      const sz = 2 << (ai - 25); need(sz);
+      const v = sz === 2 ? (() => { const bits = dv.getUint16(pos, false), s = bits & 0x8000 ? -1 : 1, e = (bits >> 10) & 31, f = bits & 1023; return e ? (e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024)) : s * 2 ** -14 * (f / 1024); })() : sz === 4 ? dv.getFloat32(pos, false) : dv.getFloat64(pos, false);
+      pos += sz; return v;
+    }
     return fail("INVALID_SIMPLE", ai);
   }
 
-  const root = item(0);
+  const root = it(0);
   if (pos !== body.length) fail("TRAILING_BYTES", body.length - pos);
   return root;
-}
-
-export interface CoercedCause {
-  name: string;
-  message: string;
-  code?: string;
-  status?: number;
-  cause?: CoercedCause;
-}
-
-export function coerceErrorCause(err: unknown, depth = 0): CoercedCause | undefined {
-  if (err == null || depth >= 5) return undefined;
-  const e = err as Record<string, unknown>;
-  const out: CoercedCause = { name: typeof e.name === "string" ? e.name : "Error", message: typeof e.message === "string" ? e.message : String(err) };
-  if (typeof e.code === "string") out.code = e.code;
-  if (typeof e.status === "number") out.status = e.status;
-  if (depth + 1 < 5 && e.cause !== undefined) {
-    const inner = coerceErrorCause(e.cause, depth + 1);
-    if (inner !== undefined) out.cause = inner;
-  }
-  return out;
 }

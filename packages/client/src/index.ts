@@ -37,6 +37,8 @@ export async function validateStandardSchema<T = unknown>(schema: StandardSchema
 interface BatchItem {
   method: string;
   args: unknown[];
+  idempotencyKey?: string;
+  signal?: AbortSignal;
   resolve: (value: unknown) => void;
   reject: (err: unknown) => void;
 }
@@ -66,7 +68,12 @@ export function createPremierClient({
       const resolvedHeaders = typeof headers === "function" ? await headers() : headers;
       const body = JSON.stringify({
         protocol: "premier-capnweb-json-v1",
-        calls: batch.map((b, id) => ({ id, method: b.method, args: b.args })),
+        calls: batch.map((b, id) => ({
+          id,
+          method: b.method,
+          args: b.args,
+          ...(b.idempotencyKey ? { idempotencyKey: b.idempotencyKey } : {}),
+        })),
       });
       const res = await fetchFn(`${root}/_premier/rpc`, {
         method: "POST",
@@ -96,15 +103,26 @@ export function createPremierClient({
   function call<T = unknown>(
     method: string,
     args: unknown[] = [],
-    opts: { inputSchema?: StandardSchemaV1; outputSchema?: StandardSchemaV1<T> } = {},
+    opts: {
+      inputSchema?: StandardSchemaV1;
+      outputSchema?: StandardSchemaV1<T>;
+      idempotencyKey?: string;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<T> {
     return new Promise((resolve, reject) => {
+      if (opts.signal?.aborted) {
+        reject(new PremierRpcError("PREMIER_E_ABORTED", "RPC call aborted before dispatch", 499));
+        return;
+      }
       Promise.resolve()
         .then(async () => {
           const validatedArgs = opts.inputSchema ? [await validateStandardSchema(opts.inputSchema, args[0]), ...args.slice(1)] : args;
           queue.push({
             method,
             args: validatedArgs,
+            idempotencyKey: opts.idempotencyKey,
+            signal: opts.signal,
             resolve: (val) => {
               Promise.resolve(opts.outputSchema ? validateStandardSchema(opts.outputSchema, val) : (val as T)).then(resolve, reject);
             },
@@ -125,29 +143,43 @@ export function createPremierClient({
     channelName: string,
     {
       token = "",
+      afterSeq,
       WebSocketImpl = globalThis.WebSocket,
       onMessage,
       onClose,
     }: {
       token?: string;
+      afterSeq?: number;
       WebSocketImpl?: typeof globalThis.WebSocket;
       onMessage?: (msg: unknown) => void;
       onClose?: (ev: unknown) => void;
     } = {},
   ) {
     const wsBase = root.replace(/^http/, "ws");
-    const url = `${wsBase}/_premier/channel/${encodeURIComponent(channelName)}?token=${encodeURIComponent(token)}`;
+    let lastSeq = typeof afterSeq === "number" ? afterSeq : 0;
+    const qs = new URLSearchParams();
+    if (token) qs.set("token", token);
+    if (lastSeq > 0) qs.set("afterSeq", String(lastSeq));
+    const url = `${wsBase}/_premier/channel/${encodeURIComponent(channelName)}${qs.toString() ? `?${qs.toString()}` : ""}`;
     const ws = new WebSocketImpl(url);
     ws.addEventListener?.("message", (ev: MessageEvent) => {
       if (ev.data === "pong") return;
       try {
-        onMessage?.(JSON.parse(String(ev.data)));
+        const parsed = JSON.parse(String(ev.data)) as { seq?: number };
+        if (typeof parsed?.seq === "number") {
+          if (parsed.seq <= lastSeq) return; // deduplicate replayed frames!
+          lastSeq = parsed.seq;
+        }
+        onMessage?.(parsed);
       } catch {
         onMessage?.(ev.data);
       }
     });
     ws.addEventListener?.("close", (ev: CloseEvent) => onClose?.(ev));
     return {
+      get lastSeq() {
+        return lastSeq;
+      },
       send(msg: unknown) {
         ws.send(typeof msg === "string" ? msg : JSON.stringify(msg));
       },

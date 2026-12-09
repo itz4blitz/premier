@@ -228,3 +228,142 @@ export async function createTestRuntime({
     },
   };
 }
+
+/**
+ * Strict Cloudflare Durable Object contract simulator for unit/E2E testing:
+ * - Single-slot `setAlarm` (later alarm overwrites earlier slot just like Cloudflare!)
+ * - Hibernatable WebSocket `acceptWebSocket` / `getWebSockets` / `serializeAttachment` (2,048 B limit)
+ * - `setWebSocketAutoResponse` tracking `wakeCount === 0` for auto-responded `"ping"` frames
+ */
+export function createMockCloudflareDoState() {
+  const storage = new InMemoryDoStorage();
+  const sockets: Array<{
+    ws: {
+      sent: string[];
+      closed: boolean;
+      attachment: unknown;
+      send(data: string | ArrayBuffer | Uint8Array): void;
+      close(): void;
+      serializeAttachment(a: unknown): void;
+      deserializeAttachment(): unknown;
+    };
+    tags: string[];
+  }> = [];
+  let autoResponse: { request: string; response: string } | null = null;
+  let wakeCount = 0;
+
+  return {
+    storage,
+    get wakeCount() {
+      return wakeCount;
+    },
+    async blockConcurrencyWhile<T>(fn: () => Promise<T> | T): Promise<T> {
+      return await fn();
+    },
+    acceptWebSocket(ws: { send(d: unknown): void; close(): void; serializeAttachment(a: unknown): void; deserializeAttachment(): unknown }, tags: string[] = []): void {
+      sockets.push({ ws: ws as (typeof sockets)[number]["ws"], tags });
+    },
+    getWebSockets(tag?: string) {
+      return sockets.filter((s) => !s.ws.closed && (!tag || s.tags.includes(tag))).map((s) => s.ws);
+    },
+    setWebSocketAutoResponse(pair: { request: string; response: string }): void {
+      autoResponse = pair;
+    },
+    createMockSocket() {
+      const sent: string[] = [];
+      let attachment: unknown = null;
+      return {
+        sent,
+        closed: false,
+        get attachment() {
+          return attachment;
+        },
+        send(data: string | ArrayBuffer | Uint8Array) {
+          sent.push(typeof data === "string" ? data : new TextDecoder().decode(data as Uint8Array));
+        },
+        close() {
+          this.closed = true;
+        },
+        serializeAttachment(a: unknown) {
+          attachment = a;
+        },
+        deserializeAttachment() {
+          return attachment;
+        },
+      };
+    },
+    deliverIncomingSocketMessage(ws: { send(d: string): void }, message: string): boolean {
+      if (autoResponse && message === autoResponse.request) {
+        // Auto-responded at edge proxy — ZERO isolate wakeups!
+        ws.send(autoResponse.response);
+        return false;
+      }
+      wakeCount++;
+      return true;
+    },
+    close(): void {
+      storage.close();
+    },
+  };
+}
+
+/**
+ * FoundationDB-style deterministic eviction-boundary fuzzer:
+ * Runs a golden baseline of `workflow`, then injects an eviction crash at EVERY named
+ * `before-step:<label>` and `after-step:<label>` boundary, verifying bit-identical final
+ * status & output across every single crash schedule!
+ */
+export async function verifyCrashSafety(opts: {
+  workflow: CompiledWorkflow;
+  input: unknown;
+  stepLabels: readonly string[];
+  secrets?: Record<string, string>;
+  mockAi?: Record<string, unknown>;
+  handlers?: Record<string, (arg: unknown, ctx: unknown) => unknown>;
+  onResetSideEffects?: () => void;
+}): Promise<{ schedulesTested: number; goldenResult: unknown }> {
+  opts.onResetSideEffects?.();
+  const baseRt = await createTestRuntime({
+    secrets: opts.secrets,
+    mockAi: opts.mockAi,
+    handlers: opts.handlers,
+  });
+  const baseHandle = await baseRt.start(opts.workflow, opts.input);
+  const goldenStatus = baseHandle.status();
+  const goldenResult = goldenStatus?.status === "COMPLETED" ? await baseHandle.result() : goldenStatus?.error;
+  baseRt.close();
+
+  let schedulesTested = 0;
+  for (const label of opts.stepLabels) {
+    for (const phase of ["before-step", "after-step"] as const) {
+      opts.onResetSideEffects?.();
+      const rt = await createTestRuntime({
+        secrets: opts.secrets,
+        mockAi: opts.mockAi,
+        handlers: opts.handlers,
+      });
+      rt.setCrashHook(`${phase}:${label}`, () => {
+        throw Object.assign(new Error(`Injected crash at ${phase}:${label}`), { code: "INJECTED_CRASH" });
+      });
+      const handle = await rt.start(opts.workflow, opts.input);
+      await rt.simulateEviction(handle);
+      const finalSt = handle.status();
+      if (finalSt?.status !== goldenStatus?.status) {
+        rt.close();
+        throw new Error(
+          `Crash-safety violation at ${phase}:${label}: expected status ${goldenStatus?.status}, got ${finalSt?.status}`,
+        );
+      }
+      const actualResult = finalSt?.status === "COMPLETED" ? await handle.result() : finalSt?.error;
+      if (JSON.stringify(actualResult) !== JSON.stringify(goldenResult)) {
+        rt.close();
+        throw new Error(
+          `Crash-safety output divergence at ${phase}:${label}: expected ${JSON.stringify(goldenResult)}, got ${JSON.stringify(actualResult)}`,
+        );
+      }
+      rt.close();
+      schedulesTested++;
+    }
+  }
+  return { schedulesTested, goldenResult };
+}
