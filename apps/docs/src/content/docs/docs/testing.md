@@ -18,7 +18,10 @@ test("times out after 7 days and rolls back Stripe hold", async () => {
     secrets: { STRIPE_KEY: "sk_test_123" },
   });
 
-  const handle = await rt.start(Refund, { orderId: "ord_9", amountCents: 2500 });
+  const handle = await rt.start(Refund, {
+    orderId: "ord_9",
+    amountCents: 2500,
+  });
   await rt.simulateEviction(handle); // Destroy isolate RAM completely
 
   // Jump 7 days + 1 second in < 1 ms

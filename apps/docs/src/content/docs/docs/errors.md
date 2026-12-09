@@ -7,12 +7,14 @@ Premier fails fast at compile time (and in editors via `premier_lsp`) whenever d
 
 ## Common Fixes at a Glance
 
-```ts title="PREMIER_E101 & PREMIER_E243 (Raw await and non-determinism)" del={1-2} ins={4-5}
+```ts title="PREMIER_E101 & PREMIER_E243 (Raw await and non-determinism)" del={1-2} ins={4-6}
 const id = crypto.randomUUID();
 const res = await fetch("https://api.stripe.com/v1/charges");
 
 const id = ctx.uuid();
-const res = await ctx.step("charge", () => fetch("https://api.stripe.com/v1/charges"));
+const res = await ctx.step("charge", () =>
+  fetch("https://api.stripe.com/v1/charges"),
+);
 ```
 
 ```ts title="PREMIER_E231 (Mutating outer durable state inside ctx.step)" del={2} ins={5}

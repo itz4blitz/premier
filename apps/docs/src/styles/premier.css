@@ -60,3 +60,39 @@
   background-color: #ede9fe;
   color: #3730a3;
 }
+
+/* Flush, quiet code frames with zero jagged tab borders or clunky scrollbars */
+.expressive-code .frame {
+  box-shadow: none !important;
+}
+
+.expressive-code .frame.has-title .header {
+  border-top-left-radius: 10px;
+  border-top-right-radius: 10px;
+}
+
+.expressive-code .frame.has-title .title {
+  font-family: var(--sl-font-mono);
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  border: none !important;
+  padding-inline: 0.9rem;
+}
+
+.expressive-code pre {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+.expressive-code pre::-webkit-scrollbar {
+  height: 5px;
+}
+
+.expressive-code pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.expressive-code pre::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 99px;
+}

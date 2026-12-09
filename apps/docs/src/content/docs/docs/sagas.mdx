@@ -28,10 +28,12 @@ export const checkout = premier.durable(
       compensate: (r) => inventory.release(r.reservationId),
     });
 
-    // If shipping throws (or execution cancels), Premier runs in strict LIFO order:
+    // On failure or cancel, Premier runs in LIFO order:
     //   1. inventory.release(lock.reservationId)
     //   2. stripe.release(hold.id)
-    await ctx.step("ship", () => carrier.createLabel(order.id, lock.reservationId));
+    await ctx.step("ship", () =>
+      carrier.createLabel(order.id, lock.reservationId),
+    );
     await ctx.step("capture", () => stripe.capture(hold.id));
   },
 );
@@ -47,14 +49,17 @@ When a child fiber inside `ctx.all` or `ctx.map` succeeds, its compensations pro
 
 Cancellation uses a dedicated completion record (`CompRecord { t: 4 }`), not a thrown `Error`:
 
-```ts title="src/cancel-unwind.cell.ts" {4-6,7-9}
+```ts title="src/cancel-unwind.cell.ts" del={8} ins={11}
 try {
-  await ctx.step("provision-vm", { run: () => cloud.boot(), compensate: (vm) => cloud.destroy(vm.id) });
+  await ctx.step("provision-vm", {
+    run: () => cloud.boot(),
+    compensate: (vm) => cloud.destroy(vm.id),
+  });
   await ctx.waitEvent("ready", { timeout: "1h" });
 } catch (err) {
-  // SKIPPED on CANCEL: broad catch blocks cannot accidentally swallow cancellation
+  // Skipped on CANCEL: catch cannot swallow cancellation
 } finally {
-  // ALWAYS RUNS on CANCEL (may await durable cleanup steps)
+  // Always runs on CANCEL (may await cleanup steps)
   await ctx.step("audit-stop", () => audit.log("stopped"));
 }
 ```

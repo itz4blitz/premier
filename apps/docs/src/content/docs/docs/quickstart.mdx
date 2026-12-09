@@ -49,7 +49,7 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
 
    Write standard TypeScript in a `.cell.ts` file. Highlighted lines mark the secret boundary, automatic rollback, and `$0` idle hibernation:
 
-   ```ts title="src/refund.cell.ts" {11,14-16,19}
+   ```ts title="src/refund.cell.ts" {11,16,22}
    import { premier, type DurableContext } from "@premier/core";
 
    export interface RefundInput {
@@ -63,15 +63,22 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
        const stripeKey = ctx.secret("STRIPE_KEY");
 
        const hold = await ctx.step("hold", {
-         run: async () => chargeHold(await stripeKey.reveal(), input.orderId, input.amountCents),
-         compensate: async (h) => releaseHold(await stripeKey.reveal(), h.id),
+         run: async () =>
+           chargeHold(await stripeKey.reveal(), input.orderId, input.amountCents),
+         compensate: async (h) =>
+           releaseHold(await stripeKey.reveal(), h.id),
        });
 
-       // Hibernates the Durable Object at $0 idle while waiting up to 7 days
-       const decision = await ctx.waitEvent<{ approved: boolean }>("approval", { timeout: "7d" });
-       if (!decision.approved) throw new Error("Manager declined refund");
+       // Hibernates at $0 idle while waiting up to 7 days
+       const decision = await ctx.waitEvent<{ approved: boolean }>(
+         "approval",
+         { timeout: "7d" },
+       );
+       if (!decision.approved) throw new Error("Declined");
 
-       await ctx.step("capture", async () => captureHold(await stripeKey.reveal(), hold.id));
+       await ctx.step("capture", async () =>
+         captureHold(await stripeKey.reveal(), hold.id),
+       );
        return { ok: true, holdId: hold.id };
      },
    );
@@ -84,7 +91,10 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
    ```ts title="scripts/build.ts"
    import { compileFile } from "@premier/cli";
 
-   const result = compileFile("src/refund.cell.ts", "src/generated/refund.compiled.ts");
+   compileFile(
+     "src/refund.cell.ts",
+     "src/generated/refund.compiled.ts",
+   );
    ```
 
    The Rust compiler lowers `refund` into a replay-free `switch ($f.$pc)` state machine, deletes dead slots before persisting, and rejects secret leaks (`PREMIER_E301`) or non-deterministic globals (`PREMIER_E243`). Inspect output live in the [Playground](/playground).
@@ -93,11 +103,13 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
 
    Run the compiled workflow on in-memory `node:sqlite` and wipe isolate RAM mid-flight:
 
-   ```ts title="test/refund.test.ts" {7-9}
+   ```ts title="test/refund.test.ts" {9}
    import { createTestRuntime } from "@premier/testing";
    import { Refund } from "../src/generated/refund.compiled.ts";
 
-   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_123" } });
+   const rt = await createTestRuntime({
+     secrets: { STRIPE_KEY: "sk_test_123" },
+   });
 
    const handle = await rt.start(Refund, { orderId: "ord_1", amountCents: 4200 });
    await rt.simulateEviction(handle); // Destroy isolate RAM completely

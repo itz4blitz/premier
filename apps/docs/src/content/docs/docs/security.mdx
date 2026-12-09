@@ -41,8 +41,13 @@ At runtime, `Secret<T>` blocks `JSON.stringify`, template coercion, `util.inspec
 
 Sign capability tokens and inter-Cell HTTP Batch RPC with WebCrypto `HMAC-SHA256` and dual-`kid` rotation:
 
-```ts title="src/auth.ts" {3-7,10-14}
-import { sealRef, verifySealedRef, signRpcRequest, verifyRpcRequest } from "@premier/runtime";
+```ts title="src/auth.ts"
+import {
+  sealRef,
+  verifySealedRef,
+  signRpcRequest,
+  verifyRpcRequest,
+} from "@premier/runtime";
 
 // Jurisdiction- and tenant-bound capability token (Tag 40964)
 const token = await sealRef({ uploadId: "up_1" }, keyRing, {
@@ -53,9 +58,21 @@ const token = await sealRef({ uploadId: "up_1" }, keyRing, {
 });
 const payload = await verifySealedRef(token, keyRing, expectedAad);
 
-// Signed inter-Cell RPC (+/- 60s window, target Cell binding, nonce replay defense)
-const headers = await signRpcRequest({ method: "POST", cellId: "order:42", body, keyRing });
-await verifyRpcRequest({ method: "POST", cellId: "order:42", body, headers, keyRing, seenNonces });
+// Signed inter-Cell RPC (+/- 60s window, Cell binding, nonce replay defense)
+const headers = await signRpcRequest({
+  method: "POST",
+  cellId: "order:42",
+  body,
+  keyRing,
+});
+await verifyRpcRequest({
+  method: "POST",
+  cellId: "order:42",
+  body,
+  headers,
+  keyRing,
+  seenNonces,
+});
 ```
 
 ## 4. Static SQLite AST Allowlist (`PREMIER_E506`)

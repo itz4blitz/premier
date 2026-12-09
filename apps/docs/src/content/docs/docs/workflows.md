@@ -7,24 +7,28 @@ description: Core ctx primitives, retries, structured concurrency, and compile-t
 
 ## Core `ctx` Primitives
 
-```ts title="src/subscription.cell.ts" {5,8,11,14,17}
+```ts title="src/subscription.cell.ts" {6,9,14,22}
 import { premier, type DurableContext } from "@premier/core";
 
 export const billingCycle = premier.durable(
   { name: "billing-cycle" },
-  async (ctx: DurableContext, sub: { customerId: string; planCents: number }) => {
+  async (ctx: DurableContext, sub: { customerId: string; cents: number }) => {
     const invoiceId = ctx.uuid(); // Deterministic across crashes
 
     // External I/O runs outside SQLite tx; result commits atomically
-    await ctx.step("charge", () => stripe.charge(sub.customerId, sub.planCents, invoiceId));
+    await ctx.step("charge", () =>
+      stripe.charge(sub.customerId, sub.cents, invoiceId),
+    );
 
     // Co-transactional SQLite write inside Phase 3 transactionSync
-    await ctx.mutate("record-invoice", (sql, row) => sql.run("INSERT INTO invoices VALUES (?, ?)", [row.id, row.at]), {
-      id: invoiceId,
-      at: ctx.now(),
-    });
+    await ctx.mutate(
+      "record-invoice",
+      (sql, row) =>
+        sql.run("INSERT INTO invoices VALUES (?, ?)", [row.id, row.at]),
+      { id: invoiceId, at: ctx.now() },
+    );
 
-    // Hibernates at $0 idle for 30 days, then rolls cleanly into next generation
+    // Hibernates at $0 idle for 30 days, then rolls to next generation
     await ctx.sleep("next-month", "30d");
     return ctx.continueAsNew(sub);
   },
@@ -51,11 +55,13 @@ const charge = await ctx.step("charge", {
 
 Fan out parallel branches with deterministic join and rollback order:
 
-```ts title="src/parallel.cell.ts" {2,9,17}
+```ts title="src/parallel.cell.ts" {2,11,19}
 // Parallel fan-out; fails fast and cancels siblings on error
 const [flight, hotel] = await ctx.all("book-trip", [
-  (c) => c.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
-  (c) => c.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
+  (c) =>
+    c.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
+  (c) =>
+    c.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
 ]);
 
 // Bounded concurrency over an array
