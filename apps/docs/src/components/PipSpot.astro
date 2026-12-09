@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Interactive mascot spot illustration ("Pip") with click-to-wake Easter egg quips
+// Ambient side-margin mascot ("Pip") floating seamlessly in the dark background off to the side of docs pages
 
 interface Props {
   variant:
@@ -14,16 +14,16 @@ interface Props {
     | "timetravel"
     | "deploy"
     | "detective";
-  caption: string;
+  caption?: string;
   quotes?: string[];
 }
 
-const { variant, caption, quotes } = Astro.props;
+const { variant, quotes } = Astro.props;
 
 const ASSETS: Record<Props["variant"], { src: string; alt: string; defaultQuotes: string[] }> = {
   sleeping: {
     src: "/mascot/pip-sleeping.jpg",
-    alt: "Pip the Premier owl sleeping on a hexagonal Cell at $0 idle",
+    alt: "Pip sleeping on a hexagonal Cell at $0 idle",
     defaultQuotes: [
       "$0.000000 billed while you read this.",
       "Woke in 0.4 ms. Zero steps replayed.",
@@ -32,7 +32,7 @@ const ASSETS: Record<Props["variant"], { src: string; alt: string; defaultQuotes
   },
   bookmark: {
     src: "/mascot/pip-bookmark.jpg",
-    alt: "Pip landing directly on a glowing blue-violet bookmark",
+    alt: "Pip jumping straight to a glowing blue-violet bookmark",
     defaultQuotes: [
       "Straight to $pc. Never re-watch from scene 1.",
       "Dead slots deleted before serialization.",
@@ -59,11 +59,11 @@ const ASSETS: Record<Props["variant"], { src: string; alt: string; defaultQuotes
   },
   quickstart: {
     src: "/mascot/pip-quickstart.jpg",
-    alt: "Pip flipping the blue-violet launch switch on a hexagonal Cell",
+    alt: "Pip flipping the launch switch on a hexagonal Cell",
     defaultQuotes: [
       "Zero 'use server' directives required.",
       "One TypeScript file in, durable state machine out.",
-      "Try clicking 'Compile' in the Playground next.",
+      "Try compiling live in the Playground.",
     ],
   },
   parallel: {
@@ -77,7 +77,7 @@ const ASSETS: Record<Props["variant"], { src: string; alt: string; defaultQuotes
   },
   realtime: {
     src: "/mascot/pip-realtime.jpg",
-    alt: "Pip with headphones and a glowing blue-violet stopwatch",
+    alt: "Pip wearing headphones with a glowing blue-violet stopwatch",
     defaultQuotes: [
       "100 WebSocket pings = 0 isolate wakeups.",
       "GCRA rejects spam with 0 SQLite rowsWritten.",
@@ -86,29 +86,29 @@ const ASSETS: Record<Props["variant"], { src: string; alt: string; defaultQuotes
   },
   timetravel: {
     src: "/mascot/pip-timetravel.jpg",
-    alt: "Pip spinning a glowing blue-violet fast-forward virtual clock",
+    alt: "Pip spinning a glowing blue-violet fast-forward clock",
     defaultQuotes: [
       "7-day sleep tested in 0.8 ms.",
-      "verifyCrashSafety fuzzes every step boundary automatically.",
+      "verifyCrashSafety fuzzes every step boundary.",
       "Zero Docker Compose required.",
     ],
   },
   deploy: {
     src: "/mascot/pip-deploy.jpg",
-    alt: "Pip surfing a platinum and blue-violet cloud board",
+    alt: "Pip surfing a platinum and blue-violet cloud hoverboard",
     defaultQuotes: [
       "cf deploy ships Workers + SQLite DOs in one step.",
-      "SingleAlarmMultiplexer keeps sleeps and crons from colliding.",
+      "SingleAlarmMultiplexer keeps sleeps and crons safe.",
       "types.lock guards in-flight workflows on every deploy.",
     ],
   },
   detective: {
     src: "/mascot/pip-detective.jpg",
-    alt: "Pip inspecting a bug with a glowing blue-violet hexagonal magnifying glass",
+    alt: "Pip inspecting a bug through a hexagonal magnifying glass",
     defaultQuotes: [
       "Catch determinism bugs at build time, not 3 a.m.",
-      "sqlparser 0.64 blocks PRAGMA and _premier_* tables statically.",
-      "verify_ir checks every jump before a byte of JS emits.",
+      "sqlparser 0.64 blocks PRAGMA and _premier_* tables.",
+      "verify_ir checks every jump before a byte emits.",
     ],
   },
 };
@@ -117,115 +117,154 @@ const asset = ASSETS[variant];
 const quoteList = quotes && quotes.length > 0 ? quotes : asset.defaultQuotes;
 ---
 
-<figure class="pip-spot not-content" data-pip-spot data-quotes={JSON.stringify(quoteList)}>
-  <button type="button" class="pip-btn" aria-label={`Poke Pip (${variant})`} title="Click Pip">
-    <img src={asset.src} alt={asset.alt} width="124" height="124" loading="lazy" />
+<aside class="pip-ambient not-content" data-pip-ambient data-quotes={JSON.stringify(quoteList)}>
+  <span class="pip-speech" data-pip-speech aria-live="polite"></span>
+  <button type="button" class="pip-figure" aria-label={`Poke Pip (${variant})`} title="Click Pip">
+    <img src={asset.src} alt={asset.alt} width="290" height="290" loading="lazy" />
   </button>
-  <figcaption class="pip-meta">
-    <p class="pip-caption">{caption}</p>
-    <span class="pip-bubble" data-pip-bubble aria-live="polite">Click Pip</span>
-  </figcaption>
-</figure>
+</aside>
 
 <script>
-  document.querySelectorAll<HTMLElement>("[data-pip-spot]").forEach((root) => {
-    const btn = root.querySelector<HTMLButtonElement>(".pip-btn");
-    const bubble = root.querySelector<HTMLElement>("[data-pip-bubble]");
+  document.querySelectorAll<HTMLElement>("[data-pip-ambient]").forEach((root) => {
+    const btn = root.querySelector<HTMLButtonElement>(".pip-figure");
+    const speech = root.querySelector<HTMLElement>("[data-pip-speech]");
     let quotes: string[] = [];
     try {
       quotes = JSON.parse(root.dataset.quotes || "[]");
     } catch {}
     let idx = 0;
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
     btn?.addEventListener("click", () => {
-      if (!bubble || quotes.length === 0) return;
-      bubble.textContent = quotes[idx % quotes.length];
-      bubble.classList.add("spoken");
+      if (!speech || quotes.length === 0) return;
+      speech.textContent = quotes[idx % quotes.length];
+      speech.classList.add("visible");
       idx++;
       btn.classList.remove("hop");
       void btn.offsetWidth;
       btn.classList.add("hop");
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => speech.classList.remove("visible"), 4200);
     });
   });
 </script>
 
 <style>
-  .pip-spot {
+  /* Desktop: borderless ambient background art floating off in the right side margin */
+  .pip-ambient {
+    position: fixed;
+    right: max(12px, calc((100vw - 1440px) / 2 - 20px));
+    bottom: 18px;
+    z-index: 10;
+    pointer-events: none;
     display: flex;
-    align-items: center;
-    gap: 18px;
-    margin: 1.5rem 0;
-    padding: 8px 4px;
-    border-radius: 12px;
-    background: transparent;
-    border-top: 1px solid rgba(255, 255, 255, 0.05);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
   }
-  .pip-btn {
+
+  .pip-figure {
+    pointer-events: auto;
+    position: relative;
     background: transparent;
     border: none;
     padding: 0;
     cursor: pointer;
-    flex-shrink: 0;
-    border-radius: 10px;
-    overflow: hidden;
-    transition: transform 0.18s ease;
+    opacity: 0.78;
+    transition: opacity 0.35s ease, transform 0.35s ease, filter 0.35s ease;
+    animation: pip-float 6.5s ease-in-out infinite;
   }
-  .pip-btn:hover {
-    transform: translateY(-2px) scale(1.03);
+
+  .pip-figure::before {
+    content: "";
+    position: absolute;
+    inset: 14%;
+    border-radius: 999px;
+    background: radial-gradient(circle, rgba(124, 107, 255, 0.22) 0%, transparent 72%);
+    filter: blur(22px);
+    z-index: -1;
+    transition: opacity 0.35s ease;
+    opacity: 0.65;
   }
-  .pip-btn.hop {
-    animation: pip-hop 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+
+  .pip-figure:hover {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.03);
   }
-  .pip-btn img {
+
+  .pip-figure:hover::before {
+    opacity: 1;
+  }
+
+  .pip-figure.hop {
+    animation: pip-hop 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pip-figure img {
     display: block;
-    width: 116px;
-    height: 116px;
+    width: 256px;
+    height: 256px;
     object-fit: contain;
     mix-blend-mode: lighten;
+    -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 56%, transparent 94%);
+    mask-image: radial-gradient(circle at 50% 50%, #000 56%, transparent 94%);
+    user-select: none;
   }
-  :global(:root[data-theme="light"]) .pip-spot {
-    background: #0e0e13;
-    padding: 10px 14px;
-    border: none;
-  }
-  .pip-meta {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .pip-caption {
-    margin: 0;
-    font-size: 13.5px;
-    line-height: 1.55;
-    color: #d4d4d8;
-  }
-  .pip-bubble {
-    display: inline-block;
-    width: fit-content;
+
+  .pip-speech {
+    pointer-events: none;
+    max-width: 240px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    background: rgba(15, 15, 22, 0.92);
+    border: 1px solid rgba(124, 107, 255, 0.4);
+    backdrop-filter: blur(10px);
     font-family: var(--sl-font-mono);
     font-size: 11.5px;
-    color: #71717a;
-    transition: color 0.15s, background 0.15s;
-  }
-  .pip-bubble.spoken {
+    line-height: 1.45;
     color: #e4e0ff;
-    background: rgba(124, 107, 255, 0.14);
-    padding: 3px 9px;
-    border-radius: 99px;
+    text-align: right;
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+    margin-right: 18px;
   }
+
+  .pip-speech.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  :global(:root[data-theme="light"]) .pip-ambient {
+    display: none;
+  }
+
+  @keyframes pip-float {
+    0%, 100% { transform: translateY(0px); }
+    50% { transform: translateY(-7px); }
+  }
+
   @keyframes pip-hop {
-    0% { transform: translateY(0); }
-    45% { transform: translateY(-7px) rotate(-2deg); }
-    100% { transform: translateY(0); }
+    0% { transform: translateY(0) scale(1); }
+    45% { transform: translateY(-10px) scale(1.05) rotate(-2deg); }
+    100% { transform: translateY(0) scale(1); }
   }
-  @media (max-width: 560px) {
-    .pip-spot {
-      flex-direction: column;
-      text-align: center;
+
+  /* Keep narrow viewports uncluttered; hide fixed side art below desktop width */
+  @media (max-width: 1240px) {
+    .pip-figure img {
+      width: 172px;
+      height: 172px;
     }
-    .pip-meta {
-      align-items: center;
+    .pip-ambient {
+      right: 8px;
+      bottom: 12px;
+    }
+  }
+
+  @media (max-width: 960px) {
+    .pip-ambient {
+      display: none;
     }
   }
 </style>

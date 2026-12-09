@@ -1,11 +1,11 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev: quiet, editorial, zero-bloat landing page
+// premier.dev: editorial, atmospheric landing page with ambient Pip art and interactive Shiki showcase
 import { Code } from "astro:components";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
 import { premierDarkTheme } from "../styles/premier-theme";
 
-const premierTheme = {
+const codeTheme = {
   ...premierDarkTheme,
   colors: {
     ...premierDarkTheme.colors,
@@ -13,25 +13,107 @@ const premierTheme = {
   },
 };
 
-const snippet = `export const refund = premier.durable(async (ctx, req) => {
-  const hold = await ctx.step("hold", {
-    run: () => stripe.hold(req.id, req.amount),
-    compensate: (h) => stripe.release(h.id),
-  });
+const tabs = [
+  {
+    id: "workflow",
+    label: "refund.cell.ts",
+    lang: "ts" as const,
+    code: `import { premier, type DurableContext } from "@premier/core";
 
-  // Hibernates the Durable Object ($0 idle)
-  const ok = await ctx.waitEvent("approval", { timeout: "7d" });
-  if (!ok) throw new Error("declined");
+export const refund = premier.durable(
+  { name: "refund" },
+  async (ctx: DurableContext, req: { id: string; cents: number }) => {
+    const key = ctx.secret("STRIPE_KEY");
 
-  await ctx.step("capture", () => stripe.capture(hold.id));
-});`;
+    const hold = await ctx.step("hold", {
+      run: async () => stripe.hold(await key.reveal(), req.id, req.cents),
+      compensate: async (h) => stripe.release(await key.reveal(), h.id),
+    });
+
+    // Hibernates the Durable Object at $0 idle for up to 7 days
+    const ok = await ctx.waitEvent<boolean>("approval", { timeout: "7d" });
+    if (!ok) throw new Error("declined");
+
+    await ctx.step("capture", async () =>
+      stripe.capture(await key.reveal(), hold.id),
+    );
+    return { ok: true, holdId: hold.id };
+  },
+);`,
+  },
+  {
+    id: "compiled",
+    label: "refund.compiled.ts",
+    lang: "ts" as const,
+    code: `// Emitted by Premier's Rust compiler (premier_lower)
+// Replay-free switch($f.$pc) state machine with dead-slot collection
+export const Refund = Object.freeze({
+  $kind: "premier.compiled",
+  name: "refund",
+  step($f, ctx, $resumeVal, $hasResume) {
+    while (true) {
+      switch ($f.$pc) {
+        case 0: // Bind SecretRef, suspend ctx.step("hold") -> PC 1
+        case 1: // delete $f.s.req (dead slot); hibernate waitEvent -> PC 2
+        case 2: // Branch on approval; throw triggers LIFO rollback of "hold"
+        case 3: // Suspend ctx.step("capture") -> PC 4
+        case 4:
+          return { kind: "RETURN", value: { ok: true, holdId: $f.s.hold.id } };
+      }
+    }
+  },
+});`,
+  },
+  {
+    id: "test",
+    label: "refund.test.ts",
+    lang: "ts" as const,
+    code: `import test from "node:test";
+import assert from "node:assert/strict";
+import { createTestRuntime, verifyCrashSafety } from "@premier/testing";
+import { Refund } from "../src/generated/refund.compiled.ts";
+
+test("survives eviction and 7-day timeout in < 20 ms", async () => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test" } });
+
+  const handle = await rt.start(Refund, { id: "ord_9", cents: 4200 });
+  await rt.simulateEviction(handle); // Wipe isolate RAM completely
+  await rt.clock.advance("7d");
+  await rt.clock.advance("1s");
+
+  await assert.rejects(() => handle.result());
+  assert.equal(rt.metrics(handle).intermediateAlarmPolls, 0);
+  rt.close();
+});`,
+  },
+  {
+    id: "deploy",
+    label: "cloudflare.config.ts",
+    lang: "ts" as const,
+    code: `import { defineConfig, bindings, exports } from "cf/config";
+import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  name: "premier-refund-agent",
+  compatibilityDate: "2026-12-08",
+  compatibilityFlags: ["nodejs_compat", "nodejs_als"],
+  entrypoint,
+  exports: {
+    RefundCell: exports.durableObject({ storage: "sqlite" }),
+  },
+  bindings: {
+    REFUND_CELL: bindings.durableObject({ className: "RefundCell" }),
+  },
+});`,
+  },
+];
 ---
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>premier</title>
+    <title>premier: Durable TypeScript</title>
     <meta
       name="description"
       content="A Rust compiler and replay-free durable actor runtime for Cloudflare Workers and Durable Objects."
@@ -48,18 +130,20 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
     <style>
       *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
       :root {
-        --bg: #0a0a0b;
-        --fg: #ededef;
-        --muted: #8e8e93;
-        --dim: #52525b;
-        --rule: rgba(255, 255, 255, 0.08);
+        --bg: #09090b;
+        --surface: #0e0e13;
+        --fg: #f4f4f5;
+        --muted: #9898a3;
+        --dim: #5c5c68;
+        --rule: rgba(255, 255, 255, 0.07);
         --accent: #7c6bff;
+        --accent-bright: #a799ff;
         --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       }
@@ -69,17 +153,33 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         font-family: var(--sans);
         -webkit-font-smoothing: antialiased;
         text-rendering: optimizeLegibility;
+        overflow-x: hidden;
       }
       a { color: inherit; text-decoration: none; }
 
-      .col {
-        max-width: 640px;
-        margin: 0 auto;
-        padding: 0 24px;
+      /* Subtle atmospheric top aurora behind hero */
+      .aurora {
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 620px;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 55% 45% at 72% 16%, rgba(124, 107, 255, 0.16), transparent 72%),
+          radial-gradient(ellipse 40% 35% at 20% 8%, rgba(99, 102, 241, 0.09), transparent 70%);
+        z-index: 0;
       }
 
+      .wrap {
+        position: relative;
+        z-index: 1;
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 0 28px;
+      }
+
+      /* Navigation */
       header {
-        padding: 40px 0 88px;
+        padding: 32px 0 64px;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -88,107 +188,321 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
       .wordmark {
         display: inline-flex;
         align-items: center;
-        gap: 9px;
+        gap: 10px;
         font-weight: 600;
+        font-size: 15px;
         letter-spacing: -0.02em;
         color: var(--fg);
       }
       .wordmark-icon {
         display: inline-flex;
-        width: 22px;
-        height: 22px;
-        flex-shrink: 0;
+        width: 24px;
+        height: 24px;
       }
-      .wordmark-icon svg {
-        width: 100%;
-        height: 100%;
-      }
+      .wordmark-icon svg { width: 100%; height: 100%; }
       nav {
         display: flex;
-        gap: 24px;
+        gap: 28px;
         color: var(--muted);
       }
+      nav a { transition: color 0.15s; }
       nav a:hover { color: var(--fg); }
 
+      /* Hero: asymmetric editorial split with large ambient floating Pip */
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(240px, 0.85fr);
+        align-items: center;
+        gap: 32px;
+        padding-bottom: 72px;
+      }
       h1 {
-        font-size: clamp(32px, 5vw, 44px);
-        font-weight: 500;
-        letter-spacing: -0.035em;
-        line-height: 1.12;
-        margin-bottom: 20px;
+        font-size: clamp(40px, 6.2vw, 64px);
+        font-weight: 600;
+        letter-spacing: -0.04em;
+        line-height: 1.04;
+        margin-bottom: 22px;
+        background: linear-gradient(180deg, #ffffff 30%, #b8b8c8 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
       }
       .lead {
-        font-size: 16px;
+        font-size: 17px;
         line-height: 1.65;
         color: var(--muted);
-        margin-bottom: 32px;
+        max-width: 520px;
+        margin-bottom: 34px;
       }
-
       .cta-row {
         display: flex;
         align-items: center;
-        gap: 24px;
+        gap: 16px;
         flex-wrap: wrap;
-        margin-bottom: 64px;
+      }
+      .primary-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 42px;
+        padding: 0 20px;
+        border-radius: 9px;
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 500;
+        transition: background 0.15s, transform 0.15s;
+      }
+      .primary-btn:hover {
+        background: #8b7cff;
+        transform: translateY(-1px);
       }
       .install {
-        background: none;
-        border: none;
-        border-bottom: 1px solid var(--rule);
-        padding: 4px 0 6px;
+        height: 42px;
+        padding: 0 15px;
+        border-radius: 9px;
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid var(--rule);
         font-family: var(--mono);
-        font-size: 13.5px;
+        font-size: 13px;
         color: var(--fg);
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         gap: 10px;
-        transition: border-color 0.15s;
+        transition: border-color 0.15s, background 0.15s;
       }
-      .install:hover { border-color: var(--muted); }
+      .install:hover {
+        border-color: rgba(124, 107, 255, 0.45);
+        background: rgba(124, 107, 255, 0.07);
+      }
       .install .p { color: var(--dim); user-select: none; }
-      .install .copied { font-family: var(--sans); font-size: 12px; color: var(--accent); }
+      .install .copied { font-family: var(--sans); font-size: 12px; color: var(--accent-bright); }
 
-      .doc-link {
-        font-size: 14px;
-        color: var(--accent);
-        font-weight: 500;
+      /* Hero mascot stage: completely borderless, seamlessly blended into #09090B */
+      .hero-pip {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
       }
-      .doc-link:hover { opacity: 0.85; }
+      .hero-pip-btn {
+        position: relative;
+        background: transparent;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        animation: floatSlow 6s ease-in-out infinite;
+        transition: transform 0.25s ease;
+      }
+      .hero-pip-btn:hover { transform: scale(1.03); }
+      .hero-pip-btn img {
+        display: block;
+        width: min(330px, 100%);
+        height: auto;
+        mix-blend-mode: lighten;
+        -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
+        mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
+      }
+      .hero-pip-quip {
+        margin-top: 6px;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--dim);
+        min-height: 20px;
+        transition: color 0.15s;
+      }
+      .hero-pip-quip.active { color: var(--accent-bright); }
 
-      pre.astro-code {
-        margin: 0 0 64px;
-        padding: 24px 0;
-        background: transparent !important;
+      @keyframes floatSlow {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-9px); }
+      }
+
+      /* Proof bar: pure typography, no boxes */
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 20px;
+        padding: 26px 0;
         border-top: 1px solid var(--rule);
         border-bottom: 1px solid var(--rule);
+        margin-bottom: 72px;
+      }
+      .metric strong {
+        display: block;
+        font-family: var(--mono);
+        font-size: 20px;
+        font-weight: 500;
+        color: var(--fg);
+        letter-spacing: -0.02em;
+        margin-bottom: 4px;
+      }
+      .metric span {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* Single flush interactive Shiki code showcase */
+      .showcase {
+        margin-bottom: 96px;
+        border-radius: 12px;
+        background: var(--surface);
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        overflow: hidden;
+      }
+      .tabbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 16px;
+        background: #111117;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        overflow-x: auto;
+      }
+      .tabs {
+        display: flex;
+        gap: 4px;
+      }
+      .tab {
+        background: none;
+        border: none;
+        border-bottom: 2px solid transparent;
+        padding: 13px 14px 11px;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        color: var(--dim);
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 0.15s, border-color 0.15s;
+      }
+      .tab:hover { color: var(--muted); }
+      .tab.active {
+        color: var(--fg);
+        border-bottom-color: var(--accent);
+      }
+      .play-link {
+        font-size: 12.5px;
+        color: var(--accent-bright);
+        white-space: nowrap;
+        padding-left: 12px;
+      }
+      .play-link:hover { text-decoration: underline; }
+      .panel { display: none; }
+      .panel.active { display: block; }
+      .panel :global(pre.astro-code) {
+        margin: 0;
+        padding: 24px 26px;
+        background: transparent !important;
         overflow-x: auto;
         font-family: var(--mono);
         font-size: 13px;
         line-height: 1.7;
       }
-      pre.astro-code code {
-        font-family: inherit;
-      }
 
-      .notes {
+      /* Editorial alternating spreads with large ambient borderless Pip art */
+      .spreads {
         display: flex;
         flex-direction: column;
-        gap: 24px;
-        margin-bottom: 80px;
+        gap: 88px;
+        margin-bottom: 104px;
       }
-      .notes p {
-        font-size: 15px;
-        line-height: 1.65;
+      .spread {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 260px;
+        align-items: center;
+        gap: 48px;
+      }
+      .spread.flip {
+        grid-template-columns: 260px minmax(0, 1fr);
+      }
+      .spread.flip .spread-art { order: -1; }
+      .eyebrow {
+        display: inline-block;
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--accent-bright);
+        margin-bottom: 10px;
+      }
+      .spread h2 {
+        font-size: clamp(24px, 3.2vw, 32px);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+        margin-bottom: 14px;
+      }
+      .spread p {
+        font-size: 15.5px;
+        line-height: 1.7;
         color: var(--muted);
+        margin-bottom: 16px;
       }
-      .notes strong {
-        color: var(--fg);
+      .spread a.more {
+        font-size: 14px;
         font-weight: 500;
+        color: var(--accent-bright);
+      }
+      .spread a.more:hover { opacity: 0.8; }
+      .spread-art {
+        position: relative;
+        display: flex;
+        justify-content: center;
+      }
+      .spread-art::before {
+        content: "";
+        position: absolute;
+        inset: 16%;
+        border-radius: 999px;
+        background: radial-gradient(circle, rgba(124, 107, 255, 0.16), transparent 72%);
+        filter: blur(26px);
+        pointer-events: none;
+      }
+      .spread-art img {
+        position: relative;
+        display: block;
+        width: 240px;
+        height: 240px;
+        object-fit: contain;
+        mix-blend-mode: lighten;
+        -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
+        mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
+      }
+
+      /* Closing band */
+      .closing {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 210px;
+        align-items: center;
+        gap: 32px;
+        padding: 48px 0 64px;
+        border-top: 1px solid var(--rule);
+      }
+      .closing h2 {
+        font-size: clamp(24px, 3.5vw, 34px);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        margin-bottom: 12px;
+      }
+      .closing p {
+        font-size: 15.5px;
+        color: var(--muted);
+        margin-bottom: 24px;
+        max-width: 480px;
+        line-height: 1.65;
+      }
+      .closing img {
+        display: block;
+        width: 200px;
+        height: 200px;
+        object-fit: contain;
+        mix-blend-mode: lighten;
+        -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 56%, transparent 94%);
+        mask-image: radial-gradient(circle at 50% 50%, #000 56%, transparent 94%);
+        margin-left: auto;
       }
 
       footer {
-        padding: 28px 0 64px;
+        padding: 26px 0 56px;
         border-top: 1px solid var(--rule);
         display: flex;
         justify-content: space-between;
@@ -198,30 +512,25 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         color: var(--dim);
       }
       footer a:hover { color: var(--fg); }
-      .flinks { display: flex; gap: 20px; }
-      .pip-peek {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        background: none;
-        border: none;
-        padding: 0;
-        color: var(--dim);
-        font: inherit;
-        cursor: pointer;
-        transition: color 0.15s;
-      }
-      .pip-peek:hover { color: var(--fg); }
-      .pip-peek img {
-        width: 24px;
-        height: 24px;
-        border-radius: 6px;
-        mix-blend-mode: lighten;
+      .flinks { display: flex; gap: 22px; }
+
+      @media (max-width: 780px) {
+        header { padding: 24px 0 40px; }
+        .hero, .spread, .spread.flip, .closing {
+          grid-template-columns: 1fr;
+          gap: 28px;
+        }
+        .spread.flip .spread-art { order: 0; }
+        .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .hero-pip-btn img { width: 230px; }
+        .spread-art img, .closing img { width: 190px; height: 190px; margin: 0 auto; }
       }
     </style>
   </head>
   <body>
-    <div class="col">
+    <div class="aurora" aria-hidden="true"></div>
+
+    <div class="wrap">
       <header>
         <a class="wordmark" href="/">
           <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
@@ -229,86 +538,228 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         </a>
         <nav>
           <a href="/docs/quickstart">Docs</a>
+          <a href="/docs/architecture">Architecture</a>
           <a href="/playground">Playground</a>
           <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
       </header>
 
       <main>
-        <h1>Durable TypeScript.</h1>
-        <p class="lead">
-          A Rust compiler and replay-free runtime for Cloudflare Workers and Durable
-          Objects. Plain async functions that survive crashes, roll back failed steps,
-          and hibernate for days at zero idle cost.
-        </p>
+        <section class="hero">
+          <div>
+            <h1>Durable TypeScript.</h1>
+            <p class="lead">
+              A Rust compiler and replay-free actor runtime for Cloudflare Workers and
+              SQLite Durable Objects. Write plain async functions that survive crashes,
+              roll back failed steps, and hibernate for days at zero idle cost.
+            </p>
+            <div class="cta-row">
+              <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
+              <button id="copy-cmd" class="install" type="button">
+                <span class="p">$</span>
+                <span>npx create-premier</span>
+                <span id="copy-state" class="copied"></span>
+              </button>
+            </div>
+          </div>
 
-        <div class="cta-row">
-          <button id="copy-cmd" class="install" type="button">
-            <span class="p">$</span>
-            <span>npx create-premier</span>
-            <span id="copy-state" class="copied"></span>
-          </button>
-          <a class="doc-link" href="/docs/quickstart">Read the docs &rarr;</a>
-        </div>
+          <div class="hero-pip">
+            <button id="hero-pip-btn" class="hero-pip-btn" type="button" aria-label="Wake Pip">
+              <img id="hero-pip-img" src="/mascot/pip-sleeping.jpg" alt="Pip sleeping on a hexagonal Cell" width="330" height="330" />
+            </button>
+            <span id="hero-pip-quip" class="hero-pip-quip">Cell hibernating ($0 idle) · click Pip</span>
+          </div>
+        </section>
 
-        <Code code={snippet} lang="ts" theme={premierTheme} />
+        <section class="metrics" aria-label="Key metrics">
+          <div class="metric">
+            <strong>O(1)</strong>
+            <span>Crash resume without replay</span>
+          </div>
+          <div class="metric">
+            <strong>$0 idle</strong>
+            <span>DO SQLite + WS hibernation</span>
+          </div>
+          <div class="metric">
+            <strong>&lt; 20 ms</strong>
+            <span>Local 7-day virtual clock tests</span>
+          </div>
+          <div class="metric">
+            <strong>&lt;= 4 KiB</strong>
+            <span>Deterministic CBOR codec</span>
+          </div>
+        </section>
 
-        <div class="notes">
-          <p>
-            <strong>Compiled, not replayed.</strong> Lowers async TypeScript to a flat
-            state machine with dead-slot collection and compile-time secret boundaries,
-            resuming from crashes in O(1).
-          </p>
-          <p>
-            <strong>Native to Cloudflare.</strong> Targets Workers, SQLite Durable Objects,
-            Alarms, and Hibernatable WebSockets through <code>cf 1.0</code> with no
-            external orchestrator or database.
-          </p>
-          <p>
-            <strong>Tested in milliseconds.</strong> Fast-forward 7-day sleeps, inject
-            isolate evictions, and fuzz every crash boundary locally on in-memory SQLite
-            in under 20&nbsp;ms.
-          </p>
-        </div>
+        <section class="showcase" aria-label="Code examples">
+          <div class="tabbar">
+            <div class="tabs" role="tablist">
+              {tabs.map((t, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class={`tab ${i === 0 ? "active" : ""}`}
+                  data-tab={t.id}
+                  aria-selected={i === 0 ? "true" : "false"}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <a class="play-link" href="/playground">Open Playground &rarr;</a>
+          </div>
+          {tabs.map((t, i) => (
+            <div class={`panel ${i === 0 ? "active" : ""}`} data-panel={t.id}>
+              <Code code={t.code} lang={t.lang} theme={codeTheme} />
+            </div>
+          ))}
+        </section>
+
+        <section class="spreads">
+          <article class="spread">
+            <div>
+              <span class="eyebrow">01 / COMPILED, NOT REPLAYED</span>
+              <h2>Jump straight to the next line.</h2>
+              <p>
+                Premier lowers standard async TypeScript with Oxc into a flat
+                <code>switch ($f.$pc)</code> state machine. Backward liveness deletes dead
+                variables before writing to SQLite, so waking after a crash or a 7-day
+                sleep resumes in O(1) with zero history replay.
+              </p>
+              <a class="more" href="/docs/architecture">Explore the interactive architecture &rarr;</a>
+            </div>
+            <div class="spread-art">
+              <img src="/mascot/pip-bookmark.jpg" alt="Pip jumping straight to a blue-violet bookmark" width="240" height="240" loading="lazy" />
+            </div>
+          </article>
+
+          <article class="spread flip">
+            <div>
+              <span class="eyebrow">02 / PROMOTED LIFO SAGAS</span>
+              <h2>Built-in undo across parallel branches.</h2>
+              <p>
+                Attach a <code>compensate</code> handler directly to any step. When a later
+                call throws or the workflow cancels, Premier skips broad
+                <code>catch {}</code> blocks, runs <code>finally</code>, and unwinds completed
+                work in strict reverse order, even across isolate evictions.
+              </p>
+              <a class="more" href="/docs/sagas">See Sagas &amp; Rollback &rarr;</a>
+            </div>
+            <div class="spread-art">
+              <img src="/mascot/pip-saga.jpg" alt="Pip pressing the glowing Saga rewind button" width="240" height="240" loading="lazy" />
+            </div>
+          </article>
+
+          <article class="spread">
+            <div>
+              <span class="eyebrow">03 / COMPILE-TIME SECURITY</span>
+              <h2>Secrets cannot cross checkpoints.</h2>
+              <p>
+                Hold opaque <code>SecretRef</code> handles across sleeps and reveal them
+                strictly inside <code>ctx.step</code>. Any accidental leak fails compilation
+                with <code>PREMIER_E301</code>, while runtime error normalization scrubs raw,
+                URL-encoded, Base64, and HTTP Basic secrets automatically.
+              </p>
+              <a class="more" href="/docs/security">Read Secrets &amp; Security &rarr;</a>
+            </div>
+            <div class="spread-art">
+              <img src="/mascot/pip-vault.jpg" alt="Pip guarding a glowing blue-violet padlock" width="240" height="240" loading="lazy" />
+            </div>
+          </article>
+
+          <article class="spread flip">
+            <div>
+              <span class="eyebrow">04 / MILLISECOND SIMULATION</span>
+              <h2>Fuzz every crash boundary locally.</h2>
+              <p>
+                Run workflows on in-memory <code>node:sqlite</code> with a virtual clock
+                that fast-forwards multi-week sleeps in under a millisecond. Call
+                <code>verifyCrashSafety</code> to inject an eviction before and after every
+                step and prove bit-identical recovery.
+              </p>
+              <a class="more" href="/docs/testing">Read Testing (&lt;20 ms) &rarr;</a>
+            </div>
+            <div class="spread-art">
+              <img src="/mascot/pip-timetravel.jpg" alt="Pip spinning a virtual fast-forward clock" width="240" height="240" loading="lazy" />
+            </div>
+          </article>
+        </section>
+
+        <section class="closing">
+          <div>
+            <h2>Ship straight to Cloudflare with <code>cf 1.0</code>.</h2>
+            <p>
+              Workers, SQLite Durable Objects, Hibernatable WebSockets, V8-ICU cron,
+              GCRA rate limiting, and AI spend caps from one typed codebase.
+            </p>
+            <div class="cta-row">
+              <a class="primary-btn" href="/docs/quickstart">Start in 60 seconds &rarr;</a>
+              <a class="install" href="/docs/explained-simply">Read Explained Simply</a>
+            </div>
+          </div>
+          <img src="/mascot/pip-deploy.jpg" alt="Pip surfing a cloud hoverboard" width="200" height="200" loading="lazy" />
+        </section>
       </main>
 
       <footer>
-        <button id="home-pip" class="pip-peek" type="button" title="Click Pip">
-          <img src="/mascot/pip-sleeping.jpg" alt="Pip sleeping" width="24" height="24" />
-          <span id="home-pip-label">MIT / Apache-2.0</span>
-        </button>
+        <span>MIT / Apache-2.0 · Open Source</span>
         <div class="flinks">
           <a href="/docs/quickstart">Quickstart</a>
-          <a href="/docs/architecture">Architecture</a>
+          <a href="/docs/primitives">Channels &amp; AI</a>
+          <a href="/docs/faq">FAQ</a>
           <a href="/llms.txt">llms.txt</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </div>
       </footer>
     </div>
 
     <script is:inline>
-      const btn = document.getElementById('copy-cmd');
-      const state = document.getElementById('copy-state');
-      btn?.addEventListener('click', async () => {
+      // Copy install command
+      const copyBtn = document.getElementById('copy-cmd');
+      const copyState = document.getElementById('copy-state');
+      copyBtn?.addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText('npx create-premier');
-          if (state) {
-            state.textContent = 'copied';
-            setTimeout(() => { state.textContent = ''; }, 1400);
+          if (copyState) {
+            copyState.textContent = 'copied';
+            setTimeout(() => { copyState.textContent = ''; }, 1400);
           }
         } catch {}
       });
 
-      const pipBtn = document.getElementById('home-pip');
-      const pipLabel = document.getElementById('home-pip-label');
-      const pipImg = pipBtn?.querySelector('img');
-      const pipLines = ['Woke in 0.4 ms. Zero replay.', '$0.000000 idle.', 'MIT / Apache-2.0'];
-      let pipIdx = 0;
+      // Code showcase tabs
+      const tabBtns = document.querySelectorAll('[data-tab]');
+      const panels = document.querySelectorAll('[data-panel]');
+      tabBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-tab');
+          tabBtns.forEach((b) => {
+            const on = b.getAttribute('data-tab') === id;
+            b.classList.toggle('active', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+          });
+          panels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-panel') === id));
+        });
+      });
+
+      // Interactive hero Pip Easter egg
+      const pipBtn = document.getElementById('hero-pip-btn');
+      const pipImg = document.getElementById('hero-pip-img');
+      const pipQuip = document.getElementById('hero-pip-quip');
+      const states = [
+        { img: '/mascot/pip-bookmark.jpg', text: 'Woke in 0.4 ms · resumed at $pc (0 steps replayed)' },
+        { img: '/mascot/pip-saga.jpg', text: 'Compensations armed · LIFO rollback ready' },
+        { img: '/mascot/pip-vault.jpg', text: 'Secrets locked · PREMIER_E301 active' },
+        { img: '/mascot/pip-sleeping.jpg', text: 'Cell hibernating ($0 idle) · click Pip' },
+      ];
+      let sIdx = 0;
       pipBtn?.addEventListener('click', () => {
-        if (!pipLabel) return;
-        const msg = pipLines[pipIdx % pipLines.length];
-        pipLabel.textContent = msg;
-        if (pipImg) pipImg.src = msg.startsWith('MIT') ? '/mascot/pip-sleeping.jpg' : '/mascot/pip-bookmark.jpg';
-        pipIdx++;
+        const next = states[sIdx % states.length];
+        if (pipImg) pipImg.src = next.img;
+        if (pipQuip) {
+          pipQuip.textContent = next.text;
+          pipQuip.classList.toggle('active', sIdx % states.length !== states.length - 1);
+        }
+        sIdx++;
       });
     </script>
   </body>
