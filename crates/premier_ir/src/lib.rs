@@ -265,8 +265,8 @@ fn rewrite_expr_with_slots(
         Remove(Span),
     }
     let mut edits: Vec<Edit> = Vec::new();
-    for (sp, name) in collector.hits {
-        edits.push(Edit::Replace(sp, format!("$f.s.{name}")));
+    for (sp, rep) in collector.hits {
+        edits.push(Edit::Replace(sp, rep));
     }
     for sp in ts_strips {
         edits.push(Edit::Remove(sp));
@@ -357,7 +357,7 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
         let name = id.name.as_str();
         if self.slots.contains(name) && !self.shadowed.contains(name) {
-            self.hits.push((id.span, name.to_owned()));
+            self.hits.push((id.span, format!("$f.s.{name}")));
             self.used.insert(name.to_owned());
         }
     }
@@ -561,20 +561,18 @@ impl<'a> CfgBuilder<'a> {
                 if let Expression::AwaitExpression(aw) = &es.expression {
                     if let Some((kind, label)) = self.classify_suspend(&aw.argument) {
                         if kind == SuspendKind::ContinueAsNew {
-                            let input_js = match &aw.argument {
+                            let (input_js, used) = match &aw.argument {
                                 Expression::CallExpression(c) => c
                                     .arguments
                                     .first()
-                                    .map(|a| {
-                                        let sp = a.span();
-                                        self.source[sp.start as usize..sp.end as usize].to_owned()
-                                    })
-                                    .unwrap_or_else(|| "undefined".into()),
-                                _ => "undefined".into(),
+                                    .and_then(|a| a.as_expression())
+                                    .map(|e| rewrite_expr_with_slots(self.source, e, &self.slots_set))
+                                    .unwrap_or_else(|| ("undefined".into(), Vec::new())),
+                                _ => ("undefined".into(), Vec::new()),
                             };
                             self.blocks[self.current_pc].term = CfgTerminator::ContinueAsNew {
                                 input_js,
-                                used_slots: Vec::new(),
+                                used_slots: used,
                             };
                             self.current_pc = self.new_block();
                             return;

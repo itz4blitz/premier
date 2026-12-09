@@ -92,8 +92,24 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
     let _ = writeln!(out, "    while (true) {{");
     let _ = writeln!(out, "      switch ($f.$pc) {{");
 
+    let mut incoming_res_slots: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    for b in &f.blocks {
+        if let CfgTerminator::Suspend { result_slot: Some(rs), resume_pc, .. } = &b.term {
+            incoming_res_slots.insert(*resume_pc, rs.clone());
+        }
+    }
+
     for blk in &f.blocks {
         let _ = writeln!(out, "        case {}: {{", blk.pc);
+        // Null dead slots strictly at block entry (AFTER previous step/suspend has completed!)
+        if blk.pc > 0 {
+            let res_slot = incoming_res_slots.get(&blk.pc);
+            for slot in &f.slots {
+                if !blk.live_in.contains(slot) && res_slot != Some(slot) {
+                    let _ = writeln!(out, "          delete $f.s.{slot};");
+                }
+            }
+        }
         for instr in &blk.instrs {
             match instr {
                 CfgInstr::BindSlot { slot, expr_js, .. } => {
@@ -129,13 +145,6 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                 resume_pc,
                 ..
             } => {
-                // Null slots that are NOT live at resume_pc so checkpoints stay minimal!
-                let live_at_resume = &f.blocks[*resume_pc].live_in;
-                for slot in &f.slots {
-                    if !live_at_resume.contains(slot) && result_slot.as_deref() != Some(slot.as_str()) {
-                        let _ = writeln!(out, "          delete $f.s.{slot};");
-                    }
-                }
                 let _ = writeln!(out, "          const $op = ({op_expr_js});");
                 let _ = writeln!(out, "          $f.$pc = {resume_pc};");
                 let _ = writeln!(

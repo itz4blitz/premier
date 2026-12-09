@@ -22,10 +22,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Rust workspace tests
-        run: cargo test --workspace
-      - name: Run TypeScript package tests
-        run: node --test packages/core/test/core.test.mjs packages/cde/test/cde.test.mjs
+      - name: Build native compiler & run Rust workspace tests
+        run: |
+          cargo build -p premier_compiler_cli
+          cargo test --workspace
+      - name: Run TypeScript & E2E Vertical-Slice (VS-01..VS-10) tests
+        run: node --test packages/core/test/core.test.mjs packages/cde/test/cde.test.mjs tests/e2e/vertical-slice/vs01-to-vs10.test.mjs
       - name: Enforce bundle size & zero-eval gates
         run: node scripts/check-bundle-sizes.mjs
       - name: Enforce SPDX license & DO SQLite invariants

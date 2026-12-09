@@ -25,7 +25,11 @@ const files = SCAN_DIRS.flatMap((d) => walk(path.join(ROOT, d)));
 for (const f of files) {
   const rel = path.relative(ROOT, f);
   const text = fs.readFileSync(f, "utf8");
-  if (!text.startsWith("// SPDX-License-Identifier: MIT OR Apache-2.0")) {
+  const hasSpdx =
+    text.startsWith("// SPDX-License-Identifier: MIT OR Apache-2.0") ||
+    text.startsWith("#!/usr/bin/env node\n// SPDX-License-Identifier: MIT OR Apache-2.0") ||
+    text.startsWith("#!/usr/bin/env node\r\n// SPDX-License-Identifier: MIT OR Apache-2.0");
+  if (!hasSpdx) {
     console.error(`FAIL [SPDX]: missing MIT OR Apache-2.0 SPDX header in ${rel}`);
     failed = true;
   }

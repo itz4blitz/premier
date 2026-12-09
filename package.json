@@ -10,8 +10,8 @@
   },
   "scripts": {
     "test:conformance": "python conformance/run_all.py",
-    "test:rust": "cargo test --workspace",
-    "test:ts": "node --test packages/core/test/*.test.mjs packages/cde/test/*.test.mjs",
+    "test:rust": "cargo build -p premier_compiler_cli && cargo test --workspace",
+    "test:ts": "node --test packages/core/test/*.test.mjs packages/cde/test/*.test.mjs tests/e2e/vertical-slice/*.test.mjs",
     "check:sizes": "node scripts/check-bundle-sizes.mjs",
     "check:invariants": "node scripts/check-invariants.mjs",
     "test": "pnpm test:rust && pnpm test:ts && pnpm check:sizes && pnpm check:invariants && pnpm test:conformance"

@@ -7,9 +7,9 @@ export const FLAG_SPILLOVER = 0x02;
 export const FLAG_CYCLES = 0x04;
 
 export const PROFILES = Object.freeze({
-  WIRE_EXTERNAL: Object.freeze({ allowDeflate: false, allowCycles: false, allowInternalTags: false, maxBytes: 262_144, maxDecompressedBytes: 262_144, maxDepth: 32, maxNodes: 100_000 }),
-  WIRE_SANDBOX: Object.freeze({ allowDeflate: true, allowCycles: false, allowInternalTags: false, maxBytes: 4_194_304, maxDecompressedBytes: 4_194_304, maxDepth: 64, maxNodes: 100_000 }),
-  STORAGE_LOCAL: Object.freeze({ allowDeflate: true, allowCycles: true, allowInternalTags: true, maxBytes: 4_194_304, maxDecompressedBytes: 4_194_304, maxDepth: 64, maxNodes: 100_000 }),
+  WIRE_EXTERNAL: Object.freeze({ allowDeflate: false, allowCycles: false, allowInternalTags: false, maxBytes: 262144, maxDecompressedBytes: 262144, maxDepth: 32, maxNodes: 100000 }),
+  WIRE_SANDBOX: Object.freeze({ allowDeflate: true, allowCycles: false, allowInternalTags: false, maxBytes: 4194304, maxDecompressedBytes: 4194304, maxDepth: 64, maxNodes: 100000 }),
+  STORAGE_LOCAL: Object.freeze({ allowDeflate: true, allowCycles: true, allowInternalTags: true, maxBytes: 4194304, maxDecompressedBytes: 4194304, maxDepth: 64, maxNodes: 100000 }),
 });
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -136,6 +136,7 @@ function encodeItem(v, out) {
     return;
   }
   if (typeof v === "object") {
+    if (v.constructor?.name === "SecretRef") { writeHead(out, 6, 40965); return encodeItem(v.keyName, out); }
     if (typeof v.$tag === "number") {
       writeHead(out, 6, v.$tag);
       if ("payload" in v && Object.keys(v).length === 2) return encodeItem(v.payload, out);
@@ -239,7 +240,7 @@ export function decode(rawBytes, profileName, opts = {}) {
     if (mt === 5) {
       const len = readArg(ai);
       if (len * 2 > body.length - pos) fail("UNEXPECTED_EOF", "map");
-      const obj = Object.create(null);
+      const obj = {};
       if (sharedSlot >= 0) shared[sharedSlot] = obj;
       decodePairs(len, depth, (k, v) => {
         if (typeof k === "string" && FORBIDDEN_KEYS.has(k)) fail("FORBIDDEN_KEY", k);

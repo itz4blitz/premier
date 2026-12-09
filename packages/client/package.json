@@ -1,0 +1,14 @@
+{
+  "name": "@premier/client",
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src"
+  ]
+}
