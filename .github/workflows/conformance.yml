@@ -1,16 +1,13 @@
-name: Premier Conformance Suite
+name: Premier 20-Gate Conformance Suite
 
 on:
   push:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
-
 jobs:
   conformance:
-    name: 20-Gate Conformance (${{ matrix.os }})
+    name: Conformance (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -18,11 +15,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-      - name: Run 20-Gate Executable Conformance Suite
-        run: python conformance/run_all.py
+          node-version: "24"
+      - name: Run all 20 conformance gates (Pure TypeScript)
+        run: node conformance/run_all.ts

@@ -4,12 +4,10 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "bin": {
-    "premier": "./src/cli.mjs"
+    "premier": "./src/cli.ts"
   },
   "exports": {
-    ".": {
-      "import": "./src/index.mjs"
-    }
+    ".": "./src/index.ts"
   },
   "files": [
     "src"

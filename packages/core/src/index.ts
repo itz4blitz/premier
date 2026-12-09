@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// @premier/core — Zero-dependency decorator-free TypeScript API & Secret<T> / DurableOp guards (ADR-0004, ADR-0013, ADR-0016)
+
+export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
+export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
+declare const __durable: unique symbol;
+declare const __durableOnly: unique symbol;
+const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
+
+export interface DurablePromise<T> {
+  readonly [__durable]: T;
+  then(onfulfilled: (value: T) => unknown, __guard: typeof __durableOnly): never;
+}
+
+export interface SealedRef<T = unknown> {
+  readonly $tag: 40964;
+  readonly token: string;
+  readonly __phantom?: T;
+}
+
+export interface DurableStepContext {
+  readonly idempotencyKey: string;
+  readonly attempt: number;
+  readonly signal: AbortSignal;
+  readonly secret: (ref: SecretRef) => Secret<string>;
+}
+
+export interface DurableContext {
+  step<T>(label: string, fn: (stepCtx: DurableStepContext) => Promise<T> | T): DurablePromise<T>;
+  step<T>(
+    label: string,
+    opts: {
+      run: (stepCtx: DurableStepContext) => Promise<T> | T;
+      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string> }) => Promise<void> | void;
+      retry?: { maxAttempts?: number; backoffMs?: number };
+      timeoutMs?: number;
+      idempotencyKey?: string;
+    },
+  ): DurablePromise<T>;
+  mutate<T>(label: string, fn: (storage: unknown, args?: unknown) => T, args?: unknown): DurablePromise<T>;
+  onRollback(label: string, fn?: (...args: unknown[]) => Promise<void> | void, args?: unknown): void;
+  sleep(label: string, duration: string | number): DurablePromise<void>;
+  waitEvent<T = unknown>(label: string, eventName: string, opts?: { timeout?: string | number }): DurablePromise<T>;
+  now(): DurablePromise<number>;
+  random(): number;
+  uuid(): string;
+  secret(keyName: string): SecretRef;
+  all<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T[]>;
+  continueAsNew(nextInput: unknown): DurablePromise<never>;
+}
+
+export class PremierUncompiledFrameError extends Error {
+  readonly code = "PREMIER_E_UNCOMPILED_FRAME" as const;
+  constructor(message = "DurableOp awaited outside a compiled Premier durable frame") {
+    super(message);
+    this.name = "PremierUncompiledFrameError";
+  }
+}
+
+export class Secret<T extends string | Uint8Array = string> {
+  declare readonly [PREMIER_WIRE]: true;
+  #value: T;
+  constructor(rawValue: T) {
+    if (rawValue === undefined || rawValue === null) {
+      throw new TypeError("Secret value must be defined");
+    }
+    this.#value = rawValue;
+    Object.freeze(this);
+  }
+  expose(_reason?: string): T {
+    return this.#value;
+  }
+  toJSON(): "[REDACTED:Secret]" {
+    return "[REDACTED:Secret]";
+  }
+  toString(): "[REDACTED:Secret]" {
+    return "[REDACTED:Secret]";
+  }
+  valueOf(): "[REDACTED:Secret]" {
+    return "[REDACTED:Secret]";
+  }
+  [Symbol.toPrimitive](): "[REDACTED:Secret]" {
+    return "[REDACTED:Secret]";
+  }
+  [INSPECT_CUSTOM](): "[REDACTED:Secret]" {
+    return "[REDACTED:Secret]";
+  }
+}
+
+Object.defineProperty(Secret.prototype, PREMIER_WIRE, {
+  value: true,
+  writable: false,
+  configurable: false,
+  enumerable: false,
+});
+Object.freeze(Secret.prototype);
+Object.freeze(Secret);
+
+export class SecretRef {
+  readonly keyName: string;
+  constructor(keyName: string) {
+    if (typeof keyName !== "string" || keyName.length === 0) {
+      throw new TypeError("SecretRef requires a non-empty keyName");
+    }
+    this.keyName = keyName;
+    Object.freeze(this);
+  }
+}
+Object.freeze(SecretRef.prototype);
+
+export class DurableOp<T = unknown> implements DurablePromise<T> {
+  readonly [PREMIER_DURABLE_OP] = true as const;
+  declare readonly [__durable]: T;
+  readonly kind: string;
+  readonly payload: unknown;
+  constructor(kind: string, payload: unknown) {
+    this.kind = kind;
+    this.payload = payload;
+    Object.freeze(this);
+  }
+  then(_onfulfilled: (value: T) => unknown, _guard: typeof __durableOnly): never {
+    throw new PremierUncompiledFrameError(
+      `DurableOp(${this.kind}) was passed to native Promise/await outside a compiled Premier state machine`,
+    );
+  }
+}
+Object.freeze(DurableOp.prototype);
+
+export interface RegisteredErrorConstructor {
+  readonly premierErrorCode: string;
+  new (message: string, options?: ErrorOptions): Error & { readonly code: string };
+}
+
+const REGISTERED_ERRORS = new Map<string, RegisteredErrorConstructor>();
+
+export function createRegisteredError(name: string, code: string): RegisteredErrorConstructor {
+  const existing = REGISTERED_ERRORS.get(code);
+  if (existing) return existing;
+  class PremierRegisteredError extends Error {
+    static readonly premierErrorCode = code;
+    readonly code = code;
+    constructor(message: string, options?: ErrorOptions) {
+      super(message, options);
+      this.name = name;
+    }
+  }
+  REGISTERED_ERRORS.set(code, PremierRegisteredError);
+  return PremierRegisteredError;
+}
+
+export function getRegisteredError(code: string): RegisteredErrorConstructor | undefined {
+  return REGISTERED_ERRORS.get(code);
+}
+
+function durable<I, O>(
+  config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" },
+  handler: (ctx: DurableContext, input: I) => Promise<O>,
+) {
+  return Object.freeze({ $kind: "premier.durable" as const, config, handler });
+}
+
+durable.fn = function durableFn<A extends unknown[], O>(
+  name: string,
+  handler: (ctx: DurableContext, ...args: A) => Promise<O>,
+) {
+  return Object.freeze({ $kind: "premier.durable.fn" as const, name, handler });
+};
+
+export const premier = Object.freeze({
+  durable,
+  cell<T>(config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" }, definition: T) {
+    return Object.freeze({ $kind: "premier.cell" as const, config, definition });
+  },
+  worker<T>(config: { name: string }, handler: T) {
+    return Object.freeze({ $kind: "premier.worker" as const, config, handler });
+  },
+  upgrade<O, N>(config: { from: string; to: string }, lens: (oldState: O) => N) {
+    return Object.freeze({ $kind: "premier.upgrade" as const, config, lens });
+  },
+  error: createRegisteredError,
+});

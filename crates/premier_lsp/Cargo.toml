@@ -1,0 +1,19 @@
+[package]
+name = "premier_lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Standalone Premier companion LSP (`premier-lsp`): <5ms diagnostics & quick-fix TextEdits (ADR-0003, ADR-0024)"
+
+[[bin]]
+name = "premier-lsp"
+path = "src/main.rs"
+
+[dependencies]
+premier_analyzer = { path = "../premier_analyzer" }
+premier_oxc = { path = "../premier_oxc" }
+serde.workspace = true
+serde_json.workspace = true

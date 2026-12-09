@@ -5,15 +5,17 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=22.16.0",
+    "node": ">=24.0.0",
     "pnpm": ">=10.0.0"
   },
   "scripts": {
-    "test:conformance": "python conformance/run_all.py",
     "test:rust": "cargo build -p premier_compiler_cli && cargo test --workspace",
-    "test:ts": "node --test packages/core/test/*.test.mjs packages/cde/test/*.test.mjs tests/e2e/vertical-slice/*.test.mjs",
-    "check:sizes": "node scripts/check-bundle-sizes.mjs",
-    "check:invariants": "node scripts/check-invariants.mjs",
-    "test": "pnpm test:rust && pnpm test:ts && pnpm check:sizes && pnpm check:invariants && pnpm test:conformance"
+    "test:ts": "node --test packages/core/test/core.test.ts packages/cde/test/cde.test.ts tests/e2e/vertical-slice/vs01-to-vs10.test.ts",
+    "test:fuzz": "node scripts/fuzz-differential.ts",
+    "bench:ttfd": "node scripts/bench-ttfd.ts",
+    "check:sizes": "node scripts/check-bundle-sizes.ts",
+    "check:invariants": "node scripts/check-invariants.ts",
+    "test:conformance": "node conformance/run_all.ts",
+    "test": "pnpm test:rust && pnpm test:ts && pnpm test:fuzz && pnpm bench:ttfd && pnpm check:sizes && pnpm check:invariants && pnpm test:conformance"
   }
 }

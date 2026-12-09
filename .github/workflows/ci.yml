@@ -1,4 +1,4 @@
-name: Premier CI (Rust + TypeScript + Gates)
+name: Premier CI (Pure Rust + Pure TypeScript)
 
 on:
   push:
@@ -19,18 +19,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build native compiler & run Rust workspace tests
+      - name: Build native Rust compiler & run all 9 crate test suites
         run: |
           cargo build -p premier_compiler_cli
           cargo test --workspace
-      - name: Run TypeScript & E2E Vertical-Slice (VS-01..VS-10) tests
-        run: node --test packages/core/test/core.test.mjs packages/cde/test/cde.test.mjs tests/e2e/vertical-slice/vs01-to-vs10.test.mjs
+      - name: Run TypeScript package & E2E Vertical-Slice (VS-01..VS-10) tests
+        run: node --test packages/core/test/core.test.ts packages/cde/test/cde.test.ts tests/e2e/vertical-slice/vs01-to-vs10.test.ts
+      - name: Run 100-program Differential CFG Fuzzer
+        run: node scripts/fuzz-differential.ts
+      - name: Run TTFD Stopwatch
+        run: node scripts/bench-ttfd.ts
       - name: Enforce bundle size & zero-eval gates
-        run: node scripts/check-bundle-sizes.mjs
-      - name: Enforce SPDX license & DO SQLite invariants
-        run: node scripts/check-invariants.mjs
-      - name: Run 20-gate conformance suite
-        run: python conformance/run_all.py
+        run: node scripts/check-bundle-sizes.ts
+      - name: Enforce Pure Rust+TS, SPDX license & DO SQLite invariants
+        run: node scripts/check-invariants.ts
+      - name: Run 20-gate Conformance Suite
+        run: node conformance/run_all.ts

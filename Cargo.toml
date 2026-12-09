@@ -3,10 +3,12 @@ resolver = "2"
 members = [
   "crates/premier_cde",
   "crates/premier_oxc",
+  "crates/premier_type_oracle",
   "crates/premier_analyzer",
   "crates/premier_ir",
   "crates/premier_lower",
   "crates/premier_lock",
+  "crates/premier_lsp",
   "crates/premier_compiler_cli",
 ]
 

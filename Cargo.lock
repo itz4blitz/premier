@@ -893,6 +893,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "premier_lsp"
+version = "0.1.0"
+dependencies = [
+ "premier_analyzer",
+ "premier_oxc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "premier_oxc"
 version = "0.1.0"
 dependencies = [
@@ -904,6 +914,16 @@ dependencies = [
  "oxc_span",
  "serde",
  "sqlparser",
+]
+
+[[package]]
+name = "premier_type_oracle"
+version = "0.1.0"
+dependencies = [
+ "oxc_span",
+ "rustc-hash",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

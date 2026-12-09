@@ -4,12 +4,10 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "bin": {
-    "create-premier": "./src/index.mjs"
+    "create-premier": "./src/index.ts"
   },
   "exports": {
-    ".": {
-      "import": "./src/index.mjs"
-    }
+    ".": "./src/index.ts"
   },
   "files": [
     "src"
