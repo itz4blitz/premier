@@ -136,7 +136,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Sign an HTTP Batch RPC request with domain-separated HMAC-SHA256 + kid + timestamp + nonce. */
+/** Sign an HTTP Batch RPC request with canonical CBOR domain-separated HMAC-SHA256 + kid + cellId + timestamp + nonce. */
 export async function signRpcRequest(opts: {
   method: string;
   pathname: string;
@@ -145,21 +145,33 @@ export async function signRpcRequest(opts: {
   secret: string | Uint8Array;
   tsMs: number;
   nonce: string;
+  cellId?: string;
 }): Promise<Record<string, string>> {
   const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
   const bodyHash = await sha256Hex(bodyBytes);
-  const canonical = `premier-rpc-v1\n${opts.kid}\n${opts.method.toUpperCase()}\n${opts.pathname}\n${opts.tsMs}\n${opts.nonce}\n${bodyHash}`;
+  const cellId = opts.cellId ?? "default";
+  const canonical = cdeEncode([
+    "premier-rpc-v1",
+    opts.kid,
+    opts.method.toUpperCase(),
+    opts.pathname,
+    cellId,
+    opts.tsMs,
+    opts.nonce,
+    bodyHash,
+  ]);
   const key = await importHmacKey(opts.secret);
   const sigBuf = await crypto.subtle.sign("HMAC", key, toBytes(canonical));
   return {
     "x-premier-kid": opts.kid,
+    "x-premier-cell": cellId,
     "x-premier-ts": String(opts.tsMs),
     "x-premier-nonce": opts.nonce,
     "x-premier-sig": toBase64Url(new Uint8Array(sigBuf)),
   };
 }
 
-/** Verify a signed HTTP Batch RPC request: ±60s window, dual-kid lookup, constant-time HMAC, and nonce replay check. */
+/** Verify a signed HTTP Batch RPC request: ±60s window, cross-cell binding, dual-kid lookup, constant-time HMAC, and future-ts-safe nonce replay check. */
 export async function verifyRpcRequest(opts: {
   headers: Headers | Record<string, string | undefined>;
   method: string;
@@ -167,6 +179,7 @@ export async function verifyRpcRequest(opts: {
   body: Uint8Array | string;
   keyRing: KeyRing;
   nowMs: number;
+  cellId?: string;
   windowMs?: number;
   checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean;
 }): Promise<{ ok: true; kid: string } | { ok: false; code: string; message: string }> {
@@ -190,9 +203,19 @@ export async function verifyRpcRequest(opts: {
     return { ok: false, code: "PREMIER_E_RPC_AUTH_KID", message: `Unknown RPC signing kid: ${kid}` };
   }
 
+  const expectedCellId = opts.cellId ?? getH("x-premier-cell") ?? "default";
   const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
   const bodyHash = await sha256Hex(bodyBytes);
-  const canonical = `premier-rpc-v1\n${kid}\n${opts.method.toUpperCase()}\n${opts.pathname}\n${tsMs}\n${nonce}\n${bodyHash}`;
+  const canonical = cdeEncode([
+    "premier-rpc-v1",
+    kid,
+    opts.method.toUpperCase(),
+    opts.pathname,
+    expectedCellId,
+    tsMs,
+    nonce,
+    bodyHash,
+  ]);
   const key = await importHmacKey(secret);
   let sigBytes: Uint8Array<ArrayBuffer>;
   try {
@@ -202,9 +225,11 @@ export async function verifyRpcRequest(opts: {
   }
   const valid = await crypto.subtle.verify("HMAC", key, sigBytes, toBytes(canonical));
   if (!valid) {
-    return { ok: false, code: "PREMIER_E_RPC_AUTH_SIG", message: "Invalid RPC HMAC signature" };
+    return { ok: false, code: "PREMIER_E_RPC_AUTH_SIG", message: "Invalid RPC HMAC signature (or cross-cell replay)" };
   }
-  const fresh = opts.checkAndRecordNonce(nonce, opts.nowMs + windowMs * 2);
+  // Retain nonce until AFTER the signed timestamp itself expires (prevents future-ts 58s replay window!)
+  const expiresAtMs = Math.max(opts.nowMs, tsMs) + windowMs + 5_000;
+  const fresh = opts.checkAndRecordNonce(nonce, expiresAtMs);
   if (!fresh) {
     return { ok: false, code: "PREMIER_E_RPC_REPLAY", message: `Duplicate RPC nonce rejected: ${nonce}` };
   }

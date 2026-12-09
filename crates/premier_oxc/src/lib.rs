@@ -109,11 +109,13 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         loop_depth_since_finally: Vec::new(),
         durable_functions_found: 0,
         outer_mutable_symbols: HashSet::new(),
+        outer_const_symbols: HashSet::new(),
         durable_local_symbols: HashSet::new(),
+        step_tainted_symbols: HashSet::new(),
         nondet_aliases: HashMap::new(),
         diagnostics: Vec::new(),
     };
-    visitor.collect_outer_mutable_symbols(&ret.program);
+    visitor.collect_outer_symbols(&ret.program);
     visitor.visit_program(&ret.program);
 
     CheckResult {
@@ -147,6 +149,10 @@ fn is_forbidden_sql_ident(name: &str) -> bool {
         || norm.starts_with("sqlite_")
 }
 
+fn is_forbidden_pragma_tvf(name: &str) -> bool {
+    normalize_sql_ident(name).starts_with("pragma_")
+}
+
 struct SqlGuardVisitor {
     violation: Option<(&'static str, String)>,
 }
@@ -154,23 +160,43 @@ struct SqlGuardVisitor {
 impl SqlGuardVisitor {
     fn check_object_name(&mut self, name: &ObjectName) -> ControlFlow<()> {
         for part in &name.0 {
-            if let ObjectNamePart::Identifier(ident) = part
-                && is_forbidden_sql_ident(&ident.value)
-            {
-                self.violation = Some((
-                    "PREMIER_E303",
-                    format!(
-                        "Direct SQL access to reserved internal/system object `{}` is forbidden",
-                        ident.value
-                    ),
-                ));
-                return ControlFlow::Break(());
+            if let ObjectNamePart::Identifier(ident) = part {
+                if is_forbidden_pragma_tvf(&ident.value) {
+                    self.violation = Some((
+                        "PREMIER_E506",
+                        format!(
+                            "SQLite pragma table-valued function `{}` is forbidden in Repository queries",
+                            ident.value
+                        ),
+                    ));
+                    return ControlFlow::Break(());
+                }
+                if is_forbidden_sql_ident(&ident.value) {
+                    self.violation = Some((
+                        "PREMIER_E303",
+                        format!(
+                            "Direct SQL access to reserved internal/system object `{}` is forbidden",
+                            ident.value
+                        ),
+                    ));
+                    return ControlFlow::Break(());
+                }
             }
         }
         ControlFlow::Continue(())
     }
 
     fn check_ident(&mut self, ident: &Ident) -> ControlFlow<()> {
+        if is_forbidden_pragma_tvf(&ident.value) {
+            self.violation = Some((
+                "PREMIER_E506",
+                format!(
+                    "SQLite pragma function `{}` is forbidden in Repository queries",
+                    ident.value
+                ),
+            ));
+            return ControlFlow::Break(());
+        }
         if is_forbidden_sql_ident(&ident.value) {
             self.violation = Some((
                 "PREMIER_E303",
@@ -211,6 +237,7 @@ impl SqlVisitor for SqlGuardVisitor {
                 }
                 ControlFlow::Continue(())
             }
+            sqlparser::ast::Expr::Function(func) => self.check_object_name(&func.name),
             _ => ControlFlow::Continue(()),
         }
     }
@@ -346,7 +373,9 @@ struct Tier1Visitor<'a> {
     loop_depth_since_finally: Vec<usize>,
     durable_functions_found: usize,
     outer_mutable_symbols: HashSet<SymbolId>,
+    outer_const_symbols: HashSet<SymbolId>,
     durable_local_symbols: HashSet<SymbolId>,
+    step_tainted_symbols: HashSet<SymbolId>,
     nondet_aliases: HashMap<SymbolId, &'static str>,
     diagnostics: Vec<PremierDiagnostic>,
 }
@@ -377,7 +406,7 @@ impl<'a> Tier1Visitor<'a> {
         });
     }
 
-    fn collect_outer_mutable_symbols(&mut self, program: &Program<'a>) {
+    fn collect_outer_symbols(&mut self, program: &Program<'a>) {
         for stmt in &program.body {
             let vd = match stmt {
                 Statement::VariableDeclaration(vd) => Some(vd.as_ref()),
@@ -387,17 +416,26 @@ impl<'a> Tier1Visitor<'a> {
                 },
                 _ => None,
             };
-            if let Some(vd) = vd
-                && matches!(
-                    vd.kind,
-                    VariableDeclarationKind::Let | VariableDeclarationKind::Var
-                )
-            {
-                for decl in &vd.declarations {
-                    Self::collect_binding_symbols(&decl.id, &mut self.outer_mutable_symbols);
+            if let Some(vd) = vd {
+                match vd.kind {
+                    VariableDeclarationKind::Let | VariableDeclarationKind::Var => {
+                        for decl in &vd.declarations {
+                            Self::collect_binding_symbols(&decl.id, &mut self.outer_mutable_symbols);
+                        }
+                    }
+                    VariableDeclarationKind::Const => {
+                        for decl in &vd.declarations {
+                            Self::collect_binding_symbols(&decl.id, &mut self.outer_const_symbols);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+
+    fn is_step_tainted(&self, sym: SymbolId) -> bool {
+        self.durable_local_symbols.contains(&sym) || self.step_tainted_symbols.contains(&sym)
     }
 
     fn collect_binding_symbols(pat: &BindingPattern<'_>, out: &mut HashSet<SymbolId>) {
@@ -623,6 +661,19 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 }
             }
         }
+        if self.in_step_inside_durable() {
+            // Propagate taint for step-local aliases: `const ref = outerDurableVar;`
+            for d in &decl.declarations {
+                if let Some(init) = &d.init
+                    && let Some(root) = Self::root_identifier(init)
+                    && let Some(ref_id) = root.reference_id.get()
+                    && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+                    && self.is_step_tainted(sym)
+                {
+                    Self::collect_binding_symbols(&d.id, &mut self.step_tainted_symbols);
+                }
+            }
+        }
         walk::walk_variable_declaration(self, decl);
     }
 
@@ -666,14 +717,36 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
 
         if self.in_durable_orchestrator() && Self::is_ctx_step_call(call) {
             self.step_depth += 1;
+            let saved_tainted = std::mem::take(&mut self.step_tainted_symbols);
             for arg in &call.arguments {
                 self.visit_argument(arg);
             }
+            self.step_tainted_symbols = saved_tainted;
             self.step_depth -= 1;
             return;
         }
 
-        // E231: Mutating outer durable local inside ctx.step(...) (e.g. items.push(1), Object.assign(x, ...))
+        // E202: Mutating module-level `const` container (e.g. `const cache = new Map(); cache.set(...)`) inside durable scope
+        if self.durable_depth > 0
+            && let Expression::StaticMemberExpression(m) = &call.callee
+            && MUTATING_METHODS.contains(&m.property.name.as_str())
+            && let Some(root) = Self::root_identifier(&m.object)
+            && let Some(ref_id) = root.reference_id.get()
+            && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
+            && self.outer_const_symbols.contains(&sym)
+        {
+            self.push_error(
+                "PREMIER_E202",
+                call.span,
+                format!(
+                    "Mutating module-level `const {}` via `.{}()` inside `premier.durable` breaks eviction safety",
+                    root.name, m.property.name
+                ),
+                Some("Move mutable container state into durable locals or Cell SQLite storage"),
+            );
+        }
+
+        // E231: Mutating outer durable local (or step-local alias!) inside ctx.step(...)
         if self.in_step_inside_durable()
             && let Expression::StaticMemberExpression(m) = &call.callee
         {
@@ -681,7 +754,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 && let Some(root) = Self::root_identifier(&m.object)
                 && let Some(ref_id) = root.reference_id.get()
                 && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
-                && self.durable_local_symbols.contains(&sym)
+                && self.is_step_tainted(sym)
             {
                 self.push_error(
                     "PREMIER_E231",
@@ -692,21 +765,24 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                     ),
                     Some("Return the updated value from `ctx.step` instead of mutating outer durable bindings"),
                 );
-            } else if Self::static_member_chain(&call.callee).as_deref() == Some("Object.assign")
+            } else if matches!(
+                Self::static_member_chain(&call.callee).as_deref(),
+                Some("Object.assign" | "Object.defineProperty" | "Reflect.set" | "Reflect.deleteProperty")
+            )
                 && let Some(first_arg) = call.arguments.first().and_then(|a| a.as_expression())
                 && let Some(root) = Self::root_identifier(first_arg)
                 && let Some(ref_id) = root.reference_id.get()
                 && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
-                && self.durable_local_symbols.contains(&sym)
+                && self.is_step_tainted(sym)
             {
                 self.push_error(
                     "PREMIER_E231",
                     call.span,
                     format!(
-                        "Mutating outer durable variable `{}` via `Object.assign` inside `ctx.step` causes replay divergence",
+                        "Mutating outer durable variable `{}` inside `ctx.step` causes replay divergence",
                         root.name
                     ),
-                    Some("Return a new merged object from `ctx.step` instead"),
+                    Some("Return a new value from `ctx.step` instead"),
                 );
             }
         }
@@ -791,7 +867,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
         if self.in_step_inside_durable()
             && let Some((sym, name)) = self.assignment_root_symbol(&expr.left)
-            && self.durable_local_symbols.contains(&sym)
+            && self.is_step_tainted(sym)
         {
             self.push_error(
                 "PREMIER_E231",
@@ -800,6 +876,18 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                     "Assigning to outer durable variable `{name}` inside `ctx.step` causes replay divergence"
                 ),
                 Some("Return the computed value from `ctx.step` and assign it in the orchestrator"),
+            );
+        } else if self.durable_depth > 0
+            && let Some((sym, name)) = self.assignment_root_symbol(&expr.left)
+            && self.outer_const_symbols.contains(&sym)
+        {
+            self.push_error(
+                "PREMIER_E202",
+                expr.span,
+                format!(
+                    "Mutating property on module-level `const {name}` inside `premier.durable` breaks eviction safety"
+                ),
+                Some("Move mutable state into durable locals or Cell SQLite storage"),
             );
         }
         walk::walk_assignment_expression(self, expr);
@@ -1227,11 +1315,14 @@ mod tests {
             assert_eq!(err.0, "PREMIER_E303", "expected E303 for {bypass}, got {err:?}");
         }
 
-        // Disallowed statements (PRAGMA, ATTACH, VACUUM, TRIGGER, DROP TABLE, ALTER, stacked)
+        // Disallowed statements (PRAGMA, pragma_* TVFs, ATTACH, VACUUM, TRIGGER, DROP TABLE, ALTER, stacked)
         for bad_stmt in [
             "PRAGMA user_version = 42",
             "PRAGMA main.user_version = 42",
             "PRAGMA writable_schema = ON",
+            "SELECT * FROM pragma_table_list",
+            "SELECT * FROM pragma_table_info('_premier_steps')",
+            "SELECT * FROM pragma_integrity_check",
             "ATTACH DATABASE ':memory:' AS aux",
             "VACUUM",
             "CREATE TEMP TRIGGER t AFTER INSERT ON users BEGIN DELETE FROM users; END",

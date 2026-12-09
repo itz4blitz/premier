@@ -58,7 +58,7 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
   if (v instanceof URL) return [40968, v.href];
   if (v instanceof Error) {
     const e = v.cause as Error | undefined;
-    return [40962, { code: (v as { code?: string }).code ?? v.name, name: v.name, message: v.message, ...(isObj(e) ? { cause: { name: String(e.name ?? "Error"), message: String(e.message ?? e) } } : {}) }];
+    return [40962, { code: (v as { code?: string }).code ?? v.name, name: v.name, message: v.message, ...(isObj(e) ? { cause: { name: `${e.name ?? "Error"}`, message: `${e.message ?? e}` } } : {}) }];
   }
   if (v.constructor?.name === "SecretRef") return [40965, v.keyName];
   if (typeof v.$tag === "number") {
@@ -89,11 +89,12 @@ function scan(v: unknown, st: EncSt): void {
   }
 }
 
-const encB = (v: unknown, st: EncSt): number[] => { const b: number[] = []; encI(v, b, st); return b; };
+const encB = (v: unknown, st: EncSt = { c: new Map(), id: new Map(), n: 0, cyc: false }): number[] => { const b: number[] = []; encI(v, b, st); return b; };
+const kCmp = (a: [Uint8Array, unknown], b: [Uint8Array, unknown]) => compareCdeKeyBytes(a[0], b[0]);
 function wMap(es: Iterable<[unknown, unknown]>, o: number[], st: EncSt): void {
-  const ps = [...es].map(([k, x]) => [new Uint8Array(encB(k, st)), x] as [Uint8Array, unknown]).sort((a, b) => compareCdeKeyBytes(a[0], b[0]));
+  const ps = [...es].map((e) => [new Uint8Array(encB(e[0])), e] as [Uint8Array, [unknown, unknown]]).sort(kCmp);
   wH(o, 5, ps.length);
-  for (const [k, x] of ps) o.push(...k, ...encB(x, st));
+  for (const [, [k, x]] of ps) o.push(...encB(k, st), ...encB(x, st));
 }
 
 function encI(v: unknown, o: number[], st: EncSt): void {
@@ -131,8 +132,8 @@ function encI(v: unknown, o: number[], st: EncSt): void {
   }
   if (v instanceof Set) {
     wH(o, 6, 40960);
-    const els = [...v].map((el) => new Uint8Array(encB(el, st))).sort(compareCdeKeyBytes);
-    wH(o, 4, els.length); for (const eb of els) o.push(...eb); return;
+    const els = [...v].map((el) => [new Uint8Array(encB(el)), el] as [Uint8Array, unknown]).sort(kCmp);
+    wH(o, 4, els.length); for (const [, el] of els) o.push(...encB(el, st)); return;
   }
   if (v instanceof Map) { wH(o, 6, 40961); wMap(v, o, st); return; }
   if (Array.isArray(v)) { wH(o, 4, v.length); for (const x of v) encI(x, o, st); return; }
@@ -230,7 +231,7 @@ export function decode(
       if (tag === 35) return new RegExp((p as [string, string])[0], (p as [string, string])[1]);
       if (tag === 40968) return typeof p === "string" ? new URL(p) : fail("BAD_TAG_PAYLOAD", tag);
       if (tag === 40962 && opts.resolveError && isObj(p) && !Array.isArray(p))
-        return opts.resolveError(String(p.code ?? p.name ?? "Error"), String(p.name ?? "Error"), String(p.message ?? ""), p.cause);
+        return opts.resolveError(`${p.code ?? p.name ?? "Error"}`, `${p.name ?? "Error"}`, `${p.message ?? ""}`, p.cause);
       return { $tag: tag, payload: p };
     }
     if (ai >= 20 && ai <= 23) return PRIM[ai - 20];

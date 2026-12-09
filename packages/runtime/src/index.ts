@@ -120,8 +120,17 @@ function recordActiveSecret(set: Set<string> | undefined, val: string): void {
   set.add(val);
   const enc = encodeURIComponent(val);
   if (enc !== val) set.add(enc);
+  const jsonEsc = JSON.stringify(val).slice(1, -1);
+  if (jsonEsc !== val) set.add(jsonEsc);
   try {
     set.add(Buffer.from(val, "utf8").toString("base64"));
+    // Alignment-invariant Base64 interior substrings (defeats HTTP Basic auth `base64("user:" + secret)`!)
+    if (val.length >= 12) {
+      for (const prefix of ["", "a", "ab"]) {
+        const b64 = Buffer.from(prefix + val, "utf8").toString("base64");
+        if (b64.length > 10) set.add(b64.slice(4, -4));
+      }
+    }
   } catch {
     // ignore
   }
@@ -141,44 +150,19 @@ function makeScrubber(secrets: Set<string> | undefined): (s: string) => string {
   };
 }
 
-function snapshotContainerShallow(obj: Record<string, unknown>): Map<string, { ref: unknown; len?: number; keys?: number }> {
-  const snap = new Map<string, { ref: unknown; len?: number; keys?: number }>();
-  for (const [k, v] of Object.entries(obj)) {
-    if (Array.isArray(v)) snap.set(k, { ref: v, len: v.length });
-    else if (v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
-      snap.set(k, { ref: v, keys: Object.keys(v).length });
-    } else {
-      snap.set(k, { ref: v });
-    }
-  }
-  return snap;
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
-function verifyOuterPurity(
-  stepLabel: string,
-  before: Map<string, { ref: unknown; len?: number; keys?: number }>,
-  after: Record<string, unknown>,
-): void {
-  for (const [k, prev] of before.entries()) {
-    const cur = after[k];
-    if (cur !== prev.ref) {
-      throw Object.assign(
-        new Error(`PREMIER_E221: step "${stepLabel}" reassigned outer durable binding "${k}"; return updated values from ctx.step`),
-        { code: "PREMIER_E221" },
-      );
-    }
-    if (prev.len !== undefined && Array.isArray(cur) && cur.length !== prev.len) {
-      throw Object.assign(
-        new Error(`PREMIER_E221: step "${stepLabel}" mutated outer durable array "${k}" (len ${prev.len} -> ${cur.length})`),
-        { code: "PREMIER_E221" },
-      );
-    }
-    if (prev.keys !== undefined && cur && typeof cur === "object" && Object.keys(cur).length !== prev.keys) {
-      throw Object.assign(
-        new Error(`PREMIER_E221: step "${stepLabel}" mutated outer durable object "${k}" keys (${prev.keys} -> ${Object.keys(cur).length})`),
-        { code: "PREMIER_E221" },
-      );
-    }
+function verifyDeepOuterPurity(stepLabel: string, beforeBytes: Uint8Array, afterSlots: Record<string, unknown>): void {
+  const afterBytes = encodeSafe(afterSlots);
+  if (!bytesEqual(beforeBytes, afterBytes)) {
+    throw Object.assign(
+      new Error(`PREMIER_E221: step "${stepLabel}" mutated outer durable state in place; return updated values from ctx.step`),
+      { code: "PREMIER_E221" },
+    );
   }
 }
 
@@ -281,7 +265,7 @@ export class PremierCellRuntime {
   maxBudgetNanos: bigint;
   readonly workflows = new Map<string, CompiledWorkflow>();
   readonly crashHooks = new Map<string, () => void>();
-  #activeTurnId: symbol | null = null;
+  readonly #activeTurnIds = new Map<string, symbol>();
 
   constructor({
     storage,
@@ -331,15 +315,16 @@ export class PremierCellRuntime {
     }
   }
 
-  #runInTurnToken<T>(fn: () => T): T {
+  #runInTurnToken<T>(executionId: string, fn: () => T): T {
     const token: TurnToken = { turnId: Symbol("premier-turn"), closed: false };
-    const prev = this.#activeTurnId;
-    this.#activeTurnId = token.turnId;
+    const prev = this.#activeTurnIds.get(executionId);
+    this.#activeTurnIds.set(executionId, token.turnId);
     try {
       return turnTokenALS.run(token, fn);
     } finally {
       token.closed = true;
-      this.#activeTurnId = prev;
+      if (prev) this.#activeTurnIds.set(executionId, prev);
+      else this.#activeTurnIds.delete(executionId);
     }
   }
 
@@ -510,7 +495,7 @@ export class PremierCellRuntime {
       const ctx = this.#makeDurableCtx(executionId, frame);
       let outcome: ReturnType<CompiledWorkflow["step"]>;
       try {
-        outcome = this.#runInTurnToken(() => wf.step(frame, ctx, resumeVal, hasResume));
+        outcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, resumeVal, hasResume));
       } catch (err) {
         await this.#unwindUnwindable(executionId, wf, frame, { t: 2, error: err });
         return this.getExecutionState(executionId);
@@ -819,7 +804,7 @@ export class PremierCellRuntime {
 
       let lastErr: unknown;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const beforeSnap = this.strictPurity && fiberId === "root" ? snapshotContainerShallow(frame.s) : null;
+        const beforeBytes = this.strictPurity && fiberId === "root" ? encodeSafe(frame.s) : null;
         try {
           const ac = new AbortController();
           if (branchAbortSignal) {
@@ -829,7 +814,7 @@ export class PremierCellRuntime {
           const res = await stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () =>
             (payload.run as (s: unknown) => unknown)({ idempotencyKey, attempt, signal: ac.signal, secret: secretResolver }),
           );
-          if (beforeSnap) verifyOuterPurity(label, beforeSnap, frame.s);
+          if (beforeBytes) verifyDeepOuterPurity(label, beforeBytes, frame.s);
           if (res instanceof Secret) throw new Error("PREMIER_E301: ctx.step cannot return a raw Secret<T>");
 
           if (branchAbortSignal?.aborted) {
@@ -1013,7 +998,7 @@ export class PremierCellRuntime {
           if (ac.signal.aborted) return;
           const idx = cursor++;
           if (idx >= items.length) return;
-          const childOp = this.#runInTurnToken(() => fn(items[idx], idx));
+          const childOp = this.#runInTurnToken(executionId, () => fn(items[idx], idx));
           const res = await this.#handleSuspendOp(
             executionId,
             wf,
@@ -1087,7 +1072,7 @@ export class PremierCellRuntime {
       if (region.finally_pc !== null && region.finally_pc !== undefined) {
         frame.$pc = region.finally_pc;
         const ctx = this.#makeDurableCtx(executionId, frame);
-        let finOutcome = this.#runInTurnToken(() => wf.step(frame, ctx, undefined, false));
+        let finOutcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, undefined, false));
         // Drive any durable suspends inside finally!
         while (finOutcome.kind === "SUSPEND" && finOutcome.op instanceof DurableOp) {
           const exec = this.storage.get(`SELECT active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
@@ -1097,7 +1082,7 @@ export class PremierCellRuntime {
             frame.s[frame.$resSlot] = sub.value;
             frame.$resSlot = null;
           }
-          finOutcome = this.#runInTurnToken(() => wf.step(frame, ctx, sub.value, true));
+          finOutcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, sub.value, true));
         }
         frame.$pc = region.after_finally_pc;
         this.storage.transactionSync(() => {
@@ -1155,7 +1140,7 @@ export class PremierCellRuntime {
   #makeDurableCtx(executionId: string, frame: CompiledFrame) {
     const assertTick = (): void => {
       const token = turnTokenALS.getStore();
-      if (!token || token.closed || token.turnId !== this.#activeTurnId || stepBarrierALS.getStore()?.inAtomicStep) {
+      if (!token || token.closed || token.turnId !== this.#activeTurnIds.get(executionId) || stepBarrierALS.getStore()?.inAtomicStep) {
         throw new PremierUncompiledFrameError(
           "Durable ctx.* called outside active compiled state-machine turn token (detached microtask or inside ctx.step)",
         );

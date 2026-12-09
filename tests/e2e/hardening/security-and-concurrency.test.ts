@@ -308,6 +308,7 @@ test("Security: Active-secret scrubbing strips raw, URL-encoded, and Base64 secr
   const RAW_SECRET = "sk_live_premier_ultra_secret_424242";
   const ENC_SECRET = encodeURIComponent(RAW_SECRET);
   const B64_SECRET = Buffer.from(RAW_SECRET, "utf8").toString("base64");
+  const BASIC_AUTH = Buffer.from("apiuser:" + RAW_SECRET, "utf8").toString("base64");
 
   const leakWf = await compileTs(
     `
@@ -315,7 +316,7 @@ test("Security: Active-secret scrubbing strips raw, URL-encoded, and Base64 secr
       const ref = ctx.secret("API_KEY");
       await ctx.step("call-api", ({ secret }) => {
         const s = secret(ref).expose("http-auth");
-        const inner = new Error("Bearer " + s + " url=" + encodeURIComponent(s));
+        const inner = new Error("Bearer " + s + " url=" + encodeURIComponent(s) + " Basic " + Buffer.from("apiuser:" + s, "utf8").toString("base64"));
         const agg = new AggregateError([inner], "b64=" + Buffer.from(s, "utf8").toString("base64"));
         throw new Error("Upstream failed for " + s, { cause: agg });
       });
@@ -333,6 +334,7 @@ test("Security: Active-secret scrubbing strips raw, URL-encoded, and Base64 secr
     assert.ok(!serialized.includes(RAW_SECRET), `Raw secret leaked: ${serialized}`);
     assert.ok(!serialized.includes(ENC_SECRET), `URL-encoded secret leaked: ${serialized}`);
     assert.ok(!serialized.includes(B64_SECRET), `Base64 secret leaked: ${serialized}`);
+    assert.ok(!serialized.includes(BASIC_AUTH), `HTTP Basic base64 secret leaked: ${serialized}`);
     assert.ok(serialized.includes("[REDACTED:Secret]"));
   } finally {
     rt.close();
@@ -356,17 +358,46 @@ test("Purity Guard (PREMIER_E231 static + PREMIER_E221 runtime): Mutating outer 
     /PREMIER_E231/,
   );
 
-  // 2. Indirect helper mutation bypassing static AST is caught on live run by runtime PREMIER_E221!
-  (globalThis as Record<string, unknown>).__sneakyMutate = (arr: number[]) => { arr.push(999); return "mutated"; };
+  // 2. Indirect deep nested mutation bypassing static AST is caught on live run by deep CDE PREMIER_E221!
+  (globalThis as Record<string, unknown>).__sneakyMutate = (obj: { nested: number[] }) => { obj.nested[0] = 999; return "mutated"; };
   const impureWf = await compileTs(
     `
     export const ImpureRuntime = premier.durable({ name: "impure-runtime" }, async (ctx) => {
-      const items = [1, 2];
-      await ctx.step("bad", () => globalThis.__sneakyMutate(items));
-      return items;
+      const state = { nested: [1, 2] };
+      await ctx.step("bad", () => globalThis.__sneakyMutate(state));
+      return state;
     });
     `,
     "ImpureRuntime",
+  );
+  // 3. R29A #4 & #5 regressions: module `const cache = new Map()` mutation (E202) + step-local alias mutation (E231)!
+  await assert.rejects(
+    () =>
+      compileTs(
+        `
+        const cache = new Map<string, number>();
+        export const BadConst = premier.durable({ name: "bad-const" }, async (ctx) => {
+          cache.set("k", 1);
+          return await ctx.step("s", () => 1);
+        });
+        `,
+        "BadConst",
+      ),
+    /PREMIER_E202/,
+  );
+  await assert.rejects(
+    () =>
+      compileTs(
+        `
+        export const BadAlias = premier.durable({ name: "bad-alias" }, async (ctx) => {
+          const state = { paid: false };
+          await ctx.step("charge", () => { const ref = state; ref.paid = true; return 1; });
+          return state;
+        });
+        `,
+        "BadAlias",
+      ),
+    /PREMIER_E231/,
   );
   const rt = await createTestRuntime({ strictPurity: true });
   try {
@@ -422,6 +453,7 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
   let nowMs = Date.UTC(2026, 11, 9, 15, 0, 0);
   const CellClass = createPremierCellClass({
     workflows: [],
+    cellId: "cell-A",
     clock: { now: () => nowMs },
     rpcKeyRing: keyRingV2,
     methods: {
@@ -444,7 +476,29 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
     secret: keyRingV2.keys.k1,
     tsMs: nowMs,
     nonce: "nonce-1",
+    cellId: "cell-A",
   });
+
+  // Cross-cell replay signed for cell-B MUST be rejected by cell-A (HTTP 401 PREMIER_E_RPC_AUTH_SIG)!
+  const wrongCellHeaders = await signRpcRequest({
+    method: "POST",
+    pathname: "/_premier/rpc",
+    body,
+    kid: "k2",
+    secret: keyRingV2.keys.k2,
+    tsMs: nowMs,
+    nonce: "nonce-wrong-cell",
+    cellId: "cell-B",
+  });
+  const rCrossCell = await worker.fetch(
+    new Request("https://api.premier.dev/_premier/rpc", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...wrongCellHeaders },
+      body,
+    }),
+    env,
+  );
+  assert.equal(rCrossCell.status, 401);
 
   // 1st valid signed request -> HTTP 200
   const r1 = await worker.fetch(
@@ -480,6 +534,7 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
     secret: keyRingV2.keys.k2,
     tsMs: nowMs,
     nonce: "nonce-2",
+    cellId: "cell-A",
   });
   const r2 = await worker.fetch(
     new Request("https://api.premier.dev/_premier/rpc", {

@@ -7,7 +7,8 @@ import { verifyRpcRequest, type KeyRing } from "./crypto.ts";
 import { PremierCellRuntime, type CompiledWorkflow } from "./index.ts";
 import type { DoStorageAdapter } from "./schema.ts";
 
-export const MAX_WS_ATTACHMENT_BYTES = 2048;
+/** Conservative UTF-8 byte ceiling leaving headroom for V8 structured-clone binary framing inside Cloudflare's 2,048 B cap. */
+export const MAX_WS_ATTACHMENT_BYTES = 1536;
 
 export interface CloudflareWebSocketLike {
   send(data: string | ArrayBuffer | Uint8Array): void;
@@ -86,16 +87,21 @@ export class SingleAlarmMultiplexer {
     return firedCount;
   }
 
-  #syncAlarmSlot(): void {
+  syncAlarmSlot(minFloorMs = 0): void {
     const next = this.storage.get(`SELECT MIN(due_at_ms) AS next_due FROM _premier_timers WHERE fired = 0`);
     if (next && next.next_due != null) {
-      this.storage.setAlarm(Number(next.next_due));
+      this.storage.setAlarm(Math.max(Number(next.next_due), minFloorMs));
     }
+  }
+
+  #syncAlarmSlot(): void {
+    this.syncAlarmSlot();
   }
 }
 
 export interface PremierCellClassOptions {
   workflows: readonly CompiledWorkflow[];
+  cellId?: string;
   clock?: { now(): number };
   secrets?: Record<string, string>;
   rpcKeyRing?: KeyRing;
@@ -207,16 +213,22 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     }
 
     async alarm(): Promise<void> {
-      const now = this.runtime.clock.now();
-      const dueExecIds = new Set<string>();
-      this.alarms.drainDue(now, (t) => dueExecIds.add(t.executionId));
-      const waitingFibers = this.state.storage.all(
-        `SELECT execution_id FROM _premier_fibers WHERE status = 'WAITING' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ?`,
-        [now],
-      );
-      for (const f of waitingFibers) dueExecIds.add(String(f.execution_id));
-      for (const execId of dueExecIds) {
-        await this.enqueueTurn(execId, () => this.runtime.driveTurn(execId));
+      try {
+        const now = this.runtime.clock.now();
+        const dueExecIds = new Set<string>();
+        this.alarms.drainDue(now, (t) => dueExecIds.add(t.executionId));
+        const waitingFibers = this.state.storage.all(
+          `SELECT execution_id FROM _premier_fibers WHERE status = 'WAITING' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ?`,
+          [now],
+        );
+        for (const f of waitingFibers) dueExecIds.add(String(f.execution_id));
+        for (const execId of dueExecIds) {
+          await this.enqueueTurn(execId, () => this.runtime.driveTurn(execId));
+        }
+      } finally {
+        // Always re-query MIN(due_at_ms) post-commit so concurrent earlier schedules are never clobbered
+        // and coarse-clock early wakeups never strand future timers!
+        this.alarms.syncAlarmSlot(this.runtime.clock.now() + 1);
       }
     }
 
@@ -231,6 +243,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
             pathname: url.pathname,
             body: rawBody,
             keyRing: opts.rpcKeyRing,
+            cellId: opts.cellId ?? "default",
             nowMs: this.runtime.clock.now(),
             checkAndRecordNonce: (nonce, expiresAtMs) => {
               let inserted = false;

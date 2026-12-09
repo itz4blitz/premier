@@ -1229,6 +1229,15 @@ impl<'a> CfgBuilder<'a> {
     fn lower_var_decl(&mut self, vd: &oxc_ast::ast::VariableDeclaration<'_>) {
         for decl in &vd.declarations {
             let Some(ref init) = decl.init else {
+                // Explicitly reset uninitialized `let x;` to `undefined` so loop iterations never leak prior values!
+                if let BindingPattern::BindingIdentifier(id) = &decl.id {
+                    let slot = self.declare_binding_ident(id);
+                    self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
+                        slot,
+                        expr_js: "undefined".into(),
+                        used_slots: Vec::new(),
+                    });
+                }
                 continue;
             };
             if let BindingPattern::BindingIdentifier(id) = &decl.id {

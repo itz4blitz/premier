@@ -84,6 +84,20 @@ test("roundtrips cyclic graphs (Tag 28/29), canonical Set (40960), URL (40968), 
   const sOut = decode(s1, "WIRE_EXTERNAL") as Set<string>;
   assert.ok(sOut instanceof Set && sOut.size === 3 && sOut.has("aa"));
 
+  // R29B #1 regression: Set/Map canonical sort MUST NOT swap Tag 28/29 ref indices!
+  const objA = { z: 1 };
+  const objB = { a: 1 };
+  const setRefBytes = encode({ s: new Set([objA, objB]), refA: objA, refB: objB });
+  const setRefOut = decode(setRefBytes, "STORAGE_LOCAL") as { s: Set<Record<string, number>>; refA: Record<string, number>; refB: Record<string, number> };
+  assert.equal(setRefOut.refA.z, 1, "refA must NOT silently swap to objB");
+  assert.equal(setRefOut.refB.a, 1, "refB must NOT silently swap to objA");
+  assert.ok(setRefOut.s.has(setRefOut.refA) && setRefOut.s.has(setRefOut.refB));
+
+  const xObj = { z: 1 };
+  const yObj = { a: xObj };
+  const forwardSafe = decode(encode(new Set([xObj, yObj])), "STORAGE_LOCAL") as Set<Record<string, unknown>>;
+  assert.equal(forwardSafe.size, 2);
+
   // URL roundtrip
   const uBytes = encode(new URL("https://premier.dev/docs?a=1"));
   const uOut = decode(uBytes, "WIRE_EXTERNAL");
