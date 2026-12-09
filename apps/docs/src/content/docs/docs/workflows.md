@@ -1,46 +1,53 @@
 ---
 title: Durable Workflows
-description: Write plain async TypeScript that compiles into replay-free switch($f.$pc) state machines with dead-slot collection and structured concurrency.
+description: Core ctx primitives, supported TypeScript control flow, retry policies, structured concurrency, and compile-time safety rules.
 ---
 
-Premier compiles `premier.durable(...)` functions into explicit `switch ($f.$pc)` state machines. When a Durable Object wakes from a crash, eviction, or multi-week sleep, it jumps straight to the saved program counter `$f.$pc` in O(1) without replaying prior steps.
+`premier.durable(...)` compiles plain `async` TypeScript into replay-free state machines. Waking from a crash, eviction, or multi-week sleep resumes at the exact checkpoint in O(1) without re-running prior steps.
 
-## Core Primitives
-
-Every suspension point inside a `premier.durable` function goes through `ctx`:
+## Core `ctx` Primitives
 
 | Primitive | Behavior |
 | :--- | :--- |
-| `ctx.step(label, fn \| { run, compensate, retry })` | Executes side-effecting I/O outside any SQLite transaction, commits the result atomically, and optionally registers a LIFO compensation. |
-| `ctx.mutate(label, fn, args)` | Executes a co-transactional SQLite write inside the Cell's Phase 3 `transactionSync()` commit alongside the frame checkpoint. |
-| `ctx.sleep(label, duration)` | Arms a Durable Object alarm (`"30s"`, `"15m"`, `"7d"`, or milliseconds) and hibernates the Cell at `$0` idle. |
-| `ctx.waitEvent(label, eventName, { timeout })` | Suspends until an external webhook, UI click, or RPC delivers `eventName`, or times out via DO alarm. |
-| `ctx.uuid()` | Deterministic UUID derived from the Cell's persisted `rng_seq` counter. Identical across crashes before step commit. |
-| `ctx.now()` | Deterministic wall-clock timestamp anchored to the turn's committed clock. |
-| `ctx.continueAsNew(nextInput)` | Atomically rolls over long-running actors into a fresh generation in O(1) time. |
+| `ctx.step(label, fn \| { run, compensate, retry })` | Runs side-effecting I/O outside any SQLite transaction, commits the result atomically, and optionally registers retries or a LIFO compensation. |
+| `ctx.mutate(label, fn, args)` | Runs a co-transactional SQLite write inside the Cell's Phase 3 `transactionSync()` commit. |
+| `ctx.sleep(label, duration)` | Arms a DO alarm (`"30s"`, `"15m"`, `"7d"`, or ms) and hibernates at `$0` idle. |
+| `ctx.waitEvent(label, eventName, { timeout })` | Suspends until an external event arrives or the DO alarm timeout fires. |
+| `ctx.uuid()` / `ctx.now()` | Deterministic UUID (backed by persisted `rng_seq`) and committed turn clock. |
+| `ctx.continueAsNew(nextInput)` | Rolls long-running actors into a fresh generation in O(1). |
+
+## Step Retries and Typed Errors
+
+Configure exponential backoff on `ctx.step`, and register recoverable domain errors with `premier.error` (`Tag 40962`) so typed errors survive checkpoints intact:
+
+```ts
+import { premier } from "@premier/core";
+
+export const DeclinedError = premier.error("DeclinedError");
+
+const charge = await ctx.step("charge", {
+  run: () => stripe.charge(req.id, req.cents),
+  retry: { maxAttempts: 4, initialDelay: "500ms", backoff: 2 },
+  compensate: (c) => stripe.refund(c.id),
+});
+```
 
 ## Supported Control Flow
 
-The Rust compiler (`premier_ir` + `premier_lower`) keys every local variable by Oxc `SymbolId` (preventing inner-block shadowing bugs) and lowers standard TypeScript control flow across suspension points:
+All standard TypeScript control flow lowers cleanly across suspension points with lexical block scoping (`SymbolId`-keyed frame slots) and automatic dead-slot deletion before persistence:
 
-- `if` / `else` and ternary `cond ? a : b`
-- Short-circuit `&&`, `||`, and `??` containing `await ctx.*`
-- `for`, `for..of` (materialized into a Premier-CDE array + index cursor), `while`, `do..while`
-- `switch` statements (including mid-positioned `default:` and fallthrough)
+- `if` / `else`, ternaries (`?:`), and short-circuit `&&`, `||`, `??` containing `await ctx.*`
+- `for`, `for..of`, `while`, `do..while`, `switch` (including fallthrough and mid-positioned `default:`)
 - Labeled `break` and `continue`
-- Object and array destructuring (`const { id, ...rest } = await ctx.step(...)`)
-- `try` / `catch` / `finally` (including `try { return x } finally { await ctx.step(...) }`) with strictly disjoint laminar exception tables
-
-## Dead-Slot Collection
-
-Before emitting each checkpoint, backward liveness analysis computes the exact set of variables still read on any future path from that `$pc`. Dead slots are explicitly deleted (`delete $f.s.req`) before serialization, keeping SQLite checkpoints tiny and preventing stale large inputs from leaking into future frames.
+- Object and array destructuring with defaults and rest elements
+- `try` / `catch` / `finally` (including `try { return x } finally { await ctx.step(...) }`)
 
 ## Structured Concurrency
 
-Run parallel durable branches with deterministic commit and rollback ordering:
+Fan out parallel branches with deterministic join and rollback order:
 
 ```ts
-// Fan out all branches concurrently; fails fast and cancels siblings on error
+// Parallel fan-out; fails fast and cancels siblings on error
 const [flight, hotel] = await ctx.all("book-trip", [
   (c) => c.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
   (c) => c.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
@@ -48,25 +55,23 @@ const [flight, hotel] = await ctx.all("book-trip", [
 
 // Bounded concurrency over an array
 const receipts = await ctx.map(
-  "notify-users",
+  "notify",
   users,
   async (c, user) => c.step(`send-${user.id}`, () => sendEmail(user)),
   { concurrency: 5 },
 );
 
-// Race branches and cancel the loser cleanly
-const fastest = await ctx.race("quote-race", [
+// Race branches and cancel losers cleanly
+const fastest = await ctx.race("quote", [
   (c) => c.step("vendor-a", () => quoteA(req)),
   (c) => c.step("vendor-b", () => quoteB(req)),
 ]);
 ```
 
-## Rules Enforced at Compile Time
+## Compile-Time and Runtime Purity Rules
 
-To keep state machines replay-free and crash-safe, the compiler rejects hazards before your code ever deploys:
+- **No raw `await` (`PREMIER_E101`):** Wrap external async I/O in `ctx.step(...)`.
+- **No non-deterministic globals (`PREMIER_E243`):** Use `ctx.now()` and `ctx.uuid()` instead of `Date.now()`, `new Date()`, `Math.random()`, or `crypto.randomUUID()`.
+- **No outer state mutation (`PREMIER_E231` / `PREMIER_E221`):** Return new values from `ctx.step(...)` instead of mutating outer objects, arrays, or module-level containers. A deep CDE snapshot guard also catches runtime mutations if bypassed dynamically.
 
-1. **No raw `await` (`PREMIER_E101`):** Wrap external async calls in `ctx.step(...)`.
-2. **No non-deterministic globals (`PREMIER_E243`):** Use `ctx.now()` and `ctx.uuid()` instead of `Date.now()`, `new Date()`, `Math.random()`, or `crypto.randomUUID()`.
-3. **No outer state mutation inside steps (`PREMIER_E231` / `PREMIER_E221`):** Return new values from `ctx.step(...)` instead of mutating outer arrays, objects, or module-level variables.
-
-See [Error Codes](/docs/errors) for the complete diagnostic reference.
+See [Error Codes](/docs/errors) for the full diagnostic reference.

@@ -1,9 +1,9 @@
 ---
 title: Quickstart
-description: Scaffold a durable TypeScript app, run sub-20ms crash tests locally, and deploy to Cloudflare Workers and Durable Objects with cf 1.0.
+description: Scaffold a durable TypeScript project, run sub-20ms crash tests locally, and deploy to Cloudflare with cf 1.0.
 ---
 
-Get from an empty folder to a compiled, crash-tested durable workflow running on Cloudflare Workers and Durable Objects in under a minute.
+Go from an empty folder to a compiled, crash-tested durable workflow on Cloudflare Workers and Durable Objects.
 
 ## 1. Scaffold a Project
 
@@ -13,11 +13,11 @@ cd my-app
 pnpm install
 ```
 
-Or clone the reference repository directly from GitHub (`https://github.com/itz4blitz/premier`).
+Or clone the monorepo at `https://github.com/itz4blitz/premier` to run the full Rust compiler and example suite from source.
 
 ## 2. Write a Durable Workflow
 
-Write normal TypeScript inside a `.cell.ts` file. No `"use server"` directives, no decorators, and no external workflow engine.
+Write standard TypeScript inside a `.cell.ts` file (no `"use server"` directives or decorators):
 
 ```ts
 import { premier, type DurableContext } from "@premier/core";
@@ -33,72 +33,56 @@ export const refund = premier.durable(
     const stripeKey = ctx.secret("STRIPE_KEY");
 
     const hold = await ctx.step("hold", {
-      run: async () => {
-        const key = await stripeKey.reveal();
-        return chargeHold(key, input.orderId, input.amountCents);
-      },
-      compensate: async (h) => {
-        const key = await stripeKey.reveal();
-        await releaseHold(key, h.id);
-      },
+      run: async () => chargeHold(await stripeKey.reveal(), input.orderId, input.amountCents),
+      compensate: async (h) => releaseHold(await stripeKey.reveal(), h.id),
     });
 
     // Hibernates the Durable Object at $0 idle while waiting up to 7 days
-    const decision = await ctx.waitEvent<{ approved: boolean }>("approval", {
-      timeout: "7d",
-    });
+    const decision = await ctx.waitEvent<{ approved: boolean }>("approval", { timeout: "7d" });
+    if (!decision.approved) throw new Error("Manager declined refund");
 
-    if (!decision.approved) {
-      throw new Error("Manager declined refund");
-    }
-
-    await ctx.step("capture", async () => {
-      const key = await stripeKey.reveal();
-      return captureHold(key, hold.id);
-    });
-
+    await ctx.step("capture", async () => captureHold(await stripeKey.reveal(), hold.id));
     return { ok: true, holdId: hold.id };
   },
 );
 ```
 
-## 3. Compile and Inspect
+## 3. Compile
 
-Premier's Rust compiler lowers `refund` into a flat `switch ($f.$pc)` state machine, runs backward liveness analysis to delete dead slots before persisting, and rejects secret leaks (`PREMIER_E301`) or non-deterministic calls (`PREMIER_E243`) at compile time.
+`@premier/vite` compiles `.cell.ts` modules automatically during Vite builds, or invoke `@premier/cli` directly:
 
-```bash
-cargo run -q -p premier_cli -- compile src/refund.cell.ts
+```ts
+import { compileFile } from "@premier/cli";
+
+const result = compileFile("src/refund.cell.ts", "src/generated/refund.compiled.ts");
 ```
 
-You can also inspect compiled output live in the [Playground](/playground).
+The Rust compiler (`premier-compile`) lowers `refund` into a replay-free `switch ($f.$pc)` state machine, deletes dead slots before persisting, and fails fast on secret leaks (`PREMIER_E301`) or non-deterministic globals (`PREMIER_E243`). Try it interactively in the [Playground](/playground).
 
-## 4. Test Crash Recovery in Under 20 ms
+## 4. Test Crash Recovery Locally (<20 ms)
 
-Run your workflow locally on in-memory `node:sqlite` with a virtual clock and simulated Durable Object evictions:
+Run the compiled workflow on in-memory `node:sqlite` with simulated Durable Object evictions:
 
 ```ts
 import { createTestRuntime } from "@premier/testing";
+import { Refund } from "./generated/refund.compiled.ts";
 
-const rt = createTestRuntime({
-  secrets: { STRIPE_KEY: "sk_test_123" },
-});
+const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_123" } });
 
-const handle = await rt.start(refund, { orderId: "ord_1", amountCents: 4200 });
-rt.evict(); // Destroy the in-memory Cell completely
+const handle = await rt.start(Refund, { orderId: "ord_1", amountCents: 4200 });
+await rt.simulateEviction(handle); // Destroy isolate RAM completely
 
-await rt.sendEvent(handle.executionId, "approval", { approved: true });
-const result = await rt.awaitResult(handle.executionId);
-// result === { ok: true, holdId: "..." }
+await rt.deliverEvent(handle, "approval", { approved: true });
+const out = await handle.result();
 // "hold" ran exactly once across the eviction.
+rt.close();
 ```
 
 ## 5. Deploy With Cloudflare `cf 1.0`
-
-Premier targets Cloudflare's `cf 1.0` CLI and typed `cloudflare.config.ts`:
 
 ```bash
 npx cf dev
 npx cf deploy
 ```
 
-Read [Deploy with cf 1.0](/docs/deploy) for the full `cloudflare.config.ts` configuration, or read [Explained Simply](/docs/explained-simply) for a plain-English walkthrough.
+See [Deploy with cf 1.0](/docs/deploy) for `cloudflare.config.ts` and `SingleAlarmMultiplexer` setup, or read [Explained Simply](/docs/explained-simply) for the high-level mental model.

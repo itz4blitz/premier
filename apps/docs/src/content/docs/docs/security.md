@@ -1,21 +1,20 @@
 ---
 title: Secrets & Security
-description: Compile-time Secret boundaries, active-secret scrubbing, WebCrypto SealedRef capability tokens, and SQLite AST guards.
+description: Compile-time secret boundaries, active-secret scrubbing, ALS turn fencing, WebCrypto SealedRef tokens, and static SQLite AST guards.
 ---
 
-Premier enforces security invariants at both compile time (Rust `premier_oxc` + `premier_analyzer`) and runtime (`@premier/cde` + `@premier/runtime`).
+Premier enforces security invariants statically at compile time (Rust `premier_oxc` + `premier_analyzer`) and dynamically at runtime (`@premier/cde` + `@premier/runtime`).
 
 ## 1. `SecretRef` vs `Secret<T>` (`PREMIER_E301`)
 
-API keys must never end up serialized inside SQLite checkpoints, error logs, or browser bundles.
+API keys cannot serialize into SQLite checkpoints, error payloads, or browser bundles:
 
-- **`ctx.secret("STRIPE_KEY")`** returns a `SecretRef` (`Tag 40965`, holding only `{ keyName: "STRIPE_KEY" }`). It is `Storable` and safe to hold across suspension points.
-- **`await secretRef.reveal()`** returns a branded `Secret<string>` strictly inside a `ctx.step` closure.
-- If a revealed `Secret<T>` is live across any suspension point (`ctx.sleep`, `ctx.waitEvent`, another `ctx.step`) or returned from a `ctx.step`, the Rust compiler rejects the build with **`PREMIER_E301`**.
-- At runtime, `Secret<T>` defeats `JSON.stringify`, template coercion, `util.inspect`, and `Premier-CDE` encoding (which hard-rejects any `Secret` instance).
+- `ctx.secret("STRIPE_KEY")` returns a `SecretRef` (`Tag 40965`, holding only `{ keyName }`), which is safe across checkpoints.
+- `await secretRef.reveal()` yields a branded `Secret<string>` strictly inside `ctx.step`.
+- Any revealed `Secret<T>` live across a suspension point or returned from `ctx.step` fails compilation with `PREMIER_E301`.
+- At runtime, `Secret<T>` blocks `JSON.stringify`, template coercion, `util.inspect`, and `Premier-CDE` encoding.
 
 ```ts
-// SAFE: SecretRef crosses checkpoints; reveal() stays strictly inside ctx.step
 const apiKey = ctx.secret("STRIPE_KEY");
 await ctx.sleep("wait", "1h");
 await ctx.step("charge", async () => {
@@ -26,22 +25,21 @@ await ctx.step("charge", async () => {
 
 ## 2. Active-Secret Scrubbing
 
-Even if a third-party SDK accidentally includes an API key inside a thrown error message, URL query string, JSON payload, or HTTP Basic Authorization header, Premier's error normalizer (`coerceErrorCause`) scrubs every revealed secret across raw, URL-encoded, JSON-escaped, Base64, and HTTP Basic variants before anything is persisted to SQLite or returned to callers.
+Before any thrown error persists to SQLite or returns to a caller, `coerceErrorCause` walks `cause` chains and `AggregateError` trees (capped at depth 5, cycle-safe) and scrubs every active secret across raw, URL-encoded, JSON-escaped, Base64, and HTTP Basic Authorization variants.
 
-## 3. Per-Turn ALS Fencing Tokens
+## 3. Per-Turn ALS Fencing
 
-Each execution turn receives an immutable per-execution `AsyncLocalStorage` fencing token. Detached `queueMicrotask` or `setTimeout` callbacks that try to smuggle a stale `ctx` handle from Turn 1 into Turn 2 are rejected immediately before touching SQLite.
+Every turn binds an immutable per-execution `AsyncLocalStorage` fencing token. Detached `queueMicrotask` or `setTimeout` callbacks that try to reuse a stale `ctx` handle across turns are rejected immediately before touching SQLite.
 
-## 4. `SealedRef` (`Tag 40964`) and Signed RPC
+## 4. `SealedRef` (`Tag 40964`) and Signed HTTP Batch RPC
 
-When handing a capability token to a browser, webhook, or external service, Premier signs it with WebCrypto `HMAC-SHA256` (`SealedRef`, CBOR `Tag 40964`) with dual-`kid` key rotation and domain-separated CBOR AAD binding `(jurisdiction, tenantId, purpose, expiry)`.
+- `sealRef` / `verifySealedRef` (`@premier/runtime`) sign capability tokens with WebCrypto `HMAC-SHA256`, dual-`kid` rotation, and domain-separated CBOR AAD binding `(jurisdiction, tenantId, purpose, expiry)`.
+- `signRpcRequest` / `verifyRpcRequest` authenticate inter-Cell HTTP Batch RPC with a `+/- 60s` clock window, explicit target Cell binding (blocking cross-Cell replay), and nonce replay defense.
 
-Inter-Cell HTTP Batch RPC requests are signed with a `+/- 60s` timestamp window, explicit target Cell binding (blocking cross-Cell replay), and nonce replay protection.
+## 5. Static SQLite AST Allowlist (`PREMIER_E506`)
 
-## 5. Strict SQLite AST Allowlist (`PREMIER_E506`)
+`sqlparser 0.64` validates embedded SQL queries at compile time:
 
-Embedded SQL queries are parsed at compile time by `sqlparser 0.64.0`:
-
-- Only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX`, and `DROP INDEX` are allowed.
-- Stacked queries, `PRAGMA`, `pragma_*` table-valued functions, `ATTACH`, `VACUUM`, triggers, and any access to internal `_premier_*`, `__cf_*`, or `sqlite_*` tables fail compilation with `PREMIER_E506`.
-- Runtime `Premier-CDE` decoding requires an explicit `DecodeProfile` (`WIRE_EXTERNAL`, `WIRE_SANDBOX`, or `STORAGE_LOCAL`) and rejects `__proto__`, `constructor`, `prototype`, getter accessors, and `Proxy` traps.
+- **Allowed statements:** `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`.
+- **Blocked (`PREMIER_E506`):** stacked statements, `PRAGMA`, `pragma_*` table-valued functions, `ATTACH`, `VACUUM`, triggers, and any reference to `_premier_*`, `__cf_*`, or `sqlite_*` tables.
+- **Codec hardening:** `Premier-CDE` requires an explicit `DecodeProfile` on every decode and rejects `__proto__`, `constructor`, `prototype`, getter accessors, and `Proxy` traps.

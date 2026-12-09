@@ -230,8 +230,8 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         <h1>Durable TypeScript.</h1>
         <p class="lead">
           A Rust compiler and replay-free runtime for Cloudflare Workers and Durable
-          Objects. Write plain async functions that survive crashes, roll back failed
-          steps, and hibernate for days at zero idle cost.
+          Objects. Plain async functions that survive crashes, roll back failed steps,
+          and hibernate for days at zero idle cost.
         </p>
 
         <div class="cta-row">
@@ -247,14 +247,14 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
 
         <div class="notes">
           <p>
-            <strong>Compiled, not replayed.</strong> Your function lowers to an explicit
-            state machine with dead-slot collection and compile-time secret boundaries.
-            Waking from a crash jumps directly to the next line in O(1).
+            <strong>Compiled, not replayed.</strong> Lowers async TypeScript to a flat
+            state machine with dead-slot collection and compile-time secret boundaries,
+            resuming from crashes in O(1).
           </p>
           <p>
             <strong>Native to Cloudflare.</strong> Targets Workers, SQLite Durable Objects,
             Alarms, and Hibernatable WebSockets through <code>cf 1.0</code> with no
-            external orchestrator or database to run.
+            external orchestrator or database.
           </p>
           <p>
             <strong>Tested in milliseconds.</strong> Fast-forward 7-day sleeps, inject

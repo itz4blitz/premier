@@ -1,16 +1,15 @@
 # Premier (premier.dev)
 
-> Durable TypeScript compiler (Rust/Oxc) and replay-free actor runtime for Cloudflare Workers and Durable Objects (SQLite). MIT / Apache-2.0.
+> Rust compiler (Oxc + sqlparser) and replay-free durable actor runtime for Cloudflare Workers and SQLite Durable Objects. MIT / Apache-2.0.
 
-## Core API
-- `premier.durable({ name }, async (ctx, input) => ...)`: Compiled to a replay-free `switch ($f.$pc)` state machine.
-- `ctx.step(label, { run, compensate, retry })`: Idempotent side effects with automatic LIFO Saga compensation.
-- `ctx.mutate(label, fn, args)`: Co-transactional Durable Object SQLite mutation.
-- `ctx.sleep(label, duration)`: $0 idle Durable Object alarm hibernation.
-- `ctx.waitEvent(label, eventName, { timeout })`: Human-in-the-loop event suspension.
-- `ctx.secret("KEY")`: Storable `SecretRef`; revealed `Secret<T>` never crosses checkpoints (`PREMIER_E301`).
-- `ctx.all`, `ctx.race`, `ctx.map(items, fn, { concurrency })`: Deterministic structured concurrency.
-- `ctx.continueAsNew(nextInput)`: O(1) multi-generation rollover.
+## Shipped v0.1 Packages
+- `@premier/core`: `premier.durable`, `premier.error`, `Secret<T>`, `SecretRef`, `DurableOp`
+- `@premier/cde`: RFC 8949 section 4.2 deterministic CBOR codec (`<= 4 KiB` gzip, Tags `28/29`, `40960`, `40962`, `40964..40968`)
+- `@premier/runtime`: `PremierCellRuntime`, `createPremierCellClass`, `createPremierWorkerHandler`, `createWorkerdStorageAdapter`, `SingleAlarmMultiplexer`, `sealRef`/`verifySealedRef`, `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
+- `@premier/ai`: `durableGenerate` (exact integer `usd_nanos` 2-phase Reserve-to-Settle ledger)
+- `@premier/client`: `createPremierClient` (HTTP Batch RPC, `idempotencyKey`, `AbortSignal`, `?afterSeq=N` channels)
+- `@premier/testing`: `createTestRuntime`, `verifyCrashSafety`, `createMockCloudflareDoState`
+- `@premier/cli`, `@premier/vite`, `create-premier`: compiler bridge, Vite Environment API plugin, project scaffolder
 
 ## Docs
 - Quickstart: https://premier.dev/docs/quickstart
@@ -18,6 +17,7 @@
 - Architecture: https://premier.dev/docs/architecture
 - Durable Workflows: https://premier.dev/docs/workflows
 - Sagas & Rollback: https://premier.dev/docs/sagas
+- Channels, Cron & AI: https://premier.dev/docs/primitives
 - Secrets & Security: https://premier.dev/docs/security
 - Testing (<20 ms): https://premier.dev/docs/testing
 - Deploy with cf 1.0: https://premier.dev/docs/deploy

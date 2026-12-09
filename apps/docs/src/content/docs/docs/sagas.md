@@ -3,11 +3,9 @@ title: Sagas & Rollback
 description: Automatic promoted LIFO compensations, un-swallowable cancellation, and crash-safe rollbacks across parallel durable branches.
 ---
 
-Multi-step workflows fail halfway through: a card gets authorized, inventory gets reserved, and then the shipping API returns `503`. Premier builds automatic **Promoted LIFO Sagas** straight into `ctx.step(...)` and `_premier_compensations`.
+Attach an undo handler directly to any side-effecting `ctx.step`. If a later step throws or the execution is canceled, Premier automatically rolls back completed steps in reverse order (LIFO), even across isolate crashes.
 
 ## Registering Compensations
-
-Attach a `compensate` handler directly to any side-effecting `ctx.step`:
 
 ```ts
 export const checkout = premier.durable(
@@ -23,7 +21,7 @@ export const checkout = premier.durable(
       compensate: (r) => inventory.release(r.reservationId),
     });
 
-    // If this throws (or the workflow is canceled), Premier automatically runs:
+    // On failure or cancel, Premier automatically runs:
     //   1. inventory.release(lock.reservationId)
     //   2. stripe.release(hold.id)
     await ctx.step("ship", () => carrier.createLabel(order.id, lock.reservationId));
@@ -32,23 +30,20 @@ export const checkout = premier.durable(
 );
 ```
 
-Each compensation receives the exact `Premier-CDE` serialized output of its step and persists atomically in SQLite (`_premier_compensations`) in the same `transactionSync()` commit as the step result.
+Each compensation persists atomically in `_premier_compensations` inside the same `transactionSync()` commit as its step output and receives that step's exact `Premier-CDE` serialized return value.
 
 ## Promoted Sagas Across Parallel Branches
 
-When a child fiber inside `ctx.all` or `ctx.map` succeeds, its compensations **promote** to the parent scope in deterministic branch index order (`branchIdx`). If a sibling branch or a later step fails:
+When a child fiber inside `ctx.all` or `ctx.map` succeeds, its compensations promote to the parent scope in deterministic `branchIdx` order (independent of wall-clock finish time). If a sibling or a later step fails, in-flight siblings cancel first at the join barrier, then all promoted compensations drain in strict reverse order.
 
-1. In-flight siblings receive `CANCEL` (`CompRecord { t: 4 }`) and finish unwinding at the join barrier.
-2. Every promoted compensation drains in strict reverse (LIFO) order, regardless of which branch finished faster on wall-clock time.
+## Un-Swallowable Cancellation
 
-## Un-Swallowable Cancellation (`CompRecord { t: 4 }`)
+Cancellation unwinds using a dedicated completion record (`CompRecord { t: 4 }`), not a thrown `Error`:
 
-In plain JavaScript, a broad `try { ... } catch {}` block can accidentally swallow cancellation errors and leave a workflow half-dead. In Premier, cancellation is represented by a dedicated completion record (`CompRecord { t: 4 }`), not a thrown `Error`:
+- Broad `try { ... } catch {}` blocks are **skipped** during cancellation so user code cannot accidentally swallow it.
+- Enclosing `finally {}` blocks **still execute** (including durable cleanup steps).
+- All registered compensations drain in LIFO order before termination.
 
-- User `catch (err) {}` blocks are **skipped** during `CANCEL` unwind.
-- Every enclosing `finally {}` block **still runs** (and may even await cleanup steps).
-- All registered compensations drain in strict LIFO order before the execution terminates.
+## Crash Recovery Mid-Rollback
 
-## Crash Recovery During Rollback
-
-Each compensation row transitions monotonically (`REGISTERED -> RUNNING -> SUCCEEDED | DLQ`) with a deterministic `idempotency_key`. If the Durable Object is evicted in the middle of rolling back step 2, the next wake skips already-succeeded compensations and resumes right where rollback stopped.
+Each compensation tracks monotonic state (`REGISTERED -> RUNNING -> SUCCEEDED | DLQ`) with a deterministic `idempotency_key`. If the Durable Object evicts mid-rollback, the next wake skips already-completed undo steps and finishes cleanly.
