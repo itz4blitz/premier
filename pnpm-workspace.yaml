@@ -1,0 +1,8 @@
+packages:
+  - "packages/*"
+  - "examples/*"
+  - "tests/e2e/*"
+
+catalog:
+  "@standard-schema/spec": "^1.1.0"
+  "typescript": "^5.9.3"

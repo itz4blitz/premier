@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/premier_cde",
+  "crates/premier_oxc",
+  "crates/premier_lock",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/premier-dev/premier"
+homepage = "https://premier.dev"
+
+[workspace.dependencies]
+# --- Oxc 0.162.x Toolchain (MIT) ---
+oxc_allocator   = "=0.162.0"
+oxc_ast         = "=0.162.0"
+oxc_ast_visit   = "=0.162.0"
+oxc_diagnostics = "=0.162.0"
+oxc_parser      = "=0.162.0"
+oxc_semantic    = "=0.162.0"
+oxc_span        = "=0.162.0"
+oxc_syntax      = "=0.162.0"
+
+# --- SQL Analysis (Apache-2.0) ---
+sqlparser = { version = "=0.64.0", features = ["visitor"] }
+
+# --- Core Data Structures, Compression & Crypto (MIT OR Apache-2.0) ---
+blake3     = "1.8"
+bytes      = "1.11"
+flate2     = "1.1"
+half       = "2.6"
+hex        = "0.4"
+indexmap   = { version = "2.13", features = ["serde"] }
+rustc-hash = "2.1"
+serde      = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2       = "0.10"
+smallvec   = "1.15"
+thiserror  = "2.0"
+
+# --- Testing & Property Fuzzing (MIT OR Apache-2.0) ---
+proptest = "1.9"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

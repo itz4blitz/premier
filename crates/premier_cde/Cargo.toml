@@ -1,0 +1,18 @@
+[package]
+name = "premier_cde"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Canonical RFC 8949 §4.2 Premier-CDE wire and durable checkpoint codec (PC\\x01)"
+
+[dependencies]
+flate2.workspace = true
+half.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+proptest.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "premier_lock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "types.lock v1 RFC 8785 UTF-16 JCS canonicalizer, Moore-bisimulation STIR hashing, and coinductive Class A/B/C subtyping"
+
+[dependencies]
+hex.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
