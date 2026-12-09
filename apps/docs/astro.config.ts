@@ -79,7 +79,7 @@ export default defineConfig({
             { label: "Channels, Cron & AI", slug: "docs/primitives" },
             { label: "Secrets & Security", slug: "docs/security" },
             { label: "Testing (<20 ms)", slug: "docs/testing" },
-            { label: "Deploy with cf 1.0", slug: "docs/deploy" },
+            { label: "Deploy", slug: "docs/deploy" },
           ],
         },
         {
