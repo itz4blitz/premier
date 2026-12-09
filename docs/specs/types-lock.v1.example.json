@@ -1,0 +1,801 @@
+{
+  "schemaVersion": 1,
+  "integrity": "lock1:b148e444676cd6e4f2f8030581ea4d9f5cdd57207eedd299bc83d7b4c5afe170",
+  "types": {
+    "stir1:01a4b7c2d9e0f31425364758697a8b9c0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f6": {
+      "kind": "never"
+    },
+    "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192": {
+      "kind": "prim",
+      "name": "string"
+    },
+    "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1": {
+      "kind": "prim",
+      "name": "number"
+    },
+    "stir1:0cd4eaf30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2": {
+      "kind": "prim",
+      "name": "boolean"
+    },
+    "stir1:10e5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3": {
+      "kind": "prim",
+      "name": "void"
+    },
+    "stir1:14f60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4": {
+      "kind": "prim",
+      "name": "null"
+    },
+    "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5": {
+      "kind": "builtin",
+      "name": "Date"
+    },
+    "stir1:1cb82e274b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6": {
+      "kind": "union",
+      "members": [
+        "stir1:14f60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4",
+        "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5"
+      ]
+    },
+    "stir1:20c93f385c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607": {
+      "kind": "lit",
+      "valueType": "string",
+      "value": "pending"
+    },
+    "stir1:24da40496d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718": {
+      "kind": "lit",
+      "valueType": "string",
+      "value": "approved"
+    },
+    "stir1:28eb515a7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829": {
+      "kind": "lit",
+      "valueType": "string",
+      "value": "rejected"
+    },
+    "stir1:2cfc626b8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a": {
+      "kind": "union",
+      "members": [
+        "stir1:20c93f385c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607",
+        "stir1:24da40496d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+        "stir1:28eb515a7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829"
+      ]
+    },
+    "stir1:300d737c90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b": {
+      "kind": "array",
+      "element": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+      "readonly": true
+    },
+    "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c": {
+      "kind": "brand",
+      "brandKind": "nominal",
+      "tag": "RefundId",
+      "underlying": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+      "serializable": true
+    },
+    "stir1:382f959eb2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d": {
+      "kind": "brand",
+      "brandKind": "secretRef",
+      "tag": "StripeApiKeyRef",
+      "underlying": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+      "scope": "vault:stripe.live",
+      "serializable": true
+    },
+    "stir1:3c40a6afc3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e": {
+      "kind": "brand",
+      "brandKind": "redacted",
+      "tag": "CustomerEmail",
+      "underlying": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+      "scope": "pii:email",
+      "serializable": true
+    },
+    "stir1:4051b7b0d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "amountCents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        },
+        "customerId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        },
+        "reason": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        },
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "tenantId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "amountCents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        },
+        "customerEmail": {
+          "typeHash": "stir1:3c40a6afc3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e",
+          "optional": true,
+          "readonly": true
+        },
+        "customerId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        },
+        "reason": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        },
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "tenantId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:4873d9d2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1": {
+      "kind": "tuple",
+      "elements": [
+        {
+          "label": "req",
+          "typeHash": "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        }
+      ]
+    },
+    "stir1:4c84eae30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "flags": {
+          "typeHash": "stir1:300d737c90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b",
+          "optional": false,
+          "readonly": true
+        },
+        "requiresHumanApproval": {
+          "typeHash": "stir1:0cd4eaf30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+          "optional": false,
+          "readonly": true
+        },
+        "score": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:5095fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "approved": {
+          "typeHash": "stir1:0cd4eaf30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+          "optional": false,
+          "readonly": true
+        },
+        "note": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": true,
+          "readonly": true
+        },
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "reviewerId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:54a60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "settledAt": {
+          "typeHash": "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+          "optional": false,
+          "readonly": true
+        },
+        "stripeRefundId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:58b71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "processedAt": {
+          "typeHash": "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+          "optional": false,
+          "readonly": true
+        },
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "status": {
+          "typeHash": "stir1:24da40496d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+          "optional": false,
+          "readonly": true
+        },
+        "stripeRefundId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:5cc82e274b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "reason": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        },
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "status": {
+          "typeHash": "stir1:28eb515a7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:60d93f385c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607": {
+      "kind": "union",
+      "members": [
+        "stir1:58b71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+        "stir1:5cc82e274b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6"
+      ]
+    },
+    "stir1:64ea40496d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "lastReconciledAt": {
+          "typeHash": "stir1:1cb82e274b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
+          "optional": false,
+          "readonly": false
+        },
+        "pendingCount": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": false
+        },
+        "totalApprovedCents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": false
+        }
+      }
+    },
+    "stir1:68fb515a7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829": {
+      "kind": "tuple",
+      "elements": []
+    },
+    "stir1:6c0c626b8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a": {
+      "kind": "tuple",
+      "elements": [
+        {
+          "label": "decision",
+          "typeHash": "stir1:5095fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3"
+        }
+      ]
+    },
+    "stir1:701d737c90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "status": {
+          "typeHash": "stir1:2cfc626b8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a",
+          "optional": false,
+          "readonly": true
+        },
+        "updatedAt": {
+          "typeHash": "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:742e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c": {
+      "kind": "tuple",
+      "elements": [
+        {
+          "label": "refundId",
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c"
+        }
+      ]
+    },
+    "stir1:783f959eb2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "cutoffDate": {
+          "typeHash": "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+          "optional": false,
+          "readonly": true
+        },
+        "tenantId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:7c50a6afc3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e": {
+      "kind": "tuple",
+      "elements": [
+        {
+          "label": "input",
+          "typeHash": "stir1:783f959eb2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d"
+        }
+      ]
+    },
+    "stir1:8061b7b0d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "maxAllowedCents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        },
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "requestedCents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:8472c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90": {
+      "kind": "brand",
+      "brandKind": "registeredError",
+      "tag": "RefundLimitExceededError",
+      "underlying": "stir1:8061b7b0d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+      "serializable": true
+    },
+    "stir1:8883d9d2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "retryAfterMs": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:8c94eae30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2": {
+      "kind": "brand",
+      "brandKind": "registeredError",
+      "tag": "StripeRateLimitedError",
+      "underlying": "stir1:8883d9d2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "serializable": true
+    },
+    "stir1:90a5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "refundId": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "optional": false,
+          "readonly": true
+        },
+        "reviewerId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    },
+    "stir1:94b60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4": {
+      "kind": "brand",
+      "brandKind": "registeredError",
+      "tag": "ApprovalRejectedError",
+      "underlying": "stir1:90a5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+      "serializable": true
+    },
+    "stir1:98c71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5": {
+      "kind": "union",
+      "members": [
+        "stir1:8472c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "stir1:8c94eae30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+        "stir1:94b60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4"
+      ]
+    },
+    "stir1:9cd82e274b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6": {
+      "kind": "obj",
+      "closed": true,
+      "properties": {
+        "amountCents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "optional": false,
+          "readonly": true
+        },
+        "chargeId": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "optional": false,
+          "readonly": true
+        },
+        "disputedAt": {
+          "typeHash": "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+          "optional": false,
+          "readonly": true
+        }
+      }
+    }
+  },
+  "workflows": {
+    "BillingSweepWorkflow": {
+      "module": "src/workflows/billing-sweep.ts",
+      "paramsHash": "stir1:7c50a6afc3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e",
+      "returnTypeHash": "stir1:10e5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+      "functionHash": "fn1:b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "errorUnionHash": "stir1:01a4b7c2d9e0f31425364758697a8b9c0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f6",
+      "suspensionPoints": {
+        "load-stale-refunds": {
+          "labelKind": "explicit",
+          "kind": "step",
+          "frameHash": "frame1:556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344",
+          "awaitResultHash": "stir1:300d737c90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b",
+          "enclosingLoops": [],
+          "enclosingHandlers": [],
+          "liveSlots": {
+            "input": {
+              "typeHash": "stir1:783f959eb2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d",
+              "required": true
+            }
+          }
+        }
+      }
+    },
+    "RefundAgent": {
+      "module": "src/agents/refund-agent.ts",
+      "paramsHash": "stir1:4873d9d2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "returnTypeHash": "stir1:60d93f385c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607",
+      "functionHash": "fn1:a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "errorUnionHash": "stir1:98c71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+      "suspensionPoints": {
+        "acquire-stripe-slot": {
+          "labelKind": "auto",
+          "kind": "call",
+          "frameHash": "frame1:3344556677889900aabbccddeeff11223344556677889900aabbccddeeff1122",
+          "awaitResultHash": "stir1:54a60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4",
+          "enclosingLoops": [
+            "loop#0:for"
+          ],
+          "enclosingHandlers": [
+            "try#0:catch"
+          ],
+          "liveSlots": {
+            "decision": {
+              "typeHash": "stir1:5095fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+              "required": false
+            },
+            "req": {
+              "typeHash": "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+              "required": true
+            },
+            "stripeKeyRef": {
+              "typeHash": "stir1:382f959eb2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d",
+              "required": true
+            }
+          },
+          "aliasOf": "auto#stripe-refund-v0"
+        },
+        "record-refund": {
+          "labelKind": "explicit",
+          "kind": "mutate",
+          "frameHash": "frame1:44556677889900aabbccddeeff11223344556677889900aabbccddeeff112233",
+          "awaitResultHash": "stir1:10e5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+          "enclosingLoops": [],
+          "enclosingHandlers": [],
+          "liveSlots": {
+            "receipt": {
+              "typeHash": "stir1:54a60c05293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4",
+              "required": true
+            },
+            "req": {
+              "typeHash": "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+              "required": true
+            }
+          }
+        },
+        "score-risk": {
+          "labelKind": "explicit",
+          "kind": "step",
+          "frameHash": "frame1:11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff",
+          "awaitResultHash": "stir1:4c84eae30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+          "enclosingLoops": [],
+          "enclosingHandlers": [],
+          "liveSlots": {
+            "req": {
+              "typeHash": "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+              "required": true
+            }
+          }
+        },
+        "wait-human-approval": {
+          "labelKind": "explicit",
+          "kind": "event",
+          "frameHash": "frame1:223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11",
+          "awaitResultHash": "stir1:5095fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+          "enclosingLoops": [],
+          "enclosingHandlers": [],
+          "liveSlots": {
+            "req": {
+              "typeHash": "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+              "required": true
+            },
+            "risk": {
+              "typeHash": "stir1:4c84eae30718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+              "required": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "cells": {
+    "RefundLedgerCell": {
+      "module": "src/cells/refund-ledger.ts",
+      "stateTypeHash": "stir1:64ea40496d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+      "jurisdiction": "eu",
+      "methods": {
+        "getSummary": {
+          "kind": "query",
+          "paramsHash": "stir1:68fb515a7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829",
+          "returnTypeHash": "stir1:64ea40496d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718",
+          "functionHash": "fn1:c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+          "authScope": {
+            "mode": "tenant",
+            "permissions": [
+              "refunds:read"
+            ]
+          }
+        },
+        "recordDecision": {
+          "kind": "mutation",
+          "paramsHash": "stir1:6c0c626b8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a",
+          "returnTypeHash": "stir1:10e5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+          "functionHash": "fn1:d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+          "authScope": {
+            "mode": "internal",
+            "serviceId": "refund-agent"
+          }
+        }
+      },
+      "channels": {
+        "liveUpdates": {
+          "direction": "serverToClient",
+          "clientMessageHash": "stir1:01a4b7c2d9e0f31425364758697a8b9c0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f6",
+          "serverMessageHash": "stir1:701d737c90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b",
+          "authScope": {
+            "mode": "tenant",
+            "permissions": [
+              "refunds:read"
+            ]
+          }
+        }
+      },
+      "alarmHandler": {
+        "functionHash": "fn1:e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4"
+      }
+    }
+  },
+  "rpc": {
+    "refundApi.requestRefund": {
+      "module": "src/api/refund-api.ts",
+      "method": {
+        "contractHash": "rpc1:6677889900aabbccddeeff11223344556677889900aabbccddeeff1122334455",
+        "paramsHash": "stir1:4873d9d2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+        "returnTypeHash": "stir1:60d93f385c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607",
+        "errorUnionHash": "stir1:98c71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5"
+      },
+      "authScope": {
+        "mode": "tenant",
+        "roles": [
+          "finance:approver",
+          "support:agent"
+        ],
+        "permissions": [
+          "refunds:create"
+        ]
+      },
+      "transport": "batch",
+      "deprecated": false
+    },
+    "refundApi.streamRefundEvents": {
+      "module": "src/api/refund-api.ts",
+      "method": {
+        "contractHash": "rpc1:77889900aabbccddeeff11223344556677889900aabbccddeeff112233445566",
+        "paramsHash": "stir1:742e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+        "returnTypeHash": "stir1:701d737c90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b",
+        "errorUnionHash": "stir1:01a4b7c2d9e0f31425364758697a8b9c0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f6"
+      },
+      "authScope": {
+        "mode": "tenant",
+        "permissions": [
+          "refunds:read"
+        ]
+      },
+      "transport": "stream"
+    }
+  },
+  "events": {
+    "RefundApprovalDecision": {
+      "module": "src/events/refund-events.ts",
+      "payloadTypeHash": "stir1:5095fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+      "source": "principal",
+      "keyTypeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c"
+    },
+    "StripeChargebackWebhook": {
+      "module": "src/events/refund-events.ts",
+      "payloadTypeHash": "stir1:9cd82e274b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
+      "source": "webhook",
+      "keyTypeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192"
+    }
+  },
+  "tables": {
+    "refunds": {
+      "module": "src/db/refund-repo.ts",
+      "primaryKey": [
+        "id"
+      ],
+      "tenantBound": true,
+      "tenantColumn": "tenant_id",
+      "columns": {
+        "amount_cents": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "sqliteType": "INTEGER",
+          "nullable": false
+        },
+        "created_at": {
+          "typeHash": "stir1:18a71d163a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+          "sqliteType": "INTEGER",
+          "nullable": false,
+          "hasDefault": true
+        },
+        "customer_id": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "sqliteType": "TEXT",
+          "nullable": false
+        },
+        "id": {
+          "typeHash": "stir1:341e848da1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+          "sqliteType": "TEXT",
+          "nullable": false
+        },
+        "reason": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "sqliteType": "TEXT",
+          "nullable": false
+        },
+        "risk_score": {
+          "typeHash": "stir1:08c3d9e2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+          "sqliteType": "REAL",
+          "nullable": true
+        },
+        "status": {
+          "typeHash": "stir1:2cfc626b8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a",
+          "sqliteType": "TEXT",
+          "nullable": false,
+          "hasDefault": true
+        },
+        "stripe_refund_id": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "sqliteType": "TEXT",
+          "nullable": true
+        },
+        "tenant_id": {
+          "typeHash": "stir1:04b2c8d1e5f7091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192",
+          "sqliteType": "TEXT",
+          "nullable": false
+        }
+      }
+    }
+  },
+  "errors": {
+    "ApprovalRejectedError": {
+      "module": "src/errors/refund-errors.ts",
+      "payloadTypeHash": "stir1:90a5fbf418293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3",
+      "retryable": false,
+      "httpStatus": 403
+    },
+    "RefundLimitExceededError": {
+      "module": "src/errors/refund-errors.ts",
+      "payloadTypeHash": "stir1:8061b7b0d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+      "retryable": false,
+      "httpStatus": 422
+    },
+    "StripeRateLimitedError": {
+      "module": "src/errors/refund-errors.ts",
+      "payloadTypeHash": "stir1:8883d9d2f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "retryable": true,
+      "httpStatus": 429
+    }
+  },
+  "migrations": [
+    {
+      "registry": "types",
+      "targetSymbol": "RefundRequest",
+      "fromHash": "stir1:4051b7b0d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f",
+      "toHash": "stir1:4462c8c1e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "migratorSymbol": "src/migrations/refund-request-v2.ts#expandRefundRequest",
+      "migratorHash": "mig1:889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677",
+      "phase": "expand"
+    }
+  ],
+  "schedules": {
+    "BillingSchedule": {
+      "module": "src/schedules/billing-schedule.ts",
+      "targetWorkflow": "BillingSweepWorkflow",
+      "payloadTypeHash": "stir1:783f959eb2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d",
+      "defaultOverlapPolicy": "skip",
+      "placement": {
+        "scope": "perTenant"
+      },
+      "authScope": {
+        "mode": "internal",
+        "serviceId": "billing-scheduler"
+      },
+      "cron": "0 2 * * *",
+      "timezone": "UTC"
+    }
+  },
+  "limiters": {
+    "StripeKeyLimiter": {
+      "module": "src/limiters/stripe-key-limiter.ts",
+      "strategy": "rateLimit",
+      "scope": "sharded",
+      "shards": 8,
+      "authScope": {
+        "mode": "internal",
+        "serviceId": "refund-agent"
+      }
+    }
+  }
+}

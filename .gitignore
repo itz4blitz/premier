@@ -1,0 +1,21 @@
+# Build & dependencies
+node_modules/
+dist/
+target/
+*.node
+
+# Premier & Wrangler local runtime state
+.premier/
+.wrangler/
+
+# Environment & secrets (never commit!)
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

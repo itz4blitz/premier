@@ -1,0 +1,1434 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://premier.dev/schemas/types-lock.v1.schema.json",
+  "title": "Premier v4 types.lock Schema (v1)",
+  "description": "Canonical JSON Schema Draft 2020-12 for Premier v4 types.lock v1 (ADR-0008, ADR-0018, ADR-0021, ADR-0023). Serialized deterministically per RFC 8785 §3.2.3 UTF-16 JCS.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "integrity",
+    "types",
+    "workflows",
+    "cells",
+    "rpc",
+    "events",
+    "tables",
+    "errors",
+    "migrations"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Locked schema format version for Premier v4 types.lock."
+    },
+    "integrity": {
+      "$ref": "#/$defs/LockHash",
+      "description": "SHA-256 digest over RFC 8785 §3.2.3 UTF-16 JCS canonical JSON of this document with the top-level 'integrity' field omitted."
+    },
+    "types": {
+      "type": "object",
+      "description": "Content-addressed STIR type registry mapping stir1 hashes to canonical LockStirNode definitions.",
+      "patternProperties": {
+        "^stir1:[0-9a-f]{64}$": {
+          "$ref": "#/$defs/LockStirNode"
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflows": {
+      "type": "object",
+      "description": "Durable workflow registry mapping workflow symbols to contract hashes and suspension point frame layouts.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/WorkflowEntry"
+      }
+    },
+    "cells": {
+      "type": "object",
+      "description": "Stateful Cell registry mapping cell symbols to state, jurisdiction, methods, channels, and alarm handlers.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/CellEntry"
+      }
+    },
+    "rpc": {
+      "type": "object",
+      "description": "RPC endpoint registry mapping endpoint symbols to versioned contracts, auth scopes, and transport modes.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/RpcEntry"
+      }
+    },
+    "events": {
+      "type": "object",
+      "description": "Durable event registry mapping event symbols to payload contracts, trust sources, and optional correlation keys.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/EventEntry"
+      }
+    },
+    "tables": {
+      "type": "object",
+      "description": "SQLite / Drizzle table schema registry mapping SQLite table names to typed column definitions and tenant isolation metadata.",
+      "propertyNames": {
+        "$ref": "#/$defs/SqlIdentifier"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/TableEntry"
+      }
+    },
+    "errors": {
+      "type": "object",
+      "description": "RegisteredError registry mapping error tags to payload types, retryability, and optional HTTP status mappings.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ErrorEntry"
+      }
+    },
+    "migrations": {
+      "type": "array",
+      "description": "Active Expand-and-Contract migration records, canonically sorted by (registry, targetSymbol, fromHash, toHash).",
+      "items": {
+        "$ref": "#/$defs/MigrationRecord"
+      }
+    },
+    "schedules": {
+      "type": "object",
+      "description": "Optional ADR-0023 durable schedule registry mapping schedule names to target workflows, overlap policies, placement, and auth scopes.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/ScheduleEntry"
+      }
+    },
+    "limiters": {
+      "type": "object",
+      "description": "Optional ADR-0023 durable limiter registry mapping limiter names to strategies, scoping/sharding configuration, and auth scopes.",
+      "propertyNames": {
+        "$ref": "#/$defs/SymbolName"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/LimiterEntry"
+      }
+    }
+  },
+  "$defs": {
+    "StirHash": {
+      "type": "string",
+      "pattern": "^stir1:[0-9a-f]{64}$",
+      "description": "Canonical STIR type node digest."
+    },
+    "FrameHash": {
+      "type": "string",
+      "pattern": "^frame1:[0-9a-f]{64}$",
+      "description": "Suspension point live-frame layout digest."
+    },
+    "FnHash": {
+      "type": "string",
+      "pattern": "^fn1:[0-9a-f]{64}$",
+      "description": "Normalized function/workflow body contract digest."
+    },
+    "RpcHash": {
+      "type": "string",
+      "pattern": "^rpc1:[0-9a-f]{64}$",
+      "description": "RPC endpoint contract digest."
+    },
+    "MigHash": {
+      "type": "string",
+      "pattern": "^mig1:[0-9a-f]{64}$",
+      "description": "Expand-and-Contract migrator implementation digest."
+    },
+    "LockHash": {
+      "type": "string",
+      "pattern": "^lock1:[0-9a-f]{64}$",
+      "description": "Whole-lockfile RFC 8785 JCS integrity digest."
+    },
+    "VersionedContractHash": {
+      "type": "string",
+      "pattern": "^(stir1|frame1|fn1|rpc1):[0-9a-f]{64}$",
+      "description": "Any versioned registry contract hash eligible for Expand-and-Contract migration."
+    },
+    "SymbolName": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z_$][A-Za-z0-9_$.#/-]*$"
+    },
+    "SqlIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "ModuleSpecifier": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9@_./-]+$",
+      "description": "POSIX-normalized relative module path or package specifier."
+    },
+    "Jurisdiction": {
+      "type": "string",
+      "enum": [
+        "eu",
+        "fedramp"
+      ]
+    },
+    "AuthScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "public",
+            "authenticated",
+            "tenant",
+            "internal",
+            "service",
+            "capability"
+          ]
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "serviceId": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "LockStirNode": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/StirNeverNode"
+        },
+        {
+          "$ref": "#/$defs/StirUnknownNode"
+        },
+        {
+          "$ref": "#/$defs/StirAnyNode"
+        },
+        {
+          "$ref": "#/$defs/StirPrimNode"
+        },
+        {
+          "$ref": "#/$defs/StirLitNode"
+        },
+        {
+          "$ref": "#/$defs/StirBuiltinNode"
+        },
+        {
+          "$ref": "#/$defs/StirArrayNode"
+        },
+        {
+          "$ref": "#/$defs/StirTupleNode"
+        },
+        {
+          "$ref": "#/$defs/StirObjNode"
+        },
+        {
+          "$ref": "#/$defs/StirUnionNode"
+        },
+        {
+          "$ref": "#/$defs/StirIntersectionNode"
+        },
+        {
+          "$ref": "#/$defs/StirFnNode"
+        },
+        {
+          "$ref": "#/$defs/StirPromiseNode"
+        },
+        {
+          "$ref": "#/$defs/StirBrandNode"
+        },
+        {
+          "$ref": "#/$defs/StirTypeParamNode"
+        },
+        {
+          "$ref": "#/$defs/StirMuNode"
+        },
+        {
+          "$ref": "#/$defs/StirRecVarNode"
+        }
+      ]
+    },
+    "StirNeverNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "never"
+        }
+      }
+    },
+    "StirUnknownNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "unknown"
+        }
+      }
+    },
+    "StirAnyNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "const": "any"
+        }
+      }
+    },
+    "StirPrimNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "const": "prim"
+        },
+        "name": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "bigint",
+            "symbol",
+            "null",
+            "undefined",
+            "void"
+          ]
+        }
+      }
+    },
+    "StirLitNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "valueType",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "const": "lit"
+        },
+        "valueType": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "bigint"
+          ]
+        },
+        "value": {}
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "valueType": {
+              "const": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "properties": {
+            "valueType": {
+              "const": "number"
+            },
+            "value": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "properties": {
+            "valueType": {
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "properties": {
+            "valueType": {
+              "const": "bigint"
+            },
+            "value": {
+              "type": "string",
+              "pattern": "^-?[0-9]+$"
+            }
+          }
+        }
+      ]
+    },
+    "StirBuiltinNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "const": "builtin"
+        },
+        "name": {
+          "type": "string",
+          "enum": [
+            "Date",
+            "Uint8Array",
+            "ArrayBuffer",
+            "RegExp",
+            "URL",
+            "Map",
+            "Set",
+            "Error",
+            "Blob",
+            "ReadableStream",
+            "WritableStream"
+          ]
+        },
+        "typeArgs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StirHash"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "StirArrayNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "element"
+      ],
+      "properties": {
+        "kind": {
+          "const": "array"
+        },
+        "element": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TupleElement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "typeHash"
+      ],
+      "properties": {
+        "typeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "rest": {
+          "type": "boolean"
+        }
+      }
+    },
+    "StirTupleNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "elements"
+      ],
+      "properties": {
+        "kind": {
+          "const": "tuple"
+        },
+        "elements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TupleElement"
+          }
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ObjProperty": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "typeHash",
+        "optional",
+        "readonly"
+      ],
+      "properties": {
+        "typeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ObjIndexSignature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "keyHash",
+        "valueHash",
+        "readonly"
+      ],
+      "properties": {
+        "keyHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "valueHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "readonly": {
+          "type": "boolean"
+        }
+      }
+    },
+    "StirObjNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "properties"
+      ],
+      "properties": {
+        "kind": {
+          "const": "obj"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ObjProperty"
+          }
+        },
+        "indexSignature": {
+          "$ref": "#/$defs/ObjIndexSignature"
+        },
+        "closed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "StirUnionNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "members"
+      ],
+      "properties": {
+        "kind": {
+          "const": "union"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StirHash"
+          },
+          "minItems": 2,
+          "uniqueItems": true
+        }
+      }
+    },
+    "StirIntersectionNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "members"
+      ],
+      "properties": {
+        "kind": {
+          "const": "intersection"
+        },
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StirHash"
+          },
+          "minItems": 2,
+          "uniqueItems": true
+        }
+      }
+    },
+    "FnParam": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "typeHash",
+        "optional",
+        "rest"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "typeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "rest": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TypeParamDecl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "index"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "constraint": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "default": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "StirFnNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "params",
+        "returnType"
+      ],
+      "properties": {
+        "kind": {
+          "const": "fn"
+        },
+        "typeParams": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TypeParamDecl"
+          }
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FnParam"
+          }
+        },
+        "returnType": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "errorUnion": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "StirPromiseNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "const": "promise"
+        },
+        "value": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "StirBrandNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "brandKind",
+        "tag",
+        "underlying"
+      ],
+      "properties": {
+        "kind": {
+          "const": "brand"
+        },
+        "brandKind": {
+          "type": "string",
+          "enum": [
+            "secret",
+            "secretRef",
+            "redacted",
+            "internalDurableRef",
+            "sealedRef",
+            "durableDisposable",
+            "registeredError",
+            "nominal"
+          ]
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "underlying": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "serializable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "StirTypeParamNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name",
+        "index"
+      ],
+      "properties": {
+        "kind": {
+          "const": "typeParam"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "constraint": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "default": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "StirMuNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "varId",
+        "body"
+      ],
+      "properties": {
+        "kind": {
+          "const": "mu"
+        },
+        "varId": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "body": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "StirRecVarNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "varId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "recVar"
+        },
+        "varId": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "LiveSlot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "typeHash",
+        "required"
+      ],
+      "properties": {
+        "typeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SuspensionPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "labelKind",
+        "kind",
+        "frameHash",
+        "awaitResultHash",
+        "enclosingLoops",
+        "enclosingHandlers",
+        "liveSlots"
+      ],
+      "properties": {
+        "labelKind": {
+          "type": "string",
+          "enum": [
+            "explicit",
+            "auto"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "step",
+            "mutate",
+            "sleep",
+            "event",
+            "call",
+            "join",
+            "child",
+            "continueAsNew"
+          ]
+        },
+        "frameHash": {
+          "$ref": "#/$defs/FrameHash"
+        },
+        "awaitResultHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "enclosingLoops": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "enclosingHandlers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "liveSlots": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/LiveSlot"
+          }
+        },
+        "aliasOf": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "WorkflowEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "paramsHash",
+        "returnTypeHash",
+        "functionHash",
+        "suspensionPoints"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "paramsHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "returnTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "functionHash": {
+          "$ref": "#/$defs/FnHash"
+        },
+        "errorUnionHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "suspensionPoints": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/SuspensionPoint"
+          }
+        },
+        "deprecated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "CellMethodContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "paramsHash",
+        "returnTypeHash",
+        "functionHash"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "query",
+            "mutation",
+            "action"
+          ]
+        },
+        "paramsHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "returnTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "functionHash": {
+          "$ref": "#/$defs/FnHash"
+        },
+        "errorUnionHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "authScope": {
+          "$ref": "#/$defs/AuthScope"
+        }
+      }
+    },
+    "CellChannelContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "direction",
+        "clientMessageHash",
+        "serverMessageHash"
+      ],
+      "properties": {
+        "direction": {
+          "type": "string",
+          "enum": [
+            "bidirectional",
+            "serverToClient",
+            "clientToServer"
+          ]
+        },
+        "clientMessageHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "serverMessageHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "authScope": {
+          "$ref": "#/$defs/AuthScope"
+        }
+      }
+    },
+    "CellAlarmHandler": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "functionHash"
+      ],
+      "properties": {
+        "functionHash": {
+          "$ref": "#/$defs/FnHash"
+        },
+        "payloadTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "errorUnionHash": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "CellEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "stateTypeHash",
+        "methods"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "stateTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "jurisdiction": {
+          "$ref": "#/$defs/Jurisdiction"
+        },
+        "methods": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/SymbolName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/CellMethodContract"
+          }
+        },
+        "channels": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/SymbolName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/CellChannelContract"
+          }
+        },
+        "alarmHandler": {
+          "$ref": "#/$defs/CellAlarmHandler"
+        }
+      }
+    },
+    "RpcMethodContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contractHash",
+        "paramsHash",
+        "returnTypeHash",
+        "errorUnionHash"
+      ],
+      "properties": {
+        "contractHash": {
+          "$ref": "#/$defs/RpcHash"
+        },
+        "paramsHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "returnTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "errorUnionHash": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "RpcEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "method",
+        "authScope"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "method": {
+          "$ref": "#/$defs/RpcMethodContract"
+        },
+        "authScope": {
+          "$ref": "#/$defs/AuthScope"
+        },
+        "transport": {
+          "type": "string",
+          "enum": [
+            "batch",
+            "stream",
+            "channel"
+          ]
+        },
+        "deprecated": {
+          "type": "boolean"
+        },
+        "deprecationReason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "EventEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "payloadTypeHash",
+        "source"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "payloadTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "principal",
+            "webhook",
+            "capability"
+          ]
+        },
+        "keyTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        }
+      }
+    },
+    "TableColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "typeHash",
+        "sqliteType",
+        "nullable"
+      ],
+      "properties": {
+        "typeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "sqliteType": {
+          "type": "string",
+          "enum": [
+            "TEXT",
+            "INTEGER",
+            "REAL",
+            "BLOB",
+            "NUMERIC"
+          ]
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "hasDefault": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TableEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "primaryKey",
+        "columns",
+        "tenantBound"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "primaryKey": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SqlIdentifier"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "columns": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/SqlIdentifier"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/TableColumn"
+          }
+        },
+        "tenantBound": {
+          "type": "boolean"
+        },
+        "tenantColumn": {
+          "$ref": "#/$defs/SqlIdentifier"
+        }
+      }
+    },
+    "ErrorEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "payloadTypeHash",
+        "retryable"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "payloadTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "httpStatus": {
+          "type": "integer",
+          "minimum": 400,
+          "maximum": 599
+        }
+      }
+    },
+    "MigrationRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "registry",
+        "targetSymbol",
+        "fromHash",
+        "toHash",
+        "migratorSymbol",
+        "migratorHash",
+        "phase"
+      ],
+      "properties": {
+        "registry": {
+          "type": "string",
+          "enum": [
+            "types",
+            "workflows",
+            "cells",
+            "rpc",
+            "events",
+            "tables",
+            "errors",
+            "schedules",
+            "limiters"
+          ]
+        },
+        "targetSymbol": {
+          "$ref": "#/$defs/SymbolName"
+        },
+        "fromHash": {
+          "$ref": "#/$defs/VersionedContractHash"
+        },
+        "toHash": {
+          "$ref": "#/$defs/VersionedContractHash"
+        },
+        "migratorSymbol": {
+          "$ref": "#/$defs/SymbolName"
+        },
+        "migratorHash": {
+          "$ref": "#/$defs/MigHash"
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "expand",
+            "dual",
+            "contract"
+          ]
+        }
+      }
+    },
+    "SchedulePlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "global",
+            "perTenant",
+            "perEntity"
+          ]
+        },
+        "jurisdiction": {
+          "$ref": "#/$defs/Jurisdiction"
+        }
+      }
+    },
+    "ScheduleEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "targetWorkflow",
+        "payloadTypeHash",
+        "defaultOverlapPolicy",
+        "placement",
+        "authScope"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "targetWorkflow": {
+          "$ref": "#/$defs/SymbolName"
+        },
+        "payloadTypeHash": {
+          "$ref": "#/$defs/StirHash"
+        },
+        "defaultOverlapPolicy": {
+          "type": "string",
+          "enum": [
+            "skip",
+            "bufferOne",
+            "bufferAll",
+            "cancelOther",
+            "allowAll"
+          ]
+        },
+        "placement": {
+          "$ref": "#/$defs/SchedulePlacement"
+        },
+        "authScope": {
+          "$ref": "#/$defs/AuthScope"
+        },
+        "cron": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "LimiterEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "strategy",
+        "scope",
+        "authScope"
+      ],
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSpecifier"
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "concurrency",
+            "rateLimit",
+            "fairQueue"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "entity",
+            "sharded"
+          ]
+        },
+        "shards": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 1024
+        },
+        "authScope": {
+          "$ref": "#/$defs/AuthScope"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "sharded"
+              }
+            },
+            "required": [
+              "scope"
+            ]
+          },
+          "then": {
+            "required": [
+              "shards"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "shards"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
