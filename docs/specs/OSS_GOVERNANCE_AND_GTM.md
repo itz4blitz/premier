@@ -66,7 +66,7 @@ Compatibility in Premier covers **four distinct contracts**:
 
 ### 2.1 Versioning Guarantees: `v0.x` vs. `v1.0+`
 
-| Surface | Pre-1.0 (`v0.1` – `v0.9`) | Post-1.0 (`v1.0+`) |
+| Surface | Pre-1.0 (`v0.1` - `v0.9`) | Post-1.0 (`v1.0+`) |
 | :--- | :--- | :--- |
 | **SemVer Rules** | Breaking changes allowed on minor bumps (`0.x.0`); patch bumps (`0.x.y`) are strictly backwards-compatible bug/security fixes. | Strict SemVer 2.0.0. Zero breaking changes within a major version (`1.x.y`). |
 | **Wire Format (`PC\x01`)** | `PC\x01` header frozen at `v0.1`; new type tags are strictly additive. | `PC\x01` decoders MUST remain backwards-compatible across all `v1.x` releases. A future `PC\x02` requires an RFC and a dual-decode transition period of at least **24 months**. |
@@ -85,12 +85,12 @@ Compatibility in Premier covers **four distinct contracts**:
 ## 3. RFC Process & Governance Model
 
 ### 3.1 Governance Evolution Path
-- **Phase 1 (`v0.1` – `v0.6`): Core Maintainers & 3 Public Working Groups:**
+- **Phase 1 (`v0.1` - `v0.6`): Core Maintainers & 3 Public Working Groups:**
   - **WG-Compiler:** `premier_oxc`, `premier_type_oracle`, `premier_analyzer`, `premier_ir`, `premier_lower`, `premier_lock`, `premier_lsp`
   - **WG-Runtime:** `premier_cde`, `premier_native`, `@premier/runtime`, `@premier/cde`, `premier serve` (`workerd` + `celld`)
   - **WG-Ecosystem:** `@premier/core`, `@premier/client`, `@premier/ai`, `@premier/vite`, `@premier/testing`, `@premier/cli`, `create-premier`, `@premier/astro`, `@premier/react`, `@premier/tanstack`, `@premier/hono`
 - **Phase 2 (`v1.0+`): Technical Steering Committee (TSC):**
-  - 5–7 elected maintainers on staggered 2-year terms; **max 40% single-employer cap** to guarantee vendor neutrality.
+  - 5-7 elected maintainers on staggered 2-year terms; **max 40% single-employer cap** to guarantee vendor neutrality.
   - Additive RFCs use lazy consensus with a **10-calendar-day Final Comment Period (FCP)**; breaking ABI/wire/governance RFCs require a **2/3 TSC supermajority**.
 
 ### 3.2 Lightweight 5-Section RFC Template (`docs/rfcs/NNNN-kebab-title.md`)
@@ -110,14 +110,14 @@ Compatibility in Premier covers **four distinct contracts**:
 
 ## 4. Security Disclosure Policy (`SECURITY.md` Template)
 
-- **Private Reporting Only:** GitHub Security Advisories (`https://github.com/premier-dev/premier/security/advisories/new`) or `security@premier.dev` (PGP key at `https://premier.dev/.well-known/pgp-key.txt`).
+- **Private Reporting Only:** GitHub Security Advisories (`https://github.com/itz4blitz/premier/security/advisories/new`) or `security@premier.dev` (PGP key at `https://premier.dev/.well-known/pgp-key.txt`).
 - **Response & Patch SLAs:**
   - **Acknowledgement:** `<= 24 hours`
   - **Triage & CVSS v3.1 Classification:** `<= 72 hours`
-  - **Critical Patch (CVSS 9.0–10.0):** `<= 7 days`
-  - **High Patch (CVSS 7.0–8.9):** `<= 30 days`
+  - **Critical Patch (CVSS 9.0-10.0):** `<= 7 days`
+  - **High Patch (CVSS 7.0-8.9):** `<= 30 days`
   - **Medium / Low Patch:** `<= 90 days`
-- **CNA & Coordinated Disclosure:** GitHub CNA CVE assignment, optional 24–72h embargoed pre-notification for registered self-hosted `premier serve` operators on Critical CVEs, and permanent recognition in the Premier Security Hall of Fame (`https://premier.dev/security/hall-of-fame`).
+- **CNA & Coordinated Disclosure:** GitHub CNA CVE assignment, optional 24-72h embargoed pre-notification for registered self-hosted `premier serve` operators on Critical CVEs, and permanent recognition in the Premier Security Hall of Fame (`https://premier.dev/security/hall-of-fame`).
 
 ---
 
@@ -125,7 +125,7 @@ Compatibility in Premier covers **four distinct contracts**:
 
 ### 5.1 Build & Verify in 4 Commands (<5 Minutes)
 ```bash
-git clone https://github.com/premier-dev/premier.git && cd premier
+git clone https://github.com/itz4blitz/premier.git && cd premier
 pnpm install
 cargo test --workspace
 pnpm build:native && pnpm test
@@ -162,5 +162,5 @@ pnpm build:native && pnpm test
 | :--- | :--- | :--- | :--- |
 | **Stage 1 (`v0.1`, M3)** | 90-Day Viral Wedge: *"Durable AI Agents & HITL Workflows in 40 lines of TS, $0 idle, 1-command deploy"* | **AI Refund Agent** (`examples/ai-approval-agent`, 45 lines + 15-line `<20 ms` Vitest test) | Show HN + 60s unedited terminal video (`npx create-premier` → `14 ms` test → `48s` deploy → `premier inspect`), `premier.dev/playground`, `premier.dev/cost` |
 | **Stage 2 (`v0.3`, M6)** | Full-Stack Ecosystem & MCP: Hibernatable `channel`, `@premier/astro` (`<=4 kB`), `@premier/react`/`tanstack`/`hono`, `premier.mcp` v2 + Code Mode, `premier lsp` | **Astro Live Collab App** (`examples/astro-live-collab`) & `examples/mcp-code-mode` | VS Code / Open VSX `premier lsp` extension, CI `@premier/astro <= 4 kB` badge, deep-dive posts on zero-wake channels & Code Mode |
-| **Stage 3 (`v0.6`, M10)** | Enterprise Evolution Moat: `types.lock` Class A/B/C, `premier.upgrade` forward lenses, Tiered DW Multiplexer, Expand-and-Contract DB gates, `premier.container` | **Zero-Downtime Subscription & Media Pipeline** (`examples/zero-downtime-evolution`) | Official `premier-dev/types-lock-action` GitHub Action, "Break & Fix a Sleeping Workflow" playground preset, Show HN systems post *"Why Durable Systems Break on Deploy #2"* |
-| **Stage 4 (`v1.0` GA M15 + `v1.5` Replay)** | Sovereign Self-Hosting & Time Travel: `premier serve` (`workerd`+`celld`), `eu`/`fedramp` jurisdictions, OTel/DLQ, `premier replay --live-fork` | **Self-Hosted `workerd` Cluster** (`examples/self-hosted-workerd-cluster`, Docker/Helm + OTel/Grafana + `eu`/`fedramp`) | Elected TSC charter + `v1.0` 18-month LTS pledge, 3–5 production adopter case studies, 3-minute `v1.5` `premier replay --live-fork` demo |
+| **Stage 3 (`v0.6`, M10)** | Enterprise Evolution Moat: `types.lock` Class A/B/C, `premier.upgrade` forward lenses, Tiered DW Multiplexer, Expand-and-Contract DB gates, `premier.container` | **Zero-Downtime Subscription & Media Pipeline** (`examples/zero-downtime-evolution`) | Official `itz4blitz/premier-types-lock-action` GitHub Action, "Break & Fix a Sleeping Workflow" playground preset, Show HN systems post *"Why Durable Systems Break on Deploy #2"* |
+| **Stage 4 (`v1.0` GA M15 + `v1.5` Replay)** | Sovereign Self-Hosting & Time Travel: `premier serve` (`workerd`+`celld`), `eu`/`fedramp` jurisdictions, OTel/DLQ, `premier replay --live-fork` | **Self-Hosted `workerd` Cluster** (`examples/self-hosted-workerd-cluster`, Docker/Helm + OTel/Grafana + `eu`/`fedramp`) | Elected TSC charter + `v1.0` 18-month LTS pledge, 3-5 production adopter case studies, 3-minute `v1.5` `premier replay --live-fork` demo |

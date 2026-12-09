@@ -1,8 +1,8 @@
 # Premier Architecture Overview
 
-**Premier (`premier.dev`)** is a 100% MIT/Apache-2.0 distributed compiler and actor runtime written in **Rust** (`Oxc 0.160.x`, `Rolldown`, `tsrs_api`/`tsgo`, `sqlparser 0.64.0`) and **TypeScript**. You write one standard TypeScript codebase — with zero framework directives (`"use server"`, `"use client"`) and zero runtime decorators — and Premier statically compiles it across four execution tiers: Browser (`client`), Edge (`worker`), Stateful Durable Actor (`cell`), and Heavy Compute (`container`).
+**Premier (`premier.dev`)** is a 100% MIT/Apache-2.0 distributed compiler and actor runtime written in **Rust** (`Oxc 0.160.x`, `Rolldown`, `tsrs_api`/`tsgo`, `sqlparser 0.64.0`) and **TypeScript**. You write one standard TypeScript codebase - with zero framework directives (`"use server"`, `"use client"`) and zero runtime decorators - and Premier statically compiles it across four execution tiers: Browser (`client`), Edge (`worker`), Stateful Durable Actor (`cell`), and Heavy Compute (`container`).
 
-The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers + Durable Objects (SQLite) + R2 + Containers (`premier deploy`), or on self-hosted Kubernetes running `workerd` + `celld` (`premier serve`). This document is a 10-minute visual tour covering both the mental model for engineers new to Premier and the formal invariants verified across Premier's **30 ADRs (`ADR-0001`–`ADR-0030`)**, **13 machine-verified engineering specs**, and **20-gate conformance suite**.
+The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers + Durable Objects (SQLite) + R2 + Containers (`premier deploy`), or on self-hosted Kubernetes running `workerd` + `celld` (`premier serve`). This document is a 10-minute visual tour covering both the mental model for engineers new to Premier and the formal invariants verified across Premier's **30 ADRs (`ADR-0001`-`ADR-0030`)**, **13 machine-verified engineering specs**, and **20-gate conformance suite**.
 
 | Dimension | Premier Architecture (v5) |
 | :--- | :--- |
@@ -16,7 +16,7 @@ The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers +
 
 ## 1. The 4-Tier Single-Codebase Compilation Pipeline
 
-**Mental model:** Instead of splitting your application into separate frontend, API, workflow, and worker repositories — or sprinkling brittle string directives across files — you write normal typed TypeScript. Premier's Rust compiler inspects the type graph, effects, and SQL queries at build time, lowers durable functions into replay-free O(1) state machines, and emits four tightly scoped bundles plus a structural lockfile (`types.lock`).
+**Mental model:** Instead of splitting your application into separate frontend, API, workflow, and worker repositories - or sprinkling brittle string directives across files - you write normal typed TypeScript. Premier's Rust compiler inspects the type graph, effects, and SQL queries at build time, lowers durable functions into replay-free O(1) state machines, and emits four tightly scoped bundles plus a structural lockfile (`types.lock`).
 
 ```mermaid
 flowchart LR
@@ -96,9 +96,9 @@ sequenceDiagram
 - **21-table SQLite layout (13 Core + 8 Subsystem, 17 partial indexes):** Core tables govern executions, fibers, stack frames, compensations, joins, steps, events, outbox/inbox, and R2 blob refs; Subsystem tables govern migrations, channel logs/watermarks, `continueAsNew` generations, AI ledger accounting, DST-safe schedules, concurrency/GCRA limiters, and webhooks. All 17 secondary indexes are strictly partial so hot scans stay proportional only to active/pending rows.
 - **Typed `Premier-CDE` CBOR persistence tags:** Cell payloads are encoded in canonical RFC 8949 §4.2 CBOR (`PC\x01`) gated by explicit `DecodeProfile` (`WIRE_EXTERNAL`, `WIRE_SANDBOX`, `STORAGE_LOCAL`):
   - **`Tag 40964 = SealedRef`**: Jurisdiction-pinned AEAD/HMAC capability token safe to hand to browsers, containers, or external uploads.
-  - **`Tag 40965 = SecretRef`**: Opaque key-name handle (`{ keyName }`) — raw secret values NEVER enter SQLite, checkpoints, logs, or wire payloads.
+  - **`Tag 40965 = SecretRef`**: Opaque key-name handle (`{ keyName }`) - raw secret values NEVER enter SQLite, checkpoints, logs, or wire payloads.
   - **`Tag 40966 = R2SpilloverPointer`**: Transparent pointer to UUIDv7-keyed, per-blob HKDF AES-256-GCM encrypted R2/S3 storage when values exceed `512 KiB` compressed (`4 MiB` raw).
-- **`usd_nanos` 2-phase AI ledger:** All model/tool spend is tracked in integer nanodollars (`10^-9 USD`). Phase 1 atomically reserves worst-case ceiling inside `transactionSync`; Phase 3 settles actual usage and releases unused headroom — making parallel overspend mathematically impossible.
+- **`usd_nanos` 2-phase AI ledger:** All model/tool spend is tracked in integer nanodollars (`10^-9 USD`). Phase 1 atomically reserves worst-case ceiling inside `transactionSync`; Phase 3 settles actual usage and releases unused headroom - making parallel overspend mathematically impossible.
 - **Same-turn `setAlarm` & V8-verified cron:** Timers, backoff retries, and recurring schedules commit in Phase 3 paired with same-turn `ctx.storage.setAlarm(...)` + cold-wake `reconcileAlarm()`. Cron expressions use V8-ICU-verified `hourCycle: "h23"` anchored two-probe resolution across DST gaps, fall-back duplicates, and 24-hour dateline jumps (`Pacific/Apia`) before hibernating at `$0`.
 
 ---
@@ -135,7 +135,7 @@ flowchart TD
 **Architectural invariants:**
 - **Promoted LIFO compensations:** Side-effecting steps register durable compensations in `_premier_compensations` (Core Table #13), tracking `blob_ids_json` (refcounted atomically in `_premier_blob_refs`) and `promoted_seq`. `ctx.saga` defaults to `{ onSuccess: "promote" }`: on normal child or branch exit, compensations atomically re-parent to the enclosing scope so a later failure in `legB` still compensates `legA` in strict reverse causal order after the `ctx.all` join barrier.
 - **Un-swallowable `CANCEL` (`CompRecord { t: 4 }`):** Cancellation is a dedicated completion record (`CompRecord { t: 4 }`), distinct from thrown errors. The CFG state machine skips user `catch {}` blocks when unwinding `t: 4`, guaranteeing that broad `try { ... } catch {}` handlers cannot swallow cancellation while still executing every `finally` block and draining LIFO compensations.
-- **True O(1) `continueAsNew` (`CompRecord { t: 5 }`):** Infinite-horizon actors (1,000-turn AI agents, subscriptions, digital twins) call `ctx.continueAsNew(nextInput)` to fail-fast check pending compensations, archive Gen `g` asynchronously to R2, and perform a strictly O(1) `transactionSync` CAS swap — with zero bulk `UPDATE` on `_premier_events` (`visible_gen <= active_generation`) and incremental P2 background reaping.
+- **True O(1) `continueAsNew` (`CompRecord { t: 5 }`):** Infinite-horizon actors (1,000-turn AI agents, subscriptions, digital twins) call `ctx.continueAsNew(nextInput)` to fail-fast check pending compensations, archive Gen `g` asynchronously to R2, and perform a strictly O(1) `transactionSync` CAS swap - with zero bulk `UPDATE` on `_premier_events` (`visible_gen <= active_generation`) and incremental P2 background reaping.
 
 ---
 
@@ -182,13 +182,13 @@ flowchart LR
   - **Class A (Bisimilar):** Internal refactors, new endpoints, or compatible step bodies hot-swap directly onto running Cells with zero migration overhead.
   - **Class B (Migratable):** Additive or deterministically transformable state changes invoke a compiler-verified pure `premier.upgrade` forward lens inside Phase 1 `transactionSync` on next wake.
   - **Class C (Breaking):** Incompatible CFG/state shapes never corrupt active cells. Existing instances stay pinned to a deploy-pinned **Ed25519-signed R2 bundle** of their birth version until they drain or invoke O(1) `continueAsNew` onto the latest release.
-- **Bounded isolate footprint & hard security split:** Tier A reserves slots `0–1` for current/canary versions; Tier B acts as an LRU-evicting cache over regional `PREMIER_BUNDLES[_EU|_FEDRAMP]` in slots `2–5` (eliminating `eu`/`fedramp` 7-version deadlocks while staying safely under Cloudflare's 10-DW ceiling). Overflow Tier C strictly separates **`PREMIER_LEGACY_EXECUTOR`** (signed historical bundles accessing secrets only via a narrow secret-broker RPC) from **`PREMIER_UNTRUSTED_EXECUTOR`** (zero `env` secrets, hosting AI tools and MCP Code Mode).
+- **Bounded isolate footprint & hard security split:** Tier A reserves slots `0-1` for current/canary versions; Tier B acts as an LRU-evicting cache over regional `PREMIER_BUNDLES[_EU|_FEDRAMP]` in slots `2-5` (eliminating `eu`/`fedramp` 7-version deadlocks while staying safely under Cloudflare's 10-DW ceiling). Overflow Tier C strictly separates **`PREMIER_LEGACY_EXECUTOR`** (signed historical bundles accessing secrets only via a narrow secret-broker RPC) from **`PREMIER_UNTRUSTED_EXECUTOR`** (zero `env` secrets, hosting AI tools and MCP Code Mode).
 
 ---
 
 ## 5. Security, Data-Plane Primitives & Zero-Lock-In Parity
 
-**Mental model:** Production failures usually happen at the edges — giant file uploads OOMing an actor, outbound webhooks hitting internal metadata IPs, GDPR erasure requests stalling on orphaned blobs, or cloud lock-in blocking self-hosting. Premier bakes these primitives into the runtime and guarantees identical semantics across local dev, Cloudflare, and self-hosted Kubernetes.
+**Mental model:** Production failures usually happen at the edges - giant file uploads OOMing an actor, outbound webhooks hitting internal metadata IPs, GDPR erasure requests stalling on orphaned blobs, or cloud lock-in blocking self-hosting. Premier bakes these primitives into the runtime and guarantees identical semantics across local dev, Cloudflare, and self-hosted Kubernetes.
 
 ```mermaid
 flowchart LR
@@ -227,7 +227,7 @@ flowchart LR
 
 ## 6. Reading Guide by Role
 
-All architectural decisions live in the **30 ADRs (`ADR-0001`–`ADR-0030`)** under [`docs/adr/`](adr/README.md) and the **13 machine-verified specs/artifacts** under `docs/specs/`.
+All architectural decisions live in the **30 ADRs (`ADR-0001`-`ADR-0030`)** under [`docs/adr/`](adr/README.md) and the **13 machine-verified specs/artifacts** under `docs/specs/`.
 
 | Role | Recommended Starting Path | Primary Reference Artifacts |
 | :--- | :--- | :--- |

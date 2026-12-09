@@ -228,7 +228,7 @@ CREATE TABLE IF NOT EXISTS _premier_steps (
 );
 
 -- 10. _premier_events (Core #10 | ROWID - AUTOINCREMENT)
---     v5: O(1) continueAsNew — NO bulk UPDATE on visible_gen! Queries match
+--     v5: O(1) continueAsNew - NO bulk UPDATE on visible_gen! Queries match
 --         WHERE execution_id = ? AND event_key = ? AND visible_gen <= active_gen
 --         AND consumed_by_fiber IS NULL. P2 reaps consumed rows and decrements blob_ids_json.
 CREATE TABLE IF NOT EXISTS _premier_events (

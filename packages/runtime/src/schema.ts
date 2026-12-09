@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Authoritative 21-table DO SQLite runtime bootstrap (ADR-0010, ADR-0017)
-// Uses synchronous ctx.storage.kv("_premier:schema_watermark") — never unsupported DO SQLite pragmas!
+// Uses synchronous ctx.storage.kv("_premier:schema_watermark") - never unsupported DO SQLite pragmas!
 
 export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
 export const SCHEMA_VERSION = 1;

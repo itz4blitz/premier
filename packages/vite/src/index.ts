@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/vite — Vite 8 Environment API 4-tier compiler plugin (`client | worker | cell | container`, ADR-0002)
+// @premier/vite - Vite 8 Environment API 4-tier compiler plugin (`client | worker | cell | container`, ADR-0002)
 
 import { compileFile } from "../../cli/src/index.ts";
 
@@ -45,7 +45,7 @@ export function premierVitePlugin({ rpcBaseUrl = "" }: { rpcBaseUrl?: string } =
       }
       const fns = (compiled.data.functions as Array<{ export_name: string; durable_name: string }>) ?? [];
       if (env === "client") {
-        // Browser bundle receives ONLY typed thin RPC stubs — zero server secrets, zero SQLite, zero CBOR!
+        // Browser bundle receives ONLY typed thin RPC stubs - zero server secrets, zero SQLite, zero CBOR!
         const lines = [
           `import { createPremierClient } from "@premier/client";`,
           `const __premierClient = createPremierClient({ baseUrl: ${JSON.stringify(rpcBaseUrl)} });`,

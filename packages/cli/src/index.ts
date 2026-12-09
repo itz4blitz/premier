@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/cli — Programmatic bridge to native Rust `premier-compile` + wrangler.jsonc emitter (ADR-0019)
+// @premier/cli - Programmatic bridge to native Rust `premier-compile` + wrangler.jsonc emitter (ADR-0019)
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";

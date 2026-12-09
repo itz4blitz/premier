@@ -1,6 +1,6 @@
-# ADR-0024: Developer Tooling — `premier lsp`, Stateful `premier dev` HMR & Browser WASM Playground
+# ADR-0024: Developer Tooling - `premier lsp`, Stateful `premier dev` HMR & Browser WASM Playground
 
-- **Status:** Proposed (v3 — Developer Tooling Specification)
+- **Status:** Proposed (v3 - Developer Tooling Specification)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & DX Architecture
 - **Depends On:** [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md), [ADR-0005](ADR-0005-cfg-lowering-liveness-and-source-maps.md), [ADR-0007](ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0018](ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md)
@@ -11,7 +11,7 @@
 ## 1. Context
 
 Distributed TypeScript compilers succeed or fail on their inner developer loop. Three classic failure modes kill adoption:
-1. **Slow or noisy IDE squiggles without 1-click fixes:** Synchronous type-checking of durability rules on every keystroke produces 300–1500 ms lag and cascading false positives on half-typed code.
+1. **Slow or noisy IDE squiggles without 1-click fixes:** Synchronous type-checking of durability rules on every keystroke produces 300-1500 ms lag and cascading false positives on half-typed code.
 2. **Destructive local dev reloads:** Standard `vite dev` / `wrangler dev` loops either wipe DO SQLite state on reload or crash sleeping workflows when frame schemas change.
 3. **High first-touch friction:** Requiring a local Rust toolchain or Cloudflare login just to see a durable workflow compile, survive crashes, and diff `types.lock` kills top-of-funnel adoption.
 
@@ -22,7 +22,7 @@ Distributed TypeScript compilers succeed or fail on their inner developer loop. 
 ### 2.1 `premier lsp` (`crates/premier_lsp` on `tower-lsp-server 0.24.x`)
 
 #### Two-Tier Debounced Pipeline & `Poison` Isolation
-- **Tier 1 (Immediate, `<5 ms` p95, zero type-checker wait):** Updates `DashMap<Uri, Arc<DocumentSnapshot>>` (`LineIndex` UTF-16 ↔ UTF-8) → runs `premier_oxc` (`0.160.x`) parse + semantic scope → publishes syntactic diagnostics (`E102`, `E202`, `E204`, `E205`, `E211`, `E220`, `E230`, `E231`, `E240`–`E242`, `E304`, `E504`–`E506`, `E510`, `E515`) immediately while preserving prior Tier 2 diagnostics on untouched functions.
+- **Tier 1 (Immediate, `<5 ms` p95, zero type-checker wait):** Updates `DashMap<Uri, Arc<DocumentSnapshot>>` (`LineIndex` UTF-16 ↔ UTF-8) → runs `premier_oxc` (`0.160.x`) parse + semantic scope → publishes syntactic diagnostics (`E102`, `E202`, `E204`, `E205`, `E211`, `E220`, `E230`, `E231`, `E240`-`E242`, `E304`, `E504`-`E506`, `E510`, `E515`) immediately while preserving prior Tier 2 diagnostics on untouched functions.
 - **Tier 2 (Debounced `80 ms`, per-URI `CancellationToken`, `<30 ms` warm):** Cancels any superseded task → pushes incremental delta to `CorsaIpcOracle` (`tsgo --api` via `tsrs_api`) → runs full `premier_analyzer` (`Storable`/`Wire`/`Secret<T>` liveness, `sqlparser 0.64.0` + Drizzle tenant checks), `premier_ir`, `premier_cde` static byte estimate, and `premier_lock` diff against workspace `types.lock`.
 - **`Poison` Isolation & Crash Resilience:** Partial edits produce `TypeFact::Poison` confined to the enclosing CFG block (suppressing false positives on incomplete expressions while analyzing sibling functions normally). Tier 2 runs under `catch_unwind`; if `tsgo --api` exits, `CorsaIpcOracle` auto-restarts with exponential backoff and degrades gracefully to Tier 1.
 
@@ -49,7 +49,7 @@ Distributed TypeScript compilers succeed or fail on their inner developer loop. 
 
 ### 2.2 Stateful `premier dev` HMR (Zero Lost DO SQLite State)
 
-- **Persistent Local State:** Local DO SQLite databases live under gitignored `.premier/state/v3/do/<ns>/<id>.sqlite` (WAL mode) alongside `.premier/state/v3/dev-lock.json` and `.premier/state/v3/bundles/<hash>/cell.mjs` — NEVER wiped on save (opt-in reset only via `premier dev --reset-state`).
+- **Persistent Local State:** Local DO SQLite databases live under gitignored `.premier/state/v3/do/<ns>/<id>.sqlite` (WAL mode) alongside `.premier/state/v3/dev-lock.json` and `.premier/state/v3/bundles/<hash>/cell.mjs`: NEVER wiped on save (opt-in reset only via `premier dev --reset-state`).
 - **Stateless vs. Stateful Reloads (`@premier/vite` Vite 8 Environment API, `sharedDuringBuild: true`):**
   - Edits to `client` or `worker` files hot-swap in `<50 ms` without touching DO SQLite handles.
   - Edits to `cell` / `durable` files run in-process `premier_lock::diff(&active_dev_lock, &next_lock)` (`<2 ms`):

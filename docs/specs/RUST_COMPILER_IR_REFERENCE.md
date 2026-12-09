@@ -411,12 +411,12 @@ impl TypeArena {
 
 ### 1.2 Equi-Recursive Canonical Hashing (Moore Bisimulation Minimization + Tarjan SCC + Canonical μ-DFS)
 
-**Why naive DFS hashing fails:** Two equi-recursively equivalent TypeScript types — e.g., `type A = { h: number; t: A | null }` vs an unfolded `type B = { h: number; t: { h: number; t: B | null } | null }` or differently ordered union arms `{ a: X } | { b: X }` vs `{ b: Y } | { a: Y }` — have different arena graphs and different `TypeId` orderings.
+**Why naive DFS hashing fails:** Two equi-recursively equivalent TypeScript types - e.g., `type A = { h: number; t: A | null }` vs an unfolded `type B = { h: number; t: { h: number; t: B | null } | null }` or differently ordered union arms `{ a: X } | { b: X }` vs `{ b: Y } | { a: Y }`: have different arena graphs and different `TypeId` orderings.
 
 **Canonical 3-Stage Algorithm (`canonical_stir_hash`):**
 1. **Reachable Subgraph Extraction:** Collect all `TypeId`s reachable from `root`.
 2. **Greatest-Fixpoint Moore Partition Refinement (`G / ~`) + Singleton Union/Intersection Collapse:**
-   - Partition reachable nodes by their **local structural signature** (constructor tag + scalar metadata only — zero `TypeId`s).
+   - Partition reachable nodes by their **local structural signature** (constructor tag + scalar metadata only - zero `TypeId`s).
    - Iteratively refine partitions by `(local_sig, child_class_ranks)`, sorting & deduplicating `child_class_ranks` for `Union`/`Intersection`.
    - Whenever a `Union` or `Intersection` collapses to a single equivalence class (e.g., `type Z = { a: Z } | { a: { a: Z } }`), redirect it to that class and continue until fixed point.
    - **Invariant:** The resulting quotient automaton `G / ~` is the unique minimal regular tree automaton, and every distinct class `ClassId` carries a deterministic `class_rank` independent of `TypeId`, alias names, source order, and finite unfolding.
@@ -1518,15 +1518,15 @@ pub struct SlotMeta {
 /// Exact ADR-0005 completion record representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompRecordIr {
-    /// `0` — normal completion
+    /// `0`: normal completion
     Normal,
-    /// `{ t: 1, v }` — abrupt return
+    /// `{ t: 1, v }`: abrupt return
     Return(Option<SlotId>),
-    /// `{ t: 2, v }` — abrupt throw
+    /// `{ t: 2, v }`: abrupt throw
     Throw(SlotId),
-    /// `{ t: 3, targetLabel }` — labeled break/continue across `finally`
+    /// `{ t: 3, targetLabel }`: labeled break/continue across `finally`
     TargetJump { target_label: Box<str> },
-    /// `{ t: 4, reason }` — workflow cancel / abort
+    /// `{ t: 4, reason }`: workflow cancel / abort
     Cancel { reason: SlotId },
 }
 
@@ -1836,8 +1836,8 @@ Vite 8's Environment API invokes plugin hooks across 4 environments (`client`, `
 - Expose a single opaque `#[napi] pub struct PremierCompilerSession` holding `Arc<SessionInner>`.
 - `@premier/vite` creates ONE `PremierCompilerSession` per Vite server/build (`sharedDuringBuild: true`) and shares it across all 4 environments.
 - Inside `SessionInner`:
-  - `phase0: ArcSwap<Phase0State>` — immutable `Arc<TypeArena>`, Corsa type map, RPC/workflow/error registries, computed once in `buildStart` and incrementally invalidated on HMR `file_changed`.
-  - `ir_cache: DashMap<(Box<str>, [u8; 32]), Arc<OnceCell<Arc<ModuleIr>>>>` — **single-flight cache** keyed by `(posix_module_id, blake3_source_hash)`. When all 4 Vite environments call `transformModule` concurrently via `Promise.all`, Oxc parsing + semantic analysis + `CfgIr` + liveness runs **EXACTLY ONCE**; each environment then runs only its fast target-specific lowering (`ClientStub` / `WorkerBridge` / `CellStateMachine` / `ContainerEntry`).
+  - `phase0: ArcSwap<Phase0State>`: immutable `Arc<TypeArena>`, Corsa type map, RPC/workflow/error registries, computed once in `buildStart` and incrementally invalidated on HMR `file_changed`.
+  - `ir_cache: DashMap<(Box<str>, [u8; 32]), Arc<OnceCell<Arc<ModuleIr>>>>`: **single-flight cache** keyed by `(posix_module_id, blake3_source_hash)`. When all 4 Vite environments call `transformModule` concurrently via `Promise.all`, Oxc parsing + semantic analysis + `CfgIr` + liveness runs **EXACTLY ONCE**; each environment then runs only its fast target-specific lowering (`ClientStub` / `WorkerBridge` / `CellStateMachine` / `ContainerEntry`).
 - Large binary outputs (`sourceMapBytes`, `lockfileBytes`) cross FFI as `napi::bindgen_prelude::Buffer` (zero-copy Rust `Vec<u8>` ownership handoff to V8 `ArrayBuffer` external memory).
 
 ### 4.2 Exact `#[napi(object)]` & `#[napi]` Definitions (`premier_native`)
@@ -2275,5 +2275,5 @@ pub struct LockParamSpec {
    - **Key Order:** Strictly UTF-8 byte-lexicographic (`BTreeMap<Box<str>, _>`), enforced by serialization tests.
    - **Set Arrays vs Sequence Arrays:** Unordered sets (`Union.members`, `Intersection.members`) are strictly UTF-8-sorted & deduplicated; ordered sequences (`enclosingLoops`, `enclosingHandlers`, `Tuple.prefix`, `Fn.params`, `Table.primaryKey`) preserve exact semantic order.
    - **Zero Environmental Entropy:** No timestamps, no OS-specific separators (`\` normalized to `/`), no absolute paths, no compiler version noise, no `Poison` nodes (refused before emission).
-   - **Dead-Type GC:** `types` registry is garbage-collected on every write to contain **only** `stir1:` hashes reachable from registries 2–8, keeping `types.lock` minimal and preventing dead-hash churn.
+   - **Dead-Type GC:** `types` registry is garbage-collected on every write to contain **only** `stir1:` hashes reachable from registries 2-8, keeping `types.lock` minimal and preventing dead-hash churn.
    - **Merge-Conflict Resilience:** Content-addressed `types` + sorted per-symbol registry keys ensure concurrent PRs adding independent workflows/RPCs modify disjoint hunks; only the top-level `"integrity"` line conflicts and is deterministically recomputed via `premier lock --fix`.

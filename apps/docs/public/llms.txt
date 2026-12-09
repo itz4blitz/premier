@@ -1,16 +1,16 @@
 # Premier (premier.dev)
 
-> Durable TypeScript compiler (Rust/Oxc) & replay-free actor runtime for Cloudflare Workers and Durable Objects (SQLite). MIT / Apache-2.0.
+> Durable TypeScript compiler (Rust/Oxc) and replay-free actor runtime for Cloudflare Workers and Durable Objects (SQLite). MIT / Apache-2.0.
 
 ## Core API
-- `premier.durable({ name }, async (ctx, input) => ...)` — Compiled to a replay-free `switch ($f.$pc)` state machine.
-- `ctx.step(label, { run, compensate, retry })` — Idempotent side effects with automatic LIFO Saga compensation.
-- `ctx.mutate(label, fn, args)` — Co-transactional Durable Object SQLite mutation.
-- `ctx.sleep(label, duration)` — $0 idle Durable Object alarm hibernation.
-- `ctx.waitEvent(label, eventName, { timeout })` — Human-in-the-loop event suspension.
-- `ctx.secret("KEY")` — Storable `SecretRef`; revealed `Secret<T>` never crosses checkpoints (`PREMIER_E301`).
-- `ctx.all`, `ctx.race`, `ctx.map(items, fn, { concurrency })` — Deterministic structured concurrency.
-- `ctx.continueAsNew(nextInput)` — O(1) multi-generation rollover.
+- `premier.durable({ name }, async (ctx, input) => ...)`: Compiled to a replay-free `switch ($f.$pc)` state machine.
+- `ctx.step(label, { run, compensate, retry })`: Idempotent side effects with automatic LIFO Saga compensation.
+- `ctx.mutate(label, fn, args)`: Co-transactional Durable Object SQLite mutation.
+- `ctx.sleep(label, duration)`: $0 idle Durable Object alarm hibernation.
+- `ctx.waitEvent(label, eventName, { timeout })`: Human-in-the-loop event suspension.
+- `ctx.secret("KEY")`: Storable `SecretRef`; revealed `Secret<T>` never crosses checkpoints (`PREMIER_E301`).
+- `ctx.all`, `ctx.race`, `ctx.map(items, fn, { concurrency })`: Deterministic structured concurrency.
+- `ctx.continueAsNew(nextInput)`: O(1) multi-generation rollover.
 
 ## Docs
 - Quickstart: https://premier.dev/docs/quickstart
@@ -22,3 +22,6 @@
 - Testing (<20 ms): https://premier.dev/docs/testing
 - Deploy with cf 1.0: https://premier.dev/docs/deploy
 - Error Codes: https://premier.dev/docs/errors
+- FAQ: https://premier.dev/docs/faq
+- Glossary: https://premier.dev/docs/glossary
+- Repository: https://github.com/itz4blitz/premier

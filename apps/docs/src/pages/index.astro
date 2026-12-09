@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev — Quiet, editorial, zero-bloat landing page
+// premier.dev: quiet, editorial, zero-bloat landing page
 import { Code } from "astro:components";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
 
@@ -30,7 +30,7 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
     compensate: (h) => stripe.release(h.id),
   });
 
-  // Hibernates the Durable Object — $0 idle
+  // Hibernates the Durable Object ($0 idle)
   const ok = await ctx.waitEvent("approval", { timeout: "7d" });
   if (!ok) throw new Error("declined");
 
@@ -48,7 +48,7 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
       content="A Rust compiler and replay-free durable actor runtime for Cloudflare Workers and Durable Objects."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta property="og:title" content="premier — Durable TypeScript" />
+    <meta property="og:title" content="premier: Durable TypeScript" />
     <meta
       property="og:description"
       content="A Rust compiler and replay-free durable actor runtime for Cloudflare Workers and Durable Objects."
@@ -222,7 +222,7 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         <nav>
           <a href="/docs/quickstart">Docs</a>
           <a href="/playground">Playground</a>
-          <a href="https://github.com/premier-dev/premier" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
       </header>
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/testing — Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
+// @premier/testing - Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
 
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
@@ -294,7 +294,7 @@ export function createMockCloudflareDoState() {
     },
     deliverIncomingSocketMessage(ws: { send(d: string): void }, message: string): boolean {
       if (autoResponse && message === autoResponse.request) {
-        // Auto-responded at edge proxy — ZERO isolate wakeups!
+        // Auto-responded at edge proxy - ZERO isolate wakeups!
         ws.send(autoResponse.response);
         return false;
       }

@@ -56,8 +56,8 @@ export class RefundCell {
           const highValue = /\$([5-9]\d\d|\d{4,})/.test(prompt);
           const score = highValue ? 0.68 : 0.14;
           const summary = highValue
-            ? "Elevated amount — manager verification recommended"
-            : "Low fraud risk — normal damaged-item refund";
+            ? "Elevated amount - manager verification recommended"
+            : "Low fraud risk - normal damaged-item refund";
           demoLog.push({
             at: new Date().toISOString(),
             kind: "ai",
@@ -121,7 +121,7 @@ export class RefundCell {
 
       if (url.pathname === "/api/refund/evict" && request.method === "POST") {
         const { executionId } = (await request.json()) as { executionId: string };
-        // Cold-boot a brand new PremierCellRuntime from SQLite — simulates Cloudflare DO eviction!
+        // Cold-boot a brand new PremierCellRuntime from SQLite - simulates Cloudflare DO eviction!
         this.#runtime = this.#bootRuntime();
         const state = this.#runtime.getExecutionState(executionId);
         demoLog.push({

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Master 20-Gate Conformance Suite — 100% Pure TypeScript + Rust (Zero Python, Zero .mjs!)
+// Master 20-Gate Conformance Suite - 100% Pure TypeScript + Rust (Zero Python, Zero .mjs!)
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";

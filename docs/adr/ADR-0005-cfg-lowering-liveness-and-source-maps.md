@@ -40,11 +40,11 @@ Oxc AST + Scoping + TypeOracle
 ### 2.2 Small CFG IR & Static Exception Table (`EX_TABLE`)
 
 - **Dense Frame Slots (`$f.$s[0..N-1]`), Persisted Loop Stack (`$f.$loop`), Deterministic RNG Cursor (`$f.$rng`) & LIFO Saga Log (`$f.$rb`):**
-  - Alpha-renamed user bindings (`x$0`, `x$1`, ...) — eliminates all lexical shadowing conflicts across `switch` cases.
+  - Alpha-renamed user bindings (`x$0`, `x$1`, ...) - eliminates all lexical shadowing conflicts across `switch` cases.
   - Expression temporaries (`$t0`, `$t1`, ...).
   - **`$f.$loop` (persisted `number[]`, v4 hardened)**: Updated strictly on lowered loop back-edges and multi-step block-level `ctx.retry` (NEVER on step-level `ctx.step("charge", { retry }, fn)` so `stepCtx.idempotencyKey` remains **100% identical** across retries on ambiguous timeouts, eliminating double-charge bugs! Recursive `durable.fn` calls additionally hash `child_frame_id = H(parent_frame_id, call_site_id, parent_$f.$loop)`).
   - **`$f.$rng` (persisted `uint32` on `_premier_fibers.rng_seq`)**: Monotonic per-fiber counter incremented on `ctx.uuid()` / `ctx.random()` so generated IDs are 100% deterministic across crashes occurring before a `ctx.step` commits!
-  - **Execution-Scoped LIFO Saga Table (`_premier_compensations`, v4 — ADR-0010 & ADR-0021)**: Populated by `ctx.step("label", { run, compensate })` and `ctx.onRollback(...)` into dedicated `_premier_compensations` (Core Table #13, `WITHOUT ROWID`), atomically promoted to the parent frame/fiber on normal child/branch return so multi-frame `durable.fn` calls and completed `ctx.all`/`ctx.map` branches NEVER drop compensations! Executed durably in strict reverse `seq` LIFO order on unhandled exceptions or `CANCEL` alongside `finally` blocks.
+  - **Execution-Scoped LIFO Saga Table (`_premier_compensations`, v4 - ADR-0010 & ADR-0021)**: Populated by `ctx.step("label", { run, compensate })` and `ctx.onRollback(...)` into dedicated `_premier_compensations` (Core Table #13, `WITHOUT ROWID`), atomically promoted to the parent frame/fiber on normal child/branch return so multi-frame `durable.fn` calls and completed `ctx.all`/`ctx.map` branches NEVER drop compensations! Executed durably in strict reverse `seq` LIFO order on unhandled exceptions or `CANCEL` alongside `finally` blocks.
   - **Per-`finally`-depth completion slots (`$c_0 .. $c_{D-1}`)**, where $D$ is maximum lexical `try/finally` nesting depth (**incrementing `finallyDepth` inside `finally` bodies too**, so nested `try/finally` inside a `finally` allocates `$c_{d+1}` and never clobbers `$c_d`!). Each `$c_d` holds `0` (`NORMAL`) or a serializable Completion Record using **semantic `targetLabel` (NEVER raw integer `$pc`!)** so Class A/B upgrades never corrupt pending jumps:
     ```ts
     type CompRecord =
@@ -55,7 +55,7 @@ Oxc AST + Scoping + TypeOracle
       | { t: 4; reason: unknown }          // CANCEL (unconditionally skips ALL CATCH incl. binding-less `catch {}`, runs shielded FINALLY + LIFO `_premier_compensations`, ADR-0014 & ADR-0021!)
       | { t: 5; nextInput: unknown; commitCompensations?: boolean }; // v4: CONTINUE_AS_NEW (unwinds all FINALLY blocks cleanly; aborts if FINALLY throws or if REGISTERED compensations exist without commitCompensations: true!)
     ```
-- **Basic Block Terminators:** `Goto(pc)`, `Branch(cond, thenPc, elsePc)`, `YieldEffect(FrameEffect)` (ADR-0014 synchronous `CALL`/`STEP`/`MUTATE`/`SLEEP`/`WAIT_EVENT`/`FORK_JOIN`/`CHILD_WF` protocol — inter-module `durable.fn` calls emit symbolic `{ tag: "CALL", fnId }` resolved via bundle `FN_REGISTRY`, eliminating circular ESM TDZ!), `Return(val)`, `Throw(err)`, and `EndFinally(depth)`.
+- **Basic Block Terminators:** `Goto(pc)`, `Branch(cond, thenPc, elsePc)`, `YieldEffect(FrameEffect)` (ADR-0014 synchronous `CALL`/`STEP`/`MUTATE`/`SLEEP`/`WAIT_EVENT`/`FORK_JOIN`/`CHILD_WF` protocol - inter-module `durable.fn` calls emit symbolic `{ tag: "CALL", fnId }` resolved via bundle `FN_REGISTRY`, eliminating circular ESM TDZ!), `Return(val)`, `Throw(err)`, and `EndFinally(depth)`.
 - **Static `EX_TABLE`:** Sorted half-open PC ranges `[startPc, endPc, handlerKind: 0 /*catch*/ | 1 /*finally*/, handlerPc, slotOrDepth]`, ordered innermost-first:
   - Optional catch binding (`catch { ... }`) uses sentinel **`slotOrDepth = -1` (`NO_SLOT`)** (never overwrites `$f.$s[0]`); destructured `catch ({ a = await ... })` binds raw error to `$err_tmp` and lowers destructuring at `handlerPc`.
   - `FINALLY` entries cover BOTH `try` AND `catch` ranges, with NO self-covering entry on `finally`.
@@ -93,7 +93,7 @@ Lowered into **two sequential chains** preserving exact ECMAScript `CaseBlockEva
 #### D. `for..of` Over Arrays & `using` / `await using`
 - **Suspending `for (const x of arr)`** (`type(arr) <: readonly unknown[]`): Emits `$rt.assertStandardArray($t_arr)` (`Array.isArray(a) && a[Symbol.iterator] === Array.prototype[Symbol.iterator]`), checks `$t_idx >= $t_arr.length` dynamically every iteration (matching `%ArrayIteratorPrototype%` even if the loop mutates `arr` or hits sparse holes), increments `$t_idx` before body entry so `continue` jumps cleanly to `LoopHead`, and trims `$t_arr`/`$t_idx` on exit.
 - **Non-suspending `for..of`** and **non-suspending synchronous `using`**: Emitted natively inside a single basic block.
-- **v0.2 `DurableDisposable` (`using` across suspension):** Desugars `Symbol.for("premier.durableDispose")` handles into LIFO nested `try/catch/finally` blocks with standard ECMAScript `SuppressedError` chaining — zero IR extensions needed.
+- **v0.2 `DurableDisposable` (`using` across suspension):** Desugars `Symbol.for("premier.durableDispose")` handles into LIFO nested `try/catch/finally` blocks with standard ECMAScript `SuppressedError` chaining - zero IR extensions needed.
 
 ### 2.4 Backward Bitset CFG Liveness & Dead-Slot Trimming
 
@@ -115,11 +115,11 @@ $$\mathrm{LiveAtSuspend}(s) = (\mathrm{LiveIn}[\text{resumePc}] \setminus \{\tex
   - `targetLabelToPc: Record<string, number>` (resolves `CompRecord { t: 3, targetLabel }`)
   - `liveSlotNames[resumePc]: Record<varName, slotIndex>` (checkpoint persistence encodes live variables by canonical name/schema ID via `liveSlotNames`, never raw coalesced integer indices!).
 - Preserve originating TS `Span`s on every lowered node so `oxc_codegen` + `oxc_sourcemap` emits valid ECMA-426 Base64-VLQ `.js.map` files chained through Rolldown.
-- Embed a compact Base64-VLQ **`META.pcMap`** (~2–4 bytes per PC mapping `pc → (Δline, Δcol, siteKind)`, archived separately in `bundles/${bundleHash}.pcmap.json` behind operator RBAC per ADR-0013). `formatDurableStack()` walks `_premier_stack_frames` top-down to render exact original TypeScript `(file:line:col)` frames after hibernation.
+- Embed a compact Base64-VLQ **`META.pcMap`** (~2-4 bytes per PC mapping `pc → (Δline, Δcol, siteKind)`, archived separately in `bundles/${bundleHash}.pcmap.json` behind operator RBAC per ADR-0013). `formatDurableStack()` walks `_premier_stack_frames` top-down to render exact original TypeScript `(file:line:col)` frames after hibernation.
 
 ---
 
 ## 3. Consequences
 
 - **Positive:** True O(1) resumption with zero event-log replay, minimal checkpoint payloads (dead slots trimmed automatically), exact ES2025 semantics verified by 10,000-program differential fuzzing (ADR-0012), and readable TypeScript stack traces after multi-day hibernations.
-- **Negative / Risks:** Compiler lowering of `try/catch/finally` + `switch` + liveness is subtle and high-stakes — mitigated by requiring 100% pass on the 10,000-program differential fuzzer on every merge (ADR-0012).
+- **Negative / Risks:** Compiler lowering of `try/catch/finally` + `switch` + liveness is subtle and high-stakes - mitigated by requiring 100% pass on the 10,000-program differential fuzzer on every merge (ADR-0012).

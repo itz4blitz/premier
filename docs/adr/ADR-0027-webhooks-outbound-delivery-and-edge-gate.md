@@ -22,7 +22,7 @@ Inbound handlers run a **Zero-DO-Wake Edge Verification Gate** inside the statel
 ### Verification Pipeline (Stateless Edge Worker, v5.2 Hardened)
 1. **Body & Rate Guard (Pre-Parse DoS Shield):** Enforce per-route/IP token bucket (`premier.limiter`) and stream-cap the raw body at `maxBodyBytes` (default `1 MiB`) into a `Uint8Array` **strictly BEFORE** calling `JSON.parse()` or `StandardSchemaV1` validation.
 2. **Timestamp Replay Window:** Reject requests where `|now - timestamp| > 300s` (configurable `maxAgeSeconds`, hard cap `<= 300s`), returning a uniform `401` on all auth/timestamp failures.
-3. **Constant-Time Signature Verification:** Verify raw bytes using WebCrypto `crypto.subtle.verify("HMAC", ...)` (SHA-256) or `crypto.subtle.verify("Ed25519", ...)` — never JS `===` over computed digests. Supports **dual-secret zero-downtime rotation** (`secrets: [currentRef, previousRef]`) using either deploy-time `SecretRef` (`env` secrets for platform-wide providers like Stripe/GitHub) OR per-tenant AEAD-wrapped `TenantWebhookSecret` (for BYO customer inbound webhooks).
+3. **Constant-Time Signature Verification:** Verify raw bytes using WebCrypto `crypto.subtle.verify("HMAC", ...)` (SHA-256) or `crypto.subtle.verify("Ed25519", ...)`: never JS `===` over computed digests. Supports **dual-secret zero-downtime rotation** (`secrets: [currentRef, previousRef]`) using either deploy-time `SecretRef` (`env` secrets for platform-wide providers like Stripe/GitHub) OR per-tenant AEAD-wrapped `TenantWebhookSecret` (for BYO customer inbound webhooks).
 4. **Provider Presets:** Built-in verifiers and canonical delivery-ID extractors for `standard` (Standard Webhooks v1), `stripe`, `github`, `slack`, and `linear`, plus custom verifier hooks (falling back to `SHA-256(ts || "." || rawBody)` when a provider omits a delivery ID to defeat within-300s replay attacks!).
 5. **Typed Payload Validation:** Validate parsed payload against a `StandardSchemaV1` schema (`ADR-0006`) only AFTER cryptographic signature verification passes.
 6. **Jurisdiction-Pinned Cell Routing & Deduplication:** Resolve the tenant's Cell DO honoring `eu`/`fedramp` jurisdiction pinning (`ADR-0021`), atomically record `(provider, delivery_id)` via `INSERT OR IGNORE` in `_premier_inbox` (retained `>= 2×` window / retry horizon to stop within-window replays and provider retries), and dispatch via `ctx.sendEvent(...)` or the durable handler.
@@ -51,10 +51,10 @@ export const stripeWebhook = premier.webhook.inbound({
 Outbound webhooks conform to **Standard Webhooks v1**: every request carries `webhook-id` (`msg_<ulid>`), `webhook-timestamp` (Unix seconds), and `webhook-signature` (`v1,<base64>` HMAC-SHA256 over `${id}.${timestamp}.${body}`). During key rotation, Premier emits space-delimited dual signatures (`v1,<curr> v1,<prev>`) until `prev_secret_expires_at`.
 
 ### Durable State: Subsystem Table `#21 _premier_webhooks` + `_premier_outbox` (v5.4 Dynamic Per-Tenant AEAD Secrets & Key Rotation)
-Because multi-tenant SaaS creates and rotates thousands of customer webhook secrets dynamically at runtime (where deploy-time `env` `SecretRef` bindings cannot scale), `_premier_webhooks` stores each endpoint's signing secret **AEAD-wrapped under `k_dek(tenant_id, secret_kid)`** (derived from revocable `k_tenant_kek(tenant_id)`, `ADR-0025`) with immutable `AAD = "premier:webhook:v1:" || tenant_id || ":" || endpoint_id || ":" || slot` (`"current" | "prev"`). Plaintext signing keys **never** sit in SQLite, `_premier_outbox`, WAL/PITR snapshots, logs, or spans — and GDPR Art. 17 crypto-shredding renders every tenant webhook secret unrecoverable in `< 2s`! Rotation overlap is hard-capped at `prev_secret_expires_at <= now + 7d` and auto-nulled on alarm sweep. **v5.4 Key-Rotation & PITR Safety:** During tenant key rotation (`v1 → v2`), the Cell's unified encrypted-asset sweeper re-wraps BOTH `secret_ciphertext` and non-null `prev_secret_ciphertext` inside `transactionSync()` (plus opportunistic re-wrap on read and mandatory synchronous `rekeyLocalAeadTables(current_kid)` before `RESTORED_PAUSED → ACTIVE`), and Control Plane enforces a `min_active_kid >= target_kid` barrier before retiring `v1` (`ADR-0025`).
+Because multi-tenant SaaS creates and rotates thousands of customer webhook secrets dynamically at runtime (where deploy-time `env` `SecretRef` bindings cannot scale), `_premier_webhooks` stores each endpoint's signing secret **AEAD-wrapped under `k_dek(tenant_id, secret_kid)`** (derived from revocable `k_tenant_kek(tenant_id)`, `ADR-0025`) with immutable `AAD = "premier:webhook:v1:" || tenant_id || ":" || endpoint_id || ":" || slot` (`"current" | "prev"`). Plaintext signing keys **never** sit in SQLite, `_premier_outbox`, WAL/PITR snapshots, logs, or spans - and GDPR Art. 17 crypto-shredding renders every tenant webhook secret unrecoverable in `< 2s`! Rotation overlap is hard-capped at `prev_secret_expires_at <= now + 7d` and auto-nulled on alarm sweep. **v5.4 Key-Rotation & PITR Safety:** During tenant key rotation (`v1 → v2`), the Cell's unified encrypted-asset sweeper re-wraps BOTH `secret_ciphertext` and non-null `prev_secret_ciphertext` inside `transactionSync()` (plus opportunistic re-wrap on read and mandatory synchronous `rekeyLocalAeadTables(current_kid)` before `RESTORED_PAUSED → ACTIVE`), and Control Plane enforces a `min_active_kid >= target_kid` barrier before retiring `v1` (`ADR-0025`).
 
 ```sql
--- Table #21 in Cell DO SQLite (WITHOUT ROWID, STRICT — ADR-0027 v5.2)
+-- Table #21 in Cell DO SQLite (WITHOUT ROWID, STRICT - ADR-0027 v5.2)
 CREATE TABLE IF NOT EXISTS _premier_webhooks (
   tenant_id              TEXT    NOT NULL,
   endpoint_id            TEXT    NOT NULL,
@@ -115,7 +115,7 @@ await ctx.webhook.emit(billingWebhooks, "invoice.paid", { invoiceId: "inv_42", a
 
 ## 4. Compiler Diagnostics & CLI
 
-Static analysis in the Premier Rust compiler enforces webhook safety at build time using diagnostic codes `PREMIER_E311`–`PREMIER_E313`:
+Static analysis in the Premier Rust compiler enforces webhook safety at build time using diagnostic codes `PREMIER_E311`-`PREMIER_E313`:
 
 | Code | Severity | Rule Enforced |
 | :--- | :--- | :--- |
@@ -124,10 +124,10 @@ Static analysis in the Premier Rust compiler enforces webhook safety at build ti
 | `PREMIER_E313` | Error | Missing or non-`StandardSchemaV1` payload schema on `premier.webhook.inbound` or `premier.webhook.outbound` event definitions (`ADR-0006`). |
 
 **CLI (`premier webhooks`):**
-- `premier webhooks ls [--tenant <id>] [--state active|open|disabled]` — lists registered endpoints, circuit state, and recent failure counts.
-- `premier webhooks test <endpoint-id> --event <name> [--payload <file>]` — signs and sends a synthetic Standard Webhooks v1 probe through `PremierOutboundGuard`.
-- `premier webhooks replay <delivery-id | --endpoint <id> --since <dur>>` — re-enqueues failed inbound/outbound deliveries via `premier replay` (`ADR-0020`).
-- `premier webhooks rotate-secret <endpoint-id> --grace <dur>` — mints a new `SecretRef`, moves current key to `prev_secret_ref` with `prev_secret_expires_at`, and enables dual-signature emission during overlap.
+- `premier webhooks ls [--tenant <id>] [--state active|open|disabled]`: lists registered endpoints, circuit state, and recent failure counts.
+- `premier webhooks test <endpoint-id> --event <name> [--payload <file>]`: signs and sends a synthetic Standard Webhooks v1 probe through `PremierOutboundGuard`.
+- `premier webhooks replay <delivery-id | --endpoint <id> --since <dur>>`: re-enqueues failed inbound/outbound deliveries via `premier replay` (`ADR-0020`).
+- `premier webhooks rotate-secret <endpoint-id> --grace <dur>`: mints a new `SecretRef`, moves current key to `prev_secret_ref` with `prev_secret_expires_at`, and enables dual-signature emission during overlap.
 
 ## 5. Consequences & Verification
 
@@ -139,6 +139,6 @@ Static analysis in the Premier Rust compiler enforces webhook safety at build ti
 1. **Constant-Time Verification:** Verify all 5 presets (`standard`, `stripe`, `github`, `slack`, `linear`) + Ed25519 use `crypto.subtle.verify`; assert tampered byte / truncated tag returns `401` at the Edge Worker with `0` DO stub calls.
 2. **Replay-Window Rejection:** Assert timestamps skewed `> 300s` (past or future) reject with `401` before DO dispatch; duplicate valid `webhook-id` within window returns `200` idempotently via `_premier_inbox` with handler invoked once.
 3. **Key-Rotation Overlap:** Assert inbound accepts both `current` and `previous` secrets until grace expiry and rejects `previous` immediately after; assert outbound emits valid space-delimited `v1,<curr> v1,<prev>` headers.
-4. **DNS-Rebinding & SSRF Defense:** Adversarial test with a DNS responder returning public IP on query #1 and `169.254.169.254` / `::ffff:127.0.0.1` / `100.64.0.1` on query #2, plus `302` redirect to `http://127.0.0.1`, slowloris `> 10s`, and `1 MiB` response body — all blocked or capped at `<= 64 KiB`.
+4. **DNS-Rebinding & SSRF Defense:** Adversarial test with a DNS responder returning public IP on query #1 and `169.254.169.254` / `::ffff:127.0.0.1` / `100.64.0.1` on query #2, plus `302` redirect to `http://127.0.0.1`, slowloris `> 10s`, and `1 MiB` response body - all blocked or capped at `<= 64 KiB`.
 5. **Circuit Breaker Isolation & `410` Auto-Disable:** Simulate Tenant A returning `500` (10x) while Tenant B returns `200`; assert Tenant A trips `CLOSED → OPEN → HALF_OPEN` with zero latency degradation for Tenant B. Simulate `410 Gone` and assert immediate `disabled` transition, `_premier_outbox` cancellation, and `premier.webhook.endpoint_disabled` emission.
-6. **Compiler Diagnostics & Secret Scrubbing:** Snapshot tests confirming `PREMIER_E311`–`PREMIER_E313` fire on invalid code and verifying zero plaintext secrets appear in SQLite dumps, `premier.otel` spans, or `premier replay` artifacts.
+6. **Compiler Diagnostics & Secret Scrubbing:** Snapshot tests confirming `PREMIER_E311`-`PREMIER_E313` fire on invalid code and verifying zero plaintext secrets appear in SQLite dumps, `premier.otel` spans, or `premier replay` artifacts.

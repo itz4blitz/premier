@@ -1,8 +1,8 @@
 # Premier Glossary
 
-A plain-English + technically exact reference for every core concept, protocol, wire format, and runtime invariant in **Premier (`premier.dev`) v5.3** (**30 ADRs**, **21 DO SQLite system tables**). Every entry starts with a 1–2 sentence intuition before giving the exact v5.3 specification and authoritative ADR link.
+A plain-English + technically exact reference for every core concept, protocol, wire format, and runtime invariant in **Premier (`premier.dev`) v5.3** (**30 ADRs**, **21 DO SQLite system tables**). Every entry starts with a 1-2 sentence intuition before giving the exact v5.3 specification and authoritative ADR link.
 
-**A–Z Index:** [A](#a) · [C](#c) · [D](#d) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [M](#m) · [O](#o) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [Quick Reference](#quick-reference-tags-tables--budgets)
+**A-Z Index:** [A](#a) · [C](#c) · [D](#d) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [M](#m) · [O](#o) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [Quick Reference](#quick-reference-tags-tables--budgets)
 
 ---
 
@@ -11,7 +11,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 ### `Async` vs `Durable` (Two-Color Effect Lattice)
 
 - **Intuition:** Premier splits TypeScript functions into two flavors: `Async` functions run ephemerally in memory like normal Workers code, while `Durable` functions automatically checkpoint their execution state to SQLite so they survive crashes, deploys, and multi-week sleeps.
-- **Technical (v5):** A static two-color effect lattice (`Sync ⊑ Async`, `Durable` separate) enforced at compile time (`PREMIER_E101`–`E102`). `Durable` functions are compiled to resumable state machines and call ephemeral `Async` I/O strictly through `ctx.step(...)`; calling raw un-stepped `Async` or non-deterministic `Date.now()`/`Math.random()` inside `Durable` is rejected at compile time (`PREMIER_E101`, `PREMIER_E243`).
+- **Technical (v5):** A static two-color effect lattice (`Sync ⊑ Async`, `Durable` separate) enforced at compile time (`PREMIER_E101`-`E102`). `Durable` functions are compiled to resumable state machines and call ephemeral `Async` I/O strictly through `ctx.step(...)`; calling raw un-stepped `Async` or non-deterministic `Date.now()`/`Math.random()` inside `Durable` is rejected at compile time (`PREMIER_E101`, `PREMIER_E243`).
 - **Authoritative ADR:** [ADR-0004](adr/ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md)
 
 ## C
@@ -24,7 +24,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 ### `celld` (Self-Hosted Stateful Cell Daemon & S3 CAS Leases)
 
-- **Intuition:** `celld` is Premier's open-source self-hosted daemon that runs your exact same Cell code on Kubernetes or bare metal — with zero Cloudflare lock-in and no etcd/ZooKeeper cluster to operate.
+- **Intuition:** `celld` is Premier's open-source self-hosted daemon that runs your exact same Cell code on Kubernetes or bare metal - with zero Cloudflare lock-in and no etcd/ZooKeeper cluster to operate.
 - **Technical (v5):** Pairs open-source `workerd` with local SQLite WAL files replicated to S3-compatible object storage. Single-writer ownership uses S3 conditional compare-and-swap leases (`If-Match: <etag>`). Planned Blue/Green upgrades run a strict 3-step `preStop` handoff (`stop writes & drain → flush final WAL/snapshot → write (last_lsn, fencing_token) via If-Match CAS`) delivering `< 5s` failover with zero split-brain.
 - **Authoritative ADR:** [ADR-0011](adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0025](adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)
 
@@ -43,13 +43,13 @@ A plain-English + technically exact reference for every core concept, protocol, 
 ### `CompRecord` (`0..5`, esp. `t: 4` `CANCEL` and `t: 5` `CONTINUE_AS_NEW`)
 
 - **Intuition:** When a durable function finishes, throws, breaks out of a loop, gets canceled, or rolls over into a new generation, Premier tracks why control is unwinding so `finally` blocks and Saga undo steps always run in the exact right order.
-- **Technical (v5):** Compiler-lowered abrupt completion record persisted on `$f.$comp` across `try`/`finally` suspension points: `0` (`NORMAL`), `1` (`RETURN`), `2` (`THROW`), `3` (`BREAK`/`CONTINUE`), `4` (`CANCEL` — skips user `catch {}` blocks so cancellation cannot be swallowed while draining shielded `finally` blocks and LIFO `_premier_compensations`), and `5` (`CONTINUE_AS_NEW` — unwinds `finally` blocks cleanly before O(1) generation swap while rejecting new `ctx.compensate()` registrations).
+- **Technical (v5):** Compiler-lowered abrupt completion record persisted on `$f.$comp` across `try`/`finally` suspension points: `0` (`NORMAL`), `1` (`RETURN`), `2` (`THROW`), `3` (`BREAK`/`CONTINUE`), `4` (`CANCEL`: skips user `catch {}` blocks so cancellation cannot be swallowed while draining shielded `finally` blocks and LIFO `_premier_compensations`), and `5` (`CONTINUE_AS_NEW`: unwinds `finally` blocks cleanly before O(1) generation swap while rejecting new `ctx.compensate()` registrations).
 - **Authoritative ADR:** [ADR-0005](adr/ADR-0005-cfg-lowering-liveness-and-source-maps.md), [ADR-0014](adr/ADR-0014-structured-concurrency-stacks-and-cancellation.md), [ADR-0020](adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)
 
 ### `continueAsNew` (True O(1) Two-Phase Generation Rollover)
 
 - **Intuition:** Long-running AI agents or eternal billing loops would eventually bloat their history; `ctx.continueAsNew(nextInput)` cleanly starts a fresh generation without disconnecting open WebSockets or losing incoming webhooks.
-- **Technical (v5):** Fail-fast checks pending compensations before emitting `CompRecord { t: 5 }`. **Phase 1 (Async):** Spills `nextInput` if `> 512 KiB` and flushes Gen `g`'s `PRMR` replay segment to R2 with zero SQLite mutation. **Phase 2 (Strictly O(1) `transactionSync` CAS):** Guards `status === 'RUNNING'` and `fencing_token`, marks Gen `g` `REAPING`, bumps `generation_seq = g + 1`, and inserts a fresh root frame — with **zero** bulk `UPDATE` on `_premier_events` (unconsumed events stay visible via `visible_gen <= active_generation`). Alarm Pump P2 chunk-reaps Gen `g` (`LIMIT 500`/tick) and decrements `_premier_blob_refs`.
+- **Technical (v5):** Fail-fast checks pending compensations before emitting `CompRecord { t: 5 }`. **Phase 1 (Async):** Spills `nextInput` if `> 512 KiB` and flushes Gen `g`'s `PRMR` replay segment to R2 with zero SQLite mutation. **Phase 2 (Strictly O(1) `transactionSync` CAS):** Guards `status === 'RUNNING'` and `fencing_token`, marks Gen `g` `REAPING`, bumps `generation_seq = g + 1`, and inserts a fresh root frame - with **zero** bulk `UPDATE` on `_premier_events` (unconsumed events stay visible via `visible_gen <= active_generation`). Alarm Pump P2 chunk-reaps Gen `g` (`LIMIT 500`/tick) and decrements `_premier_blob_refs`.
 - **Authoritative ADR:** [ADR-0020](adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)
 
 ## D
@@ -78,7 +78,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 ### `GCRA` (Generic Cell Rate Algorithm in `premier.limiter`)
 
-- **Intuition:** GCRA is a mathematically exact rate limiter that stores just one timestamp per key — no sliding-window request logs and no background refill timers.
+- **Intuition:** GCRA is a mathematically exact rate limiter that stores just one timestamp per key - no sliding-window request logs and no background refill timers.
 - **Technical (v5):** Built-in `premier.limiter({ strategy: "rateLimit" })` stored as `kind = 2` (`expires_at_ms = tat_ms`) in `_premier_leases` (excluded from both partial indexes!). Admits iff `newTat - burst * T <= now` (1 `rowsWritten` in `durability: "exact"`, **0 `rowsWritten`** on hot path in `"soft"` RAM mode); rejects with **0 `rowsWritten`** (immune to DDoS write amplification) and exact `retryAfterMs`.
 - **Authoritative ADR:** [ADR-0023](adr/ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)
 
@@ -86,7 +86,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 ### `Hibernation` (`$0` Idle DO Sleep & `setWebSocketAutoResponse`)
 
-- **Intuition:** When a Cell isn't actively running a turn, Cloudflare unloads it from RAM while keeping alarms armed and WebSockets open at the edge — so idle workflows and live sockets cost `$0`.
+- **Intuition:** When a Cell isn't actively running a turn, Cloudflare unloads it from RAM while keeping alarms armed and WebSockets open at the edge - so idle workflows and live sockets cost `$0`.
 - **Technical (v5):** Cells yield to hibernation immediately after Phase 3 `transactionSync()` + same-turn `setAlarm()`. `channel` WebSockets configure `setWebSocketAutoResponse` for zero-wake heartbeat pings, enforce a `<= 2 KiB` Premier `serializeAttachment()` budget (vs Cloudflare's `16 KiB` ceiling), and never store raw JWTs/cookies in attachments.
 - **Authoritative ADR:** [ADR-0006](adr/ADR-0006-wire-rpc-capnweb-and-standard-schema.md), [ADR-0015](adr/ADR-0015-production-ops-billing-alarms-and-observability.md), [ADR-0019](adr/ADR-0019-wire-protocols-config-and-cli.md)
 
@@ -95,7 +95,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 ### `Isolate Memory Lease Table` (`instanceEpoch`-Tagged `8 MiB/DO` & `32 MiB` Isolate Budget)
 
 - **Intuition:** Multiple Durable Objects share one 128 MiB Cloudflare V8 isolate; this internal memory ledger prevents concurrent R2 reads or aborted DOs from leaking memory or OOM-crashing neighboring Cells.
-- **Technical (v5):** Module-scoped `Map<symbol, { doId, instanceEpoch, bytes, expiresAt }>` capping active hydration/pump heap at **`8 MiB/DO`** and **`32 MiB` isolate-wide** (accounting `decompressedBytes * 2`). Concurrent ops within the same `instanceEpoch` stack (sum) their leases; prior leases for `doId` auto-evict **only** when `lease.instanceEpoch !== currentInstanceEpoch` (post-crash/abort reconstruction) or `now >= expiresAt` (`30s` TTL), backed by `FinalizationRegistry` and jittered alarm deferral (`250–1000 ms`) on contention.
+- **Technical (v5):** Module-scoped `Map<symbol, { doId, instanceEpoch, bytes, expiresAt }>` capping active hydration/pump heap at **`8 MiB/DO`** and **`32 MiB` isolate-wide** (accounting `decompressedBytes * 2`). Concurrent ops within the same `instanceEpoch` stack (sum) their leases; prior leases for `doId` auto-evict **only** when `lease.instanceEpoch !== currentInstanceEpoch` (post-crash/abort reconstruction) or `now >= expiresAt` (`30s` TTL), backed by `FinalizationRegistry` and jittered alarm deferral (`250-1000 ms`) on contention.
 - **Authoritative ADR:** [ADR-0015](adr/ADR-0015-production-ops-billing-alarms-and-observability.md), [ADR-0021](adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
 
 ## J
@@ -118,7 +118,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 ### `Outbox / Inbox Pattern` (`_premier_outbox` / `_premier_inbox`)
 
-- **Intuition:** To make sure inter-Cell calls, logout fan-outs, and outbound webhooks are never lost and never double-processed — even across crashes — the sender writes outgoing jobs alongside its database update, and the receiver deduplicates incoming keys.
+- **Intuition:** To make sure inter-Cell calls, logout fan-outs, and outbound webhooks are never lost and never double-processed - even across crashes - the sender writes outgoing jobs alongside its database update, and the receiver deduplicates incoming keys.
 - **Technical (v5):** Two `WITHOUT ROWID` Core tables: **`_premier_outbox`** (commits outbound dispatches atomically inside `transactionSync()`, drained by Alarm Pump P1 at concurrency 4, `DELETE`d on ack) and **`_premier_inbox`** (deduplicates incoming calls and webhook `delivery_id`s with timestamp TTL pruning, preserved across `continueAsNew` rollovers).
 - **Authoritative ADR:** [ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0027](adr/ADR-0027-webhooks-outbound-delivery-and-edge-gate.md)
 
@@ -126,14 +126,14 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 ### `PITR & RESTORED_PAUSED` (30-Day DO SQLite Point-in-Time Recovery & `PRMR` Reconciliation)
 
-- **Intuition:** If a bug corrupts a Cell, you can rewind its SQLite database to any second in the past 30 days — and Premier wakes it in a paused quarantine state so old side effects don't re-fire before you reconcile them.
+- **Intuition:** If a bug corrupts a Cell, you can rewind its SQLite database to any second in the past 30 days - and Premier wakes it in a paused quarantine state so old side effects don't re-fire before you reconcile them.
 - **Technical (v5):** Combines `>= 31d` R2 soft-delete/Object-Lock + `DECRYPT_ONLY` key retention with a **fail-closed** cold-boot restore check against regional `TenantKeyRegistry`. On rewind, bumps `boot_epoch`, increments all active `fencing_token`s, transitions `PENDING` outbox rows to `QUARANTINED_POST_RESTORE`, fast-forwards `active_key_version`, and cross-references non-rewound R2 `PRMR` replay logs so operators reconcile before `--resume`.
 - **Authoritative ADR:** [ADR-0025](adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)
 
 ### `Premier-CDE` (`PC\x01` RFC 8949 §4.2 Deterministic CBOR Codec)
 
-- **Intuition:** `Premier-CDE` is Premier's tiny (`~3.5 kB`), zero-dependency binary format — faster and richer than JSON (supporting `Date`, `BigInt`, `Map`, `Set`, `Uint8Array`, and cycles) and guaranteed to produce bit-identical bytes in both TypeScript and Rust.
-- **Technical (v5):** 4-byte envelope header `0x50 0x43 0x01 <flags>` (`PC\x01`, `bit 0 = deflate-raw`, `bit 1 = R2 spillover`, `bit 2 = Tag 28/29 cycles`) followed by RFC 8949 §4.2 deterministic CBOR (`-0.0 → +0`, canonical quiet `NaN` `0xf97e00`, definite lengths, shortest ints/floats, length-first sorted keys, forbidden `__proto__`/`constructor`/`prototype`). Machine-verified across 12 hex vectors (`TV-01`–`TV-12`) and 10 reject vectors (`AV-01`–`AV-10`) in real V8.
+- **Intuition:** `Premier-CDE` is Premier's tiny (`~3.5 kB`), zero-dependency binary format - faster and richer than JSON (supporting `Date`, `BigInt`, `Map`, `Set`, `Uint8Array`, and cycles) and guaranteed to produce bit-identical bytes in both TypeScript and Rust.
+- **Technical (v5):** 4-byte envelope header `0x50 0x43 0x01 <flags>` (`PC\x01`, `bit 0 = deflate-raw`, `bit 1 = R2 spillover`, `bit 2 = Tag 28/29 cycles`) followed by RFC 8949 §4.2 deterministic CBOR (`-0.0 → +0`, canonical quiet `NaN` `0xf97e00`, definite lengths, shortest ints/floats, length-first sorted keys, forbidden `__proto__`/`constructor`/`prototype`). Machine-verified across 12 hex vectors (`TV-01`-`TV-12`) and 10 reject vectors (`AV-01`-`AV-10`) in real V8.
 - **Authoritative ADR:** [ADR-0007](adr/ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [PREMIER_CDE_WIRE_SPEC.md](specs/PREMIER_CDE_WIRE_SPEC.md)
 
 ### `PremierOutboundGuard` (Host-Mediated Egress & DNS-Rebinding SSRF Firewall)
@@ -153,20 +153,20 @@ A plain-English + technically exact reference for every core concept, protocol, 
 ### `Replay-Free Continuation` (`switch ($f.$pc)` CFG Lowering vs Event-Sourcing Replay)
 
 - **Intuition:** Older durable workflow engines recover from sleep by re-running your function from line 1 against an event log; Premier compiles `Durable` functions into a state machine that jumps straight to the exact line where it paused.
-- **Technical (v5):** Rust compiler lowers AST → ANF-Lite → CFG IR → flat `switch ($f.$pc)` dispatch persisting only live local variables per suspension point. Eliminates `O(N)` replay CPU/billing, replay-history size ceilings, and non-determinism replay bugs — waking from multi-week hibernation in `O(1)`.
+- **Technical (v5):** Rust compiler lowers AST → ANF-Lite → CFG IR → flat `switch ($f.$pc)` dispatch persisting only live local variables per suspension point. Eliminates `O(N)` replay CPU/billing, replay-history size ceilings, and non-determinism replay bugs - waking from multi-week hibernation in `O(1)`.
 - **Authoritative ADR:** [ADR-0005](adr/ADR-0005-cfg-lowering-liveness-and-source-maps.md), [CFG_LOWERING_WORKED_EXAMPLES.md](specs/CFG_LOWERING_WORKED_EXAMPLES.md)
 
 ## S
 
 ### `Saga & _premier_compensations` (Execution-Scoped Promoted LIFO Rollbacks)
 
-- **Intuition:** If step 3 of a booking workflow fails after flights and hotels were reserved in steps 1 and 2, Premier automatically runs the undo functions in reverse order — even if the server crashed in between.
+- **Intuition:** If step 3 of a booking workflow fails after flights and hotels were reserved in steps 1 and 2, Premier automatically runs the undo functions in reverse order - even if the server crashed in between.
 - **Technical (v5):** Persisted in Core Table #13 `_premier_compensations` (`WITHOUT ROWID`, keyed by `(execution_id, generation, seq)` with `promoted_seq`, `blob_ids_json`, status `REGISTERED → RUNNING → SUCCEEDED | DLQ`, and deterministic `idempotency_key`). `ctx.saga` defaults to `{ onSuccess: "promote" }`: child frames and `ctx.all` branches promote compensations to their parent on normal exit, respect the `ctx.all` join barrier on failure, wrap block-level `ctx.retry` attempts in implicit sub-sagas, and unwind in strict LIFO order on unhandled throws or `CANCEL`.
 - **Authoritative ADR:** [ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0021](adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
 
 ### `SealedRef<T>` (`Tag 40964` Jurisdiction-Pinned Capability Token)
 
-- **Intuition:** A `SealedRef<T>` is a tamper-proof encrypted claim check you can hand to a browser or container — they can present it later to upload/download a file or call a scoped Cell without seeing internal IDs or crossing regions.
+- **Intuition:** A `SealedRef<T>` is a tamper-proof encrypted claim check you can hand to a browser or container - they can present it later to upload/download a file or call a scoped Cell without seeing internal IDs or crossing regions.
 - **Technical (v5):** AEAD/HMAC capability token serialized as `Premier-CDE` **`Tag 40964`** (`{ v: 1, iv, alg, keyId, ciphertext }`) binding resource identity, expiry, `kid`, caller AAD, and `jurisdiction`. Permitted on `WIRE_EXTERNAL` and verified fail-closed before routing; replaces raw `InternalDurableRef` (`Tag 40963`, which is hard-rejected on the wire).
 - **Authoritative ADR:** [ADR-0007](adr/ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [ADR-0013](adr/ADR-0013-security-threat-model-and-capability-auth.md), [ADR-0028](adr/ADR-0028-static-assets-uploads-and-media-pipelines.md)
 
@@ -179,16 +179,16 @@ A plain-English + technically exact reference for every core concept, protocol, 
 ### `Shadow-Stack Guard` (`$premierFrame` 4-Layer Runtime Invariant)
 
 - **Intuition:** Because compiled durable functions track their call stack in SQLite, this 4-layer safety net guarantees no uncompiled JavaScript callback can ever corrupt or call into a durable workflow illegally.
-- **Technical (v5):** Four-layer runtime enforcement around the active `$premierFrame` handle: **(1)** static effect/escape diagnostics (`PREMIER_E201`–`E205`), **(2)** non-enumerable branded `$premierFrame` token checked on every suspension entry, **(3)** `AsyncLocalStorage` (`nodejs_als`) active-frame verification preventing orphaned/escaped `ctx` use, and **(4)** per-fiber `fencing_token` CAS inside `transactionSync()` preventing stale-turn commits.
+- **Technical (v5):** Four-layer runtime enforcement around the active `$premierFrame` handle: **(1)** static effect/escape diagnostics (`PREMIER_E201`-`E205`), **(2)** non-enumerable branded `$premierFrame` token checked on every suspension entry, **(3)** `AsyncLocalStorage` (`nodejs_als`) active-frame verification preventing orphaned/escaped `ctx` use, and **(4)** per-fiber `fencing_token` CAS inside `transactionSync()` preventing stale-turn commits.
 - **Authoritative ADR:** [ADR-0004](adr/ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0014](adr/ADR-0014-structured-concurrency-stacks-and-cancellation.md)
 
 ### `Standard Schema v1.1` (`StandardSchemaV1` + `StandardJSONSchemaV1` Zero-Dep Codegen)
 
-- **Intuition:** Premier automatically turns your plain TypeScript types into fast runtime validators and JSON Schemas — and also interoperates cleanly with Zod, Valibot, or ArkType via the Standard Schema v1.1 spec.
+- **Intuition:** Premier automatically turns your plain TypeScript types into fast runtime validators and JSON Schemas - and also interoperates cleanly with Zod, Valibot, or ArkType via the Standard Schema v1.1 spec.
 - **Technical (v5):** Rust compiler lowers `PremierTypeIR` directly into monomorphic, zero-`eval`, zero-dependency objects implementing **both** `StandardSchemaV1` and `StandardJSONSchemaV1` (`@standard-schema/spec` v1.1), powering boundary RPC validation (`ADR-0006`), `premier.mcp` tool schemas (`ADR-0020`), and `premier.webhook` payload gates (`ADR-0027`).
 - **Authoritative ADR:** [ADR-0006](adr/ADR-0006-wire-rpc-capnweb-and-standard-schema.md)
 
-### `STIR` (Semantic Type IR — Moore-Bisimulation Equi-Recursive Fingerprinting)
+### `STIR` (Semantic Type IR - Moore-Bisimulation Equi-Recursive Fingerprinting)
 
 - **Intuition:** Reordering fields or renaming a type alias doesn't change what your data means; `STIR` hashes the true structural meaning of your TypeScript types so clean refactors never cause false breaking-change alarms.
 - **Technical (v5):** Canonical deterministic finite automaton representation of `PremierTypeIR` minimized via Tarjan SCC + Moore bisimulation for equi-recursive equivalence (`t1:<sha256>`), powering coinductive `is_subtype` (ground-proved-only global memoization) and `types.lock` Class A/B/C deploy diffs.
@@ -205,12 +205,12 @@ A plain-English + technically exact reference for every core concept, protocol, 
 ### `Tier A / Tier B / Tier C Dynamic Workers` (Bounded Multiplexer, Regional LRU, Split Executors)
 
 - **Intuition:** To run old versions of in-flight workflows safely without hitting Cloudflare's per-DO Dynamic Worker limit or mixing untrusted AI code with your secrets, Premier splits Dynamic Workers into three strictly bounded tiers.
-- **Technical (v5):** **Tier A (Slots 0–1, never evicted):** current bundle (native = 0 slots) + canary `N-1`. **Tier B (Slots 2–5, max 4 slots):** regional LRU-evicting cache over deploy-pinned Ed25519-verified R2 bundles (`PREMIER_BUNDLES[_EU|_FEDRAMP]`), staying safely below Cloudflare's 10-DW ceiling and eliminating `eu`/`fedramp` 7-version deadlocks. **Split Tier C (0 DO slots):** overflow global legacy runs route to `PREMIER_LEGACY_EXECUTOR` (secret-broker RPC only), while all untrusted AI/MCP Code Mode runs strictly in zero-secret `PREMIER_UNTRUSTED_EXECUTOR`.
+- **Technical (v5):** **Tier A (Slots 0-1, never evicted):** current bundle (native = 0 slots) + canary `N-1`. **Tier B (Slots 2-5, max 4 slots):** regional LRU-evicting cache over deploy-pinned Ed25519-verified R2 bundles (`PREMIER_BUNDLES[_EU|_FEDRAMP]`), staying safely below Cloudflare's 10-DW ceiling and eliminating `eu`/`fedramp` 7-version deadlocks. **Split Tier C (0 DO slots):** overflow global legacy runs route to `PREMIER_LEGACY_EXECUTOR` (secret-broker RPC only), while all untrusted AI/MCP Code Mode runs strictly in zero-secret `PREMIER_UNTRUSTED_EXECUTOR`.
 - **Authoritative ADR:** [ADR-0009](adr/ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md), [ADR-0021](adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
 
 ### `types.lock` (RFC 8785 JCS Deploy-Safety Contract)
 
-- **Intuition:** `types.lock` is a committed lockfile for your live workflows, RPC contracts, and database schemas — letting CI prove a deploy won't corrupt sleeping workflows before a single byte hits production.
+- **Intuition:** `types.lock` is a committed lockfile for your live workflows, RPC contracts, and database schemas - letting CI prove a deploy won't corrupt sleeping workflows before a single byte hits production.
 - **Technical (v5):** Canonical JSON lockfile sorted by **RFC 8785 §3.2.3 UTF-16 code units** with a `lock1:<sha256>` integrity digest, validated against [types-lock.v1.schema.json](specs/types-lock.v1.schema.json). Records STIR types, workflow suspension labels (`labelKind: "explicit"|"auto"`), Cell jurisdictions, RPC/event contracts, and DB columns to drive Class A/B/C diffing and Expand-and-Contract DB gates.
 - **Authoritative ADR:** [ADR-0008](adr/ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0018](adr/ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md)
 

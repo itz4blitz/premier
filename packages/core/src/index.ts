@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/core — Zero-dependency decorator-free TypeScript API & Secret<T> / DurableOp guards (ADR-0004, ADR-0013, ADR-0016)
+// @premier/core - Zero-dependency decorator-free TypeScript API & Secret<T> / DurableOp guards (ADR-0004, ADR-0013, ADR-0016)
 
 export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
 export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;

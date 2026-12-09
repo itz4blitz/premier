@@ -1,6 +1,6 @@
 # ADR-0019: `channel`/`stream` Wire Protocols, `premier.config.ts`, Wrangler Synthesis & Agent-First CLI Specification
 
-- **Status:** Proposed (v3 — Round 7C Verified Against Dec 2026 Cloudflare Config & Hibernation APIs)
+- **Status:** Proposed (v3 - Round 7C Verified Against Dec 2026 Cloudflare Config & Hibernation APIs)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Wire, Config & CLI Architecture
 - **Depends On:** [ADR-0006](ADR-0006-wire-rpc-capnweb-and-standard-schema.md), [ADR-0007](ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md), [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md)
@@ -25,7 +25,7 @@
 ### 1.2 Exact Frame Schemas & WebSocket Close Codes
 - **`c2s` frames:** `auth_refresh`, `sub { id, channel, params?, sinceCursor?, batchWindowMs? }`, `unsub { id, subId }`, `ack { subId, cursor }`, `ping`.
 - **`s2c` frames:** `welcome { connId, actor, epoch, serverTimeMs, authExpMs, refreshBeforeMs, maxSubsPerSocket }`, `sub_ok { id, subId, channel, cursor, replayedCount }`, `event { subId, channel, cursor, ts, payload }`, `events { subId, channel, items[] }`, `gap_resync { subId, channel, requestedCursor, oldestAvailableCursor, latestCursor, reason }`, `auth_required { code: 4401, reason, graceMs }`, `error { id?, subId?, code, message, retryable }`, `pong`.
-- **Close Codes:** `1000` NormalClosure, `4000` ProtocolError, `4001` AuthExpired (reconnect after refresh), `4003` SessionRevoked (hard stop), `4008` SlowConsumer (>256 KB / 128 unacked frames → reconnect w/ `sinceCursor`), `4013` PayloadTooLarge (>64 KB inbound), `4029` RateLimited (>60 frames/10s → exp backoff), `4401` in-band refresh frame, `4500` ActorReset (fast 100–500 ms jittered reconnect w/ `sinceCursor`).
+- **Close Codes:** `1000` NormalClosure, `4000` ProtocolError, `4001` AuthExpired (reconnect after refresh), `4003` SessionRevoked (hard stop), `4008` SlowConsumer (>256 KB / 128 unacked frames → reconnect w/ `sinceCursor`), `4013` PayloadTooLarge (>64 KB inbound), `4029` RateLimited (>60 frames/10s → exp backoff), `4401` in-band refresh frame, `4500` ActorReset (fast 100-500 ms jittered reconnect w/ `sinceCursor`).
 
 ### 1.3 `<epoch>:<seq>` Cursors, Bounded Ring Buffer & `ActorSocketPool`
 - **Cursor Format:** `/^[0-9a-z]{8}:[0-9]+$/` (`<epoch>` stored in `_premier_meta(key='channel_epoch')`, rotated on PITR/reset; `<seq>` monotonic per actor).
@@ -61,11 +61,11 @@
 
 - **Global Flags:** `--json` (single valid JSON envelope on `stdout`, NDJSON stream for `dev`/`serve`, ANSI stripped automatically), `--config`, `--env`, `--cwd`, `--quiet`, `--verbose`, `--no-color`.
 - **Deterministic Exit Codes:**
-  - `0` — OK (all checks/gates passed)
-  - `1` — Runtime / IO / Infra error
-  - `2` — Compiler / Type / Config error (`PREMIER_E101`–`E305`, `E504`–`E516`, TS errors)
-  - `3` — `types.lock` Class B/C or DB Expand-and-Contract violation (`PREMIER_E402`–`E404`)
-  - `4` — Security Gate failure (`PREMIER_E306`, `E509`, missing auth/verifier/origin)
-  - `42` — `premier replay --live-fork` pre-fork divergence detected (ADR-0020)
+  - `0`: OK (all checks/gates passed)
+  - `1`: Runtime / IO / Infra error
+  - `2`: Compiler / Type / Config error (`PREMIER_E101`-`E305`, `E504`-`E516`, TS errors)
+  - `3`: `types.lock` Class B/C or DB Expand-and-Contract violation (`PREMIER_E402`-`E404`)
+  - `4`: Security Gate failure (`PREMIER_E306`, `E509`, missing auth/verifier/origin)
+  - `42`: `premier replay --live-fork` pre-fork divergence detected (ADR-0020)
 - **Subcommands:** `premier dev`, `premier check [--only type|lock|db|security] [--update-lock]`, `premier diff [--base gitRef|deployed] [--fail-on classB|classC|any]`, `premier build [--target cloudflare|self-host]`, `premier deploy [--dry-run] [--gradual 1-100] [--tool wrangler|cf]`, `premier serve`, `premier versions <ls|inspect|migrate|drain|prune>`, `premier dlq <list|inspect|replay|replay-batch|purge>`, `premier lsp [--stdio]`, `premier inspect <file>` (prints readable lowered JS + SQLite DDL for escape-hatch trust!), and `premier replay <executionId> [--live-fork --at-step N --patch ./src]`.
-- **Standard `--json` Envelope:** `{ schemaVersion: "2.0", command, ok, exitCode, durationMs, data, diagnostics: [{ code, category, severity, message, location?, suggestedFix?: { summary, command?, edits? } }] }` — enabling Claude Code, Cursor, and Codex to autonomously run `premier check --json`, apply exact `suggestedFix`, and verify zero regressions.
+- **Standard `--json` Envelope:** `{ schemaVersion: "2.0", command, ok, exitCode, durationMs, data, diagnostics: [{ code, category, severity, message, location?, suggestedFix?: { summary, command?, edits? } }] }`: enabling Claude Code, Cursor, and Codex to autonomously run `premier check --json`, apply exact `suggestedFix`, and verify zero regressions.

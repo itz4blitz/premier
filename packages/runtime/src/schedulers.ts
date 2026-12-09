@@ -192,7 +192,7 @@ export interface GcraDecision {
 }
 
 /**
- * Exact integer Generic Cell Rate Algorithm (GCRA) rate limiter — zero floating-point drift,
+ * Exact integer Generic Cell Rate Algorithm (GCRA) rate limiter - zero floating-point drift,
  * single-row SQLite state (`tat_ms`), zero background refill timers!
  */
 export function evaluateGcra(opts: {

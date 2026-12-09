@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Standalone companion LSP (`premier-lsp`) speaking LSP 3.17 JSON-RPC over stdio (`ADR-0003`, `ADR-0024`).
 //! Strict capability partitioning: advertises ONLY diagnostics (`source: "premier"`), code actions
-//! (pure LSP `TextEdit` quick-fixes), and additive inlay hints — zero conflicts with `tsgo --lsp`!
+//! (pure LSP `TextEdit` quick-fixes), and additive inlay hints - zero conflicts with `tsgo --lsp`!
 
 use premier_analyzer::analyze_typescript_source;
 use premier_oxc::PremierDiagnostic;

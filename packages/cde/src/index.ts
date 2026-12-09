@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/cde — Zero-dependency, zero-eval RFC 8949 §4.2 Premier-CDE codec (<= 4 kB gzip)
+// @premier/cde - Zero-dependency, zero-eval RFC 8949 §4.2 Premier-CDE codec (<= 4 kB gzip)
 
 export type DecodeProfileName = "WIRE_EXTERNAL" | "WIRE_SANDBOX" | "STORAGE_LOCAL";
 

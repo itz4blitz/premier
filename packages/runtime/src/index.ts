@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/runtime — Replay-Free 3-Phase DO SQLite Actor Runtime
+// @premier/runtime - Replay-Free 3-Phase DO SQLite Actor Runtime
 // (ADR-0004, ADR-0005, ADR-0010, ADR-0014, ADR-0015, ADR-0021)
 
 import { AsyncLocalStorage } from "node:async_hooks";

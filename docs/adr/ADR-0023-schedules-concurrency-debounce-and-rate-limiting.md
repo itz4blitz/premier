@@ -1,6 +1,6 @@
 # ADR-0023: Durable Schedules (`premier.schedule`), DST-Safe Cron, Concurrency Semaphores (`premier.limiter`), Debounce & Rate Limiting
 
-- **Status:** Proposed (v3 — Flow-Control & Scheduling Primitives)
+- **Status:** Proposed (v3 - Flow-Control & Scheduling Primitives)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Core Architecture Team
 - **Depends On:** [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md), [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md), [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -16,7 +16,7 @@ Production teams migrating from Temporal, Inngest, or BullMQ consistently requir
 3. **Distributed rate limiting:** Exact or RAM-fast-path GCRA / token buckets returning `retryAfterMs` without external Redis/Upstash.
 4. **Key-based debounce & throttle:** Coalescing bursty webhook streams (e.g., 200 saves in 4s) into a single durable run with `O(1)` SQLite writes.
 
-Cloudflare native `crons` are capped at 3–5 static UTC triggers; Cloudflare `kv_namespaces` and `queues` violate Premier's Portable Core Invariant (DO SQLite + S3 + `workerd` ONLY for 100% `premier serve` parity); external Redis breaks `$0` idle billing and `<20 ms` local Vitest determinism. This ADR delivers all four directly on DO SQLite + Alarm Pump.
+Cloudflare native `crons` are capped at 3-5 static UTC triggers; Cloudflare `kv_namespaces` and `queues` violate Premier's Portable Core Invariant (DO SQLite + S3 + `workerd` ONLY for 100% `premier serve` parity); external Redis breaks `$0` idle billing and `<20 ms` local Vitest determinism. This ADR delivers all four directly on DO SQLite + Alarm Pump.
 
 ---
 
@@ -30,7 +30,7 @@ Cloudflare native `crons` are capped at 3–5 static UTC triggers; Cloudflare `k
   - `catchupWindow`: discards missed ticks older than `now - catchupWindowMs` (preventing post-outage storms).
   - `jitterPct` (`0..0.5`): deterministic FNV-1a jitter applied on `next_fire_ms` while advancing recurrence strictly from **`nominal_fire_ms`** (zero cumulative drift!).
 - **Zero-Dependency DST- & Dateline-Safe Next-Fire Algorithm (`Intl.DateTimeFormat`, v5 Hardened):**
-  - Uses `workerd`'s native V8 ICU database (zero tzdb bundle weight; isolate LRU of 64 `Intl.DateTimeFormat` formatters configured with **`hourCycle: "h23"`** — NEVER `hour12: false`, which formats midnight as `"24:xx"` in V8/ICU — plus defensive `hour === 24 ? 0 : hour` normalization!).
+  - Uses `workerd`'s native V8 ICU database (zero tzdb bundle weight; isolate LRU of 64 `Intl.DateTimeFormat` formatters configured with **`hourCycle: "h23"`**: NEVER `hour12: false`, which formats midnight as `"24:xx"` in V8/ICU - plus defensive `hour === 24 ? 0 : hour` normalization!).
   - Resolves wall-clock cron tuple `W = (Y, M, D, h, m)` via **anchored two-probe offset bracketing + round-trip verification**:
     1. Compute `approxUtc = Date.UTC(Y, M - 1, D, h, m)`, anchor `u0 = approxUtc - offsetAt(approxUtc)`, and probe `offEarly = offsetAt(u0 - 3h)` and `offLate = offsetAt(u0 + 3h)`.
     2. Evaluate candidate UTC instants `approxUtc - offEarly` and `approxUtc - offLate`, **always verifying exact round-trip wall-clock equality** `wallTupleAt(cand, tz) === W`.
@@ -72,7 +72,7 @@ Cloudflare native `crons` are capped at 3–5 static UTC triggers; Cloudflare `k
   - `strategy: "concurrency"`: `maxConcurrent`, mandatory `leaseTtl` (crash auto-reap), `heartbeatEvery`, optional durable `queue: { maxDepth, waitTimeout }`, ergonomic `limiter.withPermit(async (lease) => ...)` with `lease.signal: AbortSignal`.
   - `strategy: "rateLimit"`: **GCRA (Generic Cell Rate Algorithm)** storing only a single 64-bit `tat_ms` (`expires_at_ms`):
     - Admitted iff `newTat - burst * T <= now` (1 `rowsWritten` in `durability: "exact"`, **0 `rowsWritten`** on hot path in `durability: "soft"` RAM cache + `5s` periodic checkpoint).
-    - Rejected: **0 `rowsWritten`** (pure read — immune to DDoS write amplification!), returning exact `retryAfterMs`.
+    - Rejected: **0 `rowsWritten`** (pure read - immune to DDoS write amplification!), returning exact `retryAfterMs`.
   - `strategy: "fairQueue"`: Weighted Virtual Finish Time (`v_finish = max(v_pool, v_last(k)) + cost / weight(k)`), popping `ORDER BY vtime ASC LIMIT 1` on permit release/reap so noisy tenants cannot starve small tenants.
 - **Anti-God-Object Sharding Math (ADR-0013):**
   - Default `scope: "entity"` (1 DO per `(tenantId, key)`): exact linearizability, unbounded horizontal scale, `$0` idle.
@@ -116,7 +116,7 @@ Cloudflare native `crons` are capped at 3–5 static UTC triggers; Cloudflare `k
 ## 3. Consequences & Billing Math
 
 - **Exact `rowsWritten` Economics (ADR-0015):**
-  - Cron fire: `3–4 rowsWritten` (**50,000 monthly tenant billings = 200k `rowsWritten` = `$0.20/mo`**, `$0` idle).
+  - Cron fire: `3-4 rowsWritten` (**50,000 monthly tenant billings = 200k `rowsWritten` = `$0.20/mo`**, `$0` idle).
   - Debounce burst event: `3 rowsWritten` (0 `setAlarm()`); Throttle burst event: **`1 rowsWritten`** (0 index ops, 0 `setAlarm()`).
-  - Lease acquire + release: `4–5 rowsWritten`; GCRA exact allow: **`1 rowsWritten`**; GCRA reject: **`0 rowsWritten`**; GCRA soft RAM fast-path: **`~0.0004 rowsWritten`/req** at 500 req/s.
+  - Lease acquire + release: `4-5 rowsWritten`; GCRA exact allow: **`1 rowsWritten`**; GCRA reject: **`0 rowsWritten`**; GCRA soft RAM fast-path: **`~0.0004 rowsWritten`/req** at 500 req/s.
 - **Accepted Constraints:** Cron minimum resolution is 1 minute (`every` minimum `1s`); sharded limiters trade strict global linearizability for `>500 req/s` throughput; soft rate limiters allow up to 1 burst slip on unexpected DO eviction.

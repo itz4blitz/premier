@@ -7,7 +7,7 @@
 //! - Bounded streaming raw-DEFLATE decompression (`max_decompressed_bytes`)
 //! - Canonical integer & IEEE-754 float (`f16` / `f32` / `f64`) encoding (`-0.0 -> 0`)
 //! - Length-first bytewise canonical map key ordering & forbidden prototype key rejection
-//! - Premier semantic CBOR tags (`40960`–`40968`) and `StorageLocal`-only DAG sharing (`28`/`29`)
+//! - Premier semantic CBOR tags (`40960`-`40968`) and `StorageLocal`-only DAG sharing (`28`/`29`)
 
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
 use half::f16;

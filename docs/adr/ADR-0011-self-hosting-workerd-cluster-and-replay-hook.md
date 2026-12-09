@@ -1,6 +1,6 @@
 # ADR-0011: Zero-Lock-In Self-Hosting (`premier serve` on `workerd`+`celld`) & `premier replay` v1.5 Hook
 
-- **Status:** Proposed (v3 — Round 7D/7E Hardened)
+- **Status:** Proposed (v3 - Round 7D/7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Portability & Observability Architecture
 - **Depends On:** [ADR-0009](ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md), [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -59,7 +59,7 @@ premier serve \
 
 ### 2.4 v1 Zero-Overhead `CapabilityInterceptor` Hook → v1.5 `premier replay`
 
-Embed a minimal interceptor interface into Premier's capability membrane in v1 (defaulting to a statically elided `NoopInterceptor` when `traceMode === "off"` — **0% hot-path overhead**):
+Embed a minimal interceptor interface into Premier's capability membrane in v1 (defaulting to a statically elided `NoopInterceptor` when `traceMode === "off"`: **0% hot-path overhead**):
 
 ```ts
 export interface CapabilityInterceptor {
@@ -93,4 +93,4 @@ export interface CapabilityInterceptor {
 ## 3. Consequences
 
 - **Positive:** Eliminates enterprise vendor-lock-in objections completely (authentic open-source portability on `workerd`+`celld` + S3/MinIO/GCS); creates multi-bidder strategic leverage; cleanly absorbs the highest-value deterministic replay & AI-agent `--live-fork` DNA without needing a separate devtool company.
-- **Negative / Risks:** Clustered `workerd` write latency equals S3/R2/GCS RTT (~15–50 ms per acknowledged batch); Premier mitigates this naturally by batching domain writes + checkpoint + outbox into a single `transactionSync` commit per turn (ADR-0010).
+- **Negative / Risks:** Clustered `workerd` write latency equals S3/R2/GCS RTT (~15-50 ms per acknowledged batch); Premier mitigates this naturally by batching domain writes + checkpoint + outbox into a single `transactionSync` commit per turn (ADR-0010).

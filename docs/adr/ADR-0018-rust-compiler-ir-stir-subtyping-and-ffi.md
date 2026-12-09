@@ -1,6 +1,6 @@
 # ADR-0018: Rust Compiler IR, Equi-Recursive STIR Subtyping, `napi-rs` FFI & `types.lock` v1 Formal Schema
 
-- **Status:** Proposed (v3 — Compiler Implementation Specification)
+- **Status:** Proposed (v3 - Compiler Implementation Specification)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & Verification Architecture
 - **Depends On:** [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md), [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0005](ADR-0005-cfg-lowering-liveness-and-source-maps.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -12,7 +12,7 @@
 
 ADR-0002 through ADR-0008 established the compiler architecture (`Oxc` + `Rolldown` + `tsrs_api`/`CorsaIpcOracle` + `types.lock`). Implementing the 8 Rust crates requires exact, unambiguous data structures and sound algorithms for four foundational boundaries:
 1. **Canonical equi-recursive type hashing (`STIR`):** TypeScript supports mutually recursive interfaces (`Node → Edge → Node`) and structurally identical aliases (`A = { x: number, next?: A }` vs `B = { x: number, next?: { x: number, next?: B } }`). Naive DFS hashing loops infinitely or assigns different hashes to semantically identical types, breaking `types.lock` determinism.
-2. **Coinductive structural subtyping (`is_subtype`):** Proving Class A (auto-upgrade) vs Class B (Expand-and-Contract) vs Class C (hard break) on recursive unions/intersections requires Amadio–Cardelli coinductive assumptions **with speculative backtracking** so failed union branches never leave poisoned assumptions in the cache.
+2. **Coinductive structural subtyping (`is_subtype`):** Proving Class A (auto-upgrade) vs Class B (Expand-and-Contract) vs Class C (hard break) on recursive unions/intersections requires Amadio-Cardelli coinductive assumptions **with speculative backtracking** so failed union branches never leave poisoned assumptions in the cache.
 3. **Small CFG IR (`premier_ir`):** The compiler needs a compact, serializable CFG intermediate representation between Oxc AST and JS codegen that natively encodes `EX_TABLE`, `CompRecord`, multi-frame child calls, `Promise.all`/`race` nurseries, `$rng` sequence counters, and LIFO Saga compensation scopes.
 4. **Zero-copy `napi-rs` FFI (`premier_native` ↔ `@premier/vite`):** Vite 8's Environment API invokes plugin hooks concurrently across 4 environments (`client`, `worker`, `cell`, `container`) for the same source file. Copying ASTs or re-parsing 4× per module would destroy HMR speed.
 
@@ -31,7 +31,7 @@ All type information returned by `tsrs_api` or `CorsaIpcOracle` (`tsgo --api`) i
 - **Equi-Recursive Canonical Hashing Algorithm (Moore Bisimulation + Tarjan SCC):**
   1. Extract reachable subgraph from `root: TypeId`.
   2. Partition nodes into initial equivalence classes by local structural signature (discriminant, literal payload, property key set, flags).
-  3. Iteratively refine partitions (**Moore partition refinement**, $O(E \log V)$) until fixpoint — collapsing unrolled cycles (`A = { next?: A }` and `B = { next?: { next?: B } }`) into the exact same equivalence class!
+  3. Iteratively refine partitions (**Moore partition refinement**, $O(E \log V)$) until fixpoint - collapsing unrolled cycles (`A = { next?: A }` and `B = { next?: { next?: B } }`) into the exact same equivalence class!
   4. Run **Tarjan's SCC** on the quotient DFA graph in topological post-order.
   5. Acyclic SCCs hash directly bottom-up; cyclic SCCs canonicalize via deterministic minimum-lexicographic root selection + 0-based De Bruijn μ-binders (`Mu` / `RecVar(depth)`).
   6. Domain-separate with `premier:stir:v1:` → `stir1:<64-lowercase-hex>`.
@@ -44,7 +44,7 @@ All type information returned by `tsrs_api` or `CorsaIpcOracle` (`tsgo --api`) i
   - **Sound Global Memoization Rule:** Only commit **ground-proved** `(A, B)` verdicts (proofs that depended on zero active cycle assumptions) to the global subtype memo cache; cycle-dependent intermediate results stay strictly local to the current `AssumptionTrail` so false-positive subtype verdicts are mathematically impossible!
   - **Fail-Closed `LockStrict` Mode:** `Any` and `Poison` ALWAYS return `Err(SubtypeError::Poisoned)` in `SubtypeMode::LockStrict` (preventing silent unsoundness in `types.lock` upgrades), while `DevLsp` permits gradual typing with warnings.
 - **Coinductive `Storable` & `Wire` Kind Predicates:**
-  - Checked with cycle detection (`visited: HashSet<TypeId>`) returning exact field paths (`order.items[0].handler`) on failure (`E101`–`E105`).
+  - Checked with cycle detection (`visited: HashSet<TypeId>`) returning exact field paths (`order.items[0].handler`) on failure (`E101`-`E105`).
   - `Secret<T>` fails both `Storable` and `Wire`; `SecretRef` passes `Storable` (stores only key name); `Redacted<T>` and `InternalDurableRef<T>` pass `Storable` but fail `Wire`; `SealedRef<T>` passes both; `Promise<T>` fails `Storable` but passes `Wire` (pipelined Cap'n Web promise!).
 - **Operational Soundness Theorem (Class A vs Class B vs Class C):**
   An in-place deployment $V_1 \to V_2$ of a suspended frame $\sigma_1 = (L, \rho_1, \ell_1, \chi_1)$ is operationally sound iff:

@@ -2,7 +2,7 @@
 
 - **Document Path:** `docs/specs/PERFORMANCE_AND_COST_SLOS.md`
 - **Status:** Locked Normative Specification (Premier v3)
-- **Pricing Baseline:** Verified Cloudflare Platform Pricing — **December 2026**
+- **Pricing Baseline:** Verified Cloudflare Platform Pricing - **December 2026**
 - **Governing ADRs:** [ADR-0002](../adr/ADR-0002-compiler-frontend-oxc-rolldown-vite8.md) (Compiler Frontend), [ADR-0007](../adr/ADR-0007-durable-checkpoint-codec-and-r2-spillover.md) (`Premier-CDE` & R2 Spillover), [ADR-0009](../adr/ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md) (Tiered Dynamic Workers & `0→1`/`1→0` Outbox Transitions), [ADR-0015](../adr/ADR-0015-production-ops-billing-alarms-and-observability.md) (Production Ops & Billing Optimization), [ADR-0017](../adr/ADR-0017-repository-layer-migrations-and-drizzle.md) (`_premier:schema_watermark` KV Boot), [ADR-0021](../adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md) (Shared-Isolate Memory & Client Bundle Ceilings)
 
 ---
@@ -16,12 +16,12 @@ All latency budgets, cost models, memory proofs, and CI regression gates in this
 | Resource / Meter | Unit Rate (Over Included Tier) | Workers Paid Plan (`$5.00/mo`) Allowance | Architectural Impact |
 | :--- | :--- | :--- | :--- |
 | **DO SQLite `rowsWritten`** | **`$1.00 / 1M`** | `50M / mo` | Dominant durable cost driver; `setAlarm()` = **1 `rowsWritten`**; every modified secondary index = **+1 `rowsWritten`** |
-| **DO SQLite `rowsRead`** | **`$0.001 / 1M`** | `25B / mo` | **1,000× cheaper than writes** — always prefer extra reads over speculative writes |
-| **DO SQLite Storage** | **`$0.20 / GB-mo`** | `5 GB` | Inline `deflate-raw` above `4 KiB` yields 3–4× storage reduction |
+| **DO SQLite `rowsRead`** | **`$0.001 / 1M`** | `25B / mo` | **1,000× cheaper than writes**: always prefer extra reads over speculative writes |
+| **DO SQLite Storage** | **`$0.20 / GB-mo`** | `5 GB` | Inline `deflate-raw` above `4 KiB` yields 3-4× storage reduction |
 | **DO Requests** | **`$0.15 / 1M`** | `1M / mo` | WebSocket Hibernation meters incoming WS frames at **20:1** (`20 msgs = 1 DO req`) |
 | **DO Duration** | **`$12.50 / 1M GB-s`** | `400k GB-s / mo` | Billed at `128 MiB` (`0.125 GB`) per active DO wall-second; `$0` while hibernated/evicted |
 | **Workers Requests / CPU** | `$0.30 / 1M` req · `$0.02 / 1M` CPU-ms | `10M` req · `30M` CPU-ms | Edge HMAC gate (`placement: { mode: "off" }`) drops bad traffic before DO dispatch |
-| **R2 Class A (`PUT`/`LIST`)** | **`$4.50 / 1M`** | `1M / mo` | **4.5× more expensive than 1 DO SQLite row write** — never spill small payloads to R2 |
+| **R2 Class A (`PUT`/`LIST`)** | **`$4.50 / 1M`** | `1M / mo` | **4.5× more expensive than 1 DO SQLite row write**: never spill small payloads to R2 |
 | **R2 Class B (`GET`)** | `$0.36 / 1M` | `10M / mo` | Deletes are `$0` |
 | **R2 Storage / Egress** | **`$0.015 / GB-mo`** · **`$0` egress** | `10 GB` storage | Eliminates cloud egress tax on media/document jobs |
 | **Dynamic Workers (`env.LOADER`)** | **`$0.002 / unique DW / day`** + CPU | `1,000 unique DW / day` | Tenant-isolated dynamic execution without container cold starts |
@@ -30,11 +30,11 @@ All latency budgets, cost models, memory proofs, and CI regression gates in this
 
 ### 0.2 Locked Premier v3 Architectural Optimizations
 
-1. **Zero-Write Cold DO Wake:** Synchronous `ctx.storage.kv.get("_premier:schema_watermark")` executes **1 `rowsRead`, 0 `rowsWritten`, and 0 `blockConcurrencyWhile`** → **`~2–6 ms`** cold wake.
+1. **Zero-Write Cold DO Wake:** Synchronous `ctx.storage.kv.get("_premier:schema_watermark")` executes **1 `rowsRead`, 0 `rowsWritten`, and 0 `blockConcurrencyWhile`** → **`~2-6 ms`** cold wake.
 2. **Write-Minimizing SQLite Journal (`journalMode: "compact"` default):**
    - Sequential step checkpoints stored inline in `pending_step_json` on `_premier_fibers` (no separate `_premier_steps` insert per sequential step).
    - **1-phase fast path** (`idempotent: true`): **1 `rowsWritten` / step**; **2-phase durable path** (`idempotent: false`): **2 `rowsWritten` / step**.
-   - **Targeted `UPDATE` only** — `INSERT OR REPLACE` is forbidden (avoids delete+reinsert primary & secondary index churn).
+   - **Targeted `UPDATE` only**: `INSERT OR REPLACE` is forbidden (avoids delete+reinsert primary & secondary index churn).
    - **Partial secondary indexes** (`WHERE status = 'SUSPENDED_TIMER'`), **folded wake transitions**, **in-RAM `cachedAlarmMs` watermark**, **`WITHOUT ROWID`** small lookup/dedup tables, and **durable `0→1` / `1→0` SQLite→outbox version-presence transitions**.
 3. **Storage Compression & Spillover Thresholds:** Inline `deflate-raw` above **`4 KiB`** raw; R2 spillover ONLY above **`512 KiB` compressed OR `4 MiB` raw**.
 4. **Shared-Isolate Memory & Placement Caps:** **`8 MiB / DO`** Alarm Pump cap + **`32 MiB`** isolate-wide (`instanceEpoch`-tagged Isolate Memory Lease Table, `decompressedBytes * 2`), **`4 MiB`** in-DO streaming `maxDecompressedBytes`, **`<= 2 KiB`** WS attachment cap, **`placement: { mode: "off" }`** on multi-jurisdiction Ingress Workers.
@@ -62,11 +62,11 @@ All latency budgets, cost models, memory proofs, and CI regression gates in this
 | **`Premier-CDE` encode / decode (`32 KiB` → ~9 KiB wire)** | `0.55 / 0.28 ms` | `1.10 / 0.60 ms` | `1.90 / 1.10 ms` | `0R / 0W` | Inline `deflate-raw` (`> 4 KiB`, `<= 512 KiB`) |
 | **`Premier-CDE` encode / decode (`500 KiB` → ~145 KiB wire)** | `6.80 / 3.20 ms` | `12.5 / 6.00 ms` | `21.0 / 10.5 ms` | `0R / 0W` | Bounded in-DO decode (`<= 4 MiB` `maxDecompressedBytes`) |
 | **Cold DO wake** (post-eviction constructor + watermark verify) | **`2.8 ms`** | **`4.8 ms`** | **`6.0 ms`** | **`1R / 0W`** | Sync `ctx.storage.kv.get("_premier:schema_watermark")`; 0 `blockConcurrencyWhile` |
-| **`ctx.step` commit — 1-phase (`idempotent: true`)** | `0.65 ms` | `1.40 ms` | `2.80 ms` | **`0R / 1W`** | `journalMode: "compact"`, inline `pending_step_json`, targeted `UPDATE` |
-| **`ctx.step` commit — 2-phase (`idempotent: false`)** | `1.35 ms` | `2.90 ms` | `5.50 ms` | **`0R / 2W`** | Phase 1 intent (`1W`) + Phase 3 commit (`1W`), targeted `UPDATE` |
+| **`ctx.step` commit - 1-phase (`idempotent: true`)** | `0.65 ms` | `1.40 ms` | `2.80 ms` | **`0R / 1W`** | `journalMode: "compact"`, inline `pending_step_json`, targeted `UPDATE` |
+| **`ctx.step` commit - 2-phase (`idempotent: false`)** | `1.35 ms` | `2.90 ms` | `5.50 ms` | **`0R / 2W`** | Phase 1 intent (`1W`) + Phase 3 commit (`1W`), targeted `UPDATE` |
 | **`capnweb` HTTP Batch (3-call pipeline, server-side / E2E 15ms RTT)** | `3.8 / 19.0 ms` | `8.5 / 38.0 ms` | `15.0 / 65.0 ms` | Workload-dep. | Single HTTP RTT; native JSON promise pipelining |
 | **Zero-wake `channel` ping/pong (edge processing)** | `0.40 ms` | `1.10 ms` | `2.50 ms` | **`0R / 0W`** | `setWebSocketAutoResponse` answered at PoP; 0 DO wake |
-| **Dynamic Worker (`env.LOADER`) — Tier A / B / C** | `1.2 / 8.5 / 45 ms` | `3.0 / 18 / 95 ms` | `6.0 / 32 / 160 ms` | `0R / 0W` | Warm slot / local legacy pool / cold R2 fetch + compile |
+| **Dynamic Worker (`env.LOADER`) - Tier A / B / C** | `1.2 / 8.5 / 45 ms` | `3.0 / 18 / 95 ms` | `6.0 / 32 / 160 ms` | `0R / 0W` | Warm slot / local legacy pool / cold R2 fetch + compile |
 | **Self-hosted `workerd`+`celld` local commit / async S3 WAL flush** | `1.8 / 38.0 ms` | `4.2 / 85.0 ms` | `8.5 / 160 ms` | Local NVMe / S3 | Group-committed NVMe WAL + async S3 segment flush |
 
 ### 1.3 Local Testing & Client Bundle SLOs
@@ -83,11 +83,11 @@ All latency budgets, cost models, memory proofs, and CI regression gates in this
 
 | # | Monthly Workload | Premier v3 (Gross Marginal) | Premier v3 (Net Paid Plan incl. `$5` base) | Primary Alternatives (Published List) | Savings vs Alternatives |
 | :-: | :--- | ---: | ---: | :--- | :--- |
-| **1** | **1M × 10-step SaaS Workflows** (`18M rowsWritten`) | **$18.98** | **$5.15** | Temporal Cloud `$315` · Vercel WDK `$155` · Inngest `$575` | **88%–99% lower** |
-| **2** | **100k × 50-turn AI Agent Sessions** (`40 KiB` ctx + `2×3d` HITL, `0` R2 PUTs) | **$28.84** *(async LLM offload: `$9.70`)* | **$20.16** *(async: `$5.63`)* | Temporal Cloud `$273` · Inngest `$320` · LangGraph Cloud `$810+` | **89%–97% lower** |
-| **3** | **100k Concurrent Idle Live WS Users** (`1 msg/5min`, `8.64B` zero-wake pings) | **$21.33** | **$18.18** | Non-hibernating DO `$414` · Pusher `$3,500+` · Ably `$6,484` | **95%–99.7% lower** |
-| **4** | **50k Video/Doc Processing Jobs** (`premier.container`, `40 MiB` R2, `$0` egress) | **$33.19** | **$36.41** | AWS StepFn+Fargate+S3 `$126` · Trigger.dev/Modal `$135` | **71%–76% lower** |
-| **5** | **10M Webhook Fan-Out** (Tier 3 64-shard pool, `20%` spoofed dropped at Edge HMAC) | **$22.73** | **$6.35** | Naive DO `$65` · AWS APIGW+Lambda+SQS+DDB `$58` · Svix `$800+` | **65%–99% lower** |
+| **1** | **1M × 10-step SaaS Workflows** (`18M rowsWritten`) | **$18.98** | **$5.15** | Temporal Cloud `$315` · Vercel WDK `$155` · Inngest `$575` | **88%-99% lower** |
+| **2** | **100k × 50-turn AI Agent Sessions** (`40 KiB` ctx + `2×3d` HITL, `0` R2 PUTs) | **$28.84** *(async LLM offload: `$9.70`)* | **$20.16** *(async: `$5.63`)* | Temporal Cloud `$273` · Inngest `$320` · LangGraph Cloud `$810+` | **89%-97% lower** |
+| **3** | **100k Concurrent Idle Live WS Users** (`1 msg/5min`, `8.64B` zero-wake pings) | **$21.33** | **$18.18** | Non-hibernating DO `$414` · Pusher `$3,500+` · Ably `$6,484` | **95%-99.7% lower** |
+| **4** | **50k Video/Doc Processing Jobs** (`premier.container`, `40 MiB` R2, `$0` egress) | **$33.19** | **$36.41** | AWS StepFn+Fargate+S3 `$126` · Trigger.dev/Modal `$135` | **71%-76% lower** |
+| **5** | **10M Webhook Fan-Out** (Tier 3 64-shard pool, `20%` spoofed dropped at Edge HMAC) | **$22.73** | **$6.35** | Naive DO `$65` · AWS APIGW+Lambda+SQS+DDB `$58` · Svix `$800+` | **65%-99% lower** |
 
 ### Key Line-Item Proofs
 - **Workload 1 (1M × 10-Step SaaS):** `18.0M rowsWritten` (`$18.00`), `15.0M rowsRead` (`$0.02`), `2.0M DO req` (`$0.30`), `5,000 GB-s` (`$0.06`), `1.50 GB` storage (`$0.30`), `1.0M Worker req` (`$0.30`) = **`$18.98` gross / `$5.15` net** (`$5` base + `$0.15` DO req overage).

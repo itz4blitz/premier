@@ -1,7 +1,7 @@
-# Premier `v0.1` — 90-Day Viral Wedge Implementation Blueprint
+# Premier `v0.1`: 90-Day Viral Wedge Implementation Blueprint
 
 - **Document Path:** `docs/specs/V0_1_IMPLEMENTATION_BLUEPRINT.md`
-- **Status:** Locked Implementation Specification (M1–M3 / Weeks 1–12, v3 Reconciled)
+- **Status:** Locked Implementation Specification (M1-M3 / Weeks 1-12, v3 Reconciled)
 - **License:** 100% `MIT OR Apache-2.0` across all Rust crates, TypeScript packages, and transitive dependencies (enforced in CI via `cargo-deny` and license-checker)
 - **Target Team:** 3 Founding Engineers (`Eng 1`: Rust Compiler / IR / Lowering, `Eng 2`: DO SQLite Runtime / CDE / Testing, `Eng 3`: TypeOracle / Vite 8 / `capnweb` RPC / `@premier/ai` / CLI)
 - **Governing ADRs:** [ADR-0002](../adr/ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0004](../adr/ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0010](../adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0012](../adr/ADR-0012-differential-fuzzing-verification-and-roadmap.md), [ADR-0016](../adr/ADR-0016-public-api-frontend-testing-and-adoption.md), [ADR-0017](../adr/ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0018](../adr/ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md), [ADR-0019](../adr/ADR-0019-wire-protocols-config-and-cli.md), [ADR-0020](../adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md), [ADR-0021](../adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -12,12 +12,12 @@
 
 ## 0. Non-Negotiable Architecture Invariants
 
-Every PR merged during M1–M3 MUST preserve these invariants; CI enforces each automatically:
+Every PR merged during M1-M3 MUST preserve these invariants; CI enforces each automatically:
 
 1. **License Purity:** `MIT OR Apache-2.0` only across every crate and package. Zero GPL/AGPL/LGPL/BSL/SSPL transitive dependencies.
 2. **Decorator-Free Public API (ADR-0016 & ADR-0021):** `premier.cell(...)`, `premier.durable(...)`, `premier.durable.fn(...)`, `premier.worker(...)`, `premier.upgrade(...)`, `premier.schema<T>()`, `premier.error(...)`; context primitives `ctx.step(label?, fnOrOpts)` (supporting `{ run, compensate, retry, timeout, idempotencyKey }` + `ctx.onRollback(...)`), `ctx.mutate(...)`, `ctx.sleep(label?, duration)`, `ctx.waitEvent(label?, eventName, opts?)`, `ctx.uuid()`, `ctx.secret("KEY")`, `ctx.all` / `ctx.race` / `ctx.map`, `ctx.continueAsNew(...)`.
 3. **Storage & Migration Watermark (ADR-0017):** Durable Object SQLite schema versioning MUST use synchronous `ctx.storage.kv.get("_premier:schema_watermark")` / `ctx.storage.kv.put("_premier:schema_watermark", ...)`. **`PRAGMA user_version` is strictly unsupported in DO SQLite and banned** (`PREMIER_E506` / CI grep gate). Raw `ctx.storage.sql` inside durable bodies is banned (`PREMIER_E303`); use typed Repository methods (`ctx.mutate`).
-4. **Canonical Wire & Storage Codec (`Premier-CDE`, ADR-0007):** RFC 8949 §4.2 Deterministic CBOR (CDE) with Premier tags `40960`–`40968` + `Error.cause` lossy safe-coercion (max depth 5). Rust and TypeScript codecs share golden byte-for-byte test vectors ([PREMIER_CDE_WIRE_SPEC.md](PREMIER_CDE_WIRE_SPEC.md)).
+4. **Canonical Wire & Storage Codec (`Premier-CDE`, ADR-0007):** RFC 8949 §4.2 Deterministic CBOR (CDE) with Premier tags `40960`-`40968` + `Error.cause` lossy safe-coercion (max depth 5). Rust and TypeScript codecs share golden byte-for-byte test vectors ([PREMIER_CDE_WIRE_SPEC.md](PREMIER_CDE_WIRE_SPEC.md)).
 5. **Shared-Isolate Memory Budget Caps (ADR-0015 & ADR-0021):** Alarm Pump enforces **`8 MiB` per-DO** buffered payload cap, **`32 MiB` isolate-wide** (`instanceEpoch`-tagged Isolate Memory Lease Table) cap across co-located DOs, and **`4 MiB`** in-DO streaming `CdeDecodeLimits.maxDecompressedBytes`.
 6. **Thin Client RPC (ADR-0006 & ADR-0021):** `capnweb` native JSON HTTP Batch RPC + Standard Schema v1.1 (`@standard-schema/spec`). `@premier/client` MUST remain **`<= 15 kB` min+gzip** with **zero CBOR, zero deflate, and zero Node polyfills** in default browser bundles.
 7. **Unified Compiler Session (ADR-0002 & ADR-0018):** Single Rust `napi-rs` v3 addon (`premier_native`) exposing `PremierCompilerSession` with Vite 8 `sharedDuringBuild: true` coordinating 4 Vite 8 environments (`client | worker | cell | container`), powered by `oxc 0.160.x`, `rolldown`, `sqlparser 0.64.0`, and `CorsaIpcOracle` (`tsgo --api`) / `TsrsInProcessOracle`.
@@ -40,9 +40,9 @@ Premier/
 ├── LICENSE-MIT
 ├── LICENSE-APACHE
 ├── crates/
-│   ├── premier_oxc/                    # [1] Lock-step Oxc 0.160.x facade, UTF-8/UTF-16 LineIndex, diagnostics (E101–E517)
+│   ├── premier_oxc/                    # [1] Lock-step Oxc 0.160.x facade, UTF-8/UTF-16 LineIndex, diagnostics (E101-E517)
 │   ├── premier_type_oracle/            # [2] TypeOracle trait, TsrsInProcessOracle + CorsaIpcOracle (tsgo --api), 16-variant STIR + Moore bisimulation
-│   ├── premier_analyzer/               # [3] Effect lattice, Storable/Wire/Secret<T> checks (E101–E306), sqlparser 0.64.0 static SQL extractor (E504–E511)
+│   ├── premier_analyzer/               # [3] Effect lattice, Storable/Wire/Secret<T> checks (E101-E306), sqlparser 0.64.0 static SQL extractor (E504-E511)
 │   ├── premier_ir/                     # [4] ANF-Lite, Small CFG IR, backward bitset liveness, EX_TABLE, $f.$loop, $f.$rng, $f.$rb (Saga LIFO)
 │   ├── premier_lower/                  # [5] switch($f.$pc) lowering, FrameEffect, Standard Schema v1.1, Cap'n Web stubs, VLQ pcMap, inspect metadata
 │   ├── premier_lock/                   # [6] types.lock v1 canonical 8-registry STIR, coinductive is_subtype Class A/B/C diff, Expand-and-Contract
@@ -51,7 +51,7 @@ Premier/
 │   └── premier_cde/                    # [9] Reference Rust RFC 8949 §4.2 Premier-CDE codec for golden byte-parity fuzzing & CLI inspect/replay
 ├── packages/
 │   ├── core/                           # [1] @premier/core (<= 4 kB min+gzip)
-│   ├── cde/                            # [2] @premier/cde (<= 4 kB min+gzip, zero-eval TS RFC 8949 CDE + deflate + Tags 28/29 & 40960–40968)
+│   ├── cde/                            # [2] @premier/cde (<= 4 kB min+gzip, zero-eval TS RFC 8949 CDE + deflate + Tags 28/29 & 40960-40968)
 │   ├── client/                         # [3] @premier/client (<= 15 kB min+gzip, capnweb JSON + Standard Schema v1.1; zero CBOR/deflate!)
 │   ├── runtime/                        # [4] @premier/runtime (<= 48 kB min+gzip, DO SQLite + KV watermark + 8/32 MiB Alarm Pump + Saga LIFO + Drizzle >=0.44.7)
 │   ├── ai/                             # [5] @premier/ai (<= 8 kB min+gzip, durableGenerate, usd_nanos 2-phase ledger, needsApproval -> waitEvent)
@@ -97,7 +97,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/premier-dev/premier"
+repository = "https://github.com/itz4blitz/premier"
 homepage = "https://premier.dev"
 
 [workspace.dependencies]
@@ -187,21 +187,21 @@ catalog:
 
 ---
 
-## 2. Week-by-Week M1–M3 Engineering Plan (Weeks 1–12)
+## 2. Week-by-Week M1-M3 Engineering Plan (Weeks 1-12)
 
-### Milestone 1 (Weeks 1–4): Compiler + Runtime Vertical Slice
-- **Week 1:** Bootstrap 9-crate Rust workspace + `deny.toml` (MIT/Apache-2.0) + `pnpm` workspace; implement `premier_cde` + `@premier/cde` RFC 8949 §4.2 codec (including `Error.cause` lossy safe-coercion max depth 5) with shared golden vectors; bootstrap `premier_oxc` (`0.160.0`) + diagnostic catalog (`PREMIER_E101`–`E517`).
+### Milestone 1 (Weeks 1-4): Compiler + Runtime Vertical Slice
+- **Week 1:** Bootstrap 9-crate Rust workspace + `deny.toml` (MIT/Apache-2.0) + `pnpm` workspace; implement `premier_cde` + `@premier/cde` RFC 8949 §4.2 codec (including `Error.cause` lossy safe-coercion max depth 5) with shared golden vectors; bootstrap `premier_oxc` (`0.160.0`) + diagnostic catalog (`PREMIER_E101`-`E517`).
 - **Week 2:** Implement `premier_type_oracle` (`TypeOracle` trait + `CorsaIpcOracle` over `tsgo --api` + 16-variant `PremierTypeIR`); implement `premier_analyzer` (`Storable`/`Wire`/`Secret<T>` checks + `sqlparser 0.64.0` static SQL extractor banning `PRAGMA user_version` and raw SQL in durable bodies); implement DO SQLite core tables (`ADR-0010`) + synchronous `ctx.storage.kv.get("_premier:schema_watermark")` boot (ADR-0017) + deterministic `ctx.uuid()` (`_premier_fibers.rng_seq`).
 - **Week 3:** Implement `premier_ir` (ANF-Lite + Small CFG IR + backward bitset liveness + `EX_TABLE` + `$f.$loop` + `$f.$rng` + `$f.$rb` Saga LIFO) & `premier_lower` (`switch ($f.$pc)` emitter + `META` + `premier inspect` metadata); implement `premier_native` (`napi-rs` v3 `PremierCompilerSession` with single-flight `DashMap` IR cache) + `@premier/vite` 4-env plugin; implement Alarm Pump, Saga LIFO rollback, Drizzle `>=0.44.7` `MUTATE` atomic rollback, and `@premier/testing` (`createTestRuntime()` on `node:sqlite`).
-- **Week 4 (M1 Exit Gate):** Wire `oxc` → `PremierCompilerSession` → `@premier/vite` → `capnweb` HTTP Batch RPC stubs; pass **all 10 vertical-slice integration tests (`VS-01`–`VS-10`)** deterministically in `<20 ms` median on Windows/macOS/Linux; `cargo deny check licenses` green; zero occurrences of `PRAGMA user_version`.
+- **Week 4 (M1 Exit Gate):** Wire `oxc` → `PremierCompilerSession` → `@premier/vite` → `capnweb` HTTP Batch RPC stubs; pass **all 10 vertical-slice integration tests (`VS-01`-`VS-10`)** deterministically in `<20 ms` median on Windows/macOS/Linux; `cargo deny check licenses` green; zero occurrences of `PRAGMA user_version`.
 
-### Milestone 2 (Weeks 5–8): Concurrency, `@premier/ai`, 8/32 MiB Alarm Pump & Hero Demo
+### Milestone 2 (Weeks 5-8): Concurrency, `@premier/ai`, 8/32 MiB Alarm Pump & Hero Demo
 - **Week 5:** Complete `ctx.all`/`ctx.race`/`ctx.map` fiber-tree lowering & runtime `CANCEL` fan-out (proving `CANCEL` skips `catch {}` and drains `finally` + LIFO `$f.$rb`); implement `ctx.continueAsNew(...)` 2-phase generation handoff (`_premier_generations`); lock `@premier/client <= 15 kB` CI gate.
 - **Week 6:** Enforce **8 MiB per-DO** + **32 MiB isolate-wide** (`instanceEpoch`-tagged Isolate Memory Lease Table) Alarm Pump caps + `4 MiB` streaming `maxDecompressedBytes`; launch `proptest` fuzzing (100k PR cases, 1M nightly) on `premier_cde` + `premier_ir` + Moore bisimulation STIR hashing; build `@premier/ai` (`durableGenerate`, `usd_nanos` 2-phase Reserve→Settle budget ledger, `needsApproval` → `ctx.waitEvent`).
 - **Week 7:** Emit `wrangler.jsonc` automatically from `premier.config.ts` (auto-injecting `nodejs_als`, forbidding `max_instances` under `scheduling_policy: "durable_object"`, ADR-0019); build `premier dev`, `premier build --json`, `premier dlq --json`; build the **45-line Hero Demo App** (`examples/ai-approval-agent/`).
 - **Week 8 (M2 Exit Gate):** Hero Demo runs end-to-end on real local `workerd` DO SQLite + browser `capnweb` UI and passes its 15-line `<20 ms` Vitest crash test; chaos kill-test `workerd` mid-step and mid-rollback with 0 duplicate side effects; 1,000-program differential fuzzer slice green on PRs.
 
-### Milestone 3 (Weeks 9–12): Prebuilt `napi-rs` Binaries, 1-Command Deploy & 60s TTFD Launch
+### Milestone 3 (Weeks 9-12): Prebuilt `napi-rs` Binaries, 1-Command Deploy & 60s TTFD Launch
 - **Week 9:** Stand up 8-target `napi-rs` v3 prebuilt binary CI (`win32`/`darwin`/`linux` × `x64`/`arm64`/`musl`); build `premier deploy --json` & `create-premier`; run live Cloudflare Workers + DO SQLite staging soak (1,000 workflows, 7-day alarms verified).
 - **Week 10:** Optimize cold `PremierCompilerSession` init `<40 ms` & per-file transform `<8 ms` (`premier build < 2.5s`); polish `10,000-program` differential fuzzer to 100% pass (ADR-0012); harden OTel dual Span-Links across sleeps.
 - **Week 11:** Freeze `v0.1` diagnostic catalog & `--json` schemas; complete 24-hour live staging chaos soak & `Secret<T>` security audit; run `bench-ttfd.mjs` on fresh Windows/macOS/Linux VMs with external alpha testers.
@@ -209,7 +209,7 @@ catalog:
 
 ---
 
-## 3. Exact 10 First Vertical-Slice End-to-End Integration Tests (`VS-01`–`VS-10`)
+## 3. Exact 10 First Vertical-Slice End-to-End Integration Tests (`VS-01`-`VS-10`)
 
 | ID | Test File | Invariant Verified | Exact Trigger & Assertions |
 | :--- | :--- | :--- | :--- |
@@ -228,7 +228,7 @@ catalog:
 
 ## 4. The 45-Line Hero Demo App (`examples/ai-approval-agent/`)
 
-### 4.1 `src/refund.cell.ts` (45 Lines — Copy-Paste Ready)
+### 4.1 `src/refund.cell.ts` (45 Lines - Copy-Paste Ready)
 
 ```ts
 import { premier } from "@premier/core";
@@ -303,7 +303,7 @@ test("survives crash during 6-day approval wait in <20ms", async () => {
 
 ## 5. CI/CD, Prebuilt `napi-rs` Matrix & 60s TTFD Gate
 
-- **Prebuilt `napi-rs` v3 Matrix (8 targets):** `win32-x64-msvc`, `win32-arm64-msvc`, `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl` — zero Rust toolchain or `node-gyp` needed during `npm i`!
+- **Prebuilt `napi-rs` v3 Matrix (8 targets):** `win32-x64-msvc`, `win32-arm64-msvc`, `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`: zero Rust toolchain or `node-gyp` needed during `npm i`!
 - **60-Second TTFD Stopwatch (`scripts/bench-ttfd.mjs`):** `npx create-premier` (`<= 3s`) + `pnpm i` (`<= 14s`) + `vitest run` (`<= 2.5s`, test `<20 ms`) + `premier build` (`<= 3.5s`) + `premier deploy` (`<= 15s`) + live HTTP 200 smoke (`<= 2s`) = **`<= 40s` target (`<= 60.0s` hard CI ceiling)**.
 - **Forbidden-Import & Invariant CI Gates:**
   - `@premier/client` bundle scanned on every PR for forbidden imports (`cbor|pako|fflate|zlib|drizzle|node:|@premier/cde`) and byte ceiling (`<= 15,360 B` min+gzip).

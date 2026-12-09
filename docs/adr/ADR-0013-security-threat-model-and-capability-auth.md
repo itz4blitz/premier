@@ -1,6 +1,6 @@
 # ADR-0013: Security Threat Model, Capability Auth, Multi-Tenant Isolation & Cryptography
 
-- **Status:** Proposed (v3 — Round 6B & Round 7E Hardened)
+- **Status:** Proposed (v3 - Round 6B & Round 7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Security & Runtime Architecture
 - **Depends On:** [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0006](ADR-0006-wire-rpc-capnweb-and-standard-schema.md), [ADR-0007](ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0009](ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md), [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -12,12 +12,12 @@
 Standard Schema validation (ADR-0006) verifies payload *shape*, never *identity*, *tenant ownership*, or *code provenance*. Without an explicit security architecture, a multi-tier distributed compiler exposes 12 high-impact attack surfaces: forged `DurableRef` cross-tenant IDOR, unsigned R2 manifest privilege escalation, predictable `waitEvent` spoofing, untrusted CBOR tag/allocation bombs, Dynamic Worker slot-starvation DoS, `@secret` taint leaks, hibernated WebSocket zombie sessions, and container SSRF / 302 credential exfiltration.
 
 Premier defines **6 explicit trust boundaries** enforced at compile time (`premier check --security`) and runtime:
-1. **B1 — Internet → Stateless Edge Worker (`worker`):** Untrusted headers, cookies, payloads, webhooks, concurrency.
-2. **B2 — Edge Worker → Stateful Cell (`cell` DO):** Authenticated internal RPCs carrying immutable `PrincipalContext` or verified `SealedRef<T>`.
-3. **B3 — Cell DO → Dynamic Worker (`env.LOADER`):** Semi-trusted (pinned legacy code) or untrusted (JS/Wasm AI tools).
-4. **B4 — Cell DO → Container (`this.ctx.container`):** Fully untrusted Linux microVM sandbox.
-5. **B5 — Cell DO ↔ Storage (`SQLite`, `PREMIER_BLOBS`, `PREMIER_BUNDLES`, `replays/`):** Honest-but-curious / tamperable; requires cryptographic authenticity of code/manifests and confidentiality of PII/secrets.
-6. **B6 — Self-Hosted Operator / Control Plane (`premier serve`):** No Cloudflare Edge WAF/Access by default; requires explicit `trustedProxies` CIDR allowlists and reverse-proxy rate limiting.
+1. **B1 - Internet → Stateless Edge Worker (`worker`):** Untrusted headers, cookies, payloads, webhooks, concurrency.
+2. **B2 - Edge Worker → Stateful Cell (`cell` DO):** Authenticated internal RPCs carrying immutable `PrincipalContext` or verified `SealedRef<T>`.
+3. **B3 - Cell DO → Dynamic Worker (`env.LOADER`):** Semi-trusted (pinned legacy code) or untrusted (JS/Wasm AI tools).
+4. **B4 - Cell DO → Container (`this.ctx.container`):** Fully untrusted Linux microVM sandbox.
+5. **B5 - Cell DO ↔ Storage (`SQLite`, `PREMIER_BLOBS`, `PREMIER_BUNDLES`, `replays/`):** Honest-but-curious / tamperable; requires cryptographic authenticity of code/manifests and confidentiality of PII/secrets.
+6. **B6 - Self-Hosted Operator / Control Plane (`premier serve`):** No Cloudflare Edge WAF/Access by default; requires explicit `trustedProxies` CIDR allowlists and reverse-proxy rate limiting.
 
 ---
 
@@ -25,7 +25,7 @@ Premier defines **6 explicit trust boundaries** enforced at compile time (`premi
 
 ### 2.1 Pluggable Auth Kernel & Default-Deny Exposure (Not a Full IdP)
 
-Premier does NOT build user tables, passwords, or OAuth UIs. Instead, it ships a minimal, typed **Zero-Trust Auth & OCap Kernel** with thin (~30–50 LOC) `AuthResolver` adapters for **Better Auth**, **Clerk**, **Cloudflare Access (`Cf-Access-Jwt-Assertion` + JWKS)**, **OIDC/JWT**, **API Keys**, and **`SealedRef` Capability Tokens**.
+Premier does NOT build user tables, passwords, or OAuth UIs. Instead, it ships a minimal, typed **Zero-Trust Auth & OCap Kernel** with thin (~30-50 LOC) `AuthResolver` adapters for **Better Auth**, **Clerk**, **Cloudflare Access (`Cf-Access-Jwt-Assertion` + JWKS)**, **OIDC/JWT**, **API Keys**, and **`SealedRef` Capability Tokens**.
 
 - **Immutable `ctx.auth`:** Resolved **once at the Edge Worker boundary** into a frozen `PrincipalContext` (`{ principalId, tenantId, sessionId?, roles, scopes, authMethod, issuedAtMs, expiresAtMs, authEpoch }`). NEVER accepted from RPC arguments.
 - **Default-Deny Entrypoints:** Every `cell`, `durable`, and `worker` method defaults to **`internal`** (unreachable from Browser/HTTP). External exposure requires explicit `auth` policy recorded in `types.lock`:
@@ -47,10 +47,10 @@ Premier does NOT build user tables, passwords, or OAuth UIs. Instead, it ships a
     payloadCbor = { kid, ns, id, jur: null | "eu" | "fedramp", ver?, tid, sub?, methods[], exp, jti?, aud }
     ```
     Verified in constant time at the Edge Worker; routes via `jur ? ns.jurisdiction(jur).idFromString(id) : ns.idFromString(id)` (ADR-0021); expired, tampered, wrong-tenant, wrong-jurisdiction, or wrong-method calls return `403`.
-- **Cap'n Web Session Attenuation:** Stateful gateway `SessionRoot` authenticates once and mints closure-bound attenuated `RpcTarget` stubs scoped to `(tenantId, principalId, allowedMethods, expiresAtMs)` — clients never supply raw `tenantId` or DO IDs.
+- **Cap'n Web Session Attenuation:** Stateful gateway `SessionRoot` authenticates once and mints closure-bound attenuated `RpcTarget` stubs scoped to `(tenantId, principalId, allowedMethods, expiresAtMs)`: clients never supply raw `tenantId` or DO IDs.
 
 ### 2.3 Hibernatable WebSocket Dual-Gate Revalidation & Lease-Backed Revocation (v4)
-- `ws.serializeAttachment()` stores ONLY `{ principalId, tenantId, sessionId, scopes, expiresAtMs, authEpoch }` capped at Premier's **`<= 2 KiB`** hibernation-density budget (well beneath Cloudflare's `16 KiB` platform hard ceiling) — **NEVER** raw cookies, JWTs, or API keys.
+- `ws.serializeAttachment()` stores ONLY `{ principalId, tenantId, sessionId, scopes, expiresAtMs, authEpoch }` capped at Premier's **`<= 2 KiB`** hibernation-density budget (well beneath Cloudflare's `16 KiB` platform hard ceiling) - **NEVER** raw cookies, JWTs, or API keys.
 - **Dual-Gate Auth Check (Fixes Passive-Listener Bypass):** Verify `Date.now() < att.expiresAtMs && att.authEpoch >= meta.min_auth_epoch && sessionId ∉ _premier_revoked_sessions` on **BOTH** inbound `webSocketMessage()` **AND** immediately before every outbound `ws.send()` push (closing expired/revoked sockets with `4401`/`4003` instead of broadcasting sensitive data!).
 - **Sharded Lease-Backed Fan-Out (Fixes God-Object Amplification, v5.4, ADR-0030):** Revocation state is sharded into jurisdiction-pinned **`UserSessionCell(j, tid, uid)`** (and `ApiKeyCell(j, keyShard)` for API keys). `ChannelCell` stores compact `WsAuthAttachment = { j, tid, uid, sid, k, ep, exp }` (`~200 B <= 2 KiB`), calls `UserSessionCell.registerLease(sid, channelDoId, clientAuthEpoch, now + 6m)` on first WS per channel (renewed every `~3m` with atomic `revoked_at IS NULL AND auth_epoch == clientAuthEpoch` check, best-effort `unregisterLease` on last close, cap 64 channels/session). On logout/SCIM, `UserSessionCell` bumps `auth_epoch` and fans out `kick(uid, sid?, minAuthEpoch)` durably via `_premier_outbox` at `<= 6` concurrent subrequests.
 
@@ -64,7 +64,7 @@ Every typed event contract in `types.lock` declares one of four strict delivery 
 
 ### 2.5 Cryptographic Key Hierarchy, Ed25519 Signed Bundles & `Secret<T>` Non-Storability
 
-- **HKDF-SHA256 Domain-Separated Keys + Revocable Per-Tenant `tenant_salt` (v4 — ADR-0025, `kid` Dual-Key Rotation):**
+- **HKDF-SHA256 Domain-Separated Keys + Revocable Per-Tenant `tenant_salt` (v4 - ADR-0025, `kid` Dual-Key Rotation):**
   Never reuse raw `WORKERD_CLUSTER_KEY` or `PREMIER_MASTER_KEY` directly. Per-tenant keys (`k_dek`, `k_replay`, `k_pii`) derive through a revocable 256-bit per-tenant `tenant_salt` (`k_tenant_kek(tenantId) = HKDF(K_master, tenant_salt || tenantId, info)` stored in jurisdiction-pinned `TenantKeyRegistry` / BYOK KMS, enabling `<2s` GDPR Art. 17 crypto-shredding!). Derive isolated subkeys:
   - `k_sealed_ref` (`"premier:kdf:v1:sealed-ref"`)
   - `k_idempotency` (`"premier:kdf:v1:idempotency"`)
@@ -96,4 +96,4 @@ Every typed event contract in `types.lock` declares one of four strict delivery 
 
 ## 3. Mandatory v1.0 Security Verification Gate
 
-CI MUST pass automated red-team tests asserting: (1) forged `InternalDurableRef`/CBOR Tags `40963`/`40965`/`40966`/`40967`/`fnHash` rejected `400/403`, (2) 1-byte `.manifest.json` tampering fails Ed25519 check, (3) spoofed/replayed/stale (`>300s`) `waitEvent` webhooks rejected at edge without waking DO, (4) `Premier-CDE` bomb corpus (`AV-01`–`AV-10`: 4 MiB inflate zip bomb, depth 65, Tag 29 forward ref, `__proto__`, zstd 64 MiB bomb) + 500-stub Cap'n Web leak + 12-legacy-version starvation test (0 impact on current traffic), (5) `Secret<T>` compile error & zero secret bytes in errors/frames/blobs/replays, and (6) Container SSRF blocklist (`169.254.169.254`, `100.64.0.1`, `[::ffff:127.0.0.1]`, `302` credential leak).
+CI MUST pass automated red-team tests asserting: (1) forged `InternalDurableRef`/CBOR Tags `40963`/`40965`/`40966`/`40967`/`fnHash` rejected `400/403`, (2) 1-byte `.manifest.json` tampering fails Ed25519 check, (3) spoofed/replayed/stale (`>300s`) `waitEvent` webhooks rejected at edge without waking DO, (4) `Premier-CDE` bomb corpus (`AV-01`-`AV-10`: 4 MiB inflate zip bomb, depth 65, Tag 29 forward ref, `__proto__`, zstd 64 MiB bomb) + 500-stub Cap'n Web leak + 12-legacy-version starvation test (0 impact on current traffic), (5) `Secret<T>` compile error & zero secret bytes in errors/frames/blobs/replays, and (6) Container SSRF blocklist (`169.254.169.254`, `100.64.0.1`, `[::ffff:127.0.0.1]`, `302` credential leak).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// create-premier — Zero-dependency 60-second TTFD project scaffolder (<= 6 kB gzip)
+// create-premier - Zero-dependency 60-second TTFD project scaffolder (<= 6 kB gzip)
 
 import fs from "node:fs";
 import path from "node:path";

@@ -1,6 +1,6 @@
 # ADR-0022: Ecosystem Migration & Incremental Adoption Guides (Temporal, Cloudflare Workflows, Vercel WDK, Inngest, Astro, Hono, TanStack Start & Next.js/Vinext)
 
-- **Status:** Proposed (v3 — Ecosystem Migration & Interop Specification)
+- **Status:** Proposed (v3 - Ecosystem Migration & Interop Specification)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Developer Experience & Adoption Architecture
 - **Depends On:** [ADR-0006](ADR-0006-wire-rpc-capnweb-and-standard-schema.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -11,7 +11,7 @@
 
 Teams evaluating Premier rarely have the luxury of a greenfield rewrite. Most already run production workflows on **Temporal**, **Cloudflare Workflows**, **Vercel Workflow DevKit (WDK)**, or **Inngest**, wired into **Astro**, **Hono**, **TanStack Start / React**, or **Next.js / Vinext** frontends.
 
-**Core Principle — Zero Big-Bang Rewrite:** Premier is designed to be adopted **one Cell or workflow at a time** in under 5 minutes without replacing the host router, bundler, auth stack, or existing workflow engine:
+**Core Principle - Zero Big-Bang Rewrite:** Premier is designed to be adopted **one Cell or workflow at a time** in under 5 minutes without replacing the host router, bundler, auth stack, or existing workflow engine:
 
 1. **In-App Adoption (Vite 8 Environment API):** Add `premier.config.ts` and register the framework plugin (`@premier/astro`, `@premier/tanstack`, or `@premier/vite`). Premier compiles `client | worker | cell | container` environments while the host app calls Cells over typed `capnweb` HTTP Batch RPC.
 2. **Sidecar / Strangler Adoption (Service Binding Worker):** Deploy a standalone Premier Worker alongside an existing Cloudflare Worker, Cloudflare Workflow, or Next.js deployment. Existing callers invoke Premier Cells over a zero-latency Cloudflare **Service Binding** (or HTTPS `capnweb` batch endpoint) and migrate workflows incrementally.
@@ -30,7 +30,7 @@ Existing App (Astro / Hono / TanStack Start / Next.js)
 
 ## 2. Side-by-Side Concept Mapping & Code Migrations
 
-All Premier v3 examples below follow the **decorator-free** `@premier/core` API (ADR-0016), enforce **Repository-mediated co-transactional `ctx.mutate(...)`** (ADR-0008/0010/0017 — never raw `ctx.storage.sql` inside durable bodies, preventing `PREMIER_E303`), resolve **`ctx.secret("KEY")` strictly inside `ctx.step(...)`** (preventing `PREMIER_E301`), and accept any **Standard Schema v1.1** validator (`premier.schema<T>()`, Zod, Valibot, ArkType, TypeBox).
+All Premier v3 examples below follow the **decorator-free** `@premier/core` API (ADR-0016), enforce **Repository-mediated co-transactional `ctx.mutate(...)`** (ADR-0008/0010/0017 - never raw `ctx.storage.sql` inside durable bodies, preventing `PREMIER_E303`), resolve **`ctx.secret("KEY")` strictly inside `ctx.step(...)`** (preventing `PREMIER_E301`), and accept any **Standard Schema v1.1** validator (`premier.schema<T>()`, Zod, Valibot, ArkType, TypeBox).
 
 ### 2.1 Temporal (`@temporalio/workflow`) → Premier
 
@@ -170,7 +170,7 @@ export class LegacyCheckoutWorkflow extends WorkflowEntrypoint<{ PREMIER: Fetche
 | Architectural Dimension | Vercel Workflow DevKit | Premier v3 (`premier.dev`) |
 |---|---|---|
 | **Execution Model** | Event-log replay (`O(N)` replay per resume) | **Replay-free `O(1)`** compiled state-machine frame in DO SQLite |
-| **Static Safety** | Runtime failures on non-serializable values / secret leaks | **Rust compiler (`PREMIER_E101`–`E517`)** rejects non-`Storable` & `Secret<T>` leaks at build time |
+| **Static Safety** | Runtime failures on non-serializable values / secret leaks | **Rust compiler (`PREMIER_E101`-`E517`)** rejects non-`Storable` & `Secret<T>` leaks at build time |
 | **Co-Located State & Real-Time** | Stateless compute; external DB + polling/Pusher | Co-transactional **Drizzle SQLite** + **$0 idle hibernatable WS `channel`** + credit `stream` |
 | **Deploy Evolution** | Manual versioning discipline | **`types.lock` Class A/B/C** + `premier.upgrade` lenses + Tiered Dynamic Workers |
 | **Portability** | Vercel-coupled primitives | Cloudflare Workers/DO (`$0` idle) **or** self-hosted `premier serve` (`workerd`+`celld`) |
@@ -183,9 +183,9 @@ Inngest orchestrates every `step.run` via **external WAN HTTP webhook ping-pong*
 
 ## 3. Full-Stack Framework Drop-In Recipes (`<= 4 kB` Adapters)
 
-Every framework adapter layers cleanly onto **`@premier/client` (`<= 15 kB` min+gzip, native `capnweb` JSON — zero CBOR/deflate by default)** and enforces a hard CI budget of **`<= 4 kB` min+gzip** per adapter.
+Every framework adapter layers cleanly onto **`@premier/client` (`<= 15 kB` min+gzip, native `capnweb` JSON - zero CBOR/deflate by default)** and enforces a hard CI budget of **`<= 4 kB` min+gzip** per adapter.
 
-### 3.1 Astro (`@premier/astro`) — Strategic Tier-1 Integration
+### 3.1 Astro (`@premier/astro`) - Strategic Tier-1 Integration
 
 Because Cloudflare acquired Astro with first-class Vite 8 + Cloudflare adapter support, `@premier/astro` integrates directly into Astro SSR, Actions, and Islands:
 ```js

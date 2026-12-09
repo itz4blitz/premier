@@ -25,7 +25,7 @@ export default defineConfig({
       ],
       disable404Route: true,
       social: [
-        { icon: "github", label: "GitHub", href: "https://github.com/premier-dev/premier" },
+        { icon: "github", label: "GitHub", href: "https://github.com/itz4blitz/premier" },
       ],
       customCss: ["./src/styles/premier.css"],
       sidebar: [

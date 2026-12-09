@@ -1,6 +1,6 @@
 # ADR-0010: Authoritative DO SQLite Schema, Co-Transactional Commits, Outbox/Inbox, Facets & Containers
 
-- **Status:** Proposed (v4 — Round 10A Zero-Contradiction Authoritative DDL)
+- **Status:** Proposed (v4 - Round 10A Zero-Contradiction Authoritative DDL)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Runtime, State & Billing Architecture
 - **Depends On:** [ADR-0007](ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [ADR-0009](ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md), [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md), [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md), [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md), [ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md), [ADR-0025](ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)
@@ -9,7 +9,7 @@
 
 ## 1. Context
 
-This ADR is the **single authoritative source of truth** for Premier's per-Cell Durable Object SQLite schema (**21 total system tables: 13 Core Runtime tables defined here + 8 Subsystem tables defined in ADR-0017/0019/0020/0023/0027** — machine-verified in [AUTHORITATIVE_SQLITE_SCHEMA.sql](../specs/AUTHORITATIVE_SQLITE_SCHEMA.sql)), 3-phase co-transactional commit boundary, deterministic idempotency keys, transactional outbox/inbox, DO Facets, and Cloudflare Containers integration — hardened through Round 11's v5 adversarial systems audit (multi-frame promoted `_premier_compensations` with `blob_ids_json`, strictly monotonic rotation-safe `_premier_blob_refs`, zero-UPDATE O(1) `_premier_events` carry-forward, synchronous `kv`+`sql` atomicity + alarm reconciliation, and PITR quarantine support).
+This ADR is the **single authoritative source of truth** for Premier's per-Cell Durable Object SQLite schema (**21 total system tables: 13 Core Runtime tables defined here + 8 Subsystem tables defined in ADR-0017/0019/0020/0023/0027**: machine-verified in [AUTHORITATIVE_SQLITE_SCHEMA.sql](../specs/AUTHORITATIVE_SQLITE_SCHEMA.sql)), 3-phase co-transactional commit boundary, deterministic idempotency keys, transactional outbox/inbox, DO Facets, and Cloudflare Containers integration - hardened through Round 11's v5 adversarial systems audit (multi-frame promoted `_premier_compensations` with `blob_ids_json`, strictly monotonic rotation-safe `_premier_blob_refs`, zero-UPDATE O(1) `_premier_events` carry-forward, synchronous `kv`+`sql` atomicity + alarm reconciliation, and PITR quarantine support).
 
 ---
 
@@ -17,7 +17,7 @@ This ADR is the **single authoritative source of truth** for Premier's per-Cell 
 
 ### 2.1 Authoritative Per-Cell DO SQLite System Schema (13 Core + 8 Subsystem = 21 System Tables)
 
-**Zero-`blockConcurrencyWhile` Cold-Boot Provisioning & `kv`+`sql` Atomicity (v4 — ADR-0017):** Because `PRAGMA user_version` is unsupported in Cloudflare DO SQLite, cold-boot schema verification performs a single synchronous **`ctx.storage.kv.get("_premier:schema_watermark")`** (1 `rowsRead`, 0 `rowsWritten`, ~2–6 ms cold wake!). Verified Cloudflare invariant: synchronous `ctx.storage.kv.*` writes to `__cf_kv` on the **exact same SQLite connection** as `ctx.storage.sql.exec()`, so mixing `ctx.storage.kv.*` and `ctx.storage.sql.exec()` inside `ctx.storage.transactionSync()` is **100% atomic** (legacy async `ctx.storage.{get,put}` is forbidden near `transactionSync()`). Because `ctx.storage.setAlarm()` is async, Premier ALWAYS invokes `setAlarm(nextAt)` in the **same synchronous turn immediately after `transactionSync()` returns** (before any `await`, coalesced by `workerd`'s write coalescer) AND runs a lightweight `reconcileAlarm()` check on every cold DO wakeup so crashes can never strand alarms! All small-row lookup tables use `WITHOUT ROWID`; all queue/timer/event/TTL indexes are **partial indexes**; **`INSERT OR REPLACE` is strictly banned** (use targeted `UPDATE` omitting unchanged indexed columns).
+**Zero-`blockConcurrencyWhile` Cold-Boot Provisioning & `kv`+`sql` Atomicity (v4 - ADR-0017):** Because `PRAGMA user_version` is unsupported in Cloudflare DO SQLite, cold-boot schema verification performs a single synchronous **`ctx.storage.kv.get("_premier:schema_watermark")`** (1 `rowsRead`, 0 `rowsWritten`, ~2-6 ms cold wake!). Verified Cloudflare invariant: synchronous `ctx.storage.kv.*` writes to `__cf_kv` on the **exact same SQLite connection** as `ctx.storage.sql.exec()`, so mixing `ctx.storage.kv.*` and `ctx.storage.sql.exec()` inside `ctx.storage.transactionSync()` is **100% atomic** (legacy async `ctx.storage.{get,put}` is forbidden near `transactionSync()`). Because `ctx.storage.setAlarm()` is async, Premier ALWAYS invokes `setAlarm(nextAt)` in the **same synchronous turn immediately after `transactionSync()` returns** (before any `await`, coalesced by `workerd`'s write coalescer) AND runs a lightweight `reconcileAlarm()` check on every cold DO wakeup so crashes can never strand alarms! All small-row lookup tables use `WITHOUT ROWID`; all queue/timer/event/TTL indexes are **partial indexes**; **`INSERT OR REPLACE` is strictly banned** (use targeted `UPDATE` omitting unchanged indexed columns).
 
 ```sql
 -- 1. Write-once tenant binding, diagnostics boot_epoch & revocation floor (ADR-0013, ADR-0011)
@@ -100,7 +100,7 @@ CREATE TABLE _premier_stack_frames (
   PRIMARY KEY (execution_id, fiber_id, depth)
 );
 
--- 5b. Core Table #13 (v4 — P0-1): Execution-scoped LIFO Saga compensations (promoted on child/branch return!)
+-- 5b. Core Table #13 (v4 - P0-1): Execution-scoped LIFO Saga compensations (promoted on child/branch return!)
 CREATE TABLE _premier_compensations (
   execution_id    TEXT NOT NULL,
   generation      INTEGER NOT NULL,
@@ -207,16 +207,16 @@ CREATE TABLE _premier_inbox (
 ```
 
 **8 Subsystem System Tables (Total = 13 Core + 8 Subsystem = 21 System Tables):**
-14. `_premier_schema_migrations` ([ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md)) — domain migration audit log paired with synchronous `ctx.storage.kv.get("_premier:schema_watermark")`.
-15. `_premier_channel_log` ([ADR-0019](ADR-0019-wire-protocols-config-and-cli.md)) — bounded hibernatable WebSocket ring buffer (256 msgs / 15m / 4 MiB).
-16. `_premier_channel_watermarks` ([ADR-0019](ADR-0019-wire-protocols-config-and-cli.md)) — generation-agnostic per-channel monotonic sequence counters.
-17. `_premier_generations` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) — 2-phase `ctx.continueAsNew(...)` generation chain (`ACTIVE`/`REAPING`).
-18. `_premier_ai_ledger` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) — 2-phase Reserve→Settle `usd_nanos` & token budget ledger for `@premier/ai`.
-19. `_premier_schedules` ([ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)) — DST-safe cron schedules, trailing debounce & throttle slots (`WITHOUT ROWID`).
-20. `_premier_leases` ([ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)) — concurrency semaphores, weighted fair-queue waiters & GCRA rate-limit buckets (`WITHOUT ROWID`).
-21. `_premier_webhooks` ([ADR-0027](ADR-0027-webhooks-outbound-delivery-and-edge-gate.md)) — per-tenant outbound webhook endpoints, rotating `SecretRef` handles & circuit-breaker state (`WITHOUT ROWID, STRICT`).
+14. `_premier_schema_migrations` ([ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md)) - domain migration audit log paired with synchronous `ctx.storage.kv.get("_premier:schema_watermark")`.
+15. `_premier_channel_log` ([ADR-0019](ADR-0019-wire-protocols-config-and-cli.md)) - bounded hibernatable WebSocket ring buffer (256 msgs / 15m / 4 MiB).
+16. `_premier_channel_watermarks` ([ADR-0019](ADR-0019-wire-protocols-config-and-cli.md)) - generation-agnostic per-channel monotonic sequence counters.
+17. `_premier_generations` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) - 2-phase `ctx.continueAsNew(...)` generation chain (`ACTIVE`/`REAPING`).
+18. `_premier_ai_ledger` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) - 2-phase Reserve→Settle `usd_nanos` & token budget ledger for `@premier/ai`.
+19. `_premier_schedules` ([ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)) - DST-safe cron schedules, trailing debounce & throttle slots (`WITHOUT ROWID`).
+20. `_premier_leases` ([ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)) - concurrency semaphores, weighted fair-queue waiters & GCRA rate-limit buckets (`WITHOUT ROWID`).
+21. `_premier_webhooks` ([ADR-0027](ADR-0027-webhooks-outbound-delivery-and-edge-gate.md)) - per-tenant outbound webhook endpoints, rotating `SecretRef` handles & circuit-breaker state (`WITHOUT ROWID, STRICT`).
 
-*(Version-presence telemetry uses durable `0→1` / `1→0` SQLite→outbox transitions across `_premier_fibers UNION _premier_compensations UNION _premier_outbox UNION _premier_schedules (WHERE bundle_hash IS NOT NULL)` per ADR-0009 v5 — zero per-step writes AND 100% 7-day-hibernation-proof!)*
+*(Version-presence telemetry uses durable `0→1` / `1→0` SQLite→outbox transitions across `_premier_fibers UNION _premier_compensations UNION _premier_outbox UNION _premier_schedules (WHERE bundle_hash IS NOT NULL)` per ADR-0009 v5 - zero per-step writes AND 100% 7-day-hibernation-proof!)*
 
 ### 2.2 Co-Transactional Execution Boundary & Length-Prefixed Deterministic `ctx.idempotencyKey`
 
@@ -237,5 +237,5 @@ CREATE TABLE _premier_inbox (
 ### 2.3 Transactional Outbox, Cross-Cell Exactly-Once, Facets & Containers
 
 - **Outbox & Inbox:** Eager `ctx.waitUntil(pumpOutbox())` + Chunked Fair Alarm Pump P1 fallback (ADR-0015); `DELETE` from `_premier_outbox` on confirmed delivery (`DLQ` at `max_attempts = 8`). Receiver Cell checks `_premier_inbox` inside `transactionSync` for end-to-end exactly-once cross-cell transitions without 2PC.
-- **DO Facets (`ctx.facets`):** Strictly **TRUSTED-ONLY** (ADR-0013 — never run untrusted user/AI code in a facet!); max 16 concurrent, max nesting depth 1; explicit `ctx.facets.abort(name)` after 30s idle (prevents parent DO hibernation interlock); terminate WebSockets at supervisor DO; reserve ≥20% (≥512 MiB) of 10 GB SQLite for `_premier_*` tables.
+- **DO Facets (`ctx.facets`):** Strictly **TRUSTED-ONLY** (ADR-0013 - never run untrusted user/AI code in a facet!); max 16 concurrent, max nesting depth 1; explicit `ctx.facets.abort(name)` after 30s idle (prevents parent DO hibernation interlock); terminate WebSockets at supervisor DO; reserve ≥20% (≥512 MiB) of 10 GB SQLite for `_premier_*` tables.
 - **Cloudflare Containers (`premier.container`):** `scheduling_policy: "durable_object"`; mandatory **`SANDBOX_TRANSPORT: "rpc"`** (1 subrequest total); pass scoped env explicitly on each `exec()` (does not inherit `start({ env })` except `PATH`); bounded TCP/health readiness probe; ephemeral single-tenant teardown; `enableInternet: false` default + SSRF-hardened Outbound Workers (`redirect: "manual"`, private/CGNAT IPv4+IPv6 blocklist, `SNI === Host`, origin-pinned credential injection, ADR-0013); payloads >10 MiB via `env.PREMIER_BLOBS` (`container-io/v1/...`, refcounted in `_premier_blob_refs`).

@@ -1,4 +1,4 @@
-# ADR-0002: Compiler Frontend — Oxc, Custom CFG IR, Vite 8 Environment API & `napi-rs` Hook Filters
+# ADR-0002: Compiler Frontend - Oxc, Custom CFG IR, Vite 8 Environment API & `napi-rs` Hook Filters
 
 - **Status:** Proposed
 - **Date:** 2026-12-09
@@ -9,7 +9,7 @@
 
 ## 1. Context
 
-Premier must parse, semantically analyze, effect-check, lower, and multi-target bundle a single TypeScript module graph into four distinct runtime environments (`client`, `worker`, `cell`, `container`) at sub-100 ms incremental dev speed with exact ECMA-426 source maps — **without forking Vite, Rolldown, or Oxc**.
+Premier must parse, semantically analyze, effect-check, lower, and multi-target bundle a single TypeScript module graph into four distinct runtime environments (`client`, `worker`, `cell`, `container`) at sub-100 ms incremental dev speed with exact ECMA-426 source maps - **without forking Vite, Rolldown, or Oxc**.
 
 Key verified December 2026 platform facts:
 1. **Oxc** (`oxc-project/oxc`) publishes crates in lock-step `0.x` releases (`0.160.x` in late 2026, MIT licensed) with frequent breaking AST/API changes across minor versions.
@@ -26,7 +26,7 @@ Key verified December 2026 platform facts:
 - **Span Encoding Invariant:** `oxc_span::Span { start: u32, end: u32 }` uses **UTF-8 byte offsets**. Maintain a cached per-file `LineIndex` converting UTF-8 byte spans ↔ UTF-16 code units cleanly whenever bridging to `TypeOracle` (ADR-0003) or LSP diagnostics.
 - **Write-Tracking Nuance in `oxc_semantic`:**
   - Use `SemanticBuilder::new().build(&program)` for `Scoping` (`ScopeId`, `SymbolId`, `ReferenceId`, `Reference::is_write()`, `Reference::is_read()`).
-  - Remember that `Read` and `Write` flags are **not mutually exclusive** (`x++`, `x += 1` set both), and property mutation (`obj.prop = 1`) registers as a `Read` of `obj`, NOT a `Write` of `obj` — Premier's mutation analyzer MUST inspect enclosing `AssignmentExpression` / `UpdateExpression` / `UnaryExpression(delete)` targets explicitly.
+  - Remember that `Read` and `Write` flags are **not mutually exclusive** (`x++`, `x += 1` set both), and property mutation (`obj.prop = 1`) registers as a `Read` of `obj`, NOT a `Write` of `obj`: Premier's mutation analyzer MUST inspect enclosing `AssignmentExpression` / `UpdateExpression` / `UnaryExpression(delete)` targets explicitly.
 
 ### 2.2 Dedicated Small Premier CFG IR (Do NOT Use `oxc_cfg` for Lowering)
 - **Reject** using `oxc_cfg` as Premier's transformation IR.
@@ -44,9 +44,9 @@ Define four named Vite 8 environments over one shared TypeScript module graph:
 | `container` | `'server'` | Node.js / OCI Container (`this.ctx.container`) | Heavy native/FFI container entrypoint + RPC handler |
 
 **Plugin Lifecycle & Hook Strategy (`@premier/vite-plugin`):**
-- Enable **`sharedDuringBuild: true`** (with `builder.sharedConfigBuild`) so ONE Rust `Arc<CompilerSession>` (holding parsed ASTs, `PremierTypeIR`, `TypeOracle` snapshot, and `types.lock` accumulator) stays alive across all 4 environment builds — eliminating 4× redundant parsing/type-checking.
+- Enable **`sharedDuringBuild: true`** (with `builder.sharedConfigBuild`) so ONE Rust `Arc<CompilerSession>` (holding parsed ASTs, `PremierTypeIR`, `TypeOracle` snapshot, and `types.lock` accumulator) stays alive across all 4 environment builds - eliminating 4× redundant parsing/type-checking.
 - Orchestrate build order via Vite 8's **`buildApp(builder)`** hook in **two explicit phases** (fixing build-dependency ordering for `types.lock` and cross-cell manifests):
-  - **Phase 0 (Whole-Program Analysis & Gate):** Run `TypeOracle` scan across the TS program → discover `\0virtual:premier/cell-registry`, `container-manifest`, `rpc-manifest`, and `repositories` → run `premier_ir` CFG + liveness analysis + cross-tier cycle check (`PREMIER_E401`) → diff against `types.lock` (failing fast on `PREMIER_E402`–`E404` or `PREMIER_E306` security violations before emitting any bundle).
+  - **Phase 0 (Whole-Program Analysis & Gate):** Run `TypeOracle` scan across the TS program → discover `\0virtual:premier/cell-registry`, `container-manifest`, `rpc-manifest`, and `repositories` → run `premier_ir` CFG + liveness analysis + cross-tier cycle check (`PREMIER_E401`) → diff against `types.lock` (failing fast on `PREMIER_E402`-`E404` or `PREMIER_E306` security violations before emitting any bundle).
   - **Phase 1 (Multi-Environment Emission):** Emit `cell` & `container` bundles (using Phase 0 manifests) → emit `worker` (wiring `cell`/`container` RPC stubs & edge auth/webhook gates) → emit `client` (wiring `worker` Cap'n Web stubs & stripping all server-only code).
 - Use virtual modules (`\0virtual:premier/rpc-manifest`, `\0virtual:premier/cell-registry`, `\0virtual:premier/container-manifest`) resolved via per-environment `resolveId` / `load` hooks keying on `this.environment.name`.
 - **Forbidden Removed Rollup Hooks:** Do NOT rely on `shouldTransformCachedModule`, `resolveImportMeta`, or `renderDynamicImport` (removed in Rolldown), nor legacy `{ ssr: true }` hook flags.

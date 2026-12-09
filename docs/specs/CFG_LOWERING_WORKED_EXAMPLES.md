@@ -358,22 +358,22 @@ export function processOrder$sm($f, $in, $ctx) {
 
 We trace **both** the happy path (with crash mid-`finally`) and the error path (with crash mid-`catch` sleep), proving zero replay and exact JS `CompRecord` preservation.
 
-**Scenario A — `chargeCard("O-7", 4900)` succeeds, worker crashes mid-`"write-audit"` inside `finally`:**
+**Scenario A - `chargeCard("O-7", 4900)` succeeds, worker crashes mid-`"write-audit"` inside `finally`:**
 
 | Step | Event / Action | `$f.$pc` | `$f.$s` (serialized) | `$f.$comp` | SQLite & Semantic Proof |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Init `("O-7", 4900)` → runs `case 0` | `0 -> 1` | `[_, _, "ord:O-7", null]` | `{ t: 0 }` | `transactionSync` persists `$pc=1`, dead slots `0,1` nulled, step intent `"charge-card"`. |
 | 2 | `"charge-card"` resolves `{ receiptId: "R-99" }` → `case 1 -> case 4` (tight sync loop, zero microtasks) | `1 -> 4 -> 5` | `[]` | `{ t: 2, v: { status: "paid", receiptId: "R-99" } }` | `case 1` updates `receiptId`, parks `{ t: 2, v }` in `$f.$comp`, jumps to `case 4`, nulls all slots, persists `$pc=5` + step intent `"write-audit"("ord:O-7", "R-99")`. |
-| 3 | **PROCESS CRASH (`SIGKILL`)** while `writeAuditLog` is running | — | *(in SQLite)* `[]` | *(in SQLite)* `{ t: 2, v: { status: "paid", receiptId: "R-99" } }` | `"charge-card"` is **never replayed** (`$pc=5`). |
+| 3 | **PROCESS CRASH (`SIGKILL`)** while `writeAuditLog` is running | - | *(in SQLite)* `[]` | *(in SQLite)* `{ t: 2, v: { status: "paid", receiptId: "R-99" } }` | `"charge-card"` is **never replayed** (`$pc=5`). |
 | 4 | Worker restarts, retries `"write-audit"` → resolves `undefined` → resumes at `case 5` | `5` | `[]` | `{ t: 2, v: { status: "paid", receiptId: "R-99" } }` | `__premierCompleteFinally` finds no outer `finally`, returns `{ __premierReturn: true, value: { status: "paid", receiptId: "R-99" } }`. Exact JS equivalence! |
 
-**Scenario B — `chargeCard("O-8", 4900)` throws `Error("card_declined")`, worker crashes during `5s` `catch` sleep:**
+**Scenario B - `chargeCard("O-8", 4900)` throws `Error("card_declined")`, worker crashes during `5s` `catch` sleep:**
 
 | Step | Event / Action | `$f.$pc` | `$f.$s` (serialized) | `$f.$comp` | SQLite & Semantic Proof |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Init `("O-8", 4900)` → `case 0` suspends | `0 -> 1` | `[_, _, "ord:O-8", null]` | `{ t: 0 }` | `$s[3]` (`null`) preserved via exception edge liveness. |
 | 2 | `"charge-card"` throws `Error("card_declined")` → prologue matches `EX_TABLE[0]` (`0 <= 1 < 2`, `catchPc=2`) → runs `case 2` | `1 -> 2 -> 3` | `[_, _, "ord:O-8", null, _, _, "card_declined"]` | `{ t: 0 }` | `$s[5]` (`Error`) nulled before sleep. `transactionSync` persists `$pc=3` + `sleep(5000)`. |
-| 3 | **PROCESS CRASH** during `5s` sleep | — | *(in SQLite)* `[_, _, "ord:O-8", null, _, _, "card_declined"]` | `{ t: 0 }` | Timer row in SQLite survives crash; neither `try` nor `catch` entry replays. |
+| 3 | **PROCESS CRASH** during `5s` sleep | - | *(in SQLite)* `[_, _, "ord:O-8", null, _, _, "card_declined"]` | `{ t: 0 }` | Timer row in SQLite survives crash; neither `try` nor `catch` entry replays. |
 | 4 | Timer fires → resumes `case 3 -> case 4` | `3 -> 4 -> 5` | `[]` | `{ t: 2, v: { status: "failed", reason: "card_declined" } }` | `writeAuditLog("ord:O-8", null)` runs with `receiptId === null`! |
 | 5 | `"write-audit"` resolves → `case 5` | `5` | `[]` | `{ t: 2, v: { status: "failed", reason: "card_declined" } }` | Returns `{ status: "failed", reason: "card_declined" }`. |
 
@@ -722,7 +722,7 @@ Parent `bookFastestTravel("TRIP-5")` spawns two child frames (`F_flight`, `F_tra
 | 5 | `F_flight` | Nursery delivers `{ kind: "cancel", reason: { winner: "train" } }` at `$pc=3` | `3 -> 6 -> 7` | `{ t: 4, reason: { winner: "train" } }` | `[cancelFlight("PNR-7X"), releaseSeat("14A")]` | `EX_TABLE[0]` matches (`0 <= 3 < 4`); **`skipsCatchOnCancel: true` skips `catchPc=4` (`"log-swallowed-err"` NEVER runs!)**; jumps straight to `finallyPc=6`, nulls `$s[0..2]`, suspends on `"release-lock"`. |
 | 6 | `F_flight` | `"release-lock"` commits → `case 7 -> case 8` → yields `releaseSeat("14A")` | `7 -> 8 -> 9` | `{ t: 4, ... }` | `[cancelFlight("PNR-7X"), releaseSeat("14A")]` | `__premierCompleteFinally` sees `t === 4`, no outer `finally`, jumps to `RB_DRAIN_PC=8`; peeks top (`releaseSeat`) without popping. |
 | 7 | `F_flight` | `releaseSeat("14A")` commits → `case 9` pops → `case 8` peeks `cancelFlight("PNR-7X")` → yields | `9 -> 8 -> 9` | `{ t: 4, ... }` | `[cancelFlight("PNR-7X")]` | Strict LIFO: `releaseSeat` completes before `cancelFlight` starts. |
-| 8 | `F_flight` | **PROCESS CRASH (`SIGKILL`)** mid-`cancelFlight("PNR-7X")` | — | *(in SQLite)* `{ t: 4, ... }` | *(in SQLite)* `[cancelFlight("PNR-7X")]` | `releaseSeat` is already popped (never re-run); `cancelFlight` is still on top of `$f.$rb`. |
+| 8 | `F_flight` | **PROCESS CRASH (`SIGKILL`)** mid-`cancelFlight("PNR-7X")` | - | *(in SQLite)* `{ t: 4, ... }` | *(in SQLite)* `[cancelFlight("PNR-7X")]` | `releaseSeat` is already popped (never re-run); `cancelFlight` is still on top of `$f.$rb`. |
 | 9 | `F_flight` | Worker restarts, retries `cancelFlight("PNR-7X")` with same `idempotencyKey` → commits → `case 9` pops → `case 8` sees `$f.$rb.length === 0` | `9 -> 8` | `{ t: 4, ... }` | `[]` | Returns `{ __premierCancelled: true, reason: { winner: "train" } }`. |
 | 10 | `Parent` | Nursery sees all losing fibers drained → resumes `Parent` at `case 1` with `F_train`'s result | `1` | `{ t: 0 }` | `[]` | Returns `{ kind: "train", ticketId: "TR-991" }`. Zero orphan reservations, zero replayed steps! |
 
@@ -765,7 +765,7 @@ export const dispatchBatchInvoices = durable(
 
 ### 3(b) ANF-Lite, CFG Basic Blocks & Backward Liveness Table
 
-**Slot & Loop Cursor Allocation — Parent (`dispatchBatchInvoices`):**
+**Slot & Loop Cursor Allocation - Parent (`dispatchBatchInvoices`):**
 
 | Storage | Symbol | Scope / Origin |
 | --- | --- | --- |
@@ -775,7 +775,7 @@ export const dispatchBatchInvoices = durable(
 | `$s[3]` | `summaryId` | Local `const` (`ctx.uuid()` seq 1) |
 | `$loop[0]` | `$w` | `{ items, nextIdx, concurrency: 3, inFlight: Record<frameId, idx>, results, completed }` |
 
-**Slot Allocation — Lifted Child Mapper (`sendInvoices$mapper`):**
+**Slot Allocation - Lifted Child Mapper (`sendInvoices$mapper`):**
 
 | Slot | Symbol | Scope / Origin |
 | --- | --- | --- |
@@ -1007,7 +1007,7 @@ Input: `customerIds = ["C1", "C2", "C3", "C4", "C5"]` (`concurrency: 3`).
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `Parent` | `case 0 -> case 1`: generates `batchId = UUID(wf, P, 0) = "u-batch-0"`; pumps first 3 items | `0 -> 1 -> 2` | `0 -> 1` | `nextIdx: 3`, `inFlight: { F0:0, F1:1, F2:2 }`, `completed: 0` | Window strictly bounded at 3; `C4`/`C5` not spawned. `transactionSync` commits parent + 3 child rows. |
 | 2 | `Child F1 ("C2")` | `case 0`: generates `idempotencyKey = UUID(wf, F1, 0) = "u-c2-0"`, advances `$f.$rng` to `1`, nulls `batchId`, yields `"post-invoice"` | `0 -> 1` | `0 -> 1` | `$s = [_, "C2", "u-c2-0"]` | `transactionSync` persists `$pc=1`, `$rng=1`, `$s[2]="u-c2-0"`, and step payload `{ ..., idempotencyKey: "u-c2-0" }`. |
-| 3 | `Child F1 ("C2")` | **PROCESS CRASH (`SIGKILL`)** while HTTP `billingApi.createInvoice` is in flight | — | *(in SQLite)* `1` | *(in SQLite)* `[_, "C2", "u-c2-0"]` | **Case 3A (post-commit crash):** recovery retries `"post-invoice"` directly from persisted step payload with the **exact same `"u-c2-0"`** (`case 0` never replays!). **Case 3B (pre-commit crash):** if crash happened before step 2's commit, `$pc=0, $rng=0` reruns `UUID(wf, F1, 0)` → deterministic PRF still yields **exact same `"u-c2-0"`**! |
+| 3 | `Child F1 ("C2")` | **PROCESS CRASH (`SIGKILL`)** while HTTP `billingApi.createInvoice` is in flight | - | *(in SQLite)* `1` | *(in SQLite)* `[_, "C2", "u-c2-0"]` | **Case 3A (post-commit crash):** recovery retries `"post-invoice"` directly from persisted step payload with the **exact same `"u-c2-0"`** (`case 0` never replays!). **Case 3B (pre-commit crash):** if crash happened before step 2's commit, `$pc=0, $rng=0` reruns `UUID(wf, F1, 0)` → deterministic PRF still yields **exact same `"u-c2-0"`**! |
 | 4 | `Child F0 ("C1")` | Finishes first with `{ invoiceId: "INV-1" }` → wakes `Parent` at `case 2 -> case 1` | `Parent: 1 -> 1 -> 2` | `Parent: 2` | `nextIdx: 4`, `inFlight: { F1:1, F2:2, F3:3 }`, `results[0] = r0`, `completed: 1` | Slot freed by `C1` immediately spawns `C4 (idx 3)` (still `<= 3` in-flight). |
 | 5 | `Child F1 ("C2")` | Idempotent retry succeeds (`"INV-2"`) → `case 1` returns `{ customerId: "C2", invoiceId: "INV-2", idempotencyKey: "u-c2-0" }` → wakes `Parent` | `Parent: 1 -> 1 -> 2` | `Parent: 2` | `nextIdx: 5`, `inFlight: { F2:2, F3:3, F4:4 }`, `results[1] = r1`, `completed: 2` | Spawns final item `C5 (idx 4)`. |
 | 6 | `F3, F2, F4` | Settle out-of-order (`C4`, then `C3`, then `C5`) → `Parent` writes by `itemIdx` | `Parent: 1 -> 1 -> 3 -> 4` | `Parent: 2 -> 2` | `$loop[0] = undefined`; `$s = [_, "u-batch-0", [r0,r1,r2,r3,r4], "u-sum-1"]` | Input order preserved (`[r0..r4]`). Parent `$f.$rng` was completely isolated from children, so `summaryId = UUID(wf, P, 1) = "u-sum-1"`. |
@@ -1320,8 +1320,8 @@ Input: `tier = "vip"`, `region = "us"`, `fetchUsAirQuote("vip")` returns `{ carr
 | --- | --- | --- | --- | --- | --- |
 | 1 | Init `("vip", "us")` → sync chain `0 -> 1 -> 2 -> 3 -> 4` (zero microtasks!) | `0 -> 1 -> 2 -> 3 -> 4 -> 5` | `[_, _, ["vip-perk", "priority-queue"], "unassigned"]` | `{ t: 0 }` | Fallthrough `1 -> 2` executed cleanly; `tier` & `region` nulled before yielding `"fetch-us-air"`. |
 | 2 | `"fetch-us-air"` resolves `{ carrier: "fedex-air", fastTrack: true }` → `5 -> 8` | `5 -> 8 -> 9` | `[_, _, ["vip-perk", "priority-queue", "us:fedex-air"], "fedex-air"]` | `{ t: 3, targetPc: 12 }` | `break outer;` parks `{ t: 3, targetPc: 12 }`, enters `finally` at `pc = 8`, yields `"log-routing-exit"("fedex-air", 3)` with `$pc = 9`. |
-| 3 | **PROCESS CRASH (`SIGKILL`)** mid-`"log-routing-exit"` | — | *(in SQLite)* `[_, _, ["vip-perk", "priority-queue", "us:fedex-air"], "fedex-air"]` | *(in SQLite)* `{ t: 3, targetPc: 12 }` | Pending labeled break target (`12`) and all live locals survive crash atomically. |
-| 4 | Worker restarts, retries `"log-routing-exit"` → resolves → `case 9 -> case 12` | `9 -> 12` | `[_, _, ["vip-perk", "priority-queue", "us:fedex-air"], "fedex-air"]` | `{ t: 3, targetPc: 12 } -> { t: 0 }` | `__premierCompleteFinally` finds no outer `finally`, clears `$f.$comp = { t: 0 }`, jumps to `pc = 12` — skipping BOTH `pc = 7` (`"after-inner-switch"`) and `pc = 10` (`"after-priority-try"`). |
+| 3 | **PROCESS CRASH (`SIGKILL`)** mid-`"log-routing-exit"` | - | *(in SQLite)* `[_, _, ["vip-perk", "priority-queue", "us:fedex-air"], "fedex-air"]` | *(in SQLite)* `{ t: 3, targetPc: 12 }` | Pending labeled break target (`12`) and all live locals survive crash atomically. |
+| 4 | Worker restarts, retries `"log-routing-exit"` → resolves → `case 9 -> case 12` | `9 -> 12` | `[_, _, ["vip-perk", "priority-queue", "us:fedex-air"], "fedex-air"]` | `{ t: 3, targetPc: 12 } -> { t: 0 }` | `__premierCompleteFinally` finds no outer `finally`, clears `$f.$comp = { t: 0 }`, jumps to `pc = 12`: skipping BOTH `pc = 7` (`"after-inner-switch"`) and `pc = 10` (`"after-priority-try"`). |
 | 5 | `case 12` executes | `12` | `[_, _, ["vip-perk", "priority-queue", "us:fedex-air"], "fedex-air"]` | `{ t: 0 }` | Returns `{ carrier: "fedex-air", trace: ["vip-perk", "priority-queue", "us:fedex-air"] }`. Zero lost variables, exact JS equivalence! |
 
 *(Contrast: if `fastTrack` were `false`, `case 5` jumps to `pc = 7`, pushes `"after-inner-switch"`, enters `case 8` with `$f.$comp = { t: 0 }`, and `case 9` falls through to `pc = 10`, pushing `"after-priority-try"` before jumping to `pc = 12`.)*
@@ -1427,7 +1427,7 @@ export const approveExpenseV2 = durable(
 - **BB0 (`pc = 0`):** `SUSPEND step("validate-invoice") -> pc = 1`.
 - **BB1 (`pc = 1`, `"validate-invoice"` resume):** `SUSPEND step("check-sanctions") -> pc = 2`.
 - **BB2 (`pc = 2`, `"check-sanctions"` resume):** `SUSPEND waitEvent("await-approval", { key: $s[0] }) -> pc = 3`.
-- **BB3 (`pc = 3`, `"await-approval"` resume — upgrade landing site!):** `$s[3] = $res`; if `!$s[3].approved`, `RETURN { status: "rejected", invoiceId: $s[0] }`; else capture `[$s[0], $s[1], $s[2]]`, null dead `$s[0], $s[2], $s[3]`, `SUSPEND step("disburse-funds") -> pc = 4`.
+- **BB3 (`pc = 3`, `"await-approval"` resume - upgrade landing site!):** `$s[3] = $res`; if `!$s[3].approved`, `RETURN { status: "rejected", invoiceId: $s[0] }`; else capture `[$s[0], $s[1], $s[2]]`, null dead `$s[0], $s[2], $s[3]`, `SUSPEND step("disburse-funds") -> pc = 4`.
 - **BB4 (`pc = 4`, `"disburse-funds"` resume):** `RETURN { status: "paid", payoutId: $res.id, amount: $s[1] }`.
 
 **V2 Backward Liveness Table:**
@@ -1609,7 +1609,7 @@ export function approveExpenseV2$sm($f, $in, $ctx) {
 | 2 | **Deploy V2** | Rolling deploy replaces worker binary with **V2** (`META_V2`). | *(sleeping)* `2` | `"fh_v1_9a4c"` | `["INV-42", 15000, "alice@acme.com", null]` | Sleeping frames remain untouched in SQLite until woken (lazy in-place upgrade). |
 | 3 | **V2** | Event `{ approved: true }` arrives for `"INV-42"`. Runtime runs **Frame Compatibility Gate**:<br>1. `META_V2.labelKind["await-approval"] === "explicit"` ✓<br>2. Compare `"fh_v1_9a4c"` vs `META_V2.frameHashByLabel["await-approval"]` (`"fh_v2_3e7b"`) → **MISMATCH!**<br>3. Lookup `META_V2.lenses["await-approval:fh_v1_9a4c"]` → **FOUND!** *(Fail-closed quarantine if missing.)*<br>4. Run pure lens `apply($sV1)`. | `2 -> 3` | `"fh_v1_9a4c"` → `"fh_v2_3e7b"` | `["INV-42", { cents: 15000, currency: "USD" }, "alice@acme.com", null]` | **Single atomic SQLite `transactionSync`** updates `workflow_version = 2`, `pc = 3`, `frame_hash = "fh_v2_3e7b"`, `locals_blob = [...]`. |
 | 4 | **V2** | Immediately dispatches `approveExpenseV2$sm($f, { kind: "ok", value: { approved: true } }, $ctx)` at **`pc = 3`**! | `3 -> 4` | `"fh_v2_3e7b"` | `[_, { cents: 15000, currency: "USD" }, _, _]` | **Neither `"validate-invoice"` nor `"check-sanctions"` replays!** `case 3` nulls dead slots `0,2,3`, sets `$pc = 4`, yields `"disburse-funds"` with `Money { cents: 15000, currency: "USD" }`. |
-| 5 | **V2** | **PROCESS CRASH (`SIGKILL`)** mid-`"disburse-funds"` | — | *(in SQLite)* `"fh_v2_3e7b"` | *(in SQLite)* `[_, { cents: 15000, currency: "USD" }, _, _]` | Frame is already natively V2 (`frame_hash === META_V2.frameHashByLabel["disburse-funds"]` on commit of step 4); the upgrade lens **never runs twice**. |
+| 5 | **V2** | **PROCESS CRASH (`SIGKILL`)** mid-`"disburse-funds"` | - | *(in SQLite)* `"fh_v2_3e7b"` | *(in SQLite)* `[_, { cents: 15000, currency: "USD" }, _, _]` | Frame is already natively V2 (`frame_hash === META_V2.frameHashByLabel["disburse-funds"]` on commit of step 4); the upgrade lens **never runs twice**. |
 | 6 | **V2** | Worker restarts, retries `"disburse-funds"` → resolves `{ id: "PAY-881" }` → resumes `case 4` | `4` | `"fh_v2_8f42"` | `[_, { cents: 15000, currency: "USD" }, _, _]` | Returns `{ status: "paid", payoutId: "PAY-881", amount: { cents: 15000, currency: "USD" } }`. |
 
 ---

@@ -1,6 +1,6 @@
 # ADR-0014: Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Cancellation
 
-- **Status:** Proposed (v2 — Round 6C Verified)
+- **Status:** Proposed (v2 - Round 6C Verified)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & Runtime Semantics Architecture
 - **Depends On:** [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0005](ADR-0005-cfg-lowering-liveness-and-source-maps.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md)
@@ -37,7 +37,7 @@ Calling `ctx.step`, `ctx.sleep`, `ctx.waitEvent`, `ctx.callChild`, `ctx.all`, `c
 
 - Inline durable closures inside combinators (`ctx.all([async (c) => ...])`, `ctx.map(items, async (item, c) => ...)`, `ctx.retry(policy, async (c, attempt) => ...)`) are lifted at compile time into synthetic compiled functions (`<parentFnId>$branch_<id>`, `$map_<id>`, `$retry_<id>`) recorded in `types.lock`. Captured immutable `const`s are CBOR-deep-cloned into child arguments so sibling fibers never share mutable JS heaps.
 - Every compiled durable function executes **synchronously** per turn, accepting `ResumeInput` (`START | VALUE | THROW | CANCEL`) and returning a serializable **`FrameEffect`**:
-  - `CALL { fnId, args, retSlot, nextPc }` (symbolic `fnId` resolved via bundle `FN_REGISTRY` — eliminates circular ESM TDZ!)
+  - `CALL { fnId, args, retSlot, nextPc }` (symbolic `fnId` resolved via bundle `FN_REGISTRY`: eliminates circular ESM TDZ!)
   - `STEP { label, stepFnId, args, idempotent?, retSlot, nextPc }`
   - `MUTATE { label, repo, method, args, retSlot, nextPc }` (co-transactional synchronous host Repository write!)
   - `SLEEP { label, wakeAtMs, nextPc }`

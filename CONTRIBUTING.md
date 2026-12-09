@@ -41,7 +41,7 @@ Premier is organized as a 9-crate Rust workspace and a TypeScript monorepo (see 
 - **Package manager:** `pnpm` (version pinned via `packageManager` in root `package.json`)
 
 ```bash
-git clone https://github.com/premier-dev/premier.git
+git clone https://github.com/itz4blitz/premier.git
 cd premier
 pnpm install
 cargo build --workspace
@@ -63,7 +63,7 @@ Every pull request must pass all CI merge gates before merging:
 | Gate | Requirement |
 | --- | --- |
 | **Rust & TS Test Suites** | `cargo test --workspace` and `pnpm test` pass cleanly across all supported targets |
-| **CDE TV/AV Parity** | All 12 Test Vectors (`TV-01`–`TV-12`) and 10 Adversarial Reject Vectors (`AV-01`–`AV-10`) produce byte-identical results across `premier_cde` (Rust) and `@premier/cde` (TypeScript) |
+| **CDE TV/AV Parity** | All 12 Test Vectors (`TV-01`-`TV-12`) and 10 Adversarial Reject Vectors (`AV-01`-`AV-10`) produce byte-identical results across `premier_cde` (Rust) and `@premier/cde` (TypeScript) |
 | **SQLite DDL & `types.lock` Verification** | Authoritative 21-table SQLite DDL (`17` partial indexes, `0` non-partial) and Draft 2020-12 `types.lock` schema validate cleanly |
 | **`+1 rowsWritten` Budget** | Runtime storage benchmarks enforce the strict `+1 rowsWritten` write-amplification blocker |
 | **Bundle Size Gates** | `@premier/client <= 15 kB` min+gzip; framework adapters (`@premier/astro`, `@premier/react`, `@premier/tanstack`) `<= 4 kB` min+gzip; Playground WASM core `<= 1.8 MiB` Brotli |
@@ -84,11 +84,11 @@ If you forgot `-s` on earlier commits, amend them with `git rebase --signoff mai
 
 For breaking changes, wire/lockfile format changes (`Premier-CDE`, `types.lock`), new trust boundaries, or major architectural changes, open an RFC PR in `docs/adr/ADR-NNNN-short-title.md` before writing implementation code. Each RFC uses five required sections:
 
-1. **Context & Problem Statement** — Motivation, constraints, and non-goals.
-2. **Design & Architecture** — Proposed APIs, IR/wire changes, and affected crates/packages.
-3. **Security & Trust Boundary Impact** — Explicit assessment across boundaries `B1`–`B6` (see [SECURITY.md](SECURITY.md)).
-4. **Compatibility, Performance & Gate Impact** — Effect on `types.lock`, CDE TV/AV parity, `+1 rowsWritten`, bundle budgets, and 60s TTFD.
-5. **Alternatives Considered & Rollout Plan** — Tradeoffs, migration path, and test strategy.
+1. **Context & Problem Statement**: Motivation, constraints, and non-goals.
+2. **Design & Architecture**: Proposed APIs, IR/wire changes, and affected crates/packages.
+3. **Security & Trust Boundary Impact**: Explicit assessment across boundaries `B1`-`B6` (see [SECURITY.md](SECURITY.md)).
+4. **Compatibility, Performance & Gate Impact**: Effect on `types.lock`, CDE TV/AV parity, `+1 rowsWritten`, bundle budgets, and 60s TTFD.
+5. **Alternatives Considered & Rollout Plan**: Tradeoffs, migration path, and test strategy.
 
 ## Security & Community
 

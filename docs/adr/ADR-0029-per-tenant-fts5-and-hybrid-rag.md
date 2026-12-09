@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (v5.3 Red-Team Hardened)
 - **Date:** 2026-12-09
-- **Target:** Premier v5.3 (`premier.dev` — MIT/Apache-2.0 Rust + TypeScript compiler/runtime for Cloudflare Workers/DO SQLite & self-hosted `workerd` + `celld`)
+- **Target:** Premier v5.3 (`premier.dev`: MIT/Apache-2.0 Rust + TypeScript compiler/runtime for Cloudflare Workers/DO SQLite & self-hosted `workerd` + `celld`)
 - **Depends On:** [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md) (Isolate Memory Lease Table), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md) (`sqlparser 0.64.0` Static SQL Gate), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) (`@premier/ai` Durable Agents)
 
 ## 1. Context
@@ -17,7 +17,7 @@ Introduce **`premier.search`**, a compiler-backed search and retrieval module co
 
 ### 2.1 Zero System-Schema Bloat & Mandatory Explicit `doc_id INTEGER PRIMARY KEY` (v5.3)
 
-Search indexes are **user-declared, opt-in domain tables/virtual tables** compiled per Cell schema — never added to the 21 `_premier_*` system tables.
+Search indexes are **user-declared, opt-in domain tables/virtual tables** compiled per Cell schema - never added to the 21 `_premier_*` system tables.
 - **Explicit `INTEGER PRIMARY KEY` Invariant (`VACUUM`-Safe):** Because SQLite forbids `FOREIGN KEY`s to implicit `rowid` AND `VACUUM` silently renumbers implicit `rowid`s across delete gaps (which would corrupt both `FTS5` `content_rowid` and companion vector tables!), the compiler requires every `premier.search`-indexed table to declare an explicit **`doc_id INTEGER PRIMARY KEY`** (forbidding implicit `rowid` and `WITHOUT ROWID`; compile error if missing).
 - **No `INSERT OR REPLACE`:** Already forbidden across Premier (`ADR-0017`), and additionally enforced on FTS5-indexed tables because `INSERT OR REPLACE` does not fire `AFTER DELETE` triggers without `recursive_triggers = ON` (use `INSERT ... ON CONFLICT(doc_id) DO UPDATE SET ...`).
 
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS agent_memory_vec (
 ```
 
 - **Keyset-Paginated Zero-Copy Scan & Exact Asymmetric Cosine Math (v5.3):**
-  - Streams `512`-row pages via **keyset pagination** (`WHERE doc_id > ? ORDER BY doc_id ASC LIMIT 512` — **NEVER `OFFSET`**, which causes $O(N^2)$ `rowsRead` blowup!), reusing zero-copy `Int8Array` views over SQLite `ArrayBuffer`s (`< 1.5 MiB` working set, well inside the `8 MiB/DO` Isolate Memory Lease Table, ADR-0015).
+  - Streams `512`-row pages via **keyset pagination** (`WHERE doc_id > ? ORDER BY doc_id ASC LIMIT 512`: **NEVER `OFFSET`**, which causes $O(N^2)$ `rowsRead` blowup!), reusing zero-copy `Int8Array` views over SQLite `ArrayBuffer`s (`< 1.5 MiB` working set, well inside the `8 MiB/DO` Isolate Memory Lease Table, ADR-0015).
   - Pre-normalizes the query vector once to unit `Float32Array` (`u_unit = u / ||u||`), computes asymmetric `dot(q: Int8Array, u_unit: Float32Array) * inv_q_norm` (preserving query outlier precision while keeping storage 4× smaller!), and enforces exact `q.length === query.length` (`dim`/`model_id` metadata check).
   - **Zero-Vector / `NaN` Heap Poisoning Guard:** Rejects zero-norm (`norm <= 1e-12`) or non-finite vectors at both write and query time (`PREMIER_E518`), and guards the scan loop with `if (!Number.isFinite(score)) continue;` so `NaN` can never corrupt top-K min-heap comparisons.
 - **Tier 2 Monotonic Epoch/Version Sync, PITR Rewind & Fenced GDPR Purge (v5.4):**

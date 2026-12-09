@@ -1,6 +1,6 @@
 # ADR-0016: Public TypeScript API (`@premier/core`), Frontend Integration (`@premier/client`), Local Testing (`@premier/testing`) & Incremental Adoption
 
-- **Status:** Proposed (v3 — Round 6E & Round 7C/7D/7E Unified)
+- **Status:** Proposed (v3 - Round 6E & Round 7C/7D/7E Unified)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Developer Experience & API Architecture
 - **Depends On:** [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0006](ADR-0006-wire-rpc-capnweb-and-standard-schema.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md), [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md), [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -13,7 +13,7 @@ To achieve Bun/Vite-grade developer love and viral open-source adoption, Premier
 1. **Zero Decorators, Zero Codegen Loops:** Plain TypeScript functions and config objects (no `@premier.pin` TS decorators, no `"use server"` / `"use workflow"` directives).
 2. **One Canonical Name Per Concept:** Retire every scattered alias (`premier.durableFn` → `premier.durable.fn`; `ctx.waitForEvent` → `ctx.waitEvent`; `ctx.idempotencyKeyAs("uuid")` → `ctx.uuid()`; `premier.run(wf, x)` → `wf.run(x)` / `wf.start(x)`).
 3. **Zero Duplicate Schema Authoring:** `premier.schema<T>()` compiles pure TypeScript types into zero-`eval` `StandardSchemaV1 & StandardJSONSchemaV1` validators.
-4. **Make the Cheap, Correct Architecture the Only Easy Path:** Expose ONLY **`stream`** (ephemeral active token/log stream on stateless `capnweb` WS gateway — never pins a DO) vs. **`channel`** (hibernatable DO WebSocket `ctx.acceptWebSocket` with `sinceCursor` SSR gap replay — $0 idle billing).
+4. **Make the Cheap, Correct Architecture the Only Easy Path:** Expose ONLY **`stream`** (ephemeral active token/log stream on stateless `capnweb` WS gateway - never pins a DO) vs. **`channel`** (hibernatable DO WebSocket `ctx.acceptWebSocket` with `sinceCursor` SSR gap replay - $0 idle billing).
 5. **20 ms Local Confidence:** Any 30-day sleep, crash-after-step, DO eviction, or V1→V2 lens upgrade MUST run deterministically in Vitest in milliseconds.
 
 ---
@@ -26,11 +26,11 @@ To achieve Bun/Vite-grade developer love and viral open-source adoption, Premier
 | :--- | :--- |
 | **`@premier/core`** | `premier` namespace (`schema`, `error`, `topic`, `worker`, `cell`, `container`, `mcp`, `durable`, `durable.fn`, `upgrade`), `Storable`/`Wire`/`Secret`/`SecretRef`/`Redacted`/`SealedRef`/`InternalDurableRef` types |
 | **`@premier/client`** | Framework-agnostic typed RPC client (**≤ 15 kB min+gzip**, zero CBOR/deflate by default!), `capnweb` HTTP batch pipelining, `stream` & hibernatable `channel` clients |
-| **`@premier/astro`** (v3) | **≤ 4 kB min+gzip** — Cloudflare Tier-1 Astro Vite 8 plugin, Actions/SSR prefetch + Island live `channel` hydration (ADR-0021, ADR-0022) |
-| **`@premier/react`** | **≤ 4 kB min+gzip** — `useWorkflow`, `useChannel`, `useStream`, `useAction`, `<PremierProvider>` |
-| **`@premier/tanstack`** | **≤ 4 kB min+gzip** — `premierQueryOptions`, `useChannelPatch` (live hibernatable DO WS → `QueryClient` cache patching), TanStack Start SSR hydration |
-| **`@premier/vue` / `@premier/solid` / `@premier/svelte`** | **≤ 4 kB min+gzip** — Thin ~80-LOC reactive adapters over `@premier/client` |
-| **`@premier/hono`** | **≤ 4 kB min+gzip** — `premierHandler`, `premierValidator` drop-in Hono v4+ middleware + `premier.mcp` mounting (ADR-0022) |
+| **`@premier/astro`** (v3) | **≤ 4 kB min+gzip**: Cloudflare Tier-1 Astro Vite 8 plugin, Actions/SSR prefetch + Island live `channel` hydration (ADR-0021, ADR-0022) |
+| **`@premier/react`** | **≤ 4 kB min+gzip**: `useWorkflow`, `useChannel`, `useStream`, `useAction`, `<PremierProvider>` |
+| **`@premier/tanstack`** | **≤ 4 kB min+gzip**: `premierQueryOptions`, `useChannelPatch` (live hibernatable DO WS → `QueryClient` cache patching), TanStack Start SSR hydration |
+| **`@premier/vue` / `@premier/solid` / `@premier/svelte`** | **≤ 4 kB min+gzip**: Thin ~80-LOC reactive adapters over `@premier/client` |
+| **`@premier/hono`** | **≤ 4 kB min+gzip**: `premierHandler`, `premierValidator` drop-in Hono v4+ middleware + `premier.mcp` mounting (ADR-0022) |
 | **`@premier/ai`** (v5) | Split-plane durable LLM steps, integer `usd_nanos` 2-phase Reserve→Settle budget ledger, `needsApproval` → `ctx.waitEvent` (ADR-0020) |
 | **`@premier/vite`** | Vite 8 Environment API plugin (`client \| worker \| cell \| container`, `sharedDuringBuild: true`) + Rolldown Rust-side Hook Filters + `.premier/versions/` type generation |
 | **`@premier/testing`** | Vitest `<20 ms` virtual clock, real in-memory SQLite + `@premier/cde`, eviction/crash fault injection, `testUpgrade()` |
@@ -96,7 +96,7 @@ export declare const premier: {
 - **SSR → Hydration Zero-Gap Contract:** During SSR (TanStack Start, Astro, React Router), `useWorkflow` / `useChannel` never open sockets; loaders call `.status()` / Repository queries over HTTP Batch and pass `{ snapshot, cursor }`. On client mount, the hook renders `snapshot` immediately (zero spinner flash) and opens the Hibernatable WebSocket with `?sinceCursor=<cursor>` to replay any events emitted during the SSR→hydration gap.
 - **`@premier/tanstack`:** `premierQueryOptions(ExpenseLedger.get(id).listPending)` + `useChannelPatch(ledger.channel("updates"), queryKey, (draft, msg) => ...)` patches TanStack Query caches live over hibernatable WebSockets.
 
-### 2.4 Local Testing Harness (`@premier/testing` + Vitest — <20 ms Multi-Week Tests)
+### 2.4 Local Testing Harness (`@premier/testing` + Vitest - <20 ms Multi-Week Tests)
 
 Uses **real in-memory SQLite + real `@premier/cde` serialization** (not fake JS mocks) so non-`Storable` leaks, SQLite migration errors, and lens bugs fail loudly in local unit tests:
 
@@ -120,8 +120,8 @@ const upgraded = await rt.testUpgrade(ApproveExpense, v1WaitingFixture, upgradeA
 ### 2.5 Zero-Rewrite Incremental Adoption Ladder
 
 Teams NEVER need a big-bang rewrite to adopt Premier:
-- **Level 0 (2 minutes — Zero Runtime Lock-In):** Add `@premier/vite`, replace Zod with `premier.schema<T>()` inside existing Hono (`sValidator`), TanStack Router (`validateSearch`), Vercel AI SDK v6 (`tool({ inputSchema })`), or MCP Server v2 (`registerTool`). Instant bundle size & speed win.
-- **Level 1 (5 minutes — Drop-In Durable Workflows):** Mount `app.all("/_premier/*", premierHandler({ workflows: [TrialOnboarding] }))` on an existing Hono / Cloudflare Workers app and trigger `await TrialOnboarding.start(...)` from existing routes & webhooks.
+- **Level 0 (2 minutes - Zero Runtime Lock-In):** Add `@premier/vite`, replace Zod with `premier.schema<T>()` inside existing Hono (`sValidator`), TanStack Router (`validateSearch`), Vercel AI SDK v6 (`tool({ inputSchema })`), or MCP Server v2 (`registerTool`). Instant bundle size & speed win.
+- **Level 1 (5 minutes - Drop-In Durable Workflows):** Mount `app.all("/_premier/*", premierHandler({ workflows: [TrialOnboarding] }))` on an existing Hono / Cloudflare Workers app and trigger `await TrialOnboarding.start(...)` from existing routes & webhooks.
 - **Level 2 (Full 4-Tier Distributed TypeScript):** Adopt `premier.cell` Repositories, Hibernatable `channel`s, `premier.container` sandboxes, and `types.lock` CI gates across the whole codebase.
 
 ---
@@ -129,4 +129,4 @@ Teams NEVER need a big-bang rewrite to adopt Premier:
 ## 3. Consequences
 
 - **Positive:** Cohesive, decorator-free, end-to-end typed API that beats Temporal, Vercel Workflow, and Convex on Day-1 ergonomics; zero-rewrite adoption ladder removes the #1 barrier to viral OSS growth; `<20ms` Vitest harness with real eviction & upgrade testing turns durable workflows from terrifying to joyful.
-- **Negative / Risks:** Optional step labels require clean compiler AST-anchor stability warnings in `premier diff` when developers reorder unnamed steps — solved by clear LSP hints encouraging named labels on long-lived steps.
+- **Negative / Risks:** Optional step labels require clean compiler AST-anchor stability warnings in `premier diff` when developers reorder unnamed steps - solved by clear LSP hints encouraging named labels on long-lived steps.

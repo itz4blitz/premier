@@ -1,23 +1,23 @@
 # Premier Day-1 Starter Template (`npx create-premier`)
 
-Complete 6-file project scaffolded by `npx create-premier`. Zero string directives (`"use server"`, `"use workflow"`), zero TypeScript decorators, zero KV namespaces, and zero Cloudflare Queues — every Cell owns an isolated SQLite Durable Object with replay-free O(1) resumption, promoted LIFO Saga compensation, split-plane AI budgets (`usd_nanos`), and sub-20 ms local Vitest tests.
+Complete 6-file project scaffolded by `npx create-premier`. Zero string directives (`"use server"`, `"use workflow"`), zero TypeScript decorators, zero KV namespaces, and zero Cloudflare Queues - every Cell owns an isolated SQLite Durable Object with replay-free O(1) resumption, promoted LIFO Saga compensation, split-plane AI budgets (`usd_nanos`), and sub-20 ms local Vitest tests.
 
 ## 60-Second Time-to-First-Deploy
 
 ```bash
-# 0:00 — Scaffold & install (6 files, zero boilerplate)
+# 0:00 - Scaffold & install (6 files, zero boilerplate)
 npx create-premier refund-starter --template durable-ai-agent
 cd refund-starter && pnpm install
 
-# 0:20 — Run deterministic SQLite + VirtualClock tests (< 20 ms, zero network)
+# 0:20 - Run deterministic SQLite + VirtualClock tests (< 20 ms, zero network)
 pnpm test
 # ✓ tests/refund-agent.test.ts (1 test) 14ms
 
-# 0:30 — Static verification (tenant_id scope, SecretRef, types.lock, zero KV/Queues)
+# 0:30 - Static verification (tenant_id scope, SecretRef, types.lock, zero KV/Queues)
 pnpm premier check
 # ✓ 1 cell, 1 repo (tenant_id enforced), 1 upload policy, 1 webhook, 0 issues
 
-# 0:40 — Build client (<= 15 kB min+gzip), generate .premier/wrangler.jsonc & deploy
+# 0:40 - Build client (<= 15 kB min+gzip), generate .premier/wrangler.jsonc & deploy
 pnpm premier deploy
 # ✓ Deployed https://refund-starter.<account>.workers.dev in 16.4s
 ```
@@ -66,7 +66,7 @@ import { defineConfig } from "@premier/core/config";
 
 export default defineConfig({
   name: "refund-starter",
-  jurisdiction: "eu", // "global" | "eu" | "fedramp" — fail-closed DO SQLite & R2 residency
+  jurisdiction: "eu", // "global" | "eu" | "fedramp" - fail-closed DO SQLite & R2 residency
   auth: {
     provider: "jwt",
     issuer: "https://auth.example.com",
@@ -138,7 +138,7 @@ export const refundsRepo = premier.repo(
   "refunds",
   { schema: { refunds }, tenantColumn: refunds.tenantId },
   (db) => ({
-    // Drizzle >=0.44.7 synchronous DO SQLite API (.run() / .get() — atomic inside transactionSync)
+    // Drizzle >=0.44.7 synchronous DO SQLite API (.run() / .get() - atomic inside transactionSync)
     create(tenantId: string, row: { id: string; orderId: string; amountCents: number; receiptKey: string; nowMs: number }) {
       db.insert(refunds).values({ ...row, tenantId, status: "triaging", updatedAt: row.nowMs }).run();
     },
@@ -293,7 +293,7 @@ export function App({ refundId = "rf_01" }: { refundId?: string }) {
         <input type="file" accept="application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         <button type="submit">Request $45.00 Refund</button>
       </form>
-      <p>Status: <strong>{live?.state ?? "idle"}</strong> {live?.note && `— ${live.note}`}</p>
+      <p>Status: <strong>{live?.state ?? "idle"}</strong> {live?.note && ` -  ${live.note}`}</p>
       {live?.state === "awaiting_approval" && (
         <button onClick={() => cell.approve({ approved: true })}>Approve Refund</button>
       )}
@@ -306,7 +306,7 @@ export function App({ refundId = "rf_01" }: { refundId?: string }) {
 
 ## 6. `tests/refund-agent.test.ts`
 
-Runs in **`< 20 ms`** in Vitest with an in-memory SQLite Durable Object and `VirtualClock` — proving 6-day virtual time travel, mid-flight isolate crash recovery via replay-free O(1) resumption (zero re-execution of completed steps), approval event delivery, tenant isolation, and LIFO Saga compensation.
+Runs in **`< 20 ms`** in Vitest with an in-memory SQLite Durable Object and `VirtualClock`: proving 6-day virtual time travel, mid-flight isolate crash recovery via replay-free O(1) resumption (zero re-execution of completed steps), approval event delivery, tenant isolation, and LIFO Saga compensation.
 
 ```ts
 import { describe, expect, it } from "vitest";

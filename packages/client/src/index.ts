@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/client — Thin (<= 15 kB gzip) native JSON HTTP Batch RPC + Standard Schema v1.1 + Hibernatable Channel client.
+// @premier/client - Thin (<= 15 kB gzip) native JSON HTTP Batch RPC + Standard Schema v1.1 + Hibernatable Channel client.
 // Strictly browser-safe: zero binary codecs, zero compression libraries, zero server polyfills (ADR-0006, ADR-0016, ADR-0019).
 
 export interface StandardSchemaV1<Output = unknown> {

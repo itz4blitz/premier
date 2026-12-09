@@ -1,7 +1,7 @@
 # `Premier-CDE` Binary Wire & Checkpoint Codec Specification
 
 - **Document Path:** `docs/specs/PREMIER_CDE_WIRE_SPEC.md`
-- **Status:** Normative — Premier v3 Architecture
+- **Status:** Normative - Premier v3 Architecture
 - **Scope:** Wire format, checkpoint serialization, R2 spillover framing, and security invariants for `@premier/cde` (pure JS/TS, ~3.5 kB, zero `eval`/`new Function`) and `premier_cde` (Rust crate).
 - **Normative References:** ADR-0007, ADR-0013, ADR-0015, ADR-0021, RFC 8949 §4.2 (CBOR Core Deterministic Encoding), RFC 8746 (CBOR Typed Arrays), RFC 1951 (Raw DEFLATE), RFC 5869 (HKDF), NIST SP 800-38D (AES-256-GCM).
 
@@ -23,7 +23,7 @@ Every Premier-CDE checkpoint, RPC payload, or DO SQLite value blob is wrapped in
 
 | Byte Offset | Size (bytes) | Field | Encoding / Normative Value |
 | :--- | :--- | :--- | :--- |
-| `0x00` | `2` | `magic` | `0x50 0x43` (ASCII `"PC"` — Premier-CDE). Any other value MUST fail with `PREMIER_E_CDE_INVALID_MAGIC`. |
+| `0x00` | `2` | `magic` | `0x50 0x43` (ASCII `"PC"`: Premier-CDE). Any other value MUST fail with `PREMIER_E_CDE_INVALID_MAGIC`. |
 | `0x02` | `1` | `version` | `0x01` (Wire format v1). Unknown versions MUST fail closed with `PREMIER_E_CDE_UNSUPPORTED_VERSION`. |
 | `0x03` | `1` | `flags` | 8-bit bitmask (see §1.2). |
 | `0x04` | `N` | `payload` | Payload bytes interpreted according to `flags` (see §1.3). Minimum total envelope length is `5` bytes (`4`-byte header + at least `1` payload byte). |
@@ -35,10 +35,10 @@ Every Premier-CDE checkpoint, RPC payload, or DO SQLite value blob is wrapped in
 | `0` | `0x01` | `FLAG_COMPRESSED_DEFLATE_RAW` | `1` = `payload` is an RFC 1951 `deflate-raw` stream (no zlib/gzip header or trailer) of the canonical Premier-CDE CBOR bytes. `0` = `payload` is raw uncompressed Premier-CDE CBOR bytes. |
 | `1` | `0x02` | `FLAG_R2_SPILLOVER` | `1` = `payload` is an uncompressed Premier-CDE CBOR encoding of a single root `Tag 40966` (`R2SpilloverPointer`). `0` = inline value. |
 | `2` | `0x04` | `FLAG_HAS_CYCLES` | `1` = the underlying value graph contains at least one `Tag 28` / `Tag 29` value-sharing reference. `0` = acyclic, unshared tree. |
-| `3–7` | `0xF8` | `RESERVED` | MUST be `0`. Any non-zero bit in `flags & 0xF8` MUST fail closed with `PREMIER_E_CDE_INVALID_FLAGS`. |
+| `3-7` | `0xF8` | `RESERVED` | MUST be `0`. Any non-zero bit in `flags & 0xF8` MUST fail closed with `PREMIER_E_CDE_INVALID_FLAGS`. |
 
 **Illegal Flag Combinations (MUST reject with `PREMIER_E_CDE_INVALID_FLAGS`):**
-- `(flags & 0x03) === 0x03` (`FLAG_COMPRESSED_DEFLATE_RAW | FLAG_R2_SPILLOVER`): The inline `Tag 40966` spillover pointer is small (~180–300 bytes) and MUST NEVER be outer-compressed; the R2 object's encrypted plaintext is always `deflate-raw` compressed.
+- `(flags & 0x03) === 0x03` (`FLAG_COMPRESSED_DEFLATE_RAW | FLAG_R2_SPILLOVER`): The inline `Tag 40966` spillover pointer is small (~180-300 bytes) and MUST NEVER be outer-compressed; the R2 object's encrypted plaintext is always `deflate-raw` compressed.
 - `FLAG_HAS_CYCLES === 0` when `Tag 28` or `Tag 29` is encountered during decode (`PREMIER_E_CDE_FLAG_MISMATCH`).
 - `FLAG_HAS_CYCLES === 1` when `FLAG_R2_SPILLOVER === 0` and zero `Tag 28` items appear in the decoded payload (`PREMIER_E_CDE_FLAG_MISMATCH`). When `FLAG_R2_SPILLOVER === 1`, `FLAG_HAS_CYCLES` reflects the spilled payload's cycle bit and MUST be verified against the decrypted + inflated R2 CBOR payload (the inline `Tag 40966` pointer itself MUST NOT contain `Tag 28`/`Tag 29`).
 
@@ -116,8 +116,8 @@ All CBOR items inside Premier-CDE MUST obey RFC 8949 §4.2 Core Deterministic En
 
 ### 2.2 Complete Type & Tag Registry Table
 
-> **Design Resolution — `undefined` vs `Tag 40960`–`40966`:**
-> `undefined` uses RFC 8949 Simple Value 23 (`0xf7`, 1 byte), cleanly distinct from `null` (Simple Value 22, `0xf6`). This avoids 3-byte tag overhead on every `undefined` value and aligns the 9-slot Premier Private Tag range `40960`–`40968` (`0xd9 a0 00`–`0xd9 a0 08`) with zero collisions.
+> **Design Resolution - `undefined` vs `Tag 40960`-`40966`:**
+> `undefined` uses RFC 8949 Simple Value 23 (`0xf7`, 1 byte), cleanly distinct from `null` (Simple Value 22, `0xf6`). This avoids 3-byte tag overhead on every `undefined` value and aligns the 9-slot Premier Private Tag range `40960`-`40968` (`0xd9 a0 00`-`0xd9 a0 08`) with zero collisions.
 
 | JS / Premier Type | CBOR Major Type / Tag | Wire Prefix | Payload & Canonical Rules |
 | :--- | :--- | :--- | :--- |
@@ -125,12 +125,12 @@ All CBOR items inside Premier-CDE MUST obey RFC 8949 §4.2 Core Deterministic En
 | `true` | MT 7 (Simple 21) | `0xf5` | 1 byte. |
 | `null` | MT 7 (Simple 22) | `0xf6` | 1 byte. Distinct from `undefined`. |
 | `undefined` | MT 7 (Simple 23) | `0xf7` | 1 byte. Plain `Object` properties whose value is `undefined` are preserved if own enumerable (or omitted only where schema explicitly states optional, e.g., `RegisteredError.stack`/`cause`). |
-| `number` (safe int `±(2^53-1)`, `-0.0`→`0`) | MT 0 / MT 1 | `0x00`–`0x1b`, `0x20`–`0x3b` | Minimal CBOR uint/nint. `-0.0` canonicalizes to `0x00`. |
+| `number` (safe int `±(2^53-1)`, `-0.0`→`0`) | MT 0 / MT 1 | `0x00`-`0x1b`, `0x20`-`0x3b` | Minimal CBOR uint/nint. `-0.0` canonicalizes to `0x00`. |
 | `number` (float / `NaN` / `±Infinity`) | MT 7 (f16/f32/f64) | `0xf9`, `0xfa`, `0xfb` | Shortest exact IEEE-754 width; `NaN`=`0xf97e00`, `+Inf`=`0xf97c00`, `-Inf`=`0xf9fc00`. |
-| `Uint8Array` | MT 2 (bstr) | `0x40`–`0x5b` | Untagged raw byte string. `Tag 64` is NOT emitted and rejected in `strictDecode`. |
-| `string` | MT 3 (tstr) | `0x60`–`0x7b` | Valid UTF-8 text string (no lone surrogates). |
-| `Array` | MT 4 (array) | `0x80`–`0x9b` | Definite-length array in index order `0..length-1`. Sparse holes encode as `0xf7` (`undefined`). |
-| Plain `Object` | MT 5 (map) | `0xa0`–`0xbb` | Definite-length map with **text-string keys only** (non-`tstr` keys rejected with `PREMIER_E_CDE_NON_STRING_OBJECT_KEY`), RFC 8949 §4.2.1 sorted, prototype-pollution keys forbidden (§2.4). |
+| `Uint8Array` | MT 2 (bstr) | `0x40`-`0x5b` | Untagged raw byte string. `Tag 64` is NOT emitted and rejected in `strictDecode`. |
+| `string` | MT 3 (tstr) | `0x60`-`0x7b` | Valid UTF-8 text string (no lone surrogates). |
+| `Array` | MT 4 (array) | `0x80`-`0x9b` | Definite-length array in index order `0..length-1`. Sparse holes encode as `0xf7` (`undefined`). |
+| Plain `Object` | MT 5 (map) | `0xa0`-`0xbb` | Definite-length map with **text-string keys only** (non-`tstr` keys rejected with `PREMIER_E_CDE_NON_STRING_OBJECT_KEY`), RFC 8949 §4.2.1 sorted, prototype-pollution keys forbidden (§2.4). |
 | `Date` | **Tag 1** (`0xc1`) | `0xc1` | **Canonical Premier-CDE Choice:** Exact integer epoch milliseconds (`Date.prototype.getTime()`, always within `±8.64e15`, safe CBOR MT 0 / MT 1 integer) for lossless ms fidelity across JS and Rust without float64 rounding drift. `Invalid Date` (`NaN`) encodes as `0xc1 f9 7e 00`. **`Tag 0` (RFC 3339 string) is NEVER emitted** and is rejected in `strictDecode` (`PREMIER_E_CDE_UNSUPPORTED_TAG`). *(RFC 8949 Deviation Note: RFC 8949 §3.4.2 specifies Tag 1 in seconds; Premier-CDE v1 locks Tag 1 to exact integer epoch ms.)* |
 | `BigInt` (`>= 0n`) | **Tag 2** (`0xc2`) | `0xc2` | Minimal big-endian unsigned magnitude byte string (`MT 2`), **zero leading `0x00` bytes**. `0n` → `0xc2 40` (empty `bstr`). ALWAYS tagged (even for small integers) so `BigInt` ≠ `number`. Max magnitude `4_096` bytes. |
 | `BigInt` (`< 0n`) | **Tag 3** (`0xc3`) | `0xc3` | Minimal big-endian unsigned magnitude of `(-1n - value)` as `MT 2`, **zero leading `0x00` bytes**. `-1n` → `0xc3 40`. Max magnitude `4_096` bytes. |
@@ -156,20 +156,20 @@ All CBOR items inside Premier-CDE MUST obey RFC 8949 §4.2 Core Deterministic En
 | `SealedRef` | **Tag 40964** (`0xd9 a0 04`) | `0xd9 a0 04` | MT 5 map `{ v: 1, iv: bstr(12), alg: "AES-256-GCM", keyId: tstr, ciphertext: bstr(>=16) }` (canonical key order: `v`, `iv`, `alg`, `keyId`, `ciphertext`). |
 | `SecretRef` | **Tag 40965** (`0xd9 a0 05`) | `0xd9 a0 05` | MT 5 map of length **exactly 1**: `{ keyName: tstr }`. **NEVER stores secret values.** `keyName` MUST match `/^[A-Za-z0-9_.:/-]{1,128}$/`. Any extra key MUST fail at encode and decode (`PREMIER_E_CDE_SECRET_LEAK_GUARD`). |
 | `R2SpilloverPointer` | **Tag 40966** (`0xd9 a0 06`) | `0xd9 a0 06` | MT 5 map of length **exactly 8**: `{ v: 1, iv: bstr(12), alg: "AES-256-GCM", key: tstr, bucket: tstr, sha256: bstr(32), rawBytes: uint(>4096), compressedBytes: uint(>0) }` (canonical key order: `v`, `iv`, `alg`, `key`, `bucket`, `sha256`, `rawBytes`, `compressedBytes`). Valid **ONLY** at envelope root when `FLAG_R2_SPILLOVER === 1`; nested occurrence rejected (`PREMIER_E_CDE_FORBIDDEN_NESTED_SPILLOVER`). |
-| `DurableFnRef` | **Tag 40967** (`0xd9 a0 07`) | `0xd9 a0 07` | MT 4 2-element array `[fnId: tstr, fnHash: tstr]`. **`trusted-storage` ONLY** — hard-rejected on `untrusted-wire` (ADR-0007, ADR-0013). |
+| `DurableFnRef` | **Tag 40967** (`0xd9 a0 07`) | `0xd9 a0 07` | MT 4 2-element array `[fnId: tstr, fnHash: tstr]`. **`trusted-storage` ONLY**: hard-rejected on `untrusted-wire` (ADR-0007, ADR-0013). |
 | `ArrayBuffer` | **Tag 40968** (`0xd9 a0 08`) | `0xd9 a0 08` | Raw `MT 2` byte string representing a detached/copied `ArrayBuffer` (distinct from `Uint8Array` untagged `MT 2`). |
 
 **Trust-Domain Gating (`untrusted-wire` vs `trusted-storage`, ADR-0007 & ADR-0013):**
 - Tags `28`/`29` (cycles), `40963` (`InternalDurableRef`), `40965` (`SecretRef`), `40966` (`R2SpilloverPointer`), and `40967` (`DurableFnRef`) are **`trusted-storage` ONLY** and MUST be hard-rejected in `untrusted-wire` decode mode (`PREMIER_E_CDE_UNSUPPORTED_TAG`). `Tag 40962` (`RegisteredError`) strips `stack` on `untrusted-wire`.
 
 **Rejected TypedArray & Unregistered Tags:**
-- Big-endian RFC 8746 tags (`65`–`67`, `73`–`75`, `80`–`83`), redundant `Tag 64`, reserved `Tag 76`, and `float128` `Tag 87` are NEVER emitted and MUST be rejected in `strictDecode` (`PREMIER_E_CDE_UNSUPPORTED_TAG`).
+- Big-endian RFC 8746 tags (`65`-`67`, `73`-`75`, `80`-`83`), redundant `Tag 64`, reserved `Tag 76`, and `float128` `Tag 87` are NEVER emitted and MUST be rejected in `strictDecode` (`PREMIER_E_CDE_UNSUPPORTED_TAG`).
 - Any CBOR tag not listed in §2.2 MUST be rejected (`PREMIER_E_CDE_UNSUPPORTED_TAG`).
 
 ### 2.3 Value-Sharing & Cycle Preservation (`Tag 28` / `Tag 29`)
 
 1. **Two-Pass Deterministic Encoder:**
-   - **Pass 1 (Reachability & Reference Counting):** Traverse the value graph in exact canonical emission order (for `Object`, sorted keys; for `Array`/`Set`, index order; for `Map`, sorted keys — a `Map` key that directly or indirectly cycles back through its own `Map` MUST be rejected with `PREMIER_E_CDE_UNSORTABLE_MAP_KEY`). Count visits to every reference-eligible heap object (`Object`, `Array`, `Map`, `Set`, `Date`, `RegExp`, `URL`, `TypedArray`, `RegisteredError`, `InternalDurableRef`, `SealedRef`, `SecretRef`). Enforce `maxDepth` and `maxNodes` during Pass 1.
+   - **Pass 1 (Reachability & Reference Counting):** Traverse the value graph in exact canonical emission order (for `Object`, sorted keys; for `Array`/`Set`, index order; for `Map`, sorted keys - a `Map` key that directly or indirectly cycles back through its own `Map` MUST be rejected with `PREMIER_E_CDE_UNSORTABLE_MAP_KEY`). Count visits to every reference-eligible heap object (`Object`, `Array`, `Map`, `Set`, `Date`, `RegExp`, `URL`, `TypedArray`, `RegisteredError`, `InternalDurableRef`, `SealedRef`, `SecretRef`). Enforce `maxDepth` and `maxNodes` during Pass 1.
    - **Pass 2 (Canonical Emission):** Maintain `emittedIds: Map<object, number>` and `nextShareId = 0`.
      - If `obj` is in `emittedIds`: emit `Tag 29` + minimal MT 0 `emittedIds.get(obj)`.
      - Else if `refCount.get(obj) >= 2`: verify `nextShareId < limits.maxSharedRefs`, assign `id = nextShareId++`, set `emittedIds.set(obj, id)`, mark `hasCycles = true`, emit `Tag 28`, then emit `obj`'s body.
@@ -417,13 +417,13 @@ export function coerceErrorCause(
 
 Spillover triggers deterministically when `rawCborBytes.byteLength > 4_096` AND (`compressedBytes.byteLength > 524_288` OR `rawCborBytes.byteLength > 4_194_304`).
 
-### 4.1 Key Derivation, Per-Blob Subkey & Decoupled Immutable R2 Key (v4 — ABA-Free & Dedup-Compatible)
+### 4.1 Key Derivation, Per-Blob Subkey & Decoupled Immutable R2 Key (v4 - ABA-Free & Dedup-Compatible)
 
 Let:
 - `k_dek(tenantId)[kid]`: 32-byte per-tenant DEK derived via `k_tenant_kek(tenantId)` using revocable per-tenant `tenant_salt` (ADR-0013, ADR-0025).
 - `cellIdBytes`: 16-byte (or 32-byte) raw binary Cell ID; `cellIdHex` is its lowercase hex string (`32` or `64` ASCII chars, regex `/^[0-9a-f]{32}([0-9a-f]{32})?$/`).
 - `jurisdictionLabel`: `"global"` when `jurisdiction` is `undefined`/`null`, `"eu"`, or `"fedramp"` (see §4.3).
-- `blob_id`: Unique UUIDv7 allocated per physical R2 upload — **NEVER reused or overwritten!**
+- `blob_id`: Unique UUIDv7 allocated per physical R2 upload - **NEVER reused or overwritten!**
 
 Compute content dedup index key and per-blob encryption subkey via **HKDF-SHA256 (RFC 5869)**:
 
@@ -447,7 +447,7 @@ iv           = CSPRNG(12)                                               // fresh
 
 ### 4.2 Immutable AES-256-GCM AAD Binary Layout & Ciphertext Format (v4)
 
-The **Additional Authenticated Data (`AAD`)** binds **ONLY immutable envelope identity** `(jurisdictionLabel, cellIdHex, blobKey, cdeFormatVersion = 0x01, kid)` — **NEVER mutable Cell `schemaVer`** (so Cell schema migrations NEVER brick decryption of pre-existing R2 spillover blobs!):
+The **Additional Authenticated Data (`AAD`)** binds **ONLY immutable envelope identity** `(jurisdictionLabel, cellIdHex, blobKey, cdeFormatVersion = 0x01, kid)`: **NEVER mutable Cell `schemaVer`** (so Cell schema migrations NEVER brick decryption of pre-existing R2 spillover blobs!):
 
 | Field | Size (bytes) | Encoding |
 | :--- | :--- | :--- |
@@ -469,7 +469,7 @@ The **Additional Authenticated Data (`AAD`)** binds **ONLY immutable envelope id
 | `undefined` / `null` / `"global"` | `"global"` | `env.PREMIER_BLOBS` | `"global/${cellIdHex}/"` |
 | `"eu"` | `"eu"` | `env.PREMIER_BLOBS_EU` | `"eu/${cellIdHex}/"` |
 | `"fedramp"` | `"fedramp"` | `env.PREMIER_BLOBS_FEDRAMP` | `"fedramp/${cellIdHex}/"` |
-| Any other value | **REJECT** | — | Throws `PREMIER_E_CDE_UNKNOWN_JURISDICTION` |
+| Any other value | **REJECT** | - | Throws `PREMIER_E_CDE_UNKNOWN_JURISDICTION` |
 
 **Fail-Closed Invariants (MUST NOT fall back to `PREMIER_BLOBS` under any circumstance):**
 1. If `jurisdiction` is not in `{ undefined, null, "global", "eu", "fedramp" }`, throw `PREMIER_E_CDE_UNKNOWN_JURISDICTION`.
@@ -593,7 +593,7 @@ Both `@premier/cde` and `premier_cde` MUST pass all 12 bit-exact encode and `str
   ```
 - **Breakdown:** `d9 a0 02` (Tag 40962) | `a4` (map[4]: `tag`, `cause`, `message`, `payload`) | `cause` = `a5` (`ok`: `false`, `url`: `""`, `status`: `502` [`19 01 f6`], `$coerced`: `"Response"`, `statusText`: `"Bad Gateway"`) | `message`: `"bad gateway"` | `payload`: `{"retry": true}`.
 
-### TV-10: `SecretRef` (`Tag 40965`) — Key Name Only
+### TV-10: `SecretRef` (`Tag 40965`) - Key Name Only
 - **Input:** `SecretRef({ keyName: "STRIPE_API_KEY" })`
 - **Byte Length:** `31` bytes (`4` header + `27` CBOR)
 - **Hex:**

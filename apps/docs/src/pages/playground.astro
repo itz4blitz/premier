@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev/playground — Minimal compiler output inspector
+// premier.dev/playground: minimal compiler output inspector
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
 ---
 <!doctype html>
@@ -8,7 +8,7 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Playground — premier</title>
+    <title>Playground | premier</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -61,7 +61,7 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
         <nav>
           <a href="/docs/quickstart">Docs</a>
           <a class="active" href="/playground">Playground</a>
-          <a href="https://github.com/premier-dev/premier" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
       </header>
 
@@ -90,7 +90,7 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
       const PRESETS = {
         refund: {
           code: `export const Refund = premier.durable({ name: "refund" }, async (ctx, req) => {\n  const key = ctx.secret("STRIPE_KEY");\n  const hold = await ctx.step("hold", ({ secret }) => stripe.hold(secret(key), req.id));\n  const decision = await ctx.waitEvent("approve", "manager-approval", { timeout: "7d" });\n  if (!decision.approved) throw new Error("declined");\n  await ctx.step("capture", ({ secret }) => stripe.capture(secret(key), hold.id));\n  return { ok: true, holdId: hold.id };\n});`,
-          fallback: `// Replay-free switch($f.$pc) state machine (premier_lower)\n// Checkpoints: [hold (PC 0->1), approve (PC 1->2), capture (PC 3->4)]\n// Live slots at capture: ["hold", "key"] — "req" auto-deleted (dead slot)\nexport const Refund = Object.freeze({\n  $kind: "premier.compiled",\n  name: "refund",\n  step($f, ctx, $resumeVal, $hasResume) {\n    while (true) {\n      switch ($f.$pc) {\n        case 0: /* bind key, suspend hold -> PC 1 */\n        case 1: /* delete $f.s.req; suspend waitEvent -> PC 2 */\n        case 2: /* branch decision.approved ? 3 : throw */\n        case 3: /* suspend capture -> PC 4 */\n        case 4: return { kind: "RETURN", value: { ok: true, holdId: $f.s.hold.id } };\n      }\n    }\n  }\n});`,
+          fallback: `// Replay-free switch($f.$pc) state machine (premier_lower)\n// Checkpoints: [hold (PC 0->1), approve (PC 1->2), capture (PC 3->4)]\n// Live slots at capture: ["hold", "key"] ("req" auto-deleted as dead slot)\nexport const Refund = Object.freeze({\n  $kind: "premier.compiled",\n  name: "refund",\n  step($f, ctx, $resumeVal, $hasResume) {\n    while (true) {\n      switch ($f.$pc) {\n        case 0: /* bind key, suspend hold -> PC 1 */\n        case 1: /* delete $f.s.req; suspend waitEvent -> PC 2 */\n        case 2: /* branch decision.approved ? 3 : throw */\n        case 3: /* suspend capture -> PC 4 */\n        case 4: return { kind: "RETURN", value: { ok: true, holdId: $f.s.hold.id } };\n      }\n    }\n  }\n});`,
         },
         secret: {
           code: `export const BadSecret = premier.durable({ name: "bad-secret" }, async (ctx) => {\n  const raw = ctx.secret("STRIPE_KEY").expose("oops");\n  await ctx.sleep("wait", "1m");\n  return raw;\n});`,
