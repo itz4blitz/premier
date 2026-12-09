@@ -3,11 +3,18 @@ title: Deploy with cf 1.0
 description: Configure and deploy Premier Workers, SQLite Durable Objects, and static assets using Cloudflare's cf 1.0 CLI and cloudflare.config.ts.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 Premier targets Cloudflare's **`cf 1.0` GA CLI** and typed **`cloudflare.config.ts`** natively.
+
+<PipSpot
+  variant="deploy"
+  caption="Ship Workers, SQLite Durable Objects, and static assets in one command via cf 1.0 while types.lock protects in-flight workflows."
+/>
 
 ## 1. Configure `cloudflare.config.ts`
 
-```ts title="cloudflare.config.ts" {1,10-15}
+```ts title="cloudflare.config.ts" {1,10,13}
 import { defineConfig, bindings, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
 
@@ -29,7 +36,7 @@ export default defineConfig({
 
 Cloudflare Durable Objects expose a single `setAlarm` slot per object. `createPremierCellClass` wires `SingleAlarmMultiplexer` automatically so sleeps, retries, and cron wakeups never overwrite each other and re-arm in `finally` after every commit:
 
-```ts title="src/worker.ts" {7-9,11-13}
+```ts title="src/worker.ts" {7,11}
 import {
   createPremierCellClass,
   createPremierWorkerHandler,

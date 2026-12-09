@@ -199,6 +199,25 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
       }
       footer a:hover { color: var(--fg); }
       .flinks { display: flex; gap: 20px; }
+      .pip-peek {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        background: none;
+        border: none;
+        padding: 0;
+        color: var(--dim);
+        font: inherit;
+        cursor: pointer;
+        transition: color 0.15s;
+      }
+      .pip-peek:hover { color: var(--fg); }
+      .pip-peek img {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        mix-blend-mode: lighten;
+      }
     </style>
   </head>
   <body>
@@ -254,7 +273,10 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
       </main>
 
       <footer>
-        <span>MIT / Apache-2.0</span>
+        <button id="home-pip" class="pip-peek" type="button" title="Click Pip">
+          <img src="/mascot/pip-sleeping.jpg" alt="Pip sleeping" width="24" height="24" />
+          <span id="home-pip-label">MIT / Apache-2.0</span>
+        </button>
         <div class="flinks">
           <a href="/docs/quickstart">Quickstart</a>
           <a href="/docs/architecture">Architecture</a>
@@ -274,6 +296,19 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
             setTimeout(() => { state.textContent = ''; }, 1400);
           }
         } catch {}
+      });
+
+      const pipBtn = document.getElementById('home-pip');
+      const pipLabel = document.getElementById('home-pip-label');
+      const pipImg = pipBtn?.querySelector('img');
+      const pipLines = ['Woke in 0.4 ms. Zero replay.', '$0.000000 idle.', 'MIT / Apache-2.0'];
+      let pipIdx = 0;
+      pipBtn?.addEventListener('click', () => {
+        if (!pipLabel) return;
+        const msg = pipLines[pipIdx % pipLines.length];
+        pipLabel.textContent = msg;
+        if (pipImg) pipImg.src = msg.startsWith('MIT') ? '/mascot/pip-sleeping.jpg' : '/mascot/pip-bookmark.jpg';
+        pipIdx++;
       });
     </script>
   </body>

@@ -3,7 +3,14 @@ title: Channels, Cron & AI
 description: Shipped v0.1 primitives for Hibernatable WebSockets, DST-safe cron, GCRA rate limiting, AI budget ledgers, typed RPC clients, and Premier-CDE.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 Five production primitives ship inside `@premier/runtime`, `@premier/ai`, `@premier/client`, and `@premier/cde`.
+
+<PipSpot
+  variant="realtime"
+  caption="Hibernatable WebSockets with zero-wake pings, V8-ICU cron across DST transitions, exact integer GCRA rate limiting, and pre-call AI budget caps."
+/>
 
 ## Hibernatable WebSockets (Channels)
 
@@ -27,7 +34,7 @@ ws.addEventListener("message", (ev) => {
 
 Zero-dependency V8-ICU `hourCycle: "h23"` cron (midnight, DST spring-forward/fall-back, leap days) and exact integer GCRA rate limiting (`0 rowsWritten` on rejected traffic):
 
-```ts title="src/schedulers.ts" {4,9}
+```ts title="src/schedulers.ts" {4,13}
 import { parseCron, nextCronFireUtcMs, evaluateGcra } from "@premier/runtime";
 
 // Next 02:30 AM America/New_York fire time (DST safe)
@@ -53,7 +60,7 @@ const decision = evaluateGcra({
 
 Wrap LLM calls in `durableGenerate` to enforce hard per-execution spending caps in integer `usd_nanos` (`10^-9 USD`):
 
-```ts title="src/agent.cell.ts" {7}
+```ts title="src/agent.cell.ts" {9}
 import { durableGenerate } from "@premier/ai";
 
 const risk = await durableGenerate<{ score: number; summary: string }>(
@@ -73,7 +80,7 @@ Phase 1 atomically reserves `maxCostNanos` inside `transactionSync`; Phase 3 set
 
 Batch RPC calls over HTTP (`protocol: "premier-capnweb-json-v1"`) with Standard Schema v1.1 validation, idempotency keys, and `AbortSignal`:
 
-```ts title="src/client.ts" {6-7}
+```ts title="src/client.ts" {9-10}
 import { createPremierClient } from "@premier/client";
 
 const client = createPremierClient({ baseUrl: "https://api.example.com" });
@@ -92,7 +99,7 @@ const res = await client.call(
 
 `@premier/cde` (`<= 4 KiB` gzip, zero dependencies) encodes canonical RFC 8949 section 4.2 CBOR (`PC\x01`):
 
-```ts title="src/codec.ts" {7,10}
+```ts title="src/codec.ts" {9,11}
 import { encode, decode } from "@premier/cde";
 
 const bytes = encode({

@@ -3,7 +3,14 @@ title: Durable Workflows
 description: Core ctx primitives, retries, structured concurrency, and compile-time safety rules with runnable examples.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 `premier.durable(...)` compiles plain `async` TypeScript into replay-free state machines. Waking from a crash, eviction, or multi-week sleep jumps straight to the saved checkpoint in O(1).
+
+<PipSpot
+  variant="parallel"
+  caption="Write standard async/await loops, retries, and parallel fan-outs. The compiler tracks every live variable and deletes dead slots before persisting."
+/>
 
 ## Core `ctx` Primitives
 

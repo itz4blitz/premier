@@ -3,11 +3,18 @@ title: Testing (<20 ms)
 description: Fast-forward multi-week sleeps, inject isolate evictions, fuzz crash boundaries, and simulate Cloudflare DO contracts in milliseconds.
 ---
 
+import PipSpot from "../../../components/PipSpot.astro";
+
 `@premier/testing` runs compiled workflows locally on in-memory `node:sqlite` with a virtual clock and eviction-boundary fuzzing in under 20 ms.
+
+<PipSpot
+  variant="timetravel"
+  caption="Fast-forward 7-day sleeps in under a millisecond and fuzz every before-step and after-step eviction boundary before you ever deploy."
+/>
 
 ## Virtual Clock and Eviction Simulation
 
-```ts title="test/refund.test.ts" {11,14-15,18}
+```ts title="test/refund.test.ts" {15,18-19}
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createTestRuntime } from "@premier/testing";
@@ -38,7 +45,7 @@ test("times out after 7 days and rolls back Stripe hold", async () => {
 
 Runs a golden baseline, then injects an isolate crash at every `before-step:<label>` and `after-step:<label>` boundary, asserting bit-identical recovered status and output across every schedule:
 
-```ts title="test/fuzz.test.ts" {3-9}
+```ts title="test/fuzz.test.ts" {3}
 import { verifyCrashSafety } from "@premier/testing";
 
 const report = await verifyCrashSafety({
@@ -55,7 +62,7 @@ const report = await verifyCrashSafety({
 
 Verify single-slot `setAlarm` multiplexing, `2,048 B` attachment limits, and zero-wake WebSocket heartbeats locally:
 
-```ts title="test/do-contract.test.ts" {4,8-9}
+```ts title="test/do-contract.test.ts" {4,8}
 import { createMockCloudflareDoState } from "@premier/testing";
 
 const doState = createMockCloudflareDoState();

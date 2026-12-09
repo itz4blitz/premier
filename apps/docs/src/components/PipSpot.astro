@@ -3,7 +3,17 @@
 // Interactive mascot spot illustration ("Pip") with click-to-wake Easter egg quips
 
 interface Props {
-  variant: "sleeping" | "bookmark" | "saga" | "vault";
+  variant:
+    | "sleeping"
+    | "bookmark"
+    | "saga"
+    | "vault"
+    | "quickstart"
+    | "parallel"
+    | "realtime"
+    | "timetravel"
+    | "deploy"
+    | "detective";
   caption: string;
   quotes?: string[];
 }
@@ -47,6 +57,60 @@ const ASSETS: Record<Props["variant"], { src: string; alt: string; defaultQuotes
       "HTTP Basic, Base64, URL-encoded: all scrubbed.",
     ],
   },
+  quickstart: {
+    src: "/mascot/pip-quickstart.jpg",
+    alt: "Pip flipping the blue-violet launch switch on a hexagonal Cell",
+    defaultQuotes: [
+      "Zero 'use server' directives required.",
+      "One TypeScript file in, durable state machine out.",
+      "Try clicking 'Compile' in the Playground next.",
+    ],
+  },
+  parallel: {
+    src: "/mascot/pip-parallel.jpg",
+    alt: "Pip juggling three glowing blue-violet hexagonal orbs",
+    defaultQuotes: [
+      "ctx.all commits compensations in deterministic branchIdx order.",
+      "ctx.race cancels losers cleanly at the join barrier.",
+      "Bound concurrency with ctx.map(..., { concurrency: 5 }).",
+    ],
+  },
+  realtime: {
+    src: "/mascot/pip-realtime.jpg",
+    alt: "Pip with headphones and a glowing blue-violet stopwatch",
+    defaultQuotes: [
+      "100 WebSocket pings = 0 isolate wakeups.",
+      "GCRA rejects spam with 0 SQLite rowsWritten.",
+      "DST spring-forward handled natively via V8 ICU h23.",
+    ],
+  },
+  timetravel: {
+    src: "/mascot/pip-timetravel.jpg",
+    alt: "Pip spinning a glowing blue-violet fast-forward virtual clock",
+    defaultQuotes: [
+      "7-day sleep tested in 0.8 ms.",
+      "verifyCrashSafety fuzzes every step boundary automatically.",
+      "Zero Docker Compose required.",
+    ],
+  },
+  deploy: {
+    src: "/mascot/pip-deploy.jpg",
+    alt: "Pip surfing a platinum and blue-violet cloud board",
+    defaultQuotes: [
+      "cf deploy ships Workers + SQLite DOs in one step.",
+      "SingleAlarmMultiplexer keeps sleeps and crons from colliding.",
+      "types.lock guards in-flight workflows on every deploy.",
+    ],
+  },
+  detective: {
+    src: "/mascot/pip-detective.jpg",
+    alt: "Pip inspecting a bug with a glowing blue-violet hexagonal magnifying glass",
+    defaultQuotes: [
+      "Catch determinism bugs at build time, not 3 a.m.",
+      "sqlparser 0.64 blocks PRAGMA and _premier_* tables statically.",
+      "verify_ir checks every jump before a byte of JS emits.",
+    ],
+  },
 };
 
 const asset = ASSETS[variant];
@@ -55,11 +119,11 @@ const quoteList = quotes && quotes.length > 0 ? quotes : asset.defaultQuotes;
 
 <figure class="pip-spot not-content" data-pip-spot data-quotes={JSON.stringify(quoteList)}>
   <button type="button" class="pip-btn" aria-label={`Poke Pip (${variant})`} title="Click Pip">
-    <img src={asset.src} alt={asset.alt} width="144" height="144" loading="lazy" />
+    <img src={asset.src} alt={asset.alt} width="124" height="124" loading="lazy" />
   </button>
   <figcaption class="pip-meta">
     <p class="pip-caption">{caption}</p>
-    <span class="pip-bubble" data-pip-bubble aria-live="polite">Click Pip to wake</span>
+    <span class="pip-bubble" data-pip-bubble aria-live="polite">Click Pip</span>
   </figcaption>
 </figure>
 
@@ -91,10 +155,11 @@ const quoteList = quotes && quotes.length > 0 ? quotes : asset.defaultQuotes;
     align-items: center;
     gap: 18px;
     margin: 1.5rem 0;
-    padding: 10px 14px;
+    padding: 8px 4px;
     border-radius: 12px;
-    background: #09090b;
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: transparent;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   }
   .pip-btn {
     background: transparent;
@@ -114,13 +179,15 @@ const quoteList = quotes && quotes.length > 0 ? quotes : asset.defaultQuotes;
   }
   .pip-btn img {
     display: block;
-    width: 112px;
-    height: 112px;
+    width: 116px;
+    height: 116px;
     object-fit: contain;
     mix-blend-mode: lighten;
   }
   :global(:root[data-theme="light"]) .pip-spot {
-    background: #111116;
+    background: #0e0e13;
+    padding: 10px 14px;
+    border: none;
   }
   .pip-meta {
     display: flex;
@@ -138,13 +205,12 @@ const quoteList = quotes && quotes.length > 0 ? quotes : asset.defaultQuotes;
     width: fit-content;
     font-family: var(--sl-font-mono);
     font-size: 11.5px;
-    color: #8e8e98;
+    color: #71717a;
     transition: color 0.15s, background 0.15s;
   }
   .pip-bubble.spoken {
     color: #e4e0ff;
-    background: rgba(124, 107, 255, 0.16);
-    border: 1px solid rgba(124, 107, 255, 0.35);
+    background: rgba(124, 107, 255, 0.14);
     padding: 3px 9px;
     border-radius: 99px;
   }
