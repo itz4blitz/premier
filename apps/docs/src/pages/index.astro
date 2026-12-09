@@ -6,11 +6,13 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
 import { premierDarkTheme } from "../styles/premier-theme";
 
 const codeTheme = {
-  ...premierDarkTheme,
+  name: premierDarkTheme.name,
+  type: premierDarkTheme.type,
   colors: {
     ...premierDarkTheme.colors,
     "editor.background": "transparent",
   },
+  tokenColors: premierDarkTheme.tokenColors,
 };
 
 const tabs = [
@@ -217,11 +219,11 @@ export default defineConfig({
         padding-bottom: 72px;
       }
       h1 {
-        font-size: clamp(40px, 6.2vw, 64px);
+        font-size: clamp(36px, 4.8vw, 54px);
         font-weight: 600;
         letter-spacing: -0.04em;
-        line-height: 1.04;
-        margin-bottom: 22px;
+        line-height: 1.06;
+        margin-bottom: 20px;
         background: linear-gradient(180deg, #ffffff 30%, #b8b8c8 100%);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
@@ -437,6 +439,11 @@ export default defineConfig({
         color: var(--muted);
         margin-bottom: 16px;
       }
+      .spread p code, .closing h2 code {
+        font-family: var(--mono);
+        font-size: 0.88em;
+        color: #c4b5fd;
+      }
       .spread a.more {
         font-size: 14px;
         font-weight: 500;
@@ -567,7 +574,7 @@ export default defineConfig({
             <button id="hero-pip-btn" class="hero-pip-btn" type="button" aria-label="Wake Pip">
               <img id="hero-pip-img" src="/mascot/pip-sleeping.jpg" alt="Pip sleeping on a hexagonal Cell" width="330" height="330" />
             </button>
-            <span id="hero-pip-quip" class="hero-pip-quip">Cell hibernating ($0 idle) · click Pip</span>
+            <span id="hero-pip-quip" class="hero-pip-quip">Cell hibernating ($0 idle) &middot; click Pip</span>
           </div>
         </section>
 
@@ -701,7 +708,7 @@ export default defineConfig({
       </main>
 
       <footer>
-        <span>MIT / Apache-2.0 · Open Source</span>
+        <span>MIT / Apache-2.0 &middot; Open Source</span>
         <div class="flinks">
           <a href="/docs/quickstart">Quickstart</a>
           <a href="/docs/primitives">Channels &amp; AI</a>
@@ -746,10 +753,10 @@ export default defineConfig({
       const pipImg = document.getElementById('hero-pip-img');
       const pipQuip = document.getElementById('hero-pip-quip');
       const states = [
-        { img: '/mascot/pip-bookmark.jpg', text: 'Woke in 0.4 ms · resumed at $pc (0 steps replayed)' },
-        { img: '/mascot/pip-saga.jpg', text: 'Compensations armed · LIFO rollback ready' },
-        { img: '/mascot/pip-vault.jpg', text: 'Secrets locked · PREMIER_E301 active' },
-        { img: '/mascot/pip-sleeping.jpg', text: 'Cell hibernating ($0 idle) · click Pip' },
+        { img: '/mascot/pip-bookmark.jpg', text: 'Woke in 0.4 ms \u00b7 resumed at $pc (0 steps replayed)' },
+        { img: '/mascot/pip-saga.jpg', text: 'Compensations armed \u00b7 LIFO rollback ready' },
+        { img: '/mascot/pip-vault.jpg', text: 'Secrets locked \u00b7 PREMIER_E301 active' },
+        { img: '/mascot/pip-sleeping.jpg', text: 'Cell hibernating ($0 idle) \u00b7 click Pip' },
       ];
       let sIdx = 0;
       pipBtn?.addEventListener('click', () => {
