@@ -16,11 +16,36 @@ export function scaffoldProject(
     private: true,
     type: "module",
     scripts: {
+      dev: "cf dev",
+      deploy: "cf deploy",
       check: "premier check src/refund.cell.ts --json",
       build: "premier compile src/refund.cell.ts -o dist/refund.cell.ts",
       test: "node --test test/refund.test.ts",
     },
   };
+
+  const cfConfig = `// Cloudflare CLI (cf 1.0 GA) typed configuration
+import { defineConfig, bindings, exports } from "cf/config";
+import * as entrypoint from "./dist/refund.cell.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: ${JSON.stringify(projectName)},
+    entrypoint,
+    compatibilityDate: "2026-12-08",
+    compatibilityFlags: ["nodejs_als"],
+    exports: {
+      RefundAgentCell: exports.durableObject({ storage: "sqlite" }),
+    },
+    env: {
+      REFUND_AGENT: bindings.durableObject({
+        worker: ${JSON.stringify(projectName)},
+        exportName: "RefundAgentCell",
+      }),
+    },
+  },
+});
+`;
 
   const cellSrc = `import { premier } from "@premier/core";
 import { durableGenerate } from "@premier/ai";
@@ -45,6 +70,7 @@ export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx,
 `;
 
   fs.writeFileSync(path.join(targetDir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+  fs.writeFileSync(path.join(targetDir, "cloudflare.config.ts"), cfConfig);
   fs.writeFileSync(path.join(targetDir, "src", "refund.cell.ts"), cellSrc);
-  return { targetDir, files: ["package.json", "src/refund.cell.ts"] };
+  return { targetDir, files: ["package.json", "cloudflare.config.ts", "src/refund.cell.ts"] };
 }

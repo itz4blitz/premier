@@ -46,14 +46,14 @@
 
 ---
 
-## 3. `premier.config.ts` Schema & Verified `wrangler.jsonc` Synthesis
+## 3. `premier.config.ts` Schema & Verified `cf` 1.0 `cloudflare.config.ts` Synthesis
 
-- **`defineConfig(config: PremierConfig)`** covers: `appId`, `compatibilityDate`, `typeOracle: { mode: "tsrs" | "tsgo-ipc", tsconfig, strictLocks }`, `auth`, `actors` (`codeUpdateStrategy`), `channels`, `streams`, `bundles` (`PREMIER_BUNDLES`, `PREMIER_LOADER`), `blobs` (`PREMIER_BLOBS` + jurisdictional `PREMIER_BLOBS_EU`/`FEDRAMP`), `containers` (`schedulingPolicy: "durable_object" | "default"`, `transport: "rpc"`), `bindings` (escape hatches for custom R2, D1, KV, Vectorize, Workers AI, Hyperdrive, Workers VPC, Queues, vars, secrets), `limits`, `observability`, `selfHost`, `deploy` (`tool: "wrangler" | "cf"`), and `cloudflare.transform` raw escape hatch.
-- **Verified Dec 2026 Synthesis Guardrails:**
-  1. Auto-emits `"compatibility_flags": ["nodejs_compat", "nodejs_als"]` (required for `stepBarrierALS.run()`).
-  2. Auto-emits `"placement": { "mode": "off" }` on multi-jurisdiction Edge Ingress Workers (preventing Smart Placement cross-Atlantic RTT penalties, ADR-0021).
+- **`defineConfig(config: PremierConfig)`** covers: `appId`, `compatibilityDate`, `typeOracle: { mode: "tsrs" | "tsgo-ipc", tsconfig, strictLocks }`, `auth`, `actors` (`codeUpdateStrategy`), `channels`, `streams`, `bundles` (`PREMIER_BUNDLES`, `PREMIER_LOADER`), `blobs` (`PREMIER_BLOBS` + jurisdictional `PREMIER_BLOBS_EU`/`FEDRAMP`), `containers` (`schedulingPolicy: "durable_object" | "default"`, `transport: "rpc"`), `bindings` (escape hatches for custom R2, D1, KV, Vectorize, Workers AI, Hyperdrive, Workers VPC, Queues, vars, secrets), `limits`, `observability`, `selfHost`, `deploy` (`tool: "cf" | "wrangler"`, **defaulting to `"cf"`** for Cloudflare CLI `cf` 1.0 GA released Dec 8, 2026), and `cloudflare.transform` raw escape hatch.
+- **Verified Dec 2026 `cf` 1.0 (`cf/config`) Synthesis Guardrails:**
+  1. Emits typed **`.premier/generated/cloudflare.config.ts`** importing `{ defineConfig, bindings, exports } from "cf/config"` and `import * as entrypoint from "./worker.ts" with { type: "cf-worker" }`, declaring every SQLite-backed Durable Object Cell declaratively via `exports.durableObject({ storage: "sqlite" })` (eliminating imperative legacy Wrangler `migrations` arrays!).
+  2. Auto-emits `compatibilityFlags: ["nodejs_als"]` (required for `stepBarrierALS.run()`) and `placement: { mode: "off" }` on multi-jurisdiction Edge Ingress Workers (preventing Smart Placement cross-Atlantic RTT penalties, ADR-0021).
   3. When `containers.schedulingPolicy === "durable_object"`, emits named `images: { ... }` and **rejects `maxInstances`** with exit code `2` (Cloudflare forbids `max_instances` under `durable_object` scheduling).
-  4. Auto-sets `"vars": { "SANDBOX_TRANSPORT": "rpc" }` and emits `.premier/generated/wrangler.jsonc` (plus optional `.premier/generated/cloudflare.config.ts` when `deploy.tool === "cf"`).
+  4. Auto-sets `SANDBOX_TRANSPORT: "rpc"` and dispatches **`cf dev` / `cf deploy`** by default (with legacy `.premier/generated/wrangler.jsonc` emitted only when `deploy.tool === "wrangler"`).
 
 ---
 

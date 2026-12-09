@@ -24,7 +24,7 @@
 | [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md) | Unified `@premier/core` API, `@premier/client` (`<=15 kB`) / `@premier/astro`/`tanstack` (`<=4 kB`), `<20 ms` Testing | DX / API | v5 Hardened |
 | [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md) | Typed Repository Layer, Synchronous `_premier:schema_watermark` KV Boot, `sqlparser 0.64.0` & Drizzle `>=0.44.7` | Storage / ORM | v5 Hardened |
 | [ADR-0018](ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md) | Rust `CfgIr`, Moore-Bisimulation STIR Subtyping (Ground-Only Memo), `DashMap` Guard-Drop FFI & RFC 8785 UTF-16 JCS | Compiler Spec | v5 Hardened |
-| [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md) | Zero-Wake Hibernatable `channel` Protocol, Credit-Based `stream`/SSE, `premier.config.ts` → `wrangler.jsonc` & `--json` CLI | Wire / CLI | v5 Hardened |
+| [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md) | Zero-Wake Hibernatable `channel` Protocol, Credit-Based `stream`/SSE, `premier.config.ts` → `cf` 1.0 `cloudflare.config.ts` & `--json` CLI | Wire / CLI | v5.4 Hardened |
 | [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) | `premier.mcp` v2 + Untrusted Code Mode, True O(1) `continueAsNew` + Chunk Reaping, 2-Phase `@premier/ai` (`usd_nanos`) & `PRMR` | AI / Agents | v5 Hardened |
 | [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md) | Jurisdictional Residency (`eu`/`fedramp`), Smart Placement Guard, Promoted LIFO Sagas (`blob_ids_json`) & Memory Budgets | Compliance / Scale | v5 Hardened |
 | [ADR-0022](ADR-0022-ecosystem-migration-and-adoption-guides.md) | Ecosystem Migration & Incremental Adoption Guides (Temporal, CF Workflows, Vercel WDK, Inngest, Astro, Hono, TanStack, Next.js) | Adoption / Interop | v5 Hardened |

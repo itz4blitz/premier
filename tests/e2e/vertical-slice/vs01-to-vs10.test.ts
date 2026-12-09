@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { checkFile, compileFile, emitWranglerConfig, inspectFile } from "../../../packages/cli/src/index.ts";
+import { checkFile, compileFile, emitCloudflareConfig, inspectFile } from "../../../packages/cli/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { durableGenerate } from "../../../packages/ai/src/index.ts";
 import { createPremierClient, PremierRpcError, type StandardSchemaV1 } from "../../../packages/client/src/index.ts";
@@ -420,7 +420,7 @@ test("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + evicti
   rt.close();
 });
 
-test("Client HTTP Batch RPC, Vite 8 4-tier plugin, wrangler.jsonc guardrails, and create-premier scaffolder", async () => {
+test("Client HTTP Batch RPC, Vite 8 4-tier plugin, cf 1.0 cloudflare.config.ts guardrails, and create-premier scaffolder", async () => {
   let batchRequests = 0;
   const client = createPremierClient({
     baseUrl: "https://api.premier.dev",
@@ -457,11 +457,19 @@ test("Client HTTP Batch RPC, Vite 8 4-tier plugin, wrangler.jsonc guardrails, an
   assert.ok(browserOut?.code.includes("createPremierClient"));
   assert.ok(!browserOut?.code.includes("STRIPE_KEY"), "Browser stub MUST strip all server code/secrets!");
 
-  const wranglerJson = JSON.parse(emitWranglerConfig({ name: "app", multiJurisdiction: true, cells: [{ binding: "CELL", className: "RefundCell" }] }));
-  assert.deepEqual(wranglerJson.compatibility_flags, ["nodejs_als"]);
-  assert.equal(wranglerJson.placement.mode, "off");
+  // cf 1.0 GA cloudflare.config.ts emitter: uses cf/config, exports.durableObject({ storage: "sqlite" }), nodejs_als, placement.mode="off" for multi-jurisdiction
+  const cfConfigTs = emitCloudflareConfig({
+    name: "app",
+    multiJurisdiction: true,
+    cells: [{ binding: "CELL", className: "RefundCell" }],
+  });
+  assert.ok(cfConfigTs.includes(`from "cf/config"`));
+  assert.ok(cfConfigTs.includes(`with { type: "cf-worker" }`));
+  assert.ok(cfConfigTs.includes(`RefundCell: exports.durableObject({ storage: "sqlite" })`));
+  assert.ok(cfConfigTs.includes(`compatibilityFlags: ["nodejs_als"]`));
+  assert.ok(cfConfigTs.includes(`placement: { mode: "off" }`));
   assert.throws(() =>
-    emitWranglerConfig({
+    emitCloudflareConfig({
       name: "app",
       containers: [{ name: "c", scheduling_policy: "durable_object", max_instances: 5 }],
     }),
@@ -469,6 +477,7 @@ test("Client HTTP Batch RPC, Vite 8 4-tier plugin, wrangler.jsonc guardrails, an
 
   const scaffoldDir = path.join(TMP_DIR, "scaffolded-app");
   const sc = scaffoldProject(scaffoldDir);
+  assert.equal(fs.existsSync(path.join(sc.targetDir, "cloudflare.config.ts")), true);
   assert.equal(fs.existsSync(path.join(sc.targetDir, "src", "refund.cell.ts")), true);
   assert.equal(checkFile(path.join(sc.targetDir, "src", "refund.cell.ts")).ok, true);
 });
