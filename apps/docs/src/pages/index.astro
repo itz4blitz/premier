@@ -1,6 +1,40 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // premier.dev — Quiet, editorial, zero-bloat landing page
+import { Code } from "astro:components";
+
+const premierTheme = {
+  name: "premier-dark",
+  type: "dark" as const,
+  colors: {
+    "editor.background": "transparent",
+    "editor.foreground": "#E4E4E7",
+  },
+  tokenColors: [
+    { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "#52525B", fontStyle: "italic" } },
+    { scope: ["keyword", "storage.type", "storage.modifier"], settings: { foreground: "#F97316" } },
+    { scope: ["keyword.operator"], settings: { foreground: "#A1A1AA" } },
+    { scope: ["string", "punctuation.definition.string"], settings: { foreground: "#86EFAC" } },
+    { scope: ["entity.name.function", "support.function", "meta.function-call"], settings: { foreground: "#7DD3FC" } },
+    { scope: ["support.class", "entity.name.type", "support.type"], settings: { foreground: "#C4B5FD" } },
+    { scope: ["variable.parameter"], settings: { foreground: "#FDBA74" } },
+    { scope: ["variable.other.property", "meta.object-literal.key"], settings: { foreground: "#E4E4E7" } },
+    { scope: ["punctuation"], settings: { foreground: "#71717A" } },
+  ],
+};
+
+const snippet = `export const refund = premier.durable(async (ctx, req) => {
+  const hold = await ctx.step("hold", {
+    run: () => stripe.hold(req.id, req.amount),
+    compensate: (h) => stripe.release(h.id),
+  });
+
+  // Hibernates the Durable Object — $0 idle
+  const ok = await ctx.waitEvent("approval", { timeout: "7d" });
+  if (!ok) throw new Error("declined");
+
+  await ctx.step("capture", () => stripe.capture(hold.id));
+});`;
 ---
 <!doctype html>
 <html lang="en">
@@ -110,20 +144,20 @@
       }
       .doc-link:hover { opacity: 0.85; }
 
-      pre {
+      pre.astro-code {
         margin: 0 0 64px;
         padding: 24px 0;
+        background: transparent !important;
         border-top: 1px solid var(--rule);
         border-bottom: 1px solid var(--rule);
         overflow-x: auto;
         font-family: var(--mono);
         font-size: 13px;
         line-height: 1.7;
-        color: #d4d4d8;
       }
-      .k { color: #f97316; }
-      .s { color: #a1a1aa; }
-      .c { color: #52525b; }
+      pre.astro-code code {
+        font-family: inherit;
+      }
 
       .notes {
         display: flex;
@@ -183,18 +217,7 @@
           <a class="doc-link" href="/docs/quickstart">Read the docs &rarr;</a>
         </div>
 
-        <pre><code><span class="k">export const</span> refund = premier.durable(<span class="k">async</span> (ctx, req) =&gt; &#123;
-  <span class="k">const</span> hold = <span class="k">await</span> ctx.step(<span class="s">"hold"</span>, &#123;
-    run: () =&gt; stripe.hold(req.id, req.amount),
-    compensate: (h) =&gt; stripe.release(h.id),
-  &#125;);
-
-  <span class="c">// Hibernates the Durable Object — $0 idle</span>
-  <span class="k">const</span> ok = <span class="k">await</span> ctx.waitEvent(<span class="s">"approval"</span>, &#123; timeout: <span class="s">"7d"</span> &#125;);
-  <span class="k">if</span> (!ok) <span class="k">throw new</span> Error(<span class="s">"declined"</span>);
-
-  <span class="k">await</span> ctx.step(<span class="s">"capture"</span>, () =&gt; stripe.capture(hold.id));
-&#125;);</code></pre>
+        <Code code={snippet} lang="ts" theme={premierTheme} />
 
         <div class="notes">
           <p>
