@@ -1,0 +1,21 @@
+[package]
+name = "premier_compiler_cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Native Rust Premier compiler CLI (`premier-compile`): check, compile, inspect, and lock-verify"
+
+[[bin]]
+name = "premier-compile"
+path = "src/main.rs"
+
+[dependencies]
+premier_analyzer = { path = "../premier_analyzer" }
+premier_ir = { path = "../premier_ir" }
+premier_lock = { path = "../premier_lock" }
+premier_lower = { path = "../premier_lower" }
+serde.workspace = true
+serde_json.workspace = true

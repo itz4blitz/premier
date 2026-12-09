@@ -816,6 +816,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "premier_analyzer"
+version = "0.1.0"
+dependencies = [
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "premier_oxc",
+ "rustc-hash",
+ "serde",
+]
+
+[[package]]
 name = "premier_cde"
 version = "0.1.0"
 dependencies = [
@@ -824,6 +838,36 @@ dependencies = [
  "hex",
  "proptest",
  "thiserror",
+]
+
+[[package]]
+name = "premier_compiler_cli"
+version = "0.1.0"
+dependencies = [
+ "premier_analyzer",
+ "premier_ir",
+ "premier_lock",
+ "premier_lower",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "premier_ir"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "premier_analyzer",
+ "premier_oxc",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -836,6 +880,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "premier_lower"
+version = "0.1.0"
+dependencies = [
+ "premier_ir",
+ "premier_oxc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

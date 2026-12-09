@@ -1,0 +1,15 @@
+[package]
+name = "premier_lower"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Replay-free switch($f.$pc) JavaScript state-machine emitter, EX_TABLE, and inspect metadata"
+
+[dependencies]
+premier_ir = { path = "../premier_ir" }
+premier_oxc = { path = "../premier_oxc" }
+serde.workspace = true
+serde_json.workspace = true
