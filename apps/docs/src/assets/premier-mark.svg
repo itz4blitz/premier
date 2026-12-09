@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Premier">
+  <defs>
+    <linearGradient id="p-plat-bevel" x1="32" y1="14" x2="94" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="38%" stop-color="#D4D4D8" />
+      <stop offset="72%" stop-color="#71717A" />
+      <stop offset="100%" stop-color="#A1A1AA" />
+    </linearGradient>
+    <linearGradient id="p-plat-face" x1="36" y1="18" x2="72" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F7F9" />
+      <stop offset="48%" stop-color="#D4D4DA" />
+      <stop offset="100%" stop-color="#9A9AA6" />
+    </linearGradient>
+    <linearGradient id="p-prism-base" x1="56" y1="64" x2="96" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2E2A72" />
+      <stop offset="45%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#7C5CFF" />
+    </linearGradient>
+    <linearGradient id="p-prism-refract" x1="94" y1="40" x2="62" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.72" />
+      <stop offset="52%" stop-color="#6D5EF8" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#312E81" stop-opacity="0.2" />
+    </linearGradient>
+    <linearGradient id="p-prism-rim" x1="94" y1="38" x2="55" y2="86" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0E7FF" />
+      <stop offset="42%" stop-color="#A5B4FC" />
+      <stop offset="75%" stop-color="#7C6BFF" />
+      <stop offset="100%" stop-color="#C4B5FD" />
+    </linearGradient>
+    <clipPath id="p-prism-clip">
+      <path d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z" />
+    </clipPath>
+  </defs>
+
+  <path
+    d="M 64 14 L 94 31.3 L 78 40.6 L 64 32.5 L 50 40.6 L 50 104.8 L 34 114 L 34 31.3 Z"
+    fill="url(#p-plat-bevel)"
+  />
+  <path
+    d="M 64 17.2 L 89 31.6 L 78 37.9 L 64 29.8 L 47.4 39.4 L 47.4 103.2 L 36.6 109.4 L 36.6 32.8 Z"
+    fill="url(#p-plat-face)"
+  />
+  <path
+    d="M 34.8 113 L 34.8 31.8 L 64 14.9 L 92.8 31.5"
+    stroke="#FFFFFF"
+    stroke-opacity="0.82"
+    stroke-width="1.2"
+    stroke-linejoin="miter"
+  />
+  <path
+    d="M 93 31.6 L 78 40.2 L 64 32.1 L 49.6 40.4 L 49.6 104.5 L 34.5 113.4"
+    stroke="#3F3F46"
+    stroke-opacity="0.7"
+    stroke-width="1.1"
+    stroke-linejoin="miter"
+  />
+
+  <g clip-path="url(#p-prism-clip)">
+    <path
+      d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z"
+      fill="url(#p-prism-base)"
+    />
+    <polygon
+      points="94,41 94,70 64,87.1 59.5,84.5"
+      fill="url(#p-prism-refract)"
+    />
+    <polygon
+      points="55.5,63.7 64,68.6 64,87.1 55.5,82.2"
+      fill="#1E1B4B"
+      fill-opacity="0.48"
+    />
+    <polygon
+      points="78,60.5 94,69.8 64,87.1 64,68.6"
+      fill="#8B5CF6"
+      fill-opacity="0.24"
+    />
+  </g>
+  <path
+    d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z"
+    stroke="url(#p-prism-rim)"
+    stroke-width="1.8"
+    stroke-linejoin="miter"
+  />
+  <path
+    d="M 93 38.4 L 78.4 46.9 L 78.4 60.7 L 64 69 L 56.2 64.5"
+    stroke="#E0E7FF"
+    stroke-opacity="0.7"
+    stroke-width="1"
+    stroke-linejoin="miter"
+  />
+</svg>

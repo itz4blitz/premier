@@ -13,6 +13,16 @@ export default defineConfig({
     starlight({
       title: "premier",
       description: "Durable TypeScript compiler & replay-free actor runtime for Cloudflare Workers and Durable Objects.",
+      favicon: "/favicon.svg",
+      logo: {
+        src: "./src/assets/premier-mark.svg",
+        alt: "premier",
+      },
+      head: [
+        { tag: "meta", attrs: { property: "og:image", content: "https://premier.dev/og-image.jpg" } },
+        { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" } },
+        { tag: "meta", attrs: { name: "twitter:image", content: "https://premier.dev/og-image.jpg" } },
+      ],
       disable404Route: true,
       social: [
         { icon: "github", label: "GitHub", href: "https://github.com/premier-dev/premier" },

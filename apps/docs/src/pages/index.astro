@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // premier.dev — Quiet, editorial, zero-bloat landing page
 import { Code } from "astro:components";
+import premierMarkSvg from "../assets/premier-mark.svg?raw";
 
 const premierTheme = {
   name: "premier-dark",
@@ -12,12 +13,12 @@ const premierTheme = {
   },
   tokenColors: [
     { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "#52525B", fontStyle: "italic" } },
-    { scope: ["keyword", "storage.type", "storage.modifier"], settings: { foreground: "#F97316" } },
+    { scope: ["keyword", "storage.type", "storage.modifier"], settings: { foreground: "#8B7CFF" } },
     { scope: ["keyword.operator"], settings: { foreground: "#A1A1AA" } },
     { scope: ["string", "punctuation.definition.string"], settings: { foreground: "#86EFAC" } },
     { scope: ["entity.name.function", "support.function", "meta.function-call"], settings: { foreground: "#7DD3FC" } },
     { scope: ["support.class", "entity.name.type", "support.type"], settings: { foreground: "#C4B5FD" } },
-    { scope: ["variable.parameter"], settings: { foreground: "#FDBA74" } },
+    { scope: ["variable.parameter"], settings: { foreground: "#A5B4FC" } },
     { scope: ["variable.other.property", "meta.object-literal.key"], settings: { foreground: "#E4E4E7" } },
     { scope: ["punctuation"], settings: { foreground: "#71717A" } },
   ],
@@ -46,6 +47,15 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
       name="description"
       content="A Rust compiler and replay-free durable actor runtime for Cloudflare Workers and Durable Objects."
     />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:title" content="premier — Durable TypeScript" />
+    <meta
+      property="og:description"
+      content="A Rust compiler and replay-free durable actor runtime for Cloudflare Workers and Durable Objects."
+    />
+    <meta property="og:image" content="https://premier.dev/og-image.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -60,7 +70,7 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         --muted: #8e8e93;
         --dim: #52525b;
         --rule: rgba(255, 255, 255, 0.08);
-        --accent: #f97316;
+        --accent: #7c6bff;
         --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       }
@@ -87,9 +97,22 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
         font-size: 14px;
       }
       .wordmark {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
         font-weight: 600;
         letter-spacing: -0.02em;
         color: var(--fg);
+      }
+      .wordmark-icon {
+        display: inline-flex;
+        width: 22px;
+        height: 22px;
+        flex-shrink: 0;
+      }
+      .wordmark-icon svg {
+        width: 100%;
+        height: 100%;
       }
       nav {
         display: flex;
@@ -192,7 +215,10 @@ const snippet = `export const refund = premier.durable(async (ctx, req) => {
   <body>
     <div class="col">
       <header>
-        <a class="wordmark" href="/">premier</a>
+        <a class="wordmark" href="/">
+          <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
+          <span>premier</span>
+        </a>
         <nav>
           <a href="/docs/quickstart">Docs</a>
           <a href="/playground">Playground</a>

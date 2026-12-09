@@ -16,9 +16,9 @@
   --sl-color-gray-4: #3f3f46;
   --sl-color-gray-5: #27272a;
   --sl-color-gray-6: #18181b;
-  --sl-color-accent-low: rgba(249, 115, 22, 0.14);
-  --sl-color-accent: #f97316;
-  --sl-color-accent-high: #fdba74;
+  --sl-color-accent-low: rgba(124, 107, 255, 0.16);
+  --sl-color-accent: #7c6bff;
+  --sl-color-accent-high: #c4b5fd;
   --sl-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -26,4 +26,10 @@
 .site-title {
   font-weight: 600;
   letter-spacing: -0.025em;
+  gap: 0.55rem;
+}
+
+.site-title img {
+  height: 22px;
+  width: auto;
 }
