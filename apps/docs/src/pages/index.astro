@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev: editorial, atmospheric landing page with ambient Pip art and interactive Shiki showcase
+// premier.dev: restrained, editorial landing page with one transparent hand-inked Fox hero mark
 import { Code } from "astro:components";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
 import { premierDarkTheme } from "../styles/premier-theme";
@@ -32,7 +32,7 @@ export const refund = premier.durable(
       compensate: async (h) => stripe.release(await key.reveal(), h.id),
     });
 
-    // Hibernates the Durable Object at $0 idle for up to 7 days
+    // Hibernates at $0 idle for up to 7 days
     const ok = await ctx.waitEvent<boolean>("approval", { timeout: "7d" });
     if (!ok) throw new Error("declined");
 
@@ -72,7 +72,7 @@ export const Refund = Object.freeze({
     lang: "ts" as const,
     code: `import test from "node:test";
 import assert from "node:assert/strict";
-import { createTestRuntime, verifyCrashSafety } from "@premier/testing";
+import { createTestRuntime } from "@premier/testing";
 import { Refund } from "../src/generated/refund.compiled.ts";
 
 test("survives eviction and 7-day timeout in < 20 ms", async () => {
@@ -159,28 +159,23 @@ export default defineConfig({
       }
       a { color: inherit; text-decoration: none; }
 
-      /* Whisper-subtle top architectural hairline + barely-there cool sheen */
-      .aurora {
+      .edge-line {
         position: fixed;
         inset: 0 0 auto 0;
-        height: 420px;
+        height: 1px;
         pointer-events: none;
-        background:
-          linear-gradient(90deg, transparent 12%, rgba(167, 153, 255, 0.32) 50%, transparent 88%) top / 100% 1px no-repeat,
-          radial-gradient(ellipse 75% 42% at 50% -14%, rgba(124, 107, 255, 0.06), transparent 68%),
-          radial-gradient(ellipse 45% 25% at 50% -6%, rgba(255, 255, 255, 0.025), transparent 65%);
-        z-index: 0;
+        background: linear-gradient(90deg, transparent 12%, rgba(167, 153, 255, 0.35) 50%, transparent 88%);
+        z-index: 2;
       }
 
       .wrap {
         position: relative;
         z-index: 1;
-        max-width: 980px;
+        max-width: 960px;
         margin: 0 auto;
         padding: 0 28px;
       }
 
-      /* Navigation */
       header {
         padding: 32px 0 64px;
         display: flex;
@@ -211,13 +206,13 @@ export default defineConfig({
       nav a { transition: color 0.15s; }
       nav a:hover { color: var(--fg); }
 
-      /* Hero: asymmetric editorial split with large ambient floating Pip */
+      /* Hero: crisp split with ONE transparent hand-inked Fox drawn directly on #09090B */
       .hero {
         display: grid;
-        grid-template-columns: minmax(0, 1.25fr) minmax(240px, 0.85fr);
+        grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.85fr);
         align-items: center;
         gap: 32px;
-        padding-bottom: 72px;
+        padding-bottom: 64px;
       }
       h1 {
         font-size: clamp(36px, 4.8vw, 54px);
@@ -225,30 +220,28 @@ export default defineConfig({
         letter-spacing: -0.04em;
         line-height: 1.06;
         margin-bottom: 20px;
-        background: linear-gradient(180deg, #ffffff 30%, #b8b8c8 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
+        color: var(--fg);
       }
       .lead {
-        font-size: 17px;
+        font-size: 16.5px;
         line-height: 1.65;
         color: var(--muted);
-        max-width: 520px;
-        margin-bottom: 34px;
+        max-width: 500px;
+        margin-bottom: 32px;
       }
       .cta-row {
         display: flex;
         align-items: center;
-        gap: 16px;
+        gap: 14px;
         flex-wrap: wrap;
       }
       .primary-btn {
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        height: 42px;
-        padding: 0 20px;
-        border-radius: 9px;
+        height: 40px;
+        padding: 0 18px;
+        border-radius: 8px;
         background: var(--accent);
         color: #ffffff;
         font-size: 14px;
@@ -260,10 +253,10 @@ export default defineConfig({
         transform: translateY(-1px);
       }
       .install {
-        height: 42px;
-        padding: 0 15px;
-        border-radius: 9px;
-        background: rgba(255, 255, 255, 0.03);
+        height: 40px;
+        padding: 0 14px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.025);
         border: 1px solid var(--rule);
         font-family: var(--mono);
         font-size: 13px;
@@ -272,70 +265,56 @@ export default defineConfig({
         display: inline-flex;
         align-items: center;
         gap: 10px;
-        transition: border-color 0.15s, background 0.15s;
+        transition: border-color 0.15s;
       }
-      .install:hover {
-        border-color: rgba(124, 107, 255, 0.45);
-        background: rgba(124, 107, 255, 0.07);
-      }
+      .install:hover { border-color: rgba(124, 107, 255, 0.45); }
       .install .p { color: var(--dim); user-select: none; }
       .install .copied { font-family: var(--sans); font-size: 12px; color: var(--accent-bright); }
 
-      /* Hero mascot stage: completely borderless, seamlessly blended into #09090B */
-      .hero-pip {
-        position: relative;
+      /* Hero hand-inked transparent Fox: zero box, zero blend haze, drawn right on the page */
+      .hero-fox {
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
       }
-      .hero-pip-btn {
-        position: relative;
+      .hero-fox-btn {
         background: transparent;
         border: none;
         padding: 0;
         cursor: pointer;
-        animation: floatSlow 6s ease-in-out infinite;
-        transition: transform 0.25s ease;
+        transition: transform 0.22s ease;
       }
-      .hero-pip-btn:hover { transform: scale(1.03); }
-      .hero-pip-btn img {
+      .hero-fox-btn:hover { transform: translateY(-3px); }
+      .hero-fox-btn img {
         display: block;
-        width: min(330px, 100%);
+        width: min(290px, 100%);
         height: auto;
-        mix-blend-mode: lighten;
-        -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
-        mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
+        filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.55));
       }
-      .hero-pip-quip {
-        margin-top: 6px;
+      .hero-fox-quip {
+        margin-top: 10px;
         font-family: var(--mono);
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--dim);
-        min-height: 20px;
+        min-height: 18px;
         transition: color 0.15s;
       }
-      .hero-pip-quip.active { color: var(--accent-bright); }
+      .hero-fox-quip.active { color: var(--accent-bright); }
 
-      @keyframes floatSlow {
-        0%, 100% { transform: translateY(0); }
-        50% { transform: translateY(-9px); }
-      }
-
-      /* Proof bar: pure typography, no boxes */
       .metrics {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 20px;
-        padding: 26px 0;
+        padding: 24px 0;
         border-top: 1px solid var(--rule);
         border-bottom: 1px solid var(--rule);
-        margin-bottom: 72px;
+        margin-bottom: 56px;
       }
       .metric strong {
         display: block;
         font-family: var(--mono);
-        font-size: 20px;
+        font-size: 19px;
         font-weight: 500;
         color: var(--fg);
         letter-spacing: -0.02em;
@@ -348,8 +327,8 @@ export default defineConfig({
 
       /* Single flush interactive Shiki code showcase */
       .showcase {
-        margin-bottom: 96px;
-        border-radius: 12px;
+        margin-bottom: 76px;
+        border-radius: 10px;
         background: var(--surface);
         border: 1px solid rgba(255, 255, 255, 0.05);
         overflow: hidden;
@@ -363,15 +342,12 @@ export default defineConfig({
         border-bottom: 1px solid rgba(255, 255, 255, 0.05);
         overflow-x: auto;
       }
-      .tabs {
-        display: flex;
-        gap: 4px;
-      }
+      .tabs { display: flex; gap: 4px; }
       .tab {
         background: none;
         border: none;
         border-bottom: 2px solid transparent;
-        padding: 13px 14px 11px;
+        padding: 12px 14px 10px;
         font-family: var(--mono);
         font-size: 12.5px;
         color: var(--dim);
@@ -395,7 +371,7 @@ export default defineConfig({
       .panel.active { display: block; }
       .panel :global(pre.astro-code) {
         margin: 0;
-        padding: 24px 26px;
+        padding: 22px 24px;
         background: transparent !important;
         overflow-x: auto;
         font-family: var(--mono);
@@ -403,111 +379,41 @@ export default defineConfig({
         line-height: 1.7;
       }
 
-      /* Editorial alternating spreads with large ambient borderless Pip art */
-      .spreads {
-        display: flex;
-        flex-direction: column;
-        gap: 88px;
-        margin-bottom: 104px;
-      }
-      .spread {
+      /* Pure typographic 2x2 pillars: zero cards, zero mascot spam */
+      .pillars {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) 260px;
-        align-items: center;
-        gap: 48px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 44px 56px;
+        margin-bottom: 84px;
       }
-      .spread.flip {
-        grid-template-columns: 260px minmax(0, 1fr);
+      .pillar {
+        padding-top: 20px;
+        border-top: 1px solid var(--rule);
       }
-      .spread.flip .spread-art { order: -1; }
-      .eyebrow {
-        display: inline-block;
-        font-family: var(--mono);
-        font-size: 12px;
-        color: var(--accent-bright);
-        margin-bottom: 10px;
-      }
-      .spread h2 {
-        font-size: clamp(24px, 3.2vw, 32px);
+      .pillar h2 {
+        font-size: 17px;
         font-weight: 600;
-        letter-spacing: -0.03em;
-        line-height: 1.15;
-        margin-bottom: 14px;
+        letter-spacing: -0.02em;
+        margin-bottom: 10px;
+        color: var(--fg);
       }
-      .spread p {
-        font-size: 15.5px;
-        line-height: 1.7;
+      .pillar p {
+        font-size: 14.5px;
+        line-height: 1.65;
         color: var(--muted);
-        margin-bottom: 16px;
+        margin-bottom: 12px;
       }
-      .spread p code, .closing h2 code {
+      .pillar code {
         font-family: var(--mono);
         font-size: 0.88em;
         color: #c4b5fd;
       }
-      .spread a.more {
-        font-size: 14px;
+      .pillar a {
+        font-size: 13.5px;
         font-weight: 500;
         color: var(--accent-bright);
       }
-      .spread a.more:hover { opacity: 0.8; }
-      .spread-art {
-        position: relative;
-        display: flex;
-        justify-content: center;
-      }
-      .spread-art::before {
-        content: "";
-        position: absolute;
-        inset: 20%;
-        border-radius: 999px;
-        background: radial-gradient(circle, rgba(124, 107, 255, 0.055), transparent 74%);
-        filter: blur(28px);
-        pointer-events: none;
-      }
-      .spread-art img {
-        position: relative;
-        display: block;
-        width: 240px;
-        height: 240px;
-        object-fit: contain;
-        mix-blend-mode: lighten;
-        -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
-        mask-image: radial-gradient(circle at 50% 50%, #000 58%, transparent 94%);
-      }
-
-      /* Closing band */
-      .closing {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 210px;
-        align-items: center;
-        gap: 32px;
-        padding: 48px 0 64px;
-        border-top: 1px solid var(--rule);
-      }
-      .closing h2 {
-        font-size: clamp(24px, 3.5vw, 34px);
-        font-weight: 600;
-        letter-spacing: -0.03em;
-        margin-bottom: 12px;
-      }
-      .closing p {
-        font-size: 15.5px;
-        color: var(--muted);
-        margin-bottom: 24px;
-        max-width: 480px;
-        line-height: 1.65;
-      }
-      .closing img {
-        display: block;
-        width: 200px;
-        height: 200px;
-        object-fit: contain;
-        mix-blend-mode: lighten;
-        -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 56%, transparent 94%);
-        mask-image: radial-gradient(circle at 50% 50%, #000 56%, transparent 94%);
-        margin-left: auto;
-      }
+      .pillar a:hover { opacity: 0.8; }
 
       footer {
         padding: 26px 0 56px;
@@ -522,21 +428,16 @@ export default defineConfig({
       footer a:hover { color: var(--fg); }
       .flinks { display: flex; gap: 22px; }
 
-      @media (max-width: 780px) {
+      @media (max-width: 760px) {
         header { padding: 24px 0 40px; }
-        .hero, .spread, .spread.flip, .closing {
-          grid-template-columns: 1fr;
-          gap: 28px;
-        }
-        .spread.flip .spread-art { order: 0; }
+        .hero, .pillars { grid-template-columns: 1fr; gap: 32px; }
         .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .hero-pip-btn img { width: 230px; }
-        .spread-art img, .closing img { width: 190px; height: 190px; margin: 0 auto; }
+        .hero-fox-btn img { width: 220px; }
       }
     </style>
   </head>
   <body>
-    <div class="aurora" aria-hidden="true"></div>
+    <div class="edge-line" aria-hidden="true"></div>
 
     <div class="wrap">
       <header>
@@ -571,11 +472,11 @@ export default defineConfig({
             </div>
           </div>
 
-          <div class="hero-pip">
-            <button id="hero-pip-btn" class="hero-pip-btn" type="button" aria-label="Wake Pip">
-              <img id="hero-pip-img" src="/mascot/pip-sleeping.jpg" alt="Pip sleeping on a hexagonal Cell" width="330" height="330" />
+          <div class="hero-fox">
+            <button id="hero-fox-btn" class="hero-fox-btn" type="button" aria-label="Click mascot">
+              <img src="/mascot/fox-hero.png" alt="Hand-inked Premier fox mascot" width="290" height="290" />
             </button>
-            <span id="hero-pip-quip" class="hero-pip-quip">Cell hibernating ($0 idle) &middot; click Pip</span>
+            <span id="hero-fox-quip" class="hero-fox-quip"></span>
           </div>
         </section>
 
@@ -622,97 +523,47 @@ export default defineConfig({
           ))}
         </section>
 
-        <section class="spreads">
-          <article class="spread">
-            <div>
-              <span class="eyebrow">01 / COMPILED, NOT REPLAYED</span>
-              <h2>Jump straight to the next line.</h2>
-              <p>
-                Premier lowers standard async TypeScript with Oxc into a flat
-                <code>switch ($f.$pc)</code> state machine. Backward liveness deletes dead
-                variables before writing to SQLite, so waking after a crash or a 7-day
-                sleep resumes in O(1) with zero history replay.
-              </p>
-              <a class="more" href="/docs/architecture">Explore the interactive architecture &rarr;</a>
-            </div>
-            <div class="spread-art">
-              <img src="/mascot/pip-bookmark.jpg" alt="Pip jumping straight to a blue-violet bookmark" width="240" height="240" loading="lazy" />
-            </div>
-          </article>
-
-          <article class="spread flip">
-            <div>
-              <span class="eyebrow">02 / PROMOTED LIFO SAGAS</span>
-              <h2>Built-in undo across parallel branches.</h2>
-              <p>
-                Attach a <code>compensate</code> handler directly to any step. When a later
-                call throws or the workflow cancels, Premier skips broad
-                <code>catch {}</code> blocks, runs <code>finally</code>, and unwinds completed
-                work in strict reverse order, even across isolate evictions.
-              </p>
-              <a class="more" href="/docs/sagas">See Sagas &amp; Rollback &rarr;</a>
-            </div>
-            <div class="spread-art">
-              <img src="/mascot/pip-saga.jpg" alt="Pip pressing the glowing Saga rewind button" width="240" height="240" loading="lazy" />
-            </div>
-          </article>
-
-          <article class="spread">
-            <div>
-              <span class="eyebrow">03 / COMPILE-TIME SECURITY</span>
-              <h2>Secrets cannot cross checkpoints.</h2>
-              <p>
-                Hold opaque <code>SecretRef</code> handles across sleeps and reveal them
-                strictly inside <code>ctx.step</code>. Any accidental leak fails compilation
-                with <code>PREMIER_E301</code>, while runtime error normalization scrubs raw,
-                URL-encoded, Base64, and HTTP Basic secrets automatically.
-              </p>
-              <a class="more" href="/docs/security">Read Secrets &amp; Security &rarr;</a>
-            </div>
-            <div class="spread-art">
-              <img src="/mascot/pip-vault.jpg" alt="Pip guarding a glowing blue-violet padlock" width="240" height="240" loading="lazy" />
-            </div>
-          </article>
-
-          <article class="spread flip">
-            <div>
-              <span class="eyebrow">04 / MILLISECOND SIMULATION</span>
-              <h2>Fuzz every crash boundary locally.</h2>
-              <p>
-                Run workflows on in-memory <code>node:sqlite</code> with a virtual clock
-                that fast-forwards multi-week sleeps in under a millisecond. Call
-                <code>verifyCrashSafety</code> to inject an eviction before and after every
-                step and prove bit-identical recovery.
-              </p>
-              <a class="more" href="/docs/testing">Read Testing (&lt;20 ms) &rarr;</a>
-            </div>
-            <div class="spread-art">
-              <img src="/mascot/pip-timetravel.jpg" alt="Pip spinning a virtual fast-forward clock" width="240" height="240" loading="lazy" />
-            </div>
-          </article>
-        </section>
-
-        <section class="closing">
-          <div>
-            <h2>One codebase. Zero glue.</h2>
+        <section class="pillars" aria-label="Core capabilities">
+          <div class="pillar">
+            <h2>Compiled, not replayed.</h2>
             <p>
-              Durable workflows, promoted sagas, Hibernatable WebSockets, cron, rate
-              limiting, and AI spend caps compiled from standard TypeScript. Test locally
-              in milliseconds and deploy straight to the edge.
+              Lowers async TypeScript with Oxc into a flat <code>switch ($f.$pc)</code>
+              state machine with dead-slot collection, resuming after crashes in O(1).
             </p>
-            <div class="cta-row">
-              <a class="primary-btn" href="/docs/quickstart">Start in 60 seconds &rarr;</a>
-              <a class="install" href="/docs/explained-simply">Read Explained Simply</a>
-            </div>
+            <a href="/docs/architecture">Architecture &rarr;</a>
           </div>
-          <img src="/mascot/pip-deploy.jpg" alt="Pip surfing a cloud hoverboard" width="200" height="200" loading="lazy" />
+          <div class="pillar">
+            <h2>Promoted LIFO sagas.</h2>
+            <p>
+              Attach <code>compensate</code> handlers to any step. Failures and
+              un-swallowable cancellations unwind completed work in strict reverse order.
+            </p>
+            <a href="/docs/sagas">Sagas &amp; Rollback &rarr;</a>
+          </div>
+          <div class="pillar">
+            <h2>Compile-time secret boundaries.</h2>
+            <p>
+              Hold opaque <code>SecretRef</code> handles across sleeps and reveal strictly
+              inside <code>ctx.step</code>. Accidental leaks fail build with
+              <code>PREMIER_E301</code>.
+            </p>
+            <a href="/docs/security">Secrets &amp; Security &rarr;</a>
+          </div>
+          <div class="pillar">
+            <h2>Millisecond crash fuzzing.</h2>
+            <p>
+              Fast-forward 7-day sleeps on in-memory <code>node:sqlite</code> and call
+              <code>verifyCrashSafety</code> to prove bit-identical recovery at every step.
+            </p>
+            <a href="/docs/testing">Testing (&lt;20 ms) &rarr;</a>
+          </div>
         </section>
       </main>
 
       <footer>
         <span>MIT / Apache-2.0 &middot; Open Source</span>
         <div class="flinks">
-          <a href="/docs/quickstart">Quickstart</a>
+          <a href="/docs/explained-simply">Explained Simply</a>
           <a href="/docs/primitives">Channels &amp; AI</a>
           <a href="/docs/faq">FAQ</a>
           <a href="/llms.txt">llms.txt</a>
@@ -722,7 +573,6 @@ export default defineConfig({
     </div>
 
     <script is:inline>
-      // Copy install command
       const copyBtn = document.getElementById('copy-cmd');
       const copyState = document.getElementById('copy-state');
       copyBtn?.addEventListener('click', async () => {
@@ -735,7 +585,6 @@ export default defineConfig({
         } catch {}
       });
 
-      // Code showcase tabs
       const tabBtns = document.querySelectorAll('[data-tab]');
       const panels = document.querySelectorAll('[data-panel]');
       tabBtns.forEach((btn) => {
@@ -750,25 +599,20 @@ export default defineConfig({
         });
       });
 
-      // Interactive hero Pip Easter egg
-      const pipBtn = document.getElementById('hero-pip-btn');
-      const pipImg = document.getElementById('hero-pip-img');
-      const pipQuip = document.getElementById('hero-pip-quip');
-      const states = [
-        { img: '/mascot/pip-bookmark.jpg', text: 'Woke in 0.4 ms \u00b7 resumed at $pc (0 steps replayed)' },
-        { img: '/mascot/pip-saga.jpg', text: 'Compensations armed \u00b7 LIFO rollback ready' },
-        { img: '/mascot/pip-vault.jpg', text: 'Secrets locked \u00b7 PREMIER_E301 active' },
-        { img: '/mascot/pip-sleeping.jpg', text: 'Cell hibernating ($0 idle) \u00b7 click Pip' },
+      const foxBtn = document.getElementById('hero-fox-btn');
+      const foxQuip = document.getElementById('hero-fox-quip');
+      const quips = [
+        'Woke in 0.4 ms \u00b7 0 steps replayed',
+        '$0.000000 billed while idle',
+        'Sagas armed \u00b7 LIFO rollback ready',
+        'PREMIER_E301 watching your secrets',
       ];
-      let sIdx = 0;
-      pipBtn?.addEventListener('click', () => {
-        const next = states[sIdx % states.length];
-        if (pipImg) pipImg.src = next.img;
-        if (pipQuip) {
-          pipQuip.textContent = next.text;
-          pipQuip.classList.toggle('active', sIdx % states.length !== states.length - 1);
-        }
-        sIdx++;
+      let qIdx = 0;
+      foxBtn?.addEventListener('click', () => {
+        if (!foxQuip) return;
+        foxQuip.textContent = quips[qIdx % quips.length];
+        foxQuip.classList.add('active');
+        qIdx++;
       });
     </script>
   </body>
