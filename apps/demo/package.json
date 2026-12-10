@@ -1,0 +1,25 @@
+{
+  "name": "@premierdev/demo",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "node src/build-cell.ts",
+    "dev": "node src/build-cell.ts && cf dev",
+    "cf:dev": "node src/build-cell.ts && cf dev",
+    "cf:deploy": "node src/build-cell.ts && cf deploy",
+    "test": "node --test test/demo.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@premierdev/cde": "workspace:*",
+    "@premierdev/core": "workspace:*",
+    "@premierdev/runtime": "workspace:*"
+  },
+  "devDependencies": {
+    "@premierdev/cli": "workspace:*",
+    "cf": "^1.0.0",
+    "wrangler": "^4.172.1"
+  }
+}
