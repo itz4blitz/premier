@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { RefundCell } from "../../../examples/ai-approval-agent/src/worker.ts";
-import { createWorkerdShapedState, fireAlarms, signedRpc } from "./helpers.ts";
+import workerDefault, { RefundCell } from "../../../examples/ai-approval-agent/src/worker.ts";
+import { createNamespace, createWorkerdShapedState, fireAlarms, signedRpc } from "./helpers.ts";
 
 const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "examples", "ai-approval-agent");
 // `cf` is the example's own devDependency; @cloudflare/config is what `cf/config` re-exports and validates with.
@@ -72,4 +72,17 @@ test("example worker: its cell serves signed RPC on the real storage shape and w
   assert.equal(done.status, "COMPLETED");
   assert.deepEqual([done.result.status, done.result.holdId], ["refunded", "hold_ord_1_4900"]);
   assert.equal(state.alarmAtMs, null, "nothing is left to wake");
+});
+
+test("RPC-4: example worker rejects unsigned non-POST /_premier/rpc without creating a Durable Object", async () => {
+  const key = "example-test-hmac-key-0123456789";
+  const ns = createNamespace((name) => new RefundCell(createWorkerdShapedState(name), { PREMIER_RPC_KEY: key }));
+  for (const method of ["GET", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]) {
+    const res = await workerDefault.fetch(
+      new Request("https://app.example/_premier/rpc", { method, headers: { "x-premier-cell": `attacker-${method}` } }),
+      { REFUND_CELL: ns, PREMIER_RPC_KEY: key },
+    );
+    assert.equal(res.status, 404, `${method} /_premier/rpc must 404`);
+  }
+  assert.equal(ns.cells.size, 0, "no Durable Object was instantiated");
 });

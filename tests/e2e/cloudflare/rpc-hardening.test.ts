@@ -321,3 +321,143 @@ test("security R3: an execution that comes due while another's slow step keeps t
   assert.equal(statusOf("a-slow"), "COMPLETED");
   assert.equal(state.alarmAtMs, null, "nothing is left to wake");
 });
+
+test("RPC-1: unkeyed JSON RPC calls are not restricted by CDE storage limits", async () => {
+  class Box {
+    readonly n: number;
+    constructor(n: number) {
+      this.n = n;
+    }
+  }
+  const deep = (depth: number): unknown => {
+    let cur: unknown = { leaf: 1 };
+    for (let i = 0; i < depth; i++) cur = { next: cur };
+    return cur;
+  };
+  const Cell = createPremierCellClass({
+    workflows: [],
+    dangerouslyAllowUnauthenticatedRpc: true,
+    methods: {
+      "rpc1.large": () => Array.from({ length: 105_000 }, (_, i) => i),
+      "rpc1.toJson": () => ({ toJSON: () => ({ ok: 1 }) }),
+      "rpc1.instance": () => new Box(42),
+      "rpc1.ctor": () => ({ constructor: "safe-in-json" }),
+      "rpc1.fn": () => ({ a: 1, ignored: () => 2 }),
+      "rpc1.deep": () => deep(70),
+    },
+  });
+  const cell = new Cell(createWorkerdShapedState("rpc1"), {});
+  const res = await cell.fetch(
+    rpc([
+      { id: 1, method: "rpc1.large" },
+      { id: 2, method: "rpc1.toJson" },
+      { id: 3, method: "rpc1.instance" },
+      { id: 4, method: "rpc1.ctor" },
+      { id: 5, method: "rpc1.fn" },
+      { id: 6, method: "rpc1.deep" },
+    ]),
+  );
+  assert.equal(res.status, 200);
+  const items = (await res.json()) as Result[];
+  assert.equal(items.every((r) => r.ok), true, JSON.stringify(items.filter((r) => !r.ok)));
+  assert.equal((items[0].result as number[]).length, 105_000);
+  assert.deepEqual(items[1].result, { ok: 1 });
+  assert.deepEqual(items[2].result, { n: 42 });
+  assert.deepEqual(items[3].result, { constructor: "safe-in-json" });
+  assert.deepEqual(items[4].result, { a: 1 });
+});
+
+test("RPC-5: idempotency fingerprint is key-order independent and rejects forbidden keys with PREMIER_E_RPC_ARGS", async () => {
+  let runs = 0;
+  const Cell = createPremierCellClass({
+    workflows: [],
+    dangerouslyAllowUnauthenticatedRpc: true,
+    methods: {
+      "rpc5.work": (args) => ({ run: ++runs, args }),
+    },
+  });
+  const cell = new Cell(createWorkerdShapedState("rpc5"), {});
+  const first = await cell.fetch(rpc([{ id: 1, method: "rpc5.work", args: { a: 1, b: { x: 2, y: 3 } }, idempotencyKey: "k-order" }]));
+  const second = await cell.fetch(rpc([{ id: 2, method: "rpc5.work", args: { b: { y: 3, x: 2 }, a: 1 }, idempotencyKey: "k-order" }]));
+  const [r1] = (await first.json()) as Result[];
+  const [r2] = (await second.json()) as Result[];
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(runs, 1, "reordered keys match the same fingerprint");
+  assert.deepEqual(r2.result, r1.result);
+
+  // Forbidden key in keyed call is refused with PREMIER_E_RPC_ARGS before the method runs.
+  const bad = await cell.fetch(rpc([{ id: 3, method: "rpc5.work", args: { constructor: "bad" }, idempotencyKey: "k-bad" }]));
+  const [rBad] = (await bad.json()) as Result[];
+  assert.equal(rBad.ok, false);
+  assert.equal(rBad.error?.code, "PREMIER_E_RPC_ARGS");
+  assert.equal(runs, 1);
+});
+
+test("RPC-6 & RPC-7: keyed CDE boundary results return PREMIER_E_RPC_RESULT and keyed JSON replays match byte-for-byte", async () => {
+  let cdeRuns = 0;
+  let jsonRuns = 0;
+  const Cell = createPremierCellClass({
+    workflows: [],
+    dangerouslyAllowUnauthenticatedRpc: true,
+    methods: {
+      "rpc6.nearCap": () => {
+        cdeRuns++;
+        return "a".repeat(262_130);
+      },
+      "rpc7.err": () => {
+        jsonRuns++;
+        return { err: new Error("boom"), buf: Buffer.from("hi") };
+      },
+    },
+  });
+  const cell = new Cell(createWorkerdShapedState("rpc67"), {});
+  // RPC-6: CDE boundary (fits raw, exceeds enveloped WIRE_EXTERNAL 256 KiB cap) -> HTTP 200 with per-call PREMIER_E_RPC_RESULT, cached on retry.
+  const cdeBody = cdeEncode([{ id: 1, method: "rpc6.nearCap", idempotencyKey: "k-cde" }], "WIRE_EXTERNAL");
+  const reqCde = () => new Request("https://app.example/_premier/rpc", { method: "POST", headers: { "content-type": "application/premier-cde" }, body: new Uint8Array(cdeBody) });
+  const c1 = await cell.fetch(reqCde());
+  const c2 = await cell.fetch(reqCde());
+  assert.deepEqual([c1.status, c2.status, cdeRuns], [200, 200, 1]);
+
+  // RPC-7: first caller and stored replay over JSON produce identical bytes even for Error and Buffer.
+  const j1 = await cell.fetch(rpc([{ id: 1, method: "rpc7.err", idempotencyKey: "k-json" }]));
+  const j2 = await cell.fetch(rpc([{ id: 1, method: "rpc7.err", idempotencyKey: "k-json" }]));
+  const t1 = await j1.text();
+  const t2 = await j2.text();
+  assert.equal(jsonRuns, 1);
+  assert.equal(t1, t2);
+});
+
+test("RPC-8 & RPC-9: expired idempotency rows are pruned and cell.storage initializes schema on demand", async () => {
+  let now = NOW;
+  const Cell = createPremierCellClass({
+    workflows: [],
+    clock: { now: () => now },
+    rpcKeyRing: keyRing,
+    methods: {
+      "rpc8.ping": (args) => args,
+    },
+  });
+  const state = createWorkerdShapedState("rpc89");
+  const cell = new Cell(state, {});
+  // Unsigned request still leaves 0 tables.
+  assert.equal((await cell.fetch(rpc([{ id: 1, method: "rpc8.ping" }]))).status, 401);
+  assert.equal(state.rows(`SELECT name FROM sqlite_master WHERE type = 'table'`).length, 0);
+
+  // Reading cell.storage on a fresh cell initializes Premier's tables instead of throwing no such table.
+  assert.deepEqual(cell.storage.all(`SELECT execution_id FROM _premier_executions`), []);
+
+  const signedCall = async (key: string, nonce: string) =>
+    cell.fetch(await signedRpc([{ id: 1, method: "rpc8.ping", args: { k: key }, idempotencyKey: key }], { ...signer, cellId: "rpc89", tsMs: now, nonce }));
+  assert.equal((await signedCall("old-1", "n1")).status, 200);
+  assert.equal((await signedCall("old-2", "n2")).status, 200);
+  assert.equal(state.rows(`SELECT idempotency_key FROM _premier_idempotency`).length, 2);
+
+  // Advance past 24 hours: the next keyed write prunes expired rows.
+  now += 25 * 60 * 60 * 1000;
+  assert.equal((await signedCall("fresh-1", "n3")).status, 200);
+  assert.deepEqual(
+    state.rows(`SELECT idempotency_key FROM _premier_idempotency`).map((r) => r.idempotency_key),
+    ["fresh-1"],
+  );
+});

@@ -130,13 +130,14 @@ export class RefundCell {
   }
 }
 
-// With the key ring the handler checks an RPC request's signature and size itself, so a caller without the key never
-// reaches (and so never creates) a Durable Object. Only a signed RPC request names its cell; the open demo routes all
-// share the one "demo" cell.
+// With the key ring the handler checks a POST /_premier/rpc request's signature and size itself, so a caller without
+// the key never reaches (and so never creates) a Durable Object. Only a signed POST RPC request names its cell; the
+// open demo routes all share the one "demo" cell.
 const cells = createPremierWorkerHandler({
   cellBindingName: "REFUND_CELL",
   rpcKeyRing,
-  resolveCellKey: (request) => (new URL(request.url).pathname === "/_premier/rpc" && request.headers.get("x-premier-cell")) || "demo",
+  resolveCellKey: (request) =>
+    (request.method === "POST" && new URL(request.url).pathname === "/_premier/rpc" && request.headers.get("x-premier-cell")) || "demo",
 });
 
 export default {

@@ -61,39 +61,21 @@ export function createPremierClient({
   fetch: fetchFn = globalThis.fetch,
   headers = {},
   batching = true,
+  maxBodyBytes = 1024 * 1024,
 }: {
   baseUrl?: string;
   fetch?: typeof globalThis.fetch;
   headers?: Record<string, string> | ((request: PremierRpcRequestInfo) => Record<string, string> | Promise<Record<string, string>>);
   batching?: boolean;
+  /** Largest JSON batch body the client will pack into one request (UTF-8 bytes, default 1 MiB). */
+  maxBodyBytes?: number;
 } = {}) {
   const url = `${String(baseUrl).replace(/\/+$/, "")}/_premier/rpc`;
+  const encoder = new TextEncoder();
   let queue: BatchItem[] = [];
   let scheduled = false;
 
-  async function flushBatch(): Promise<void> {
-    // A cell refuses a request with more calls than this (PREMIER_E_RPC_BATCH_TOO_LARGE), so a longer queue goes out in several.
-    const batch = queue.splice(0, 100);
-    scheduled = queue.length > 0;
-    if (scheduled) queueMicrotask(() => void flushBatch());
-
-    // Each call is serialised on its own, so one that cannot be sent fails alone.
-    const sent: BatchItem[] = [];
-    const parts: string[] = [];
-    for (const item of batch) {
-      if (item.signal?.aborted) {
-        item.reject(aborted());
-        continue;
-      }
-      try {
-        parts.push(JSON.stringify({ id: sent.length, method: item.method, args: item.arg, idempotencyKey: item.idempotencyKey }));
-        sent.push(item);
-      } catch (err) {
-        item.reject(new PremierRpcError("PREMIER_E_RPC_ARGS", `The argument of "${item.method}" cannot be sent as JSON: ${(err as Error).message}`, 400));
-      }
-    }
-    if (sent.length === 0) return;
-
+  async function sendBatch(sent: BatchItem[], parts: string[]): Promise<void> {
     // A caller that gives up gets its rejection at once; the request itself is aborted only when every call in it gave up.
     const request = new AbortController();
     const done = new AbortController();
@@ -138,6 +120,45 @@ export function createPremierClient({
       for (const item of sent) item.reject(err);
     } finally {
       done.abort();
+    }
+  }
+
+  async function flushBatch(): Promise<void> {
+    try {
+      while (queue.length > 0) {
+        // A cell refuses more than 100 calls or a body larger than maxBodyBytes, so longer queues go out sequentially in chunks.
+        const batch = queue.splice(0, batching ? 100 : 1);
+        // Each call is serialised on its own, so one that cannot be sent fails alone.
+        const sent: BatchItem[] = [];
+        const parts: string[] = [];
+        let bytes = 2; // "[]"
+        for (let i = 0; i < batch.length; i++) {
+          const item = batch[i];
+          if (item.signal?.aborted) {
+            item.reject(aborted());
+            continue;
+          }
+          let part: string;
+          try {
+            part = JSON.stringify({ id: sent.length, method: item.method, args: item.arg, idempotencyKey: item.idempotencyKey });
+          } catch (err) {
+            item.reject(new PremierRpcError("PREMIER_E_RPC_ARGS", `The argument of "${item.method}" cannot be sent as JSON: ${(err as Error).message}`, 400));
+            continue;
+          }
+          const nextBytes = bytes + encoder.encode(part).byteLength + (sent.length > 0 ? 1 : 0);
+          if (sent.length > 0 && nextBytes > maxBodyBytes) {
+            queue.unshift(...batch.slice(i));
+            break;
+          }
+          bytes = nextBytes;
+          parts.push(part);
+          sent.push(item);
+        }
+        if (sent.length > 0) await sendBatch(sent, parts);
+        if (!batching) break;
+      }
+    } finally {
+      if (batching) scheduled = false;
     }
   }
 

@@ -149,3 +149,73 @@ test("security R8: more calls in one tick than a cell accepts in a request go ou
   const answers = await Promise.all(Array.from({ length: 250 }, (_, i) => client.call("premier.status", [{ executionId: `none-${i}` }])));
   assert.deepEqual([answers.length, answers.every((a) => a === null), requests()], [250, true, 3]);
 });
+
+test("RPC-2: split batches run sequentially in call order and aborted chunks do not stall later calls", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const order: number[] = [];
+  const fetchFn = (async (_url: unknown, init?: RequestInit) => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 5));
+    const calls = JSON.parse(String(init?.body)) as Array<{ id: number; args: { seq: number } }>;
+    for (const c of calls) order.push(c.args.seq);
+    inFlight--;
+    return new Response(JSON.stringify(calls.map((c) => ({ id: c.id, ok: true, result: c.args.seq }))), { status: 200 });
+  }) as typeof globalThis.fetch;
+
+  const client = createPremierClient({ baseUrl: "https://app.example", fetch: fetchFn });
+  const results = await Promise.all(Array.from({ length: 240 }, (_, seq) => client.call<number>("seq.run", [{ seq }])));
+  assert.equal(maxInFlight, 1, "at most one batched request is in flight at a time");
+  assert.deepEqual(order, Array.from({ length: 240 }, (_, i) => i));
+  assert.deepEqual(results, order);
+
+  // 100 calls aborted before flush followed by 30 live calls must still drain the live calls.
+  const ac = new AbortController();
+  const pending: Promise<unknown>[] = [];
+  for (let i = 0; i < 100; i++) pending.push(client.call("seq.run", [{ seq: i }], { signal: ac.signal }));
+  for (let i = 100; i < 130; i++) pending.push(client.call("seq.run", [{ seq: i }]));
+  ac.abort();
+  const settled = await Promise.allSettled(pending);
+  assert.equal(settled.slice(0, 100).every((s) => s.status === "rejected"), true);
+  assert.deepEqual(
+    settled.slice(100).map((s) => (s.status === "fulfilled" ? s.value : -1)),
+    Array.from({ length: 30 }, (_, i) => 100 + i),
+  );
+});
+
+test("RPC-3: client splits batches by UTF-8 byte size so bodies stay under maxBodyBytes", async () => {
+  const { fetchFn, sign, requests } = await setup();
+  const sizes: number[] = [];
+  const encoder = new TextEncoder();
+  const meteredFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (typeof init?.body === "string") sizes.push(encoder.encode(init.body).byteLength);
+    return fetchFn(input, init);
+  }) as typeof globalThis.fetch;
+
+  const client = createPremierClient({ baseUrl: "https://app.example", fetch: meteredFetch, headers: sign("default") });
+  // 100 calls of ~11 KiB (~1.1 MiB total) + multi-byte UTF-8 payloads must split below 1 MiB.
+  const payload = "x".repeat(11_000);
+  const res100 = await Promise.all(Array.from({ length: 100 }, (_, i) => client.call("premier.status", [{ executionId: `${i}-${payload}` }])));
+  assert.equal(res100.length, 100);
+  assert.ok(sizes.length >= 2, `expected at least 2 requests, got ${sizes.length}`);
+  assert.ok(sizes.every((b) => b <= 1024 * 1024), `every batch stayed <= 1 MiB: ${sizes.join(", ")}`);
+
+  // Multi-byte UTF-8 (2-byte chars): 60 calls of 10k chars = 1.2 MB UTF-8.
+  sizes.length = 0;
+  const utf8 = "\u00e9".repeat(10_000);
+  const resUtf8 = await Promise.all(Array.from({ length: 60 }, (_, i) => client.call("premier.status", [{ executionId: `${i}-${utf8}` }])));
+  assert.equal(resUtf8.length, 60);
+  assert.ok(sizes.length >= 2);
+  assert.ok(sizes.every((b) => b <= 1024 * 1024));
+
+  // A single call over 1 MiB fails alone without failing the small call queued next to it.
+  const [huge, small] = await Promise.allSettled([
+    client.call("premier.status", [{ executionId: "z".repeat(1_200_000) }]),
+    client.call("premier.status", [{ executionId: "ok-small" }]),
+  ]);
+  assert.equal(huge.status, "rejected");
+  assert.equal((huge.reason as PremierRpcError).status, 413);
+  assert.equal(small.status, "fulfilled");
+  assert.ok(requests() >= 6);
+});
