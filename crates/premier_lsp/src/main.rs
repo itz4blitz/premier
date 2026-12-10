@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Standalone companion LSP (`premier-lsp`) speaking LSP 3.17 JSON-RPC over stdio (`ADR-0003`, `ADR-0024`).
-//! Strict capability partitioning: advertises ONLY diagnostics (`source: "premier"`), code actions
-//! (pure LSP `TextEdit` quick-fixes), and additive inlay hints - zero conflicts with `tsgo --lsp`!
+//! Advertises only what it handles: full-text sync with diagnostics (`source: "premier"`) and
+//! quick-fix code actions (plain LSP `TextEdit`s). Every other request is answered with -32601.
 
 use premier_analyzer::analyze_typescript_source;
 use premier_oxc::PremierDiagnostic;
@@ -33,20 +33,28 @@ impl LspState {
                 "result": {
                     "capabilities": {
                         "textDocumentSync": 1,
-                        "codeActionProvider": { "codeActionKinds": ["quickfix"] },
-                        "inlayHintProvider": true
+                        "codeActionProvider": { "codeActionKinds": ["quickfix"] }
                     },
                     "serverInfo": { "name": "premier-lsp", "version": "0.1.0" }
                 }
             })],
             "textDocument/didOpen" => {
-                let uri = params["textDocument"]["uri"].as_str().unwrap_or("").to_owned();
-                let text = params["textDocument"]["text"].as_str().unwrap_or("").to_owned();
+                let uri = params["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
+                let text = params["textDocument"]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
                 self.docs.insert(uri.clone(), text.clone());
                 vec![self.publish_diagnostics_notification(&uri, &text)]
             }
             "textDocument/didChange" => {
-                let uri = params["textDocument"]["uri"].as_str().unwrap_or("").to_owned();
+                let uri = params["textDocument"]["uri"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned();
                 if let Some(text) = params["contentChanges"]
                     .as_array()
                     .and_then(|a| a.last())
@@ -62,11 +70,17 @@ impl LspState {
                 let actions = self
                     .docs
                     .get(uri)
-                    .map(|src| build_quick_fixes(uri, src))
+                    .map(|src| build_quick_fixes(uri, src, &params["range"]))
                     .unwrap_or_default();
                 vec![json!({ "jsonrpc": "2.0", "id": id, "result": actions })]
             }
             "shutdown" => vec![json!({ "jsonrpc": "2.0", "id": id, "result": Value::Null })],
+            // A request must be answered or the client waits; notifications and replies have no answer.
+            _ if id.is_some() && !method.is_empty() => vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {method}") }
+            })],
             _ => vec![],
         }
     }
@@ -98,10 +112,26 @@ fn to_lsp_diagnostic(d: &PremierDiagnostic) -> Value {
     })
 }
 
-fn build_quick_fixes(uri: &str, src: &str) -> Vec<Value> {
+fn position(v: &Value) -> (u64, u64) {
+    (
+        v["line"].as_u64().unwrap_or(0),
+        v["character"].as_u64().unwrap_or(0),
+    )
+}
+
+/// Quick-fixes for the diagnostics that touch `range`; a request without a range gets all of them.
+fn build_quick_fixes(uri: &str, src: &str, range: &Value) -> Vec<Value> {
     let report = analyze_typescript_source(uri, src);
+    let wanted = range
+        .is_object()
+        .then(|| (position(&range["start"]), position(&range["end"])));
     let mut actions = Vec::new();
     for d in &report.diagnostics {
+        let start = (u64::from(d.start.line), u64::from(d.start.col_utf16));
+        let end = (u64::from(d.end.line), u64::from(d.end.col_utf16));
+        if wanted.is_some_and(|(from, to)| end < from || to < start) {
+            continue;
+        }
         let replacement = if d.code == "PREMIER_E243" && d.message.contains("Date.now") {
             Some(("Replace Date.now() with await ctx.now()", "await ctx.now()"))
         } else if d.code == "PREMIER_E243" && d.message.contains("Math.random") {
@@ -133,6 +163,21 @@ fn build_quick_fixes(uri: &str, src: &str) -> Vec<Value> {
 }
 
 fn main() {
+    // Same reason as the compiler binary: analysis recurses once per nesting level.
+    match std::thread::Builder::new()
+        .stack_size(premier_oxc::COMPILER_STACK_BYTES)
+        .spawn(serve)
+    {
+        Ok(thread) => {
+            if thread.join().is_err() {
+                std::process::exit(1);
+            }
+        }
+        Err(_) => serve(), // the stack could not be reserved: ordinary documents still work
+    }
+}
+
+fn serve() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -183,7 +228,9 @@ mod tests {
     #[test]
     fn lsp_publishes_premier_diagnostics_and_quickfix_text_edits() {
         let mut lsp = LspState::new();
-        let init = lsp.handle_message(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}));
+        let init = lsp.handle_message(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
         assert_eq!(init[0]["result"]["serverInfo"]["name"], "premier-lsp");
 
         let uri = "file:///app/order.cell.ts";
@@ -210,7 +257,107 @@ mod tests {
         }));
         let fixes = actions[0]["result"].as_array().unwrap();
         assert_eq!(fixes.len(), 2);
-        assert_eq!(fixes[0]["edit"]["changes"][uri][0]["newText"], "await ctx.now()");
+        assert_eq!(
+            fixes[0]["edit"]["changes"][uri][0]["newText"],
+            "await ctx.now()"
+        );
         assert_eq!(fixes[1]["edit"]["changes"][uri][0]["newText"], "ctx.uuid()");
+    }
+
+    fn open(lsp: &mut LspState, uri: &str, src: &str) -> Vec<Value> {
+        lsp.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "text": src } }
+        }))
+    }
+
+    #[test]
+    fn initialize_advertises_only_what_is_handled() {
+        let init = LspState::new().handle_message(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
+        let caps = init[0]["result"]["capabilities"].as_object().unwrap();
+        let mut names: Vec<&str> = caps.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["codeActionProvider", "textDocumentSync"]);
+    }
+
+    #[test]
+    fn unhandled_request_with_an_id_gets_method_not_found() {
+        let mut lsp = LspState::new();
+        for (id, method) in [
+            (json!(7), "textDocument/inlayHint"),
+            (json!("h-1"), "textDocument/hover"),
+        ] {
+            let out = lsp.handle_message(
+                &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}}),
+            );
+            assert_eq!(out.len(), 1, "{method} must be answered");
+            assert_eq!(out[0]["id"], id);
+            assert_eq!(out[0]["error"]["code"], -32601);
+            assert!(out[0].get("result").is_none());
+        }
+        // A notification, and a client's reply to a request, carry nothing to answer.
+        assert!(
+            lsp.handle_message(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))
+                .is_empty()
+        );
+        assert!(
+            lsp.handle_message(&json!({"jsonrpc": "2.0", "id": 3, "result": null}))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn parse_error_is_published_as_a_diagnostic() {
+        let mut lsp = LspState::new();
+        let src = "export const W = premier.durable({ name: \"w\" }, async (ctx) => {\n  const ts = Date.now();\n  const bad = ;\n  return ts;\n});";
+        let notifs = open(&mut lsp, "file:///app/broken.cell.ts", src);
+        let diags = notifs[0]["params"]["diagnostics"].as_array().unwrap();
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(diags[0]["code"], "PREMIER_E103");
+        assert_eq!(diags[0]["range"]["start"]["line"], 2);
+        assert_eq!(diags[0]["source"], "premier");
+    }
+
+    #[test]
+    fn code_actions_are_limited_to_the_requested_range() {
+        let mut lsp = LspState::new();
+        let uri = "file:///app/order.cell.ts";
+        let src = "export const W = premier.durable({ name: \"w\" }, async (ctx) => {\n  const ts = Date.now();\n  const id = crypto.randomUUID();\n  return { ts, id };\n});";
+        open(&mut lsp, uri, src);
+        let mut titles_in = |sl: u32, sc: u32, el: u32, ec: u32| -> Vec<String> {
+            let out = lsp.handle_message(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "textDocument/codeAction",
+                "params": {
+                    "textDocument": { "uri": uri },
+                    "range": { "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } }
+                }
+            }));
+            out[0]["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["title"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            titles_in(2, 0, 2, 40),
+            ["Replace crypto.randomUUID() with ctx.uuid()"]
+        );
+        assert_eq!(
+            titles_in(1, 18, 1, 18),
+            ["Replace Date.now() with await ctx.now()"],
+            "a cursor inside the call"
+        );
+        assert_eq!(titles_in(1, 0, 2, 40).len(), 2);
+        assert!(titles_in(3, 0, 4, 2).is_empty());
+        assert!(
+            titles_in(1, 0, 1, 5).is_empty(),
+            "same line, before the call"
+        );
     }
 }

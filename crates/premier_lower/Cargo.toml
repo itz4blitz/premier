@@ -6,9 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish = false
 description = "Replay-free switch($f.$pc) JavaScript state-machine emitter, EX_TABLE, and inspect metadata"
 
 [dependencies]
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
 premier_ir = { path = "../premier_ir" }
 premier_oxc = { path = "../premier_oxc" }
 serde.workspace = true

@@ -26,20 +26,23 @@ test.after(() => {
 async function compileAndLoad(name: string, tsSource: string, bindings: Record<string, unknown> = {}) {
   const srcPath = path.join(TMP_DIR, `${name}.ts`);
   const outPath = path.join(TMP_DIR, `${name}.compiled.ts`);
-  fs.writeFileSync(srcPath, tsSource, "utf8");
+  // The source imports what the test supplies from a sibling module. The import goes last so
+  // source positions do not move, and the compiled output is loaded exactly as emitted.
+  const key = `__premier_bind_${name}_${Math.random().toString(36).slice(2)}`;
+  (globalThis as Record<string, unknown>)[key] = bindings;
+  const names = Object.keys(bindings);
+  fs.writeFileSync(
+    path.join(TMP_DIR, `${name}.bindings.ts`),
+    names.map((k) => `export const ${k} = (globalThis as any)[${JSON.stringify(key)}][${JSON.stringify(k)}];`).join("\n"),
+    "utf8",
+  );
+  const bindingImport = names.length ? `\nimport { ${names.join(", ")} } from "./${name}.bindings.ts";\n` : "";
+  fs.writeFileSync(srcPath, tsSource + bindingImport, "utf8");
 
   const res = compileFile(srcPath, outPath);
   assert.equal(res.ok, true, `Rust compiler rejected ${name}.ts: ${JSON.stringify(res.diagnostics)}`);
 
-  const compiledJs = fs.readFileSync(outPath, "utf8");
-  const key = `__premier_bind_${name}_${Math.random().toString(36).slice(2)}`;
-  (globalThis as Record<string, unknown>)[key] = bindings;
-  const bindingDecls = Object.keys(bindings)
-    .map((k) => `const ${k} = (globalThis as any)[${JSON.stringify(key)}][${JSON.stringify(k)}];`)
-    .join("\n");
-  const wrappedPath = path.join(TMP_DIR, `${name}.wrapped.ts`);
-  fs.writeFileSync(wrappedPath, `${bindingDecls}\n${compiledJs}`, "utf8");
-  const mod = (await import(pathToFileURL(wrappedPath).href)) as Record<string, CompiledWorkflow>;
+  const mod = (await import(pathToFileURL(outPath).href)) as Record<string, CompiledWorkflow>;
   return { mod, meta: res.data.functions, srcPath, outPath };
 }
 

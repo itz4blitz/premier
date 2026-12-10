@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish = false
 description = "Standalone Premier companion LSP (`premier-lsp`): <5ms diagnostics & quick-fix TextEdits (ADR-0003, ADR-0024)"
 
 [[bin]]

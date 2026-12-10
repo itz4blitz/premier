@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `types.lock` v1 RFC 8785 §3.2.3 UTF-16 JCS canonical serializer, Moore-bisimulation STIR
-//! canonicalizer, and coinductive `is_subtype` Class A/B/C evolution engine (`ADR-0008`, `ADR-0018`).
+//! `types.lock` v1 integrity check: RFC 8785 JCS canonical form (UTF-16 key order, integers only)
+//! hashed with SHA-256 (`ADR-0008`).
 
-use rustc_hash::{FxHashMap, FxHashSet};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use thiserror::Error;
+
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Error)]
 pub enum LockError {
     #[error("invalid types.lock JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("missing integrity.typesHash field")]
+    #[error("missing top-level `integrity` string")]
     MissingIntegrityHash,
+    #[error("unsupported number {0}: types.lock numbers must be integers within ±(2^53-1)")]
+    UnsupportedNumber(String),
     #[error("integrity hash mismatch: expected {expected}, computed {computed}")]
     IntegrityMismatch { expected: String, computed: String },
 }
@@ -25,28 +27,25 @@ pub fn cmp_utf16_code_units(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// Serialize a JSON `Value` into canonical RFC 8785 JCS string form (UTF-16 sorted object keys).
-pub fn to_jcs_string(value: &Value) -> String {
+pub fn to_jcs_string(value: &Value) -> Result<String, LockError> {
     let mut out = String::new();
-    write_jcs(value, &mut out);
-    out
+    write_jcs(value, &mut out)?;
+    Ok(out)
 }
 
-fn write_jcs(value: &Value, out: &mut String) {
+fn write_jcs(value: &Value, out: &mut String) -> Result<(), LockError> {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                out.push_str(&i.to_string());
-            } else if let Some(u) = n.as_u64() {
-                out.push_str(&u.to_string());
-            } else if let Some(f) = n.as_f64() {
-                if f == 0.0 {
-                    out.push('0');
-                } else {
-                    out.push_str(&serde_json::to_string(&f).unwrap());
-                }
-            }
+            // shortcut: integers within ±(2^53-1) only, upgrade to an ECMAScript Number-to-string routine (RFC 8785 §3.2.2.3) when a lockfile needs fractions or larger values
+            let integral = |f: &f64| f.fract() == 0.0 && f.abs() <= MAX_SAFE_INTEGER as f64;
+            let i = n
+                .as_i64()
+                .or_else(|| n.as_f64().filter(integral).map(|f| f as i64)) // 1.0 and -0.0 are the integers 1 and 0
+                .filter(|i| i.unsigned_abs() <= MAX_SAFE_INTEGER)
+                .ok_or_else(|| LockError::UnsupportedNumber(n.to_string()))?;
+            out.push_str(&i.to_string());
         }
         Value::String(s) => {
             out.push_str(&serde_json::to_string(s).unwrap());
@@ -57,7 +56,7 @@ fn write_jcs(value: &Value, out: &mut String) {
                 if i > 0 {
                     out.push(',');
                 }
-                write_jcs(item, out);
+                write_jcs(item, out)?;
             }
             out.push(']');
         }
@@ -71,11 +70,12 @@ fn write_jcs(value: &Value, out: &mut String) {
                 }
                 out.push_str(&serde_json::to_string(k).unwrap());
                 out.push(':');
-                write_jcs(&map[*k], out);
+                write_jcs(&map[*k], out)?;
             }
             out.push('}');
         }
     }
+    Ok(())
 }
 
 /// Compute `lock1:<sha256>` over a `types.lock` JSON document (excluding `integrity`).
@@ -84,12 +84,12 @@ pub fn compute_lock_hash(doc: &Value) -> Result<String, LockError> {
     if let Value::Object(ref mut obj) = cloned {
         obj.remove("integrity");
     }
-    let jcs = to_jcs_string(&cloned);
+    let jcs = to_jcs_string(&cloned)?;
     let digest = Sha256::digest(jcs.as_bytes());
     Ok(format!("lock1:{}", hex::encode(digest)))
 }
 
-/// Verify a `types.lock` v1 document's `integrity.typesHash` matches its RFC 8785 JCS SHA-256.
+/// Verify a `types.lock` v1 document's top-level `integrity` string matches its JCS SHA-256.
 pub fn verify_lockfile_integrity(doc: &Value) -> Result<String, LockError> {
     let expected = doc
         .get("integrity")
@@ -103,176 +103,10 @@ pub fn verify_lockfile_integrity(doc: &Value) -> Result<String, LockError> {
     Ok(computed)
 }
 
-/// Minimal STIR node for Moore-bisimulation canonicalization & coinductive subtyping (`ADR-0018`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StirNode {
-    Primitive(String),
-    Object(BTreeMap<String, (usize, bool)>), // field -> (target_node_id, optional)
-    Union(Vec<usize>),
-}
-
-/// Compute Moore-bisimulation equivalence-class fingerprints (`t1:<sha256>`) for a STIR graph.
-/// Equi-recursive unfoldings (e.g., `ListA` vs 1-step unfolded `ListB`) converge to identical hashes!
-pub fn moore_bisimulation_hashes(nodes: &[StirNode]) -> Vec<String> {
-    let n = nodes.len();
-    let mut classes: Vec<usize> = vec![0; n];
-
-    loop {
-        let mut sigs: Vec<String> = Vec::with_capacity(n);
-        for node in nodes {
-            let sig = match node {
-                StirNode::Primitive(p) => format!("P:{p}"),
-                StirNode::Object(fields) => {
-                    let parts: Vec<String> = fields
-                        .iter()
-                        .map(|(k, (tid, opt))| format!("{k}{}:{}", if *opt { "?" } else { "" }, classes[*tid]))
-                        .collect();
-                    format!("O:{{{}}}", parts.join(","))
-                }
-                StirNode::Union(members) => {
-                    let mut mclasses: Vec<usize> = members.iter().map(|t| classes[*t]).collect();
-                    mclasses.sort_unstable();
-                    mclasses.dedup();
-                    let parts: Vec<String> = mclasses.iter().map(usize::to_string).collect();
-                    format!("U:[{}]", parts.join("|"))
-                }
-            };
-            sigs.push(sig);
-        }
-
-        let mut unique: Vec<String> = sigs.clone();
-        unique.sort();
-        unique.dedup();
-        let next_classes: Vec<usize> = sigs
-            .iter()
-            .map(|s| unique.binary_search(s).unwrap())
-            .collect();
-
-        if next_classes == classes {
-            // Compute stable deterministic hashes per converged bisimulation partition signature.
-            return sigs
-                .into_iter()
-                .map(|s| format!("t1:{}", hex::encode(Sha256::digest(s.as_bytes()))))
-                .collect();
-        }
-        classes = next_classes;
-    }
-}
-
-/// Coinductive STIR subtype check with **ground-proved-only memoization** (`ADR-0018`).
-/// Never caches assumption-dependent (`coinductive`) results into the global memo table!
-pub struct SubtypeChecker<'a> {
-    old_graph: &'a [StirNode],
-    new_graph: &'a [StirNode],
-    ground_memo: FxHashMap<(usize, usize), bool>,
-}
-
-impl<'a> SubtypeChecker<'a> {
-    pub fn new(old_graph: &'a [StirNode], new_graph: &'a [StirNode]) -> Self {
-        Self {
-            old_graph,
-            new_graph,
-            ground_memo: FxHashMap::default(),
-        }
-    }
-
-    pub fn is_subtype(&mut self, a: usize, b: usize) -> bool {
-        let mut assumed = FxHashSet::default();
-        let (ok, _) = self.check(a, b, &mut assumed);
-        ok
-    }
-
-    /// Returns `(is_subtype, used_assumption)`. Only caches in `ground_memo` when `!used_assumption`.
-    fn check(
-        &mut self,
-        a: usize,
-        b: usize,
-        assumed: &mut FxHashSet<(usize, usize)>,
-    ) -> (bool, bool) {
-        if let Some(&cached) = self.ground_memo.get(&(a, b)) {
-            return (cached, false);
-        }
-        if assumed.contains(&(a, b)) {
-            return (true, true);
-        }
-        assumed.insert((a, b));
-
-        let (result, used_assumption) = match (&self.old_graph[a], &self.new_graph[b]) {
-            (StirNode::Primitive(p1), StirNode::Primitive(p2)) => (p1 == p2, false),
-            (StirNode::Union(lhs), _) => {
-                let mut used = false;
-                let mut all_ok = true;
-                for &m in lhs {
-                    let (ok, u) = self.check(m, b, assumed);
-                    used |= u;
-                    if !ok {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                (all_ok, used)
-            }
-            (_, StirNode::Union(rhs)) => {
-                let mut used = false;
-                let mut any_ok = false;
-                for &m in rhs {
-                    let (ok, u) = self.check(a, m, assumed);
-                    used |= u;
-                    if ok {
-                        any_ok = true;
-                        break;
-                    }
-                }
-                (any_ok, used)
-            }
-            (StirNode::Object(old_fields), StirNode::Object(new_fields)) => {
-                let mut used = false;
-                let mut ok = true;
-                // Every required field in new_fields must exist as required & subtype in old_fields;
-                // optional fields in new_fields may be absent in old_fields (Class A additive optional!).
-                for (name, &(new_ty, new_opt)) in new_fields {
-                    match old_fields.get(name) {
-                        Some(&(old_ty, old_opt)) => {
-                            if old_opt && !new_opt {
-                                ok = false;
-                                break;
-                            }
-                            let (sub_ok, u) = self.check(old_ty, new_ty, assumed);
-                            used |= u;
-                            if !sub_ok {
-                                ok = false;
-                                break;
-                            }
-                        }
-                        None => {
-                            if !new_opt {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                (ok, used)
-            }
-            _ => (false, false),
-        };
-
-        assumed.remove(&(a, b));
-        if !used_assumption {
-            self.ground_memo.insert((a, b), result);
-        }
-        (result, used_assumption)
-    }
-}
-
-/// Construct a deterministic JSON object with keys inserted cleanly (utility for lockfile writers).
-pub fn empty_object() -> Map<String, Value> {
-    Map::new()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Map;
     use std::path::PathBuf;
 
     #[test]
@@ -282,7 +116,7 @@ mod tests {
         let mut obj = Map::new();
         obj.insert("\u{E000}".into(), Value::from(1));
         obj.insert("\u{10000}".into(), Value::from(2));
-        let jcs = to_jcs_string(&Value::Object(obj));
+        let jcs = to_jcs_string(&Value::Object(obj)).unwrap();
         let idx_10000 = jcs.find('\u{10000}').unwrap();
         let idx_e000 = jcs.find('\u{E000}').unwrap();
         assert!(idx_10000 < idx_e000, "RFC 8785 UTF-16 sort violated: {jcs}");
@@ -306,49 +140,51 @@ mod tests {
     }
 
     #[test]
-    fn moore_bisimulation_equates_unfolded_recursive_lists() {
-        // 0: number, 1: null, 2: string
-        // 3: ListA = { head: number, tail: 3 | null } -> union node 4
-        // 5: ListB1 = { head: number, tail: 6 | null } -> union node 7
-        // 6: ListB2 = { head: number, tail: 5 | null } -> union node 8
-        // 9: ListC = { head: string, tail: 9 | null } -> union node 10
-        let mut f_a = BTreeMap::new();
-        f_a.insert("head".into(), (0, false));
-        f_a.insert("tail".into(), (4, false));
+    fn safe_integers_are_written_the_way_ecmascript_writes_them() {
+        for (raw, jcs) in [
+            ("0", "0"),
+            ("42", "42"),
+            ("-7", "-7"),
+            ("9007199254740991", "9007199254740991"),
+            ("-9007199254740991", "-9007199254740991"),
+            ("1.0", "1"),
+            ("-0.0", "0"),
+            ("2E3", "2000"),
+        ] {
+            let doc: Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(to_jcs_string(&doc).unwrap(), jcs, "{raw}");
+        }
+    }
 
-        let mut f_b1 = BTreeMap::new();
-        f_b1.insert("head".into(), (0, false));
-        f_b1.insert("tail".into(), (7, false));
-
-        let mut f_b2 = BTreeMap::new();
-        f_b2.insert("head".into(), (0, false));
-        f_b2.insert("tail".into(), (8, false));
-
-        let mut f_c = BTreeMap::new();
-        f_c.insert("head".into(), (2, false));
-        f_c.insert("tail".into(), (10, false));
-
-        let graph = vec![
-            StirNode::Primitive("number".into()),
-            StirNode::Primitive("null".into()),
-            StirNode::Primitive("string".into()),
-            StirNode::Object(f_a),
-            StirNode::Union(vec![3, 1]),
-            StirNode::Object(f_b1),
-            StirNode::Object(f_b2),
-            StirNode::Union(vec![6, 1]),
-            StirNode::Union(vec![5, 1]),
-            StirNode::Object(f_c),
-            StirNode::Union(vec![9, 1]),
-        ];
-
-        let hashes = moore_bisimulation_hashes(&graph);
-        assert_eq!(hashes[3], hashes[5], "ListA and unfolded ListB must share Moore STIR hash");
-        assert_ne!(hashes[3], hashes[9], "ListA and ListC must differ");
-
-        let mut checker = SubtypeChecker::new(&graph, &graph);
-        assert!(checker.is_subtype(3, 5));
-        assert!(checker.is_subtype(5, 3));
-        assert!(!checker.is_subtype(3, 9));
+    #[test]
+    fn numbers_outside_the_safe_integer_range_are_rejected() {
+        // The first four were hashed in a form that differs from ECMAScript's (RFC 8785 section 3.2.2.3).
+        for raw in [
+            "1E16",
+            "100000000000000000000",
+            "0.000001",
+            "333333333.33333329",
+            "1.5",
+            "9007199254740992",
+            "-9007199254740992",
+            "18446744073709551615",
+        ] {
+            let doc: Value = serde_json::from_str(&format!("{{\"n\":{raw}}}")).unwrap();
+            assert!(
+                matches!(
+                    compute_lock_hash(&doc),
+                    Err(LockError::UnsupportedNumber(_))
+                ),
+                "{raw} must be refused"
+            );
+            let nested = serde_json::json!({ "integrity": "lock1:00", "nested": [doc] });
+            assert!(
+                matches!(
+                    verify_lockfile_integrity(&nested),
+                    Err(LockError::UnsupportedNumber(_))
+                ),
+                "{raw} nested"
+            );
+        }
     }
 }

@@ -9,5 +9,9 @@
     "dev": "node src/build-cell.ts && node src/dev-server.ts",
     "cf:dev": "node src/build-cell.ts && cf dev",
     "cf:deploy": "node src/build-cell.ts && cf deploy"
+  },
+  "dependencies": {
+    "@premier/ai": "workspace:*",
+    "@premier/core": "workspace:*"
   }
 }

@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish = false
 description = "Lock-step Oxc 0.162.x frontend, UTF-8/UTF-16 LineIndex, sqlparser 0.64.0 guard, and Tier-1 Premier diagnostics"
 
 [dependencies]

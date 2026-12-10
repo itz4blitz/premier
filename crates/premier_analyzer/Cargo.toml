@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish = false
 description = "Effect lattice, Storable/Wire/Secret<T> escape analysis (PREMIER_E101..E306), and static SQL checks"
 
 [dependencies]

@@ -24,7 +24,14 @@ importers:
         specifier: ^4.172.1
         version: 4.172.1(@types/node@26.6.11)
 
-  examples/ai-approval-agent: {}
+  examples/ai-approval-agent:
+    dependencies:
+      '@premier/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
+      '@premier/core':
+        specifier: workspace:*
+        version: link:../../packages/core
 
   packages/ai: {}
 

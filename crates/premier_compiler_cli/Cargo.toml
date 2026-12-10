@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish = false
 description = "Native Rust Premier compiler CLI (`premier-compile`): check, compile, inspect, and lock-verify"
 
 [[bin]]
@@ -17,5 +18,6 @@ premier_analyzer = { path = "../premier_analyzer" }
 premier_ir = { path = "../premier_ir" }
 premier_lock = { path = "../premier_lock" }
 premier_lower = { path = "../premier_lower" }
+premier_oxc = { path = "../premier_oxc" }
 serde.workspace = true
 serde_json.workspace = true

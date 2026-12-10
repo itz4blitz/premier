@@ -7,14 +7,19 @@ use std::fmt;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentTarget, BindingPattern, CallExpression, Expression,
-    ForStatementInit, FunctionBody, LogicalOperator, ObjectPropertyKind, PropertyKey, Statement,
+    Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentExpression, AssignmentOperator,
+    AssignmentTarget, BindingPattern, CallExpression, ChainElement, ChainExpression, Declaration,
+    Expression, ForStatementInit, FormalParameter, FunctionBody, LogicalOperator,
+    ObjectPropertyKind, PropertyKey, Statement, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
-use premier_oxc::{LineCol, LineIndex};
+use premier_oxc::{
+    DiagnosticSeverity, LineCol, LineIndex, PremierDiagnostic, durable_ctx_name, durable_op_name,
+    is_premier_durable_call,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -136,6 +141,8 @@ pub struct CfgBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CfgFunction {
     pub export_name: String,
+    /// Whether the source declaration carried `export`.
+    pub exported: bool,
     pub durable_name: String,
     pub param_ctx: String,
     pub param_input: Option<String>,
@@ -186,11 +193,15 @@ impl fmt::Display for CfgFunction {
 pub struct CfgModule {
     pub filename: String,
     pub functions: Vec<CfgFunction>,
-    pub diagnostics: Vec<premier_oxc::PremierDiagnostic>,
+    /// Every top-level statement that is not a durable declaration, verbatim, with the index of
+    /// the function it precedes (`functions.len()` for trailing ones) so module order survives.
+    pub passthrough: Vec<(usize, String)>,
+    pub diagnostics: Vec<PremierDiagnostic>,
 }
 
 /// Mandatory IR invariant verifier (`rustc_mir_transform::validate`-style).
-/// Checks target bounds, laminar `EX_TABLE` ordering, handler exclusion, and block PC identity.
+/// Checks target bounds, laminar `EX_TABLE` ordering, handler exclusion, block PC identity, and
+/// that no branch or resume edge leaves the try/catch/finally region it starts in.
 pub fn verify_ir(func: &CfgFunction) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     let n = func.blocks.len();
@@ -260,7 +271,9 @@ pub fn verify_ir(func: &CfgFunction) -> Result<(), Vec<String>> {
         }
         if let Some(fpc) = ex.finally_pc {
             if fpc >= n {
-                errors.push(format!("EX_TABLE[{i}]: finally_pc {fpc} out of bounds ({n})"));
+                errors.push(format!(
+                    "EX_TABLE[{i}]: finally_pc {fpc} out of bounds ({n})"
+                ));
             }
             if fpc >= ex.try_start_pc && fpc <= ex.try_end_pc {
                 errors.push(format!(
@@ -284,6 +297,51 @@ pub fn verify_ir(func: &CfgFunction) -> Result<(), Vec<String>> {
             ));
         }
         prev_depth = Some(ex.depth);
+        if let Some(cend) = ex.catch_end_pc
+            && ex.catch_pc.is_none_or(|cpc| cend < cpc || cend >= n)
+        {
+            errors.push(format!("EX_TABLE[{i}]: invalid catch end {cend}"));
+        }
+    }
+
+    // The runtime picks a handler by comparing `$pc` with these ranges, so a region must contain
+    // every block lowered inside it. Only jumps, returns and throws leave a region: both ends of
+    // a branch or a suspend/resume edge therefore sit in exactly the same regions.
+    let regions_of = |pc: usize| -> Vec<(usize, u8)> {
+        func.ex_table
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ex)| {
+                if pc >= ex.try_start_pc && pc <= ex.try_end_pc {
+                    Some((i, 0))
+                } else if ex.catch_pc.is_some_and(|c| pc >= c)
+                    && ex.catch_end_pc.is_some_and(|c| pc <= c)
+                {
+                    Some((i, 1))
+                } else if ex.finally_pc.is_some_and(|f| pc >= f) && pc < ex.after_finally_pc {
+                    Some((i, 2))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    for b in &func.blocks {
+        let (succs, edge) = match &b.term {
+            CfgTerminator::Branch {
+                then_pc, else_pc, ..
+            } => (vec![*then_pc, *else_pc], "branch"),
+            CfgTerminator::Suspend { resume_pc, .. } => (vec![*resume_pc], "resume"),
+            _ => continue,
+        };
+        for s in succs {
+            if s < n && regions_of(b.pc) != regions_of(s) {
+                errors.push(format!(
+                    "bb{}: {edge} edge to bb{s} leaves its try/catch/finally region",
+                    b.pc
+                ));
+            }
+        }
     }
 
     if errors.is_empty() {
@@ -316,16 +374,45 @@ pub fn compare_replay_compatibility(old: &CfgFunction, new: &CfgFunction) -> Rep
         .map(|c| (&c.kind, c.label.as_str()))
         .collect();
     ReplayCompatVerdict::BreakingReplay {
-        reason: format!(
-            "Suspension graph changed: old={old_seq:?} vs new={new_seq:?}"
-        ),
+        reason: format!("Suspension graph changed: old={old_seq:?} vs new={new_seq:?}"),
+    }
+}
+
+const DURABLE_SHAPE_FIX: &str = "Write `export const Name = premier.durable({ name: \"...\" }, async (ctx, input) => { ... });`";
+
+fn diag(
+    source: &str,
+    line_index: &LineIndex,
+    code: &str,
+    span: Span,
+    message: impl Into<String>,
+    fix: &str,
+) -> PremierDiagnostic {
+    PremierDiagnostic {
+        code: code.to_owned(),
+        severity: DiagnosticSeverity::Error,
+        message: message.into(),
+        start: line_index.line_col(source, span.start),
+        end: line_index.line_col(source, span.end),
+        suggested_fix: Some(fix.to_owned()),
     }
 }
 
 /// Parse a TypeScript source file, run `premier_analyzer`, and build verified Small CFG IR +
-/// backward liveness + `PC_MAP` for every `premier.durable(...)` export.
+/// backward liveness + `PC_MAP` for every `premier.durable(...)` declaration. Every other
+/// top-level statement is carried through, and every `premier.durable(...)` call that is not
+/// lowered is refused with a diagnostic: a module with diagnostics must not be emitted.
 pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
     let report = premier_analyzer::analyze_typescript_source(filename, source);
+    let mut module = CfgModule {
+        filename: filename.to_owned(),
+        functions: Vec::new(),
+        passthrough: Vec::new(),
+        diagnostics: report.diagnostics,
+    };
+    if !report.parse_errors.is_empty() {
+        return module; // no sound AST to lower; the diagnostics already say why
+    }
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
     let ret = Parser::new(&allocator, source, source_type).parse();
@@ -333,95 +420,228 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
     let scoping = semantic_ret.semantic.scoping();
     let line_index = LineIndex::new(source);
 
-    let mut functions = Vec::new();
+    // Calls that were lowered, or refused with their own diagnostic.
+    let mut handled: Vec<Span> = Vec::new();
     for stmt in &ret.program.body {
-        extract_durable_from_stmt(stmt, source, scoping, &line_index, &mut functions);
-    }
-
-    CfgModule {
-        filename: filename.to_owned(),
-        functions,
-        diagnostics: report.diagnostics,
-    }
-}
-
-fn extract_durable_from_stmt(
-    stmt: &Statement<'_>,
-    source: &str,
-    scoping: &Scoping,
-    line_index: &LineIndex,
-    out: &mut Vec<CfgFunction>,
-) {
-    let decls = match stmt {
-        Statement::ExportDeclaration(exp) => match &exp.declaration {
-            oxc_ast::ast::Declaration::VariableDeclaration(vd) => &vd.declarations,
-            _ => return,
-        },
-        Statement::VariableDeclaration(vd) => &vd.declarations,
-        _ => return,
-    };
-
-    for decl in decls {
-        let (BindingPattern::BindingIdentifier(export_id), Some(Expression::CallExpression(call))) =
-            (&decl.id, &decl.init)
-        else {
-            continue;
+        let (decls, exported) = match stmt {
+            Statement::ExportDeclaration(exp) => match &exp.declaration {
+                Declaration::VariableDeclaration(vd) => (Some(&vd.declarations), true),
+                _ => (None, false),
+            },
+            Statement::VariableDeclaration(vd) => (Some(&vd.declarations), false),
+            _ => (None, false),
         };
-        if !is_premier_durable_call(call) {
-            continue;
-        }
-        let durable_name =
-            extract_config_name(call).unwrap_or_else(|| export_id.name.as_str().to_owned());
-
-        let handler = call.arguments.iter().find_map(|arg| match arg {
-            Argument::ArrowFunctionExpression(arrow) => match &arrow.body {
-                oxc_ast::ast::ArrowFunctionBody::FunctionBody(body) => {
-                    Some((&arrow.params, body.as_ref()))
+        let durable = decls.and_then(|decls| {
+            decls.iter().find_map(|decl| match &decl.init {
+                Some(Expression::CallExpression(call)) if is_premier_durable_call(call) => {
+                    Some((decl, call.as_ref(), decls.len()))
                 }
                 _ => None,
-            },
-            _ => None,
+            })
         });
-        let Some((params, body)) = handler else {
+        let Some((decl, call, declarators)) = durable else {
+            module.passthrough.push((
+                module.functions.len(),
+                stmt.span().source_text(source).to_owned(),
+            ));
             continue;
         };
-        let param_ctx = params
-            .items
-            .first()
-            .and_then(|p| match &p.pattern {
-                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
-                _ => None,
-            })
-            .unwrap_or_else(|| "ctx".to_owned());
-
-        let mut builder = CfgBuilder::new(
+        if declarators != 1 {
+            // Left unhandled: every durable call in the statement gets the E104 below.
+            continue;
+        }
+        handled.push(call.span);
+        let cx = DeclCx {
             source,
             scoping,
-            line_index,
-            export_id.name.as_str().to_owned(),
-            durable_name,
-            param_ctx,
-            params.items.get(1).map(|p| &p.pattern),
+            line_index: &line_index,
+            exported,
+        };
+        match lower_durable_decl(&cx, decl, call) {
+            Ok(func) => module.functions.push(func),
+            Err(diagnostics) => module.diagnostics.extend(diagnostics),
+        }
+    }
+
+    let mut finder = UnloweredDurableFinder {
+        handled: &handled,
+        found: Vec::new(),
+    };
+    finder.visit_program(&ret.program);
+    for (span, why) in finder.found {
+        module.diagnostics.push(diag(
+            source,
+            &line_index,
+            "PREMIER_E104",
+            span,
+            format!("This `premier.durable` use is not compiled: {why}"),
+            DURABLE_SHAPE_FIX,
+        ));
+    }
+    if module.functions.is_empty() && module.diagnostics.is_empty() {
+        module.diagnostics.push(diag(
+            source,
+            &line_index,
+            "PREMIER_E104",
+            Span::new(0, 0),
+            "No `premier.durable(...)` declaration to compile in this file",
+            DURABLE_SHAPE_FIX,
+        ));
+    }
+    module
+}
+
+struct DeclCx<'s> {
+    source: &'s str,
+    scoping: &'s Scoping,
+    line_index: &'s LineIndex,
+    exported: bool,
+}
+
+/// Lower one `const X = premier.durable(config, handler)` declarator, or say why it cannot be.
+fn lower_durable_decl(
+    cx: &DeclCx<'_>,
+    decl: &VariableDeclarator<'_>,
+    call: &CallExpression<'_>,
+) -> Result<CfgFunction, Vec<PremierDiagnostic>> {
+    let refuse = |span: Span, why: &str| {
+        Err(vec![diag(
+            cx.source,
+            cx.line_index,
+            "PREMIER_E104",
+            span,
+            format!("This `premier.durable` use is not compiled: {why}"),
+            DURABLE_SHAPE_FIX,
+        )])
+    };
+    let BindingPattern::BindingIdentifier(export_id) = &decl.id else {
+        return refuse(decl.id.span(), "it must be bound to a plain identifier");
+    };
+    if !matches!(&call.callee, Expression::StaticMemberExpression(m) if m.property.name == "durable")
+    {
+        return refuse(
+            call.callee.span(),
+            "`premier.durable.fn` is not supported yet",
         );
-        builder.lower_body(body);
-        let cfg = builder.finish();
-        debug_assert!(
-            verify_ir(&cfg).is_ok(),
-            "IR verification failed for {}: {:?}",
-            cfg.export_name,
-            verify_ir(&cfg)
+    }
+    let handler = call.arguments.iter().find_map(|arg| match arg {
+        Argument::ArrowFunctionExpression(arrow) => Some((
+            &arrow.params,
+            match &arrow.body {
+                ArrowFunctionBody::FunctionBody(body) => Ok(body.as_ref()),
+                other => Err(other.to_expression()),
+            },
+        )),
+        Argument::FunctionExpression(func) if !func.generator => {
+            func.body.as_deref().map(|body| (&func.params, Ok(body)))
+        }
+        _ => None,
+    });
+    let Some((params, body)) = handler else {
+        return refuse(
+            call.span,
+            "the handler must be an inline arrow function or (non-generator) function expression",
         );
-        out.push(cfg);
+    };
+    if params.rest.is_some() || params.items.len() > 2 {
+        return refuse(params.span, "the handler takes exactly `(ctx, input)`");
+    }
+    let Ok(ctx_name) = durable_ctx_name(call) else {
+        return Err(Vec::new()); // destructured context parameter: Tier 1 already reported E107
+    };
+
+    let durable_name =
+        extract_config_name(call).unwrap_or_else(|| export_id.name.as_str().to_owned());
+    let mut builder = CfgBuilder::new(
+        cx.source,
+        cx.scoping,
+        cx.line_index,
+        export_id.name.as_str().to_owned(),
+        durable_name,
+        ctx_name.to_owned(),
+    );
+    if let Some(param) = params.items.get(1) {
+        builder.lower_input_param(param);
+    }
+    match body {
+        Ok(body) => builder.lower_body(body),
+        Err(expr) => builder.lower_return(expr.span(), Some(expr)),
+    }
+    let (mut cfg, diagnostics) = builder.finish();
+    cfg.exported = cx.exported;
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+    // A CFG that breaks an invariant would run wrongly: refuse it in release builds too.
+    if let Err(errors) = verify_ir(&cfg) {
+        return Err(vec![diag(
+            cx.source,
+            cx.line_index,
+            "PREMIER_E109",
+            decl.span,
+            format!(
+                "Internal compiler error lowering `{}`: {}",
+                cfg.export_name,
+                errors.join("; ")
+            ),
+            "Please report this with the source; simplifying the control flow around try/catch may work around it",
+        )]);
+    }
+    Ok(cfg)
+}
+
+/// Finds every use of `premier.durable` the module loop did not lower, so none is skipped silently.
+struct UnloweredDurableFinder<'h> {
+    handled: &'h [Span],
+    found: Vec<(Span, &'static str)>,
+}
+
+impl UnloweredDurableFinder<'_> {
+    fn is_premier(expr: &Expression<'_>) -> bool {
+        match expr {
+            Expression::Identifier(id) => id.name == "premier",
+            Expression::StaticMemberExpression(m) => {
+                matches!(m.property.name.as_str(), "durable" | "fn") && Self::is_premier(&m.object)
+            }
+            _ => false,
+        }
     }
 }
 
-fn is_premier_durable_call(call: &CallExpression<'_>) -> bool {
-    match &call.callee {
-        Expression::StaticMemberExpression(m) => {
-            m.property.name == "durable"
-                && matches!(&m.object, Expression::Identifier(id) if id.name == "premier")
+impl<'a> Visit<'a> for UnloweredDurableFinder<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if is_premier_durable_call(call) && !self.handled.contains(&call.span) {
+            self.found.push((
+                call.span,
+                "it must be the only declarator of a top-level `const`, optionally exported",
+            ));
+        } else if matches!(&call.callee, Expression::ComputedMemberExpression(m) if Self::is_premier(&m.object))
+        {
+            self.found.push((
+                call.span,
+                "call it as `premier.durable(...)`, not through a computed member",
+            ));
         }
-        _ => false,
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+        if decl.init.as_ref().is_some_and(Self::is_premier) {
+            self.found.push((
+                decl.span,
+                "`premier` must be used under its own name, not through an alias",
+            ));
+        }
+        walk::walk_variable_declarator(self, decl);
+    }
+
+    fn visit_import_specifier(&mut self, spec: &oxc_ast::ast::ImportSpecifier<'a>) {
+        if spec.imported.name() == "premier" && spec.local.name != "premier" {
+            self.found.push((
+                spec.span,
+                "`premier` must be imported under its own name, not an alias",
+            ));
+        }
     }
 }
 
@@ -439,15 +659,23 @@ fn extract_config_name(call: &CallExpression<'_>) -> Option<String> {
     None
 }
 
-/// Rewrite free identifier references inside `expr` using Oxc `SymbolId` -> unique slot name,
-/// strictly respecting AST boundaries and shadowing!
+/// JS for an expression plus the slots it reads.
+type Lowered = (String, Vec<String>);
+
+/// A sub-expression that was lowered separately: its source span and what replaces it.
+type Replaced = (Span, String, Vec<String>);
+
+/// Copy `expr`'s source text, rewriting free identifier references to their slots (Oxc
+/// `SymbolId` -> unique slot name, strictly respecting AST boundaries and shadowing) and
+/// splicing in the `replaced` sub-expressions.
 fn rewrite_expr_with_slots(
     source: &str,
     expr: &Expression<'_>,
     scoping: &Scoping,
     sym_to_slot: &FxHashMap<SymbolId, String>,
     fallback_slots: &FxHashSet<String>,
-) -> (String, Vec<String>) {
+    replaced: Vec<Replaced>,
+) -> Lowered {
     let base_span = expr.span();
     let mut collector = FreeSlotCollector {
         scoping,
@@ -455,56 +683,45 @@ fn rewrite_expr_with_slots(
         fallback_slots,
         shadowed: FxHashSet::default(),
         hits: Vec::new(),
-        used: FxHashSet::default(),
     };
     collector.visit_expression(expr);
-    collector.hits.sort_by_key(|(s, _)| s.start);
 
     let mut ts_strips: Vec<Span> = Vec::new();
-    let mut strip_visitor = TsAssertionStripper { strips: &mut ts_strips };
-    strip_visitor.visit_expression(expr);
-    ts_strips.sort_by_key(|s| s.start);
+    TsAssertionStripper {
+        strips: &mut ts_strips,
+    }
+    .visit_expression(expr);
+
+    // `replaced` goes first so the stable sort applies a spliced sub-expression before the
+    // identifier hits inside it, which are then skipped as overlapping.
+    let mut edits = replaced;
+    edits.extend(
+        collector
+            .hits
+            .into_iter()
+            .map(|(sp, text, slot)| (sp, text, vec![slot])),
+    );
+    edits.extend(
+        ts_strips
+            .into_iter()
+            .map(|sp| (sp, String::new(), Vec::new())),
+    );
+    edits.sort_by_key(|(sp, ..)| sp.start);
 
     let mut out = String::with_capacity((base_span.end - base_span.start) as usize + 32);
+    let mut used: FxHashSet<String> = FxHashSet::default();
     let mut cursor = base_span.start;
-
-    enum Edit {
-        Replace(Span, String),
-        Remove(Span),
-    }
-    let mut edits: Vec<Edit> = Vec::new();
-    for (sp, rep) in collector.hits {
-        edits.push(Edit::Replace(sp, rep));
-    }
-    for sp in ts_strips {
-        edits.push(Edit::Remove(sp));
-    }
-    edits.sort_by_key(|e| match e {
-        Edit::Replace(s, _) | Edit::Remove(s) => s.start,
-    });
-
-    for edit in edits {
-        match edit {
-            Edit::Replace(sp, rep) => {
-                if sp.start >= cursor && sp.end <= base_span.end {
-                    out.push_str(&source[cursor as usize..sp.start as usize]);
-                    out.push_str(&rep);
-                    cursor = sp.end;
-                }
-            }
-            Edit::Remove(sp) => {
-                if sp.start >= cursor && sp.end <= base_span.end {
-                    out.push_str(&source[cursor as usize..sp.start as usize]);
-                    cursor = sp.end;
-                }
-            }
+    for (sp, text, slots) in edits {
+        if sp.start >= cursor && sp.end <= base_span.end {
+            out.push_str(&source[cursor as usize..sp.start as usize]);
+            out.push_str(&text);
+            used.extend(slots);
+            cursor = sp.end;
         }
     }
-    if cursor <= base_span.end {
-        out.push_str(&source[cursor as usize..base_span.end as usize]);
-    }
+    out.push_str(&source[cursor as usize..base_span.end as usize]);
 
-    let mut used_vec: Vec<String> = collector.used.into_iter().collect();
+    let mut used_vec: Vec<String> = used.into_iter().collect();
     used_vec.sort();
     (out, used_vec)
 }
@@ -515,12 +732,14 @@ struct TsAssertionStripper<'a> {
 
 impl<'a> Visit<'a> for TsAssertionStripper<'a> {
     fn visit_ts_as_expression(&mut self, expr: &oxc_ast::ast::TSAsExpression<'a>) {
-        self.strips.push(Span::new(expr.expression.span().end, expr.span.end));
+        self.strips
+            .push(Span::new(expr.expression.span().end, expr.span.end));
         self.visit_expression(&expr.expression);
     }
 
     fn visit_ts_non_null_expression(&mut self, expr: &oxc_ast::ast::TSNonNullExpression<'a>) {
-        self.strips.push(Span::new(expr.expression.span().end, expr.span.end));
+        self.strips
+            .push(Span::new(expr.expression.span().end, expr.span.end));
         self.visit_expression(&expr.expression);
     }
 }
@@ -530,8 +749,8 @@ struct FreeSlotCollector<'a> {
     sym_to_slot: &'a FxHashMap<SymbolId, String>,
     fallback_slots: &'a FxHashSet<String>,
     shadowed: FxHashSet<String>,
-    hits: Vec<(Span, String)>,
-    used: FxHashSet<String>,
+    /// (span, replacement text, slot read)
+    hits: Vec<(Span, String, String)>,
 }
 
 impl<'a> FreeSlotCollector<'a> {
@@ -574,8 +793,8 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
             && let Some(slot) = self.resolve_slot(id)
         {
             let prop_name = id.name.as_str();
-            self.hits.push((id.span, format!("{prop_name}: $f.s.{slot}")));
-            self.used.insert(slot);
+            self.hits
+                .push((id.span, format!("{prop_name}: $f.s.{slot}"), slot));
             return;
         }
         if !matches!(
@@ -589,10 +808,220 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
 
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
         if let Some(slot) = self.resolve_slot(id) {
-            self.hits.push((id.span, format!("$f.s.{slot}")));
-            self.used.insert(slot);
+            self.hits.push((id.span, format!("$f.s.{slot}"), slot));
         }
     }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        prop: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        // `({ a } = v)`: a shorthand target must stay a property name, so spell out `a: <slot>`.
+        if let Some(slot) = self.resolve_slot(&prop.binding) {
+            let name = prop.binding.name.as_str();
+            self.hits
+                .push((prop.binding.span, format!("{name}: $f.s.{slot}"), slot));
+        }
+        if let Some(init) = &prop.init {
+            self.visit_expression(init);
+        }
+    }
+}
+
+/// Counts the durable awaits an expression suspends on, and notes whether evaluating it can
+/// change what another expression reads (a write or a call, including inside inline callbacks).
+struct OperandScan<'c> {
+    ctx: &'c str,
+    fn_depth: u32,
+    in_op: u32,
+    awaits: usize,
+    effects: bool,
+}
+
+impl<'a> Visit<'a> for OperandScan<'_> {
+    fn visit_await_expression(&mut self, aw: &oxc_ast::ast::AwaitExpression<'a>) {
+        if self.fn_depth == 0 && durable_op_name(&aw.argument, self.ctx).is_some() {
+            self.awaits += 1;
+            if let Expression::CallExpression(call) = &aw.argument {
+                // Building the operation has no effect of its own, and its callbacks run under
+                // the runtime, where they cannot change handler state.
+                self.in_op += 1;
+                for arg in &call.arguments {
+                    self.visit_argument(arg);
+                }
+                self.in_op -= 1;
+                return;
+            }
+        }
+        walk::walk_await_expression(self, aw);
+    }
+
+    fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
+        self.effects = true;
+        walk::walk_assignment_expression(self, expr);
+    }
+
+    fn visit_update_expression(&mut self, expr: &oxc_ast::ast::UpdateExpression<'a>) {
+        self.effects = true;
+        walk::walk_update_expression(self, expr);
+    }
+
+    fn visit_call_expression(&mut self, expr: &CallExpression<'a>) {
+        self.effects = true;
+        walk::walk_call_expression(self, expr);
+    }
+
+    fn visit_new_expression(&mut self, expr: &oxc_ast::ast::NewExpression<'a>) {
+        self.effects = true;
+        walk::walk_new_expression(self, expr);
+    }
+
+    fn visit_tagged_template_expression(
+        &mut self,
+        expr: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
+        self.effects = true;
+        walk::walk_tagged_template_expression(self, expr);
+    }
+
+    fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if self.in_op == 0 {
+            self.fn_depth += 1;
+            walk::walk_function_body(self, body);
+            self.fn_depth -= 1;
+        }
+    }
+
+    // An expression-bodied arrow has no `FunctionBody`.
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        if self.in_op == 0 {
+            self.fn_depth += 1;
+            walk::walk_arrow_function_expression(self, arrow);
+            self.fn_depth -= 1;
+        }
+    }
+}
+
+/// The sub-expressions of `expr` in evaluation order, all of which always run, each with whether
+/// its value may be parked in a slot (a bare callee is a function, which no slot can hold).
+/// `None` for expression kinds with no such strict operand list.
+fn operands_of<'e, 'x>(expr: &'e Expression<'x>) -> Option<Vec<(&'e Expression<'x>, bool)>> {
+    fn args<'e, 'x>(ops: &mut Vec<(&'e Expression<'x>, bool)>, arguments: &'e [Argument<'x>]) {
+        for arg in arguments {
+            ops.push(match arg {
+                Argument::SpreadElement(spread) => (&spread.argument, true),
+                other => (other.to_expression(), true),
+            });
+        }
+    }
+    let mut ops = Vec::new();
+    match expr {
+        Expression::ParenthesizedExpression(e) => ops.push((&e.expression, true)),
+        Expression::TSAsExpression(e) => ops.push((&e.expression, true)),
+        Expression::TSSatisfiesExpression(e) => ops.push((&e.expression, true)),
+        Expression::TSNonNullExpression(e) => ops.push((&e.expression, true)),
+        Expression::TSTypeAssertion(e) => ops.push((&e.expression, true)),
+        Expression::UnaryExpression(e) => ops.push((&e.argument, true)),
+        Expression::BinaryExpression(e) => {
+            ops.push((&e.left, true));
+            ops.push((&e.right, true));
+        }
+        Expression::SequenceExpression(e) => ops.extend(e.expressions.iter().map(|x| (x, true))),
+        Expression::TemplateLiteral(e) => ops.extend(e.expressions.iter().map(|x| (x, true))),
+        Expression::ArrayExpression(e) => {
+            for element in &e.elements {
+                match element {
+                    ArrayExpressionElement::SpreadElement(spread) => {
+                        ops.push((&spread.argument, true))
+                    }
+                    ArrayExpressionElement::Elision(_) => {}
+                    other => ops.push((other.to_expression(), true)),
+                }
+            }
+        }
+        Expression::ObjectExpression(e) => {
+            for prop in &e.properties {
+                match prop {
+                    // A shorthand `{ a }` is rewritten to `a: <slot>` as a whole, never spliced.
+                    ObjectPropertyKind::ObjectProperty(p) if !p.shorthand => {
+                        if let Some(key) = p.key.as_expression() {
+                            ops.push((key, true));
+                        }
+                        ops.push((&p.value, true));
+                    }
+                    ObjectPropertyKind::SpreadProperty(spread) => {
+                        ops.push((&spread.argument, true))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Expression::StaticMemberExpression(e) => ops.push((&e.object, true)),
+        Expression::PrivateFieldExpression(e) => ops.push((&e.object, true)),
+        Expression::ComputedMemberExpression(e) => {
+            ops.push((&e.object, true));
+            ops.push((&e.expression, true));
+        }
+        Expression::CallExpression(e) => {
+            match &e.callee {
+                // `this` for the call: the receiver is an ordinary value operand.
+                Expression::StaticMemberExpression(m) => ops.push((&m.object, true)),
+                Expression::ComputedMemberExpression(m) => {
+                    ops.push((&m.object, true));
+                    ops.push((&m.expression, true));
+                }
+                callee => ops.push((callee, false)),
+            }
+            args(&mut ops, &e.arguments);
+        }
+        Expression::NewExpression(e) => {
+            ops.push((&e.callee, false));
+            args(&mut ops, &e.arguments);
+        }
+        _ => return None,
+    }
+    Some(ops)
+}
+
+/// The part of an optional chain that always runs: its leftmost object.
+fn chain_head<'e, 'x>(chain: &'e ChainExpression<'x>) -> &'e Expression<'x> {
+    let mut cur = match &chain.expression {
+        ChainElement::CallExpression(c) => &c.callee,
+        ChainElement::TSNonNullExpression(t) => &t.expression,
+        ChainElement::StaticMemberExpression(m) => &m.object,
+        ChainElement::ComputedMemberExpression(m) => &m.object,
+        ChainElement::PrivateFieldExpression(m) => &m.object,
+    };
+    loop {
+        cur = match cur {
+            Expression::CallExpression(c) => &c.callee,
+            Expression::TSNonNullExpression(t) => &t.expression,
+            Expression::StaticMemberExpression(m) => &m.object,
+            Expression::ComputedMemberExpression(m) => &m.object,
+            Expression::PrivateFieldExpression(m) => &m.object,
+            head => return head,
+        };
+    }
+}
+
+/// `SuspendKind` for a name from `premier_oxc::DURABLE_CTX_OPS` / `DURABLE_FREE_OPS`.
+fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
+    Some(match op_name {
+        "step" => SuspendKind::Step,
+        "mutate" => SuspendKind::Mutate,
+        "sleep" => SuspendKind::Sleep,
+        "waitEvent" => SuspendKind::WaitEvent,
+        "now" => SuspendKind::Now,
+        "all" => SuspendKind::All,
+        "race" => SuspendKind::Race,
+        "map" => SuspendKind::Map,
+        "continueAsNew" => SuspendKind::ContinueAsNew,
+        "durableGenerate" => SuspendKind::DurableGenerate,
+        _ => return None,
+    })
 }
 
 fn collect_pattern_names(pat: &BindingPattern<'_>, out: &mut Vec<String>) {
@@ -653,8 +1082,8 @@ struct CfgBuilder<'a> {
     slots_order: Vec<String>,
     slots_set: FxHashSet<String>,
     sym_to_slot: FxHashMap<SymbolId, String>,
-    name_counts: FxHashMap<String, u32>,
     temp_counter: u32,
+    diagnostics: Vec<PremierDiagnostic>,
     blocks: Vec<CfgBlock>,
     ex_table: Vec<ExRegion>,
     control_stack: Vec<ControlFrame>,
@@ -673,7 +1102,6 @@ impl<'a> CfgBuilder<'a> {
         export_name: String,
         durable_name: String,
         param_ctx: String,
-        input_pat: Option<&BindingPattern<'_>>,
     ) -> Self {
         let entry = CfgBlock {
             pc: 0,
@@ -686,7 +1114,7 @@ impl<'a> CfgBuilder<'a> {
             live_out: Vec::new(),
             source_pos: None,
         };
-        let mut builder = Self {
+        Self {
             source,
             scoping,
             line_index,
@@ -697,8 +1125,8 @@ impl<'a> CfgBuilder<'a> {
             slots_order: Vec::new(),
             slots_set: FxHashSet::default(),
             sym_to_slot: FxHashMap::default(),
-            name_counts: FxHashMap::default(),
             temp_counter: 0,
+            diagnostics: Vec::new(),
             blocks: vec![entry],
             ex_table: Vec::new(),
             control_stack: Vec::new(),
@@ -707,19 +1135,39 @@ impl<'a> CfgBuilder<'a> {
             finally_extra_succs: FxHashMap::default(),
             current_pc: 0,
             current_terminated: false,
-        };
-        if let Some(pat) = input_pat {
-            if let BindingPattern::BindingIdentifier(id) = pat {
-                let slot = builder.declare_binding_ident(id);
-                builder.param_input = Some(slot);
-            } else {
-                let inp_slot = builder.alloc_temp("input");
-                builder.param_input = Some(inp_slot.clone());
-                builder.register_pattern_symbols(pat);
-                builder.lower_binding_pattern(pat, &inp_slot);
-            }
         }
-        builder
+    }
+
+    /// Bind the handler's input parameter (identifier or pattern, with an optional default).
+    fn lower_input_param(&mut self, param: &FormalParameter<'_>) {
+        let slot = match &param.pattern {
+            BindingPattern::BindingIdentifier(id) => self.declare_binding_ident(id),
+            pat => {
+                self.register_pattern_symbols(pat);
+                self.alloc_temp("input")
+            }
+        };
+        self.param_input = Some(slot.clone());
+        if let Some(default) = &param.initializer {
+            self.lower_default(&slot, default);
+        }
+        self.lower_binding_pattern(&param.pattern, &slot);
+    }
+
+    fn refuse(&mut self, code: &str, span: Span, message: &str, fix: &str) {
+        self.diagnostics
+            .push(diag(self.source, self.line_index, code, span, message, fix));
+    }
+
+    /// Refuse a durable `await` that no lowering rule covers; it must never be emitted as-is.
+    fn refuse_await(&mut self, span: Span) -> Lowered {
+        self.refuse(
+            "PREMIER_E105",
+            span,
+            "`await` of a durable operation is not supported in this position",
+            "Await it into a `const` first and use the value: `const value = await ctx.step(...);`",
+        );
+        ("undefined".into(), Vec::new())
     }
 
     fn declare_raw_slot(&mut self, name: &str) -> String {
@@ -729,10 +1177,23 @@ impl<'a> CfgBuilder<'a> {
         name.to_owned()
     }
 
+    /// A new slot named `base`, or `base$N` when taken. Every binding and temp gets its own
+    /// slot, so a user identifier that looks like a generated name (`e$1`, `$__t_1`) cannot
+    /// end up sharing one.
+    fn unique_slot(&mut self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut n = 0u32;
+        while !self.slots_set.insert(name.clone()) {
+            n += 1;
+            name = format!("{base}${n}");
+        }
+        self.slots_order.push(name.clone());
+        name
+    }
+
     fn alloc_temp(&mut self, prefix: &str) -> String {
         self.temp_counter += 1;
-        let name = format!("$__{prefix}_{}", self.temp_counter);
-        self.declare_raw_slot(&name)
+        self.unique_slot(&format!("$__{prefix}_{}", self.temp_counter))
     }
 
     fn declare_binding_ident(&mut self, id: &oxc_ast::ast::BindingIdentifier<'_>) -> String {
@@ -740,16 +1201,9 @@ impl<'a> CfgBuilder<'a> {
             if let Some(existing) = self.sym_to_slot.get(&sym) {
                 return existing.clone();
             }
-            let base = id.name.as_str();
-            let count = self.name_counts.entry(base.to_owned()).or_insert(0);
-            let slot_name = if *count == 0 {
-                base.to_owned()
-            } else {
-                format!("{base}${}", *count)
-            };
-            *count += 1;
+            let slot_name = self.unique_slot(id.name.as_str());
             self.sym_to_slot.insert(sym, slot_name.clone());
-            return self.declare_raw_slot(&slot_name);
+            return slot_name;
         }
         self.declare_raw_slot(id.name.as_str())
     }
@@ -868,13 +1322,14 @@ impl<'a> CfgBuilder<'a> {
         }
     }
 
-    fn rewrite(&self, expr: &Expression<'_>) -> (String, Vec<String>) {
+    fn rewrite(&self, expr: &Expression<'_>, replaced: Vec<Replaced>) -> Lowered {
         rewrite_expr_with_slots(
             self.source,
             expr,
             self.scoping,
             &self.sym_to_slot,
             &self.slots_set,
+            replaced,
         )
     }
 
@@ -893,112 +1348,220 @@ impl<'a> CfgBuilder<'a> {
     }
 
     fn classify_suspend(&self, expr: &Expression<'_>) -> Option<(SuspendKind, String)> {
+        let name = durable_op_name(expr, &self.param_ctx)?;
+        let kind = suspend_kind(name)?;
         let Expression::CallExpression(call) = expr else {
             return None;
         };
-        match &call.callee {
-            Expression::StaticMemberExpression(m) => {
-                if !matches!(&m.object, Expression::Identifier(id) if id.name.as_str() == self.param_ctx)
-                {
-                    return None;
-                }
-                let kind = match m.property.name.as_str() {
-                    "step" => SuspendKind::Step,
-                    "mutate" => SuspendKind::Mutate,
-                    "sleep" => SuspendKind::Sleep,
-                    "waitEvent" => SuspendKind::WaitEvent,
-                    "now" => SuspendKind::Now,
-                    "all" => SuspendKind::All,
-                    "race" => SuspendKind::Race,
-                    "map" => SuspendKind::Map,
-                    "continueAsNew" => SuspendKind::ContinueAsNew,
-                    _ => return None,
-                };
-                let label = call
-                    .arguments
-                    .first()
-                    .and_then(|a| match a {
-                        Argument::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| format!("{}_{}", m.property.name, self.current_pc));
-                Some((kind, label))
-            }
-            Expression::Identifier(id) if id.name == "durableGenerate" => {
-                let label = call
-                    .arguments
-                    .get(1)
-                    .and_then(|a| match a {
-                        Argument::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| format!("ai_{}", self.current_pc));
-                Some((SuspendKind::DurableGenerate, label))
-            }
-            _ => None,
-        }
+        let (label_arg, fallback) = if kind == SuspendKind::DurableGenerate {
+            (1, "ai")
+        } else {
+            (0, name)
+        };
+        let label = call
+            .arguments
+            .get(label_arg)
+            .and_then(|a| match a {
+                Argument::StringLiteral(s) => s.value.as_str().map(str::to_owned),
+                _ => None,
+            })
+            .unwrap_or_else(|| format!("{fallback}_{}", self.current_pc));
+        Some((kind, label))
     }
 
-    fn expr_has_durable_await(&self, expr: &Expression<'_>) -> bool {
+    /// (durable awaits, has effects) of `expr`; see `OperandScan`.
+    fn scan(&self, expr: &Expression<'_>) -> (usize, bool) {
+        let mut scan = OperandScan {
+            ctx: &self.param_ctx,
+            fn_depth: 0,
+            in_op: 0,
+            awaits: 0,
+            effects: false,
+        };
+        scan.visit_expression(expr);
+        (scan.awaits, scan.effects)
+    }
+
+    fn has_durable_await(&self, expr: &Expression<'_>) -> bool {
+        self.scan(expr).0 > 0
+    }
+
+    fn slot_of(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> Option<String> {
+        id.reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            .and_then(|s| self.sym_to_slot.get(&s).cloned())
+    }
+
+    /// End the current block by suspending on the durable op call `op`; lowering continues in
+    /// the resume block, where `result_slot` (if any) holds the op's result.
+    fn lower_suspend(
+        &mut self,
+        op: &Expression<'_>,
+        pos: Span,
+        kind: SuspendKind,
+        label: String,
+        result_slot: Option<String>,
+    ) {
+        if kind == SuspendKind::ContinueAsNew {
+            let (input_js, used_slots) = match op {
+                Expression::CallExpression(c) => c
+                    .arguments
+                    .first()
+                    .and_then(|a| a.as_expression())
+                    .map(|e| self.lower_expr_to_js(e)),
+                _ => None,
+            }
+            .unwrap_or_else(|| ("undefined".into(), Vec::new()));
+            self.set_pos(pos);
+            self.blocks[self.current_pc].term = CfgTerminator::ContinueAsNew {
+                input_js,
+                used_slots,
+            };
+            // continueAsNew never resumes: whatever follows is lowered into an unreachable block.
+            self.current_pc = self.new_block();
+            self.current_terminated = false;
+            return;
+        }
+        // The op's own arguments may await as well, so they go through the same lowering.
+        let (op_expr_js, used_slots) = self.lower_expr_to_js(op);
+        let resume_pc = self.new_block();
+        self.set_pos(pos);
+        self.blocks[self.current_pc].term = CfgTerminator::Suspend {
+            kind,
+            label,
+            op_expr_js,
+            used_slots,
+            result_slot,
+            resume_pc,
+        };
+        self.current_pc = resume_pc;
+        self.current_terminated = false;
+    }
+
+    /// Can `expr` be left as source text and read after a later suspend instead of before it?
+    /// True when it reads the same thing at both points: literals, bindings outside the handler
+    /// (module state is not allowed to change) and, unless something evaluated in between has
+    /// effects, handler variables and their properties. Callables stay text because no slot can
+    /// hold a function.
+    fn is_stable(&self, expr: &Expression<'_>, later_effects: bool) -> bool {
         match expr {
-            Expression::AwaitExpression(aw) => self.classify_suspend(&aw.argument).is_some(),
-            Expression::ParenthesizedExpression(p) => self.expr_has_durable_await(&p.expression),
-            Expression::TSAsExpression(t) => self.expr_has_durable_await(&t.expression),
-            Expression::TSNonNullExpression(t) => self.expr_has_durable_await(&t.expression),
-            Expression::LogicalExpression(l) => {
-                self.expr_has_durable_await(&l.left) || self.expr_has_durable_await(&l.right)
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ClassExpression(_) => true,
+            Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+            Expression::Identifier(id) => !(later_effects && self.slot_of(id).is_some()),
+            Expression::StaticMemberExpression(m) => {
+                !m.optional && self.is_stable(&m.object, later_effects)
             }
-            Expression::ConditionalExpression(c) => {
-                self.expr_has_durable_await(&c.test)
-                    || self.expr_has_durable_await(&c.consequent)
-                    || self.expr_has_durable_await(&c.alternate)
-            }
-            Expression::UnaryExpression(u) => self.expr_has_durable_await(&u.argument),
-            Expression::BinaryExpression(b) => {
-                self.expr_has_durable_await(&b.left) || self.expr_has_durable_await(&b.right)
-            }
+            Expression::ParenthesizedExpression(e) => self.is_stable(&e.expression, later_effects),
+            Expression::TSAsExpression(e) => self.is_stable(&e.expression, later_effects),
+            Expression::TSNonNullExpression(e) => self.is_stable(&e.expression, later_effects),
             _ => false,
         }
     }
 
-    /// Lower an arbitrary expression that may contain `await ctx.*` (including short-circuit
-    /// `&&`, `||`, `??`, `?:`!) into a pure JS expression referencing only slots.
-    fn lower_expr_to_js(&mut self, expr: &Expression<'_>) -> (String, Vec<String>) {
-        if !self.expr_has_durable_await(expr) {
-            return self.rewrite(expr);
+    /// Lower an operand that runs before a later operand's suspend. `None` leaves its source
+    /// text in place (see `is_stable`); otherwise it is evaluated now, into a temp slot.
+    fn lower_early(
+        &mut self,
+        expr: &Expression<'_>,
+        spillable: bool,
+        later_effects: bool,
+    ) -> Option<Lowered> {
+        let awaits = self.has_durable_await(expr);
+        if !awaits && self.is_stable(expr, later_effects) {
+            return None;
+        }
+        let (js, used) = self.lower_expr_to_js(expr);
+        let mut inner = expr;
+        while let Expression::ParenthesizedExpression(p) = inner {
+            inner = &p.expression;
+        }
+        if awaits
+            && matches!(
+                inner,
+                Expression::AwaitExpression(_)
+                    | Expression::LogicalExpression(_)
+                    | Expression::ConditionalExpression(_)
+            )
+        {
+            return Some((js, used)); // already just a read of its own temp slot
+        }
+        if !spillable {
+            self.refuse(
+                "PREMIER_E105",
+                expr.span(),
+                "A computed callee cannot be held across a later `await` of a durable operation",
+                "Await the argument into a `const` first, then make the call",
+            );
+            return Some((js, used));
+        }
+        let tmp = self.alloc_temp("t");
+        self.blocks[self.current_pc]
+            .instrs
+            .push(CfgInstr::BindSlot {
+                slot: tmp.clone(),
+                expr_js: js,
+                used_slots: used,
+            });
+        Some((format!("$f.s.{tmp}"), vec![tmp]))
+    }
+
+    /// Lower operands given in evaluation order so each still runs exactly once and in that
+    /// order: whatever runs before the last suspend is settled first, the rest stays in place.
+    fn lower_operands(&mut self, ops: &[(&Expression<'_>, bool)]) -> Vec<Replaced> {
+        let scans: Vec<(usize, bool)> = ops.iter().map(|(e, _)| self.scan(e)).collect();
+        let Some(last_await) = scans.iter().rposition(|s| s.0 > 0) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, (expr, spillable)) in ops.iter().enumerate() {
+            let lowered = if i < last_await {
+                let later_effects = scans[i + 1..=last_await].iter().any(|s| s.1);
+                self.lower_early(expr, *spillable, later_effects)
+            } else if i == last_await {
+                Some(self.lower_expr_to_js(expr))
+            } else {
+                None
+            };
+            if let Some((js, used)) = lowered {
+                out.push((expr.span(), js, used));
+            }
+        }
+        out
+    }
+
+    /// Lower an arbitrary expression that may `await ctx.*` in any position into a pure JS
+    /// expression over slots, emitting the suspends (and short-circuit branches) it needs.
+    fn lower_expr_to_js(&mut self, expr: &Expression<'_>) -> Lowered {
+        if !self.has_durable_await(expr) {
+            return self.rewrite(expr, Vec::new());
         }
         match expr {
-            Expression::ParenthesizedExpression(p) => self.lower_expr_to_js(&p.expression),
-            Expression::TSAsExpression(t) => self.lower_expr_to_js(&t.expression),
-            Expression::TSNonNullExpression(t) => self.lower_expr_to_js(&t.expression),
             Expression::AwaitExpression(aw) => {
-                if let Some((kind, label)) = self.classify_suspend(&aw.argument) {
-                    let tmp = self.alloc_temp("t");
-                    let (op_js, used) = self.rewrite(&aw.argument);
-                    let resume_pc = self.new_block();
-                    self.set_pos(aw.span);
-                    self.blocks[self.current_pc].term = CfgTerminator::Suspend {
-                        kind,
-                        label,
-                        op_expr_js: op_js,
-                        used_slots: used,
-                        result_slot: Some(tmp.clone()),
-                        resume_pc,
-                    };
-                    self.current_pc = resume_pc;
-                    self.current_terminated = false;
-                    return (format!("$f.s.{tmp}"), vec![tmp]);
-                }
-                self.rewrite(expr)
+                let Some((kind, label)) = self.classify_suspend(&aw.argument) else {
+                    return self.refuse_await(aw.span);
+                };
+                let tmp = self.alloc_temp("t");
+                self.lower_suspend(&aw.argument, aw.span, kind, label, Some(tmp.clone()));
+                (format!("$f.s.{tmp}"), vec![tmp])
             }
             Expression::LogicalExpression(log) => {
                 let res_slot = self.alloc_temp("log");
                 let (left_js, left_used) = self.lower_expr_to_js(&log.left);
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot: res_slot.clone(),
-                    expr_js: left_js,
-                    used_slots: left_used,
-                });
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot: res_slot.clone(),
+                        expr_js: left_js,
+                        used_slots: left_used,
+                    });
                 let rhs_pc = self.new_block();
                 let join_pc = self.new_block();
                 let cond_js = match log.operator {
@@ -1017,11 +1580,13 @@ impl<'a> CfgBuilder<'a> {
                 self.current_pc = rhs_pc;
                 self.current_terminated = false;
                 let (right_js, right_used) = self.lower_expr_to_js(&log.right);
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot: res_slot.clone(),
-                    expr_js: right_js,
-                    used_slots: right_used,
-                });
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot: res_slot.clone(),
+                        expr_js: right_js,
+                        used_slots: right_used,
+                    });
                 self.blocks[self.current_pc].term = CfgTerminator::Jump {
                     target_pc: join_pc,
                     bump_loop: false,
@@ -1045,11 +1610,13 @@ impl<'a> CfgBuilder<'a> {
                 self.current_pc = then_pc;
                 self.current_terminated = false;
                 let (t_js, t_used) = self.lower_expr_to_js(&cond.consequent);
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot: res_slot.clone(),
-                    expr_js: t_js,
-                    used_slots: t_used,
-                });
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot: res_slot.clone(),
+                        expr_js: t_js,
+                        used_slots: t_used,
+                    });
                 self.blocks[self.current_pc].term = CfgTerminator::Jump {
                     target_pc: join_pc,
                     bump_loop: false,
@@ -1057,11 +1624,13 @@ impl<'a> CfgBuilder<'a> {
                 self.current_pc = else_pc;
                 self.current_terminated = false;
                 let (e_js, e_used) = self.lower_expr_to_js(&cond.alternate);
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot: res_slot.clone(),
-                    expr_js: e_js,
-                    used_slots: e_used,
-                });
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot: res_slot.clone(),
+                        expr_js: e_js,
+                        used_slots: e_used,
+                    });
                 self.blocks[self.current_pc].term = CfgTerminator::Jump {
                     target_pc: join_pc,
                     bump_loop: false,
@@ -1070,20 +1639,126 @@ impl<'a> CfgBuilder<'a> {
                 self.current_terminated = false;
                 (format!("$f.s.{res_slot}"), vec![res_slot])
             }
-            Expression::UnaryExpression(u) => {
-                let (arg_js, used) = self.lower_expr_to_js(&u.argument);
-                (format!("({} ({arg_js}))", u.operator.as_str()), used)
+            Expression::AssignmentExpression(assign) => self.lower_assignment(expr, assign),
+            Expression::ChainExpression(chain) => {
+                // Only the head of an optional chain always runs; an await behind a `?.` would
+                // need a branch, so it is refused.
+                let head = chain_head(chain);
+                if self.scan(head).0 != self.scan(expr).0 {
+                    return self.refuse_await(chain.span);
+                }
+                let replaced = self.lower_operands(&[(head, true)]);
+                self.rewrite(expr, replaced)
             }
-            Expression::BinaryExpression(b) => {
-                let (l_js, mut used) = self.lower_expr_to_js(&b.left);
-                let (r_js, r_used) = self.lower_expr_to_js(&b.right);
-                used.extend(r_used);
-                used.sort();
-                used.dedup();
-                (format!("(({l_js}) {} ({r_js}))", b.operator.as_str()), used)
-            }
-            _ => self.rewrite(expr),
+            _ => match operands_of(expr) {
+                Some(ops) => {
+                    let replaced = self.lower_operands(&ops);
+                    self.rewrite(expr, replaced)
+                }
+                None => self.refuse_await(expr.span()),
+            },
         }
+    }
+
+    /// An assignment whose target or right side awaits a durable op.
+    fn lower_assignment(
+        &mut self,
+        expr: &Expression<'_>,
+        assign: &AssignmentExpression<'_>,
+    ) -> Lowered {
+        let mut ops: Vec<(&Expression<'_>, bool)> = match &assign.left {
+            AssignmentTarget::AssignmentTargetIdentifier(_) => Vec::new(),
+            AssignmentTarget::StaticMemberExpression(m) => vec![(&m.object, true)],
+            AssignmentTarget::ComputedMemberExpression(m) => {
+                vec![(&m.object, true), (&m.expression, true)]
+            }
+            // A destructuring target only binds; an await in one of its defaults has no rule.
+            AssignmentTarget::ObjectAssignmentTarget(_)
+            | AssignmentTarget::ArrayAssignmentTarget(_)
+                if self.scan(expr).0 == self.scan(&assign.right).0 =>
+            {
+                Vec::new()
+            }
+            _ => return self.refuse_await(assign.span),
+        };
+        if assign.operator == AssignmentOperator::Assign {
+            ops.push((&assign.right, true));
+            let replaced = self.lower_operands(&ops);
+            return self.rewrite(expr, replaced);
+        }
+        // `&&=`, `||=` and `??=` evaluate the right side conditionally.
+        let Some(binop) = assign.operator.to_binary_operator() else {
+            return self.refuse_await(assign.span);
+        };
+        // `a op= b` reads `a` before evaluating `b`, so capture the old value ahead of any
+        // suspend in `b` and write `a = old op b` afterwards.
+        let rhs_effects = self.scan(&assign.right).1;
+        let effects: Vec<bool> = ops.iter().map(|(e, _)| self.scan(e).1).collect();
+        let mut parts: Vec<Lowered> = Vec::with_capacity(ops.len());
+        for (i, (operand, spillable)) in ops.iter().enumerate() {
+            let later_effects = rhs_effects || effects[i + 1..].contains(&true);
+            let part = self.lower_early(operand, *spillable, later_effects);
+            parts.push(part.unwrap_or_else(|| self.rewrite(operand, Vec::new())));
+        }
+        let (target_js, mut used) = match (&assign.left, parts.as_slice()) {
+            (AssignmentTarget::AssignmentTargetIdentifier(id), _) => match self.slot_of(id) {
+                Some(slot) => (format!("$f.s.{slot}"), vec![slot]),
+                None => (id.name.as_str().to_owned(), Vec::new()),
+            },
+            (AssignmentTarget::StaticMemberExpression(m), [(obj, obj_used)]) => {
+                (format!("({obj}).{}", m.property.name), obj_used.clone())
+            }
+            (_, [(obj, obj_used), (key, key_used)]) => (
+                format!("({obj})[{key}]"),
+                [obj_used.as_slice(), key_used.as_slice()].concat(),
+            ),
+            _ => return self.refuse_await(assign.span),
+        };
+        let old = self.alloc_temp("t");
+        self.blocks[self.current_pc]
+            .instrs
+            .push(CfgInstr::BindSlot {
+                slot: old.clone(),
+                expr_js: target_js.clone(),
+                used_slots: used.clone(),
+            });
+        let (rhs_js, rhs_used) = self.lower_expr_to_js(&assign.right);
+        used.push(old.clone());
+        used.extend(rhs_used);
+        used.sort();
+        used.dedup();
+        (
+            format!("({target_js} = ($f.s.{old} {} ({rhs_js})))", binop.as_str()),
+            used,
+        )
+    }
+
+    /// `slot = <default>` when `slot` is `undefined`, as blocks so the default may suspend.
+    fn lower_default(&mut self, slot: &str, default: &Expression<'_>) {
+        let def_pc = self.new_block();
+        let join_pc = self.new_block();
+        self.blocks[self.current_pc].term = CfgTerminator::Branch {
+            cond_js: format!("$f.s.{slot} === undefined"),
+            used_slots: vec![slot.to_owned()],
+            then_pc: def_pc,
+            else_pc: join_pc,
+        };
+        self.current_pc = def_pc;
+        self.current_terminated = false;
+        let (def_js, def_used) = self.lower_expr_to_js(default);
+        self.blocks[self.current_pc]
+            .instrs
+            .push(CfgInstr::BindSlot {
+                slot: slot.to_owned(),
+                expr_js: def_js,
+                used_slots: def_used,
+            });
+        self.blocks[self.current_pc].term = CfgTerminator::Jump {
+            target_pc: join_pc,
+            bump_loop: false,
+        };
+        self.current_pc = join_pc;
+        self.current_terminated = false;
     }
 
     fn lower_binding_pattern(&mut self, pat: &BindingPattern<'_>, rhs_slot: &str) {
@@ -1091,42 +1766,25 @@ impl<'a> CfgBuilder<'a> {
             BindingPattern::BindingIdentifier(id) => {
                 let target_slot = self.declare_binding_ident(id);
                 if target_slot != rhs_slot {
-                    self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                        slot: target_slot,
-                        expr_js: format!("$f.s.{rhs_slot}"),
-                        used_slots: vec![rhs_slot.to_owned()],
-                    });
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::BindSlot {
+                            slot: target_slot,
+                            expr_js: format!("$f.s.{rhs_slot}"),
+                            used_slots: vec![rhs_slot.to_owned()],
+                        });
                 }
             }
             BindingPattern::AssignmentPattern(ap) => {
                 let val_slot = self.alloc_temp("def");
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot: val_slot.clone(),
-                    expr_js: format!("$f.s.{rhs_slot}"),
-                    used_slots: vec![rhs_slot.to_owned()],
-                });
-                let def_pc = self.new_block();
-                let join_pc = self.new_block();
-                self.blocks[self.current_pc].term = CfgTerminator::Branch {
-                    cond_js: format!("$f.s.{val_slot} === undefined"),
-                    used_slots: vec![val_slot.clone()],
-                    then_pc: def_pc,
-                    else_pc: join_pc,
-                };
-                self.current_pc = def_pc;
-                self.current_terminated = false;
-                let (def_js, def_used) = self.lower_expr_to_js(&ap.right);
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot: val_slot.clone(),
-                    expr_js: def_js,
-                    used_slots: def_used,
-                });
-                self.blocks[self.current_pc].term = CfgTerminator::Jump {
-                    target_pc: join_pc,
-                    bump_loop: false,
-                };
-                self.current_pc = join_pc;
-                self.current_terminated = false;
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot: val_slot.clone(),
+                        expr_js: format!("$f.s.{rhs_slot}"),
+                        used_slots: vec![rhs_slot.to_owned()],
+                    });
+                self.lower_default(&val_slot, &ap.right);
                 self.lower_binding_pattern(&ap.left, &val_slot);
             }
             BindingPattern::ObjectPattern(obj) => {
@@ -1135,10 +1793,14 @@ impl<'a> CfgBuilder<'a> {
                     let (prop_access, mut used) = match &prop.key {
                         PropertyKey::StaticIdentifier(k) => {
                             excluded_keys.push(serde_json::to_string(k.name.as_str()).unwrap());
-                            (format!("$f.s.{rhs_slot}.{}", k.name), vec![rhs_slot.to_owned()])
+                            (
+                                format!("$f.s.{rhs_slot}.{}", k.name),
+                                vec![rhs_slot.to_owned()],
+                            )
                         }
                         PropertyKey::StringLiteral(s) => {
-                            let lit = serde_json::to_string(s.value.as_str().unwrap_or("")).unwrap();
+                            let lit =
+                                serde_json::to_string(s.value.as_str().unwrap_or("")).unwrap();
                             excluded_keys.push(lit.clone());
                             (format!("$f.s.{rhs_slot}[{lit}]"), vec![rhs_slot.to_owned()])
                         }
@@ -1161,18 +1823,22 @@ impl<'a> CfgBuilder<'a> {
                     used.dedup();
                     if let BindingPattern::BindingIdentifier(id) = &prop.value {
                         let slot = self.declare_binding_ident(id);
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                            slot,
-                            expr_js: prop_access,
-                            used_slots: used,
-                        });
+                        self.blocks[self.current_pc]
+                            .instrs
+                            .push(CfgInstr::BindSlot {
+                                slot,
+                                expr_js: prop_access,
+                                used_slots: used,
+                            });
                     } else {
                         let tmp = self.alloc_temp("prop");
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                            slot: tmp.clone(),
-                            expr_js: prop_access,
-                            used_slots: used,
-                        });
+                        self.blocks[self.current_pc]
+                            .instrs
+                            .push(CfgInstr::BindSlot {
+                                slot: tmp.clone(),
+                                expr_js: prop_access,
+                                used_slots: used,
+                            });
                         self.lower_binding_pattern(&prop.value, &tmp);
                     }
                 }
@@ -1197,29 +1863,35 @@ impl<'a> CfgBuilder<'a> {
                     let elem_access = format!("$f.s.{rhs_slot}[{idx}]");
                     if let BindingPattern::BindingIdentifier(id) = inner {
                         let slot = self.declare_binding_ident(id);
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                            slot,
-                            expr_js: elem_access,
-                            used_slots: vec![rhs_slot.to_owned()],
-                        });
+                        self.blocks[self.current_pc]
+                            .instrs
+                            .push(CfgInstr::BindSlot {
+                                slot,
+                                expr_js: elem_access,
+                                used_slots: vec![rhs_slot.to_owned()],
+                            });
                     } else {
                         let tmp = self.alloc_temp("elem");
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                            slot: tmp.clone(),
-                            expr_js: elem_access,
-                            used_slots: vec![rhs_slot.to_owned()],
-                        });
+                        self.blocks[self.current_pc]
+                            .instrs
+                            .push(CfgInstr::BindSlot {
+                                slot: tmp.clone(),
+                                expr_js: elem_access,
+                                used_slots: vec![rhs_slot.to_owned()],
+                            });
                         self.lower_binding_pattern(inner, &tmp);
                     }
                 }
                 if let Some(ref rest) = arr.rest {
                     let rest_tmp = self.alloc_temp("arest");
                     let start = arr.elements.len();
-                    self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                        slot: rest_tmp.clone(),
-                        expr_js: format!("$f.s.{rhs_slot}.slice({start})"),
-                        used_slots: vec![rhs_slot.to_owned()],
-                    });
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::BindSlot {
+                            slot: rest_tmp.clone(),
+                            expr_js: format!("$f.s.{rhs_slot}.slice({start})"),
+                            used_slots: vec![rhs_slot.to_owned()],
+                        });
                     self.lower_binding_pattern(&rest.argument, &rest_tmp);
                 }
             }
@@ -1232,11 +1904,13 @@ impl<'a> CfgBuilder<'a> {
                 // Explicitly reset uninitialized `let x;` to `undefined` so loop iterations never leak prior values!
                 if let BindingPattern::BindingIdentifier(id) = &decl.id {
                     let slot = self.declare_binding_ident(id);
-                    self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                        slot,
-                        expr_js: "undefined".into(),
-                        used_slots: Vec::new(),
-                    });
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::BindSlot {
+                            slot,
+                            expr_js: "undefined".into(),
+                            used_slots: Vec::new(),
+                        });
                 }
                 continue;
             };
@@ -1245,54 +1919,40 @@ impl<'a> CfgBuilder<'a> {
                 if let Expression::AwaitExpression(aw) = init
                     && let Some((kind, label)) = self.classify_suspend(&aw.argument)
                 {
-                    let (op_js, used) = self.rewrite(&aw.argument);
-                    let resume_pc = self.new_block();
-                    self.set_pos(decl.span);
-                    self.blocks[self.current_pc].term = CfgTerminator::Suspend {
-                        kind,
-                        label,
-                        op_expr_js: op_js,
-                        used_slots: used,
-                        result_slot: Some(slot),
-                        resume_pc,
-                    };
-                    self.current_pc = resume_pc;
-                    self.current_terminated = false;
+                    self.lower_suspend(&aw.argument, decl.span, kind, label, Some(slot));
                     continue;
                 }
                 let (expr_js, used) = self.lower_expr_to_js(init);
                 self.set_pos(decl.span);
-                self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                    slot,
-                    expr_js,
-                    used_slots: used,
-                });
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot,
+                        expr_js,
+                        used_slots: used,
+                    });
             } else {
                 let pat_slot = self.alloc_temp("pat");
                 if let Expression::AwaitExpression(aw) = init
                     && let Some((kind, label)) = self.classify_suspend(&aw.argument)
                 {
-                    let (op_js, used) = self.rewrite(&aw.argument);
-                    let resume_pc = self.new_block();
-                    self.set_pos(decl.span);
-                    self.blocks[self.current_pc].term = CfgTerminator::Suspend {
+                    self.lower_suspend(
+                        &aw.argument,
+                        decl.span,
                         kind,
                         label,
-                        op_expr_js: op_js,
-                        used_slots: used,
-                        result_slot: Some(pat_slot.clone()),
-                        resume_pc,
-                    };
-                    self.current_pc = resume_pc;
-                    self.current_terminated = false;
+                        Some(pat_slot.clone()),
+                    );
                 } else {
                     let (expr_js, used) = self.lower_expr_to_js(init);
                     self.set_pos(decl.span);
-                    self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                        slot: pat_slot.clone(),
-                        expr_js,
-                        used_slots: used,
-                    });
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::BindSlot {
+                            slot: pat_slot.clone(),
+                            expr_js,
+                            used_slots: used,
+                        });
                 }
                 self.lower_binding_pattern(&decl.id, &pat_slot);
             }
@@ -1310,7 +1970,9 @@ impl<'a> CfgBuilder<'a> {
 
     fn emit_jump_to_finally(&mut self, finally_frame_idx: usize, bump_loop: bool) {
         let from_pc = self.current_pc;
-        if let ControlFrame::TryFinally { pending_jumps, .. } = &mut self.control_stack[finally_frame_idx] {
+        if let ControlFrame::TryFinally { pending_jumps, .. } =
+            &mut self.control_stack[finally_frame_idx]
+        {
             pending_jumps.push(from_pc);
         }
         self.blocks[from_pc].term = CfgTerminator::Jump {
@@ -1329,49 +1991,16 @@ impl<'a> CfgBuilder<'a> {
                 if let Expression::AwaitExpression(aw) = &es.expression
                     && let Some((kind, label)) = self.classify_suspend(&aw.argument)
                 {
-                    if kind == SuspendKind::ContinueAsNew {
-                        let (input_js, used) = match &aw.argument {
-                            Expression::CallExpression(c) => c
-                                .arguments
-                                .first()
-                                .and_then(|a| a.as_expression())
-                                .map(|e| self.lower_expr_to_js(e))
-                                .unwrap_or_else(|| ("undefined".into(), Vec::new())),
-                            _ => ("undefined".into(), Vec::new()),
-                        };
-                        self.blocks[self.current_pc].term = CfgTerminator::ContinueAsNew {
-                            input_js,
-                            used_slots: used,
-                        };
-                        self.current_terminated = true;
-                        return;
-                    }
-                    let (op_js, used) = self.rewrite(&aw.argument);
-                    let resume_pc = self.new_block();
-                    self.blocks[self.current_pc].term = CfgTerminator::Suspend {
-                        kind,
-                        label,
-                        op_expr_js: op_js,
-                        used_slots: used,
-                        result_slot: None,
-                        resume_pc,
-                    };
-                    self.current_pc = resume_pc;
-                    self.current_terminated = false;
+                    self.lower_suspend(&aw.argument, es.span, kind, label, None);
                     return;
                 }
                 // Handle `x = await ctx.step(...)` assignment!
                 if let Expression::AssignmentExpression(assign) = &es.expression
                     && assign.operator == oxc_ast::ast::AssignmentOperator::Assign
-                    && self.expr_has_durable_await(&assign.right)
+                    && self.has_durable_await(&assign.right)
                     && let AssignmentTarget::AssignmentTargetIdentifier(id) = &assign.left
+                    && let Some(target_slot) = self.slot_of(id)
                 {
-                    let target_slot = id
-                        .reference_id
-                        .get()
-                        .and_then(|r| self.scoping.get_reference(r).symbol_id())
-                        .and_then(|s| self.sym_to_slot.get(&s).cloned())
-                        .unwrap_or_else(|| id.name.as_str().to_owned());
                     let (rhs_js, rhs_used) = self.lower_expr_to_js(&assign.right);
                     self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
                         slot: target_slot,
@@ -1620,7 +2249,8 @@ impl<'a> CfgBuilder<'a> {
                 let (rhs_js, rhs_used) = self.lower_expr_to_js(&fo.right);
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
                     slot: items_slot.clone(),
-                    expr_js: format!("Array.isArray({rhs_js}) ? ({rhs_js}) : Array.from({rhs_js})"),
+                    // An IIFE so the iterable expression is evaluated exactly once.
+                    expr_js: format!("((v) => (Array.isArray(v) ? v : Array.from(v)))({rhs_js})"),
                     used_slots: rhs_used,
                 });
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
@@ -1660,19 +2290,27 @@ impl<'a> CfgBuilder<'a> {
                         }
                     }
                     oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(id) => {
-                        let slot = id
-                            .reference_id
-                            .get()
-                            .and_then(|r| self.scoping.get_reference(r).symbol_id())
-                            .and_then(|s| self.sym_to_slot.get(&s).cloned())
-                            .unwrap_or_else(|| id.name.as_str().to_owned());
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
-                            slot,
-                            expr_js: format!("$f.s.{cur_item_slot}"),
-                            used_slots: vec![cur_item_slot],
-                        });
+                        let item_js = format!("$f.s.{cur_item_slot}");
+                        let instr = match self.slot_of(id) {
+                            Some(slot) => CfgInstr::BindSlot {
+                                slot,
+                                expr_js: item_js,
+                                used_slots: vec![cur_item_slot],
+                            },
+                            // Not a handler variable (module scope): assign it by name.
+                            None => CfgInstr::ExecExpr {
+                                expr_js: format!("{} = {item_js}", id.name),
+                                used_slots: vec![cur_item_slot],
+                            },
+                        };
+                        self.blocks[self.current_pc].instrs.push(instr);
                     }
-                    _ => {}
+                    other => self.refuse(
+                        "PREMIER_E106",
+                        other.span(),
+                        "This `for..of` loop target is not supported inside a durable handler",
+                        "Declare the loop variable: `for (const item of items) { ... }`",
+                    ),
                 }
 
                 self.control_stack.push(ControlFrame::Loop {
@@ -1817,6 +2455,13 @@ impl<'a> CfgBuilder<'a> {
                         };
                     }
                     self.current_terminated = true;
+                } else {
+                    self.refuse(
+                        "PREMIER_E106",
+                        brk.span,
+                        "`break` has no enclosing loop, switch or label to leave",
+                        "Remove it, or put it inside the loop it should leave",
+                    );
                 }
             }
             Statement::ContinueStatement(cont) => {
@@ -1862,6 +2507,13 @@ impl<'a> CfgBuilder<'a> {
                         };
                     }
                     self.current_terminated = true;
+                } else {
+                    self.refuse(
+                        "PREMIER_E106",
+                        cont.span,
+                        "`continue` has no enclosing loop to continue",
+                        "Remove it, or put it inside the loop it should continue",
+                    );
                 }
             }
             Statement::TryStatement(ts) => {
@@ -1886,9 +2538,12 @@ impl<'a> CfgBuilder<'a> {
                 self.current_pc = try_start_pc;
                 self.current_terminated = false;
                 self.lower_stmts(&ts.block.body);
-                let try_end_pc = self.current_pc;
+                // Every block allocated while lowering the body belongs to the try range, not
+                // only those up to the fallthrough block: if/loops allocate their merge block
+                // before the resume blocks created inside them.
+                let try_end_pc = self.blocks.len() - 1;
                 let try_fallthrough_pc = if !self.current_terminated {
-                    Some(try_end_pc)
+                    Some(self.current_pc)
                 } else {
                     None
                 };
@@ -1897,16 +2552,20 @@ impl<'a> CfgBuilder<'a> {
                 let mut catch_fallthrough_pc = None;
                 let (catch_pc, catch_end_pc, catch_slot) = if let Some(ref handler) = ts.handler {
                     let cpc = self.new_block();
-                    let cslot = handler.param.as_ref().and_then(|p| match &p.pattern {
-                        BindingPattern::BindingIdentifier(id) => Some(self.declare_binding_ident(id)),
-                        _ => None,
+                    // A destructured `catch ({ message })` binds from a temp holding the error.
+                    let cslot = handler.param.as_ref().map(|p| match &p.pattern {
+                        BindingPattern::BindingIdentifier(id) => self.declare_binding_ident(id),
+                        _ => self.alloc_temp("catch"),
                     });
                     self.current_pc = cpc;
                     self.current_terminated = false;
+                    if let (Some(param), Some(slot)) = (&handler.param, &cslot) {
+                        self.lower_binding_pattern(&param.pattern, slot);
+                    }
                     self.lower_stmts(&handler.body.body);
-                    let cend = self.current_pc;
+                    let cend = self.blocks.len() - 1; // same rule as try_end_pc
                     if !self.current_terminated {
-                        catch_fallthrough_pc = Some(cend);
+                        catch_fallthrough_pc = Some(self.current_pc);
                     }
                     (Some(cpc), Some(cend), cslot)
                 } else {
@@ -1981,31 +2640,7 @@ impl<'a> CfgBuilder<'a> {
                 self.current_terminated = false;
             }
             Statement::BlockStatement(bs) => self.lower_stmts(&bs.body),
-            Statement::ReturnStatement(ret) => {
-                self.set_pos(ret.span);
-                let (expr_js, used) = match &ret.argument {
-                    Some(arg) => {
-                        let (js, u) = self.lower_expr_to_js(arg);
-                        (Some(js), u)
-                    }
-                    None => (None, Vec::new()),
-                };
-                if let Some(fin_idx) = self.innermost_finally_frame_above(0) {
-                    self.blocks[self.current_pc].instrs.push(CfgInstr::SetPendingComp {
-                        kind: 1,
-                        expr_js,
-                        target_pc: None,
-                        used_slots: used,
-                    });
-                    self.emit_jump_to_finally(fin_idx, false);
-                } else {
-                    self.blocks[self.current_pc].term = CfgTerminator::Return {
-                        expr_js,
-                        used_slots: used,
-                    };
-                }
-                self.current_terminated = true;
-            }
+            Statement::ReturnStatement(ret) => self.lower_return(ret.span, ret.argument.as_ref()),
             Statement::ThrowStatement(th) => {
                 self.set_pos(th.span);
                 let (expr_js, used) = self.lower_expr_to_js(&th.argument);
@@ -2015,11 +2650,74 @@ impl<'a> CfgBuilder<'a> {
                 };
                 self.current_terminated = true;
             }
-            _ => {}
+            // Types only: nothing to run.
+            Statement::EmptyStatement(_)
+            | Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_) => {}
+            Statement::FunctionDeclaration(_)
+            | Statement::ClassDeclaration(_)
+            | Statement::TSEnumDeclaration(_) => self.refuse(
+                "PREMIER_E106",
+                stmt.span(),
+                "A function, class or enum declared inside a durable handler is not compiled",
+                "Move the declaration to module scope, above the `premier.durable(...)` declaration",
+            ),
+            other => self.refuse(
+                "PREMIER_E106",
+                other.span(),
+                "This statement is not supported inside a durable handler",
+                "Move it into a `ctx.step(...)` callback or a module-level helper function",
+            ),
         }
     }
 
-    fn finish(mut self) -> CfgFunction {
+    fn lower_return(&mut self, span: Span, arg: Option<&Expression<'_>>) {
+        self.set_pos(span);
+        let (expr_js, used) = match arg {
+            None => (None, Vec::new()),
+            Some(arg) => {
+                let (js, used) = match self.classify_suspend(arg) {
+                    // An async function awaits a returned thenable, so returning a durable op
+                    // suspends on it. Inside a try that await would also catch, unlike the source.
+                    Some(_) if self.try_depth > 0 => {
+                        self.refuse(
+                            "PREMIER_E105",
+                            arg.span(),
+                            "Returning an un-awaited durable operation from inside `try` is not supported",
+                            "Write `return await ctx.step(...)`",
+                        );
+                        ("undefined".into(), Vec::new())
+                    }
+                    Some((kind, label)) => {
+                        let tmp = self.alloc_temp("t");
+                        self.lower_suspend(arg, span, kind, label, Some(tmp.clone()));
+                        (format!("$f.s.{tmp}"), vec![tmp])
+                    }
+                    None => self.lower_expr_to_js(arg),
+                };
+                (Some(js), used)
+            }
+        };
+        if let Some(fin_idx) = self.innermost_finally_frame_above(0) {
+            self.blocks[self.current_pc]
+                .instrs
+                .push(CfgInstr::SetPendingComp {
+                    kind: 1,
+                    expr_js,
+                    target_pc: None,
+                    used_slots: used,
+                });
+            self.emit_jump_to_finally(fin_idx, false);
+        } else {
+            self.blocks[self.current_pc].term = CfgTerminator::Return {
+                expr_js,
+                used_slots: used,
+            };
+        }
+        self.current_terminated = true;
+    }
+
+    fn finish(mut self) -> (CfgFunction, Vec<PremierDiagnostic>) {
         // Laminar EX_TABLE ordering: innermost (highest depth) FIRST!
         self.ex_table.sort_by(|a, b| {
             b.depth
@@ -2044,7 +2742,9 @@ impl<'a> CfgBuilder<'a> {
             let mut blk_use = FxHashSet::default();
             for instr in &b.instrs {
                 match instr {
-                    CfgInstr::BindSlot { slot, used_slots, .. } => {
+                    CfgInstr::BindSlot {
+                        slot, used_slots, ..
+                    } => {
                         for u in used_slots {
                             if let Some(&idx) = slot_to_idx.get(u)
                                 && !blk_def.contains(&idx)
@@ -2189,7 +2889,12 @@ impl<'a> CfgBuilder<'a> {
             b.live_out = lo;
 
             let (kind_str, lbl_opt) = match &b.term {
-                CfgTerminator::Suspend { kind, label, resume_pc, .. } => {
+                CfgTerminator::Suspend {
+                    kind,
+                    label,
+                    resume_pc,
+                    ..
+                } => {
                     let mut live_at_suspend: Vec<String> = live_in[*resume_pc]
                         .iter()
                         .map(|&i| self.slots_order[i].clone())
@@ -2241,8 +2946,9 @@ impl<'a> CfgBuilder<'a> {
         );
         let replay_plan_hash = format!("rplan:{}", hex::encode(&replay_digest[..16]));
 
-        CfgFunction {
+        let func = CfgFunction {
             export_name: self.export_name,
+            exported: false,
             durable_name: self.durable_name,
             param_ctx: self.param_ctx,
             param_input: self.param_input,
@@ -2253,13 +2959,35 @@ impl<'a> CfgBuilder<'a> {
             pc_map,
             bundle_hash,
             replay_plan_hash,
-        }
+        };
+        (func, self.diagnostics)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_ir_rejects_a_try_range_that_misses_a_block_lowered_inside_it() {
+        let src = r#"export const W = premier.durable({ name: "w" }, async (ctx, n) => {
+            try { if (n > 0) { await ctx.step("a", () => 1); } } catch (e) { return 0; }
+            return 1;
+        });"#;
+        let module = build_cfg_module("w.ts", src);
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let mut func = module.functions[0].clone();
+        assert_eq!(verify_ir(&func), Ok(()));
+        // The range the builder used to emit: it stopped before the step's resume block.
+        func.ex_table[0].try_end_pc -= 1;
+        let errors = verify_ir(&func).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("leaves its try/catch/finally region")),
+            "{errors:?}"
+        );
+    }
 
     #[test]
     fn builds_cfg_and_exact_liveness_for_hero_refund_agent() {
@@ -2279,17 +3007,27 @@ mod tests {
         });
         "#;
         let module = build_cfg_module("refund.cell.ts", src);
-        assert!(module.diagnostics.is_empty(), "diagnostics: {:?}", module.diagnostics);
+        assert!(
+            module.diagnostics.is_empty(),
+            "diagnostics: {:?}",
+            module.diagnostics
+        );
         assert_eq!(module.functions.len(), 1);
         let f = &module.functions[0];
         assert!(verify_ir(f).is_ok());
         let labels: Vec<&str> = f.checkpoints.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, vec!["assess-risk", "hold-funds", "await-mgr", "capture"]);
+        assert_eq!(
+            labels,
+            vec!["assess-risk", "hold-funds", "await-mgr", "capture"]
+        );
         let cap = &f.checkpoints[3];
         assert!(cap.live_slots.contains(&"hold".to_owned()));
         assert!(cap.live_slots.contains(&"risk".to_owned()));
         assert!(!cap.live_slots.contains(&"req".to_owned()));
-        assert!(!f.pc_map.is_empty(), "pc_map should capture UTF-16 source provenance");
+        assert!(
+            !f.pc_map.is_empty(),
+            "pc_map should capture UTF-16 source provenance"
+        );
     }
 
     #[test]
@@ -2315,12 +3053,20 @@ mod tests {
         });
         "#;
         let module = build_cfg_module("complex.cell.ts", src);
-        assert!(module.diagnostics.is_empty(), "diagnostics: {:?}", module.diagnostics);
+        assert!(
+            module.diagnostics.is_empty(),
+            "diagnostics: {:?}",
+            module.diagnostics
+        );
         let f = &module.functions[0];
         assert!(verify_ir(f).is_ok(), "verify_ir failed: {:?}", verify_ir(f));
         // Outer `e` and catch `e` MUST receive distinct slots (`e` and `e$1`)!
         assert!(f.slots.contains(&"e".to_owned()));
-        assert!(f.slots.contains(&"e$1".to_owned()), "shadowed catch(e) must get distinct slot: {:?}", f.slots);
+        assert!(
+            f.slots.contains(&"e$1".to_owned()),
+            "shadowed catch(e) must get distinct slot: {:?}",
+            f.slots
+        );
         // Outer `e` must remain live across the catch block!
         assert!(f.ex_table[0].catch_slot.as_deref() == Some("e$1"));
     }
@@ -2352,7 +3098,10 @@ mod tests {
         let f1 = &build_cfg_module("w.ts", v1).functions[0];
         let f2 = &build_cfg_module("w.ts", v2_safe).functions[0];
         let f3 = &build_cfg_module("w.ts", v3_breaking).functions[0];
-        assert_eq!(compare_replay_compatibility(f1, f2), ReplayCompatVerdict::Safe);
+        assert_eq!(
+            compare_replay_compatibility(f1, f2),
+            ReplayCompatVerdict::Safe
+        );
         assert!(matches!(
             compare_replay_compatibility(f1, f3),
             ReplayCompatVerdict::BreakingReplay { .. }

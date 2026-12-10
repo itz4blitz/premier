@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish = false
 description = "Small CFG IR, Oxc AST-to-CFG builder, backward bitset liveness, EX_TABLE, and inspect metadata"
 
 [dependencies]

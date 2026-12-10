@@ -9,6 +9,7 @@ import {
   type DoStorageAdapter,
   type WorkerdDoStorageLike,
 } from "../../../packages/runtime/src/index.ts";
+import { SecretRef } from "../../../packages/core/src/index.ts";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 import { demoLog, refundRepo, stripe } from "./lib.ts";
 
@@ -42,10 +43,7 @@ export class RefundCell {
       handlers: {
         "step-comp:hold-funds": (h, ctx) => {
           const hold = h as { holdId: string };
-          const sec = (ctx as { secret: (ref: { $tag: 40965; payload: string }) => unknown }).secret({
-            $tag: 40965,
-            payload: "STRIPE_KEY",
-          });
+          const sec = (ctx as { secret: (ref: SecretRef) => unknown }).secret(new SecretRef("STRIPE_KEY"));
           return stripe.release(sec as never, hold.holdId);
         },
         "onRollback:audit-rollback": (arg, ctx) => refundRepo.record(arg, ctx),

@@ -25,7 +25,15 @@ struct CliEnvelope {
     diagnostics: Value,
 }
 
-fn emit(cmd: &str, ok: bool, exit_code: i32, start: Instant, data: Value, diagnostics: Value, as_json: bool) -> ExitCode {
+fn emit(
+    cmd: &str,
+    ok: bool,
+    exit_code: i32,
+    start: Instant,
+    data: Value,
+    diagnostics: Value,
+    as_json: bool,
+) -> ExitCode {
     if as_json {
         let env = CliEnvelope {
             schema_version: "2.0",
@@ -38,12 +46,33 @@ fn emit(cmd: &str, ok: bool, exit_code: i32, start: Instant, data: Value, diagno
         };
         println!("{}", serde_json::to_string_pretty(&env).unwrap());
     } else if ok {
-        println!("[premier-compile {cmd}] OK ({} ms)", start.elapsed().as_millis());
+        println!(
+            "[premier-compile {cmd}] OK ({} ms)",
+            start.elapsed().as_millis()
+        );
     } else {
         eprintln!("[premier-compile {cmd}] FAILED (exit {exit_code})");
         if let Some(arr) = diagnostics.as_array() {
             for d in arr {
-                eprintln!("  - {}: {}", d["code"], d["message"]);
+                // Positions are stored zero-based; people and editors count from one.
+                match (
+                    d["start"]["line"].as_u64(),
+                    d["start"]["col_utf16"].as_u64(),
+                ) {
+                    (Some(line), Some(col)) => {
+                        eprintln!(
+                            "  - {}:{}: {}: {}",
+                            line + 1,
+                            col + 1,
+                            d["code"],
+                            d["message"]
+                        );
+                    }
+                    _ => eprintln!("  - {}: {}", d["code"], d["message"]),
+                }
+                if let Some(fix) = d["suggested_fix"].as_str() {
+                    eprintln!("      fix: {fix}");
+                }
             }
         }
     }
@@ -51,6 +80,18 @@ fn emit(cmd: &str, ok: bool, exit_code: i32, start: Instant, data: Value, diagno
 }
 
 fn main() -> ExitCode {
+    // The parser and the lowering recurse once per nesting level, so run on a stack big enough
+    // that `premier_oxc::MAX_NESTING_DEPTH` is reached (and reported) long before it overflows.
+    match std::thread::Builder::new()
+        .stack_size(premier_oxc::COMPILER_STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(thread) => thread.join().unwrap_or_else(|_| ExitCode::from(2)),
+        Err(_) => run(), // the stack could not be reserved: ordinary sources still compile
+    }
+}
+
+fn run() -> ExitCode {
     let start = Instant::now();
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
@@ -66,7 +107,17 @@ fn main() -> ExitCode {
         "check" => {
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             let rep = analyze_typescript_source(target, &source);
             let ok = rep.parse_errors.is_empty() && rep.diagnostics.is_empty();
@@ -83,7 +134,17 @@ fn main() -> ExitCode {
         "compile" => {
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             let cfg = build_cfg_module(target, &source);
             if !cfg.diagnostics.is_empty() {
@@ -97,17 +158,36 @@ fn main() -> ExitCode {
                     as_json,
                 );
             }
-            let lowered = lower_cfg_module(&cfg, None);
             let out_path = args
                 .windows(2)
                 .find(|w| w[0] == "-o" || w[0] == "--out")
                 .map(|w| w[1].clone());
+            let lowered = lower_cfg_module(&cfg, out_path.as_deref());
+            if !lowered.diagnostics.is_empty() {
+                return emit(
+                    cmd,
+                    false,
+                    1,
+                    start,
+                    json!({ "file": target }),
+                    serde_json::to_value(&lowered.diagnostics).unwrap(),
+                    as_json,
+                );
+            }
             if let Some(ref p) = out_path {
                 if let Some(parent) = std::path::Path::new(p).parent() {
                     let _ = fs::create_dir_all(parent);
                 }
                 if let Err(e) = fs::write(p, &lowered.js_code) {
-                    return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json);
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": e.to_string()}]),
+                        as_json,
+                    );
                 }
             } else if !as_json {
                 println!("{}", lowered.js_code);
@@ -130,7 +210,17 @@ fn main() -> ExitCode {
         "inspect" => {
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             let cfg = build_cfg_module(target, &source);
             let diff_target = args
@@ -139,13 +229,32 @@ fn main() -> ExitCode {
                 .map(|w| w[1].clone());
 
             let diff_val = if let Some(ref other_path) = diff_target {
-                let other_src = fs::read_to_string(other_path).unwrap_or_default();
+                let other_src = match fs::read_to_string(other_path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return emit(
+                            cmd,
+                            false,
+                            2,
+                            start,
+                            json!(null),
+                            json!([{"code": "IO", "message": format!("{other_path}: {e}")}]),
+                            as_json,
+                        );
+                    }
+                };
                 let other_cfg = build_cfg_module(other_path, &other_src);
                 let mut changes = Vec::new();
                 for f in &cfg.functions {
-                    if let Some(prev) = other_cfg.functions.iter().find(|p| p.durable_name == f.durable_name) {
-                        let prev_labels: Vec<&str> = prev.checkpoints.iter().map(|c| c.label.as_str()).collect();
-                        let cur_labels: Vec<&str> = f.checkpoints.iter().map(|c| c.label.as_str()).collect();
+                    if let Some(prev) = other_cfg
+                        .functions
+                        .iter()
+                        .find(|p| p.durable_name == f.durable_name)
+                    {
+                        let prev_labels: Vec<&str> =
+                            prev.checkpoints.iter().map(|c| c.label.as_str()).collect();
+                        let cur_labels: Vec<&str> =
+                            f.checkpoints.iter().map(|c| c.label.as_str()).collect();
                         let class = if prev.bundle_hash == f.bundle_hash {
                             "ClassA_Identical"
                         } else if prev_labels == cur_labels {
@@ -160,7 +269,9 @@ fn main() -> ExitCode {
                             "currentCheckpoints": cur_labels,
                         }));
                     } else {
-                        changes.push(json!({ "durableName": f.durable_name, "evolutionClass": "Added" }));
+                        changes.push(
+                            json!({ "durableName": f.durable_name, "evolutionClass": "Added" }),
+                        );
                     }
                 }
                 json!(changes)
@@ -193,17 +304,61 @@ fn main() -> ExitCode {
         "lock-verify" => {
             let raw = match fs::read_to_string(target) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             let doc: Value = match serde_json::from_str(&raw) {
                 Ok(v) => v,
-                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        1,
+                        start,
+                        json!(null),
+                        json!([{"code": "JSON", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             match verify_lockfile_integrity(&doc) {
-                Ok(hash) => emit(cmd, true, 0, start, json!({ "file": target, "integrity": hash }), json!([]), as_json),
-                Err(e) => emit(cmd, false, 1, start, json!({ "file": target }), json!([{"code": "LOCK_INTEGRITY", "message": e.to_string()}]), as_json),
+                Ok(hash) => emit(
+                    cmd,
+                    true,
+                    0,
+                    start,
+                    json!({ "file": target, "integrity": hash }),
+                    json!([]),
+                    as_json,
+                ),
+                Err(e) => emit(
+                    cmd,
+                    false,
+                    1,
+                    start,
+                    json!({ "file": target }),
+                    json!([{"code": "LOCK_INTEGRITY", "message": e.to_string()}]),
+                    as_json,
+                ),
             }
         }
-        other => emit(other, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("Unknown command: {other}")}]), as_json),
+        other => emit(
+            other,
+            false,
+            2,
+            start,
+            json!(null),
+            json!([{"code": "CLI", "message": format!("Unknown command: {other}")}]),
+            as_json,
+        ),
     }
 }

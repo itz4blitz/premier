@@ -12,7 +12,10 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
-use premier_oxc::{DiagnosticSeverity, LineIndex, PremierDiagnostic, check_typescript_source};
+use premier_oxc::{
+    DiagnosticSeverity, LineIndex, PremierDiagnostic, check_typescript_source, durable_ctx_name,
+    durable_op_name, is_premier_durable_call,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +38,14 @@ pub struct AnalysisReport {
 pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport {
     let base = check_typescript_source(filename, source);
     let mut diagnostics = base.diagnostics;
+    if !base.parse_errors.is_empty() {
+        // Unparseable or too deeply nested: there is no sound AST to analyze.
+        return AnalysisReport {
+            parse_errors: base.parse_errors,
+            diagnostics,
+            durable_functions_found: 0,
+        };
+    }
 
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
@@ -62,27 +73,7 @@ struct DurableBodyFinder<'a> {
 }
 
 impl<'a> DurableBodyFinder<'a> {
-    fn is_premier_durable(call: &CallExpression<'_>) -> bool {
-        match &call.callee {
-            Expression::StaticMemberExpression(m) => {
-                if m.property.name == "durable" {
-                    matches!(&m.object, Expression::Identifier(id) if id.name == "premier")
-                } else if m.property.name == "fn" {
-                    if let Expression::StaticMemberExpression(inner) = &m.object {
-                        inner.property.name == "durable"
-                            && matches!(&inner.object, Expression::Identifier(id) if id.name == "premier")
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn analyze_durable_body(&mut self, body: &FunctionBody<'_>) {
+    fn analyze_durable_body(&mut self, body: &FunctionBody<'_>, ctx_name: &str) {
         // 1. Collect value kinds of local declarations and check `ctx.step` return expressions.
         let mut kinds: FxHashMap<String, (ValueKind, Span)> = FxHashMap::default();
         let mut suspend_spans: Vec<Span> = Vec::new();
@@ -96,6 +87,7 @@ impl<'a> DurableBodyFinder<'a> {
             var_uses: &mut var_uses,
             diagnostics: self.diagnostics,
             in_step: false,
+            ctx_name,
         };
         collector.visit_function_body(body);
 
@@ -135,17 +127,22 @@ impl<'a> DurableBodyFinder<'a> {
 
 impl<'a> Visit<'a> for DurableBodyFinder<'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if Self::is_premier_durable(call) {
+        if is_premier_durable_call(call) {
+            // A destructured context parameter is refused by Tier 1 (E107); without a name there
+            // is nothing to tell a durable await from a raw one.
+            let Ok(ctx_name) = durable_ctx_name(call) else {
+                return;
+            };
             for arg in &call.arguments {
                 match arg {
                     Argument::ArrowFunctionExpression(arrow) => {
                         if let oxc_ast::ast::ArrowFunctionBody::FunctionBody(body) = &arrow.body {
-                            self.analyze_durable_body(body);
+                            self.analyze_durable_body(body, ctx_name);
                         }
                     }
                     Argument::FunctionExpression(func) => {
                         if let Some(ref body) = func.body {
-                            self.analyze_durable_body(body);
+                            self.analyze_durable_body(body, ctx_name);
                         }
                     }
                     _ => {}
@@ -165,39 +162,10 @@ struct BodyCollector<'a> {
     var_uses: &'a mut FxHashMap<String, Vec<Span>>,
     diagnostics: &'a mut Vec<PremierDiagnostic>,
     in_step: bool,
+    ctx_name: &'a str,
 }
 
 impl<'a> BodyCollector<'a> {
-    fn is_durable_await_expr(expr: &Expression<'_>) -> bool {
-        match expr {
-            Expression::CallExpression(call) => match &call.callee {
-                Expression::StaticMemberExpression(m) => {
-                    matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
-                        && matches!(
-                            m.property.name.as_str(),
-                            "step"
-                                | "mutate"
-                                | "sleep"
-                                | "waitEvent"
-                                | "now"
-                                | "all"
-                                | "allSettled"
-                                | "race"
-                                | "any"
-                                | "map"
-                                | "retry"
-                                | "continueAsNew"
-                        )
-                }
-                Expression::Identifier(id) => {
-                    matches!(id.name.as_str(), "durableGenerate" | "durableTool")
-                }
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
     fn classify_expr(&self, expr: &Expression<'_>) -> ValueKind {
         match expr {
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
@@ -239,7 +207,7 @@ impl<'a> BodyCollector<'a> {
                 // ctx.secret("KEY") -> Storable SecretRef!
                 if let Expression::StaticMemberExpression(m) = &call.callee {
                     if m.property.name == "secret"
-                        && matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+                        && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
                     {
                         return ValueKind::SecretRef;
                     }
@@ -321,14 +289,21 @@ impl<'a> BodyCollector<'a> {
         }
 
         for expr in step_exprs {
-            if matches!(self.classify_expr(expr), ValueKind::Secret { .. } | ValueKind::Wire { .. }) {
+            if matches!(
+                self.classify_expr(expr),
+                ValueKind::Secret { .. } | ValueKind::Wire { .. }
+            ) {
                 self.diagnostics.push(PremierDiagnostic {
                     code: "PREMIER_E301".into(),
                     severity: DiagnosticSeverity::Error,
-                    message: "ctx.step cannot return a `Secret<T>` or non-Storable `Wire` value".into(),
+                    message: "ctx.step cannot return a `Secret<T>` or non-Storable `Wire` value"
+                        .into(),
                     start: self.line_index.line_col(self.source, expr.span().start),
                     end: self.line_index.line_col(self.source, expr.span().end),
-                    suggested_fix: Some("Consume secrets strictly inside `ctx.step` and return only Storable data".into()),
+                    suggested_fix: Some(
+                        "Consume secrets strictly inside `ctx.step` and return only Storable data"
+                            .into(),
+                    ),
                 });
             }
         }
@@ -338,8 +313,12 @@ impl<'a> BodyCollector<'a> {
             for stmt in &body.statements {
                 if let Statement::VariableDeclaration(vd) = stmt {
                     for decl in &vd.declarations {
-                        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init)
-                            && matches!(self.classify_expr(init), ValueKind::Secret { .. } | ValueKind::Wire { .. })
+                        if let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                            (&decl.id, &decl.init)
+                            && matches!(
+                                self.classify_expr(init),
+                                ValueKind::Secret { .. } | ValueKind::Wire { .. }
+                            )
                         {
                             local_secrets.insert(id.name.as_str().to_owned());
                         }
@@ -377,20 +356,38 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
             && let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init)
         {
             let kind = self.classify_expr(init);
-            self.kinds.insert(id.name.as_str().to_owned(), (kind, decl.span));
+            self.kinds
+                .insert(id.name.as_str().to_owned(), (kind, decl.span));
         }
         walk::walk_variable_declarator(self, decl);
     }
 
     fn visit_await_expression(&mut self, aw: &AwaitExpression<'a>) {
         if !self.in_step {
-            if Self::is_durable_await_expr(&aw.argument) {
+            if durable_op_name(&aw.argument, self.ctx_name).is_some() {
                 self.suspend_spans.push(aw.span);
             } else {
+                // `ctx.allSettled(...)` and friends look durable but nothing implements them.
+                let unknown_ctx_op = match &aw.argument {
+                    Expression::CallExpression(call) => match &call.callee {
+                        Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name) => {
+                            Some(m.property.name.as_str())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 self.diagnostics.push(PremierDiagnostic {
                     code: "PREMIER_E101".into(),
                     severity: DiagnosticSeverity::Error,
-                    message: "Raw `await` on non-durable Promise is forbidden inside `premier.durable`".into(),
+                    message: match unknown_ctx_op {
+                        Some(op) => format!(
+                            "`{}.{op}` is not a durable operation (supported: {})",
+                            self.ctx_name,
+                            premier_oxc::DURABLE_CTX_OPS.join(", ")
+                        ),
+                        None => "Raw `await` on non-durable Promise is forbidden inside `premier.durable`".into(),
+                    },
                     start: self.line_index.line_col(self.source, aw.span.start),
                     end: self.line_index.line_col(self.source, aw.span.end),
                     suggested_fix: Some("Wrap in `await ctx.step(\"label\", async () => ...)`".into()),
@@ -405,7 +402,7 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
             &call.callee,
             Expression::StaticMemberExpression(m)
                 if m.property.name == "step"
-                    && matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+                    && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
         );
         if !self.in_step && is_step {
             self.check_step_body_for_secret_return(call);
@@ -442,7 +439,11 @@ mod tests {
         });
         "#;
         let r1 = analyze_typescript_source("leak1.ts", bad_sleep);
-        assert!(r1.diagnostics.iter().any(|d| d.code == "PREMIER_E301" && d.message.contains("rawSecret")));
+        assert!(
+            r1.diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E301" && d.message.contains("rawSecret"))
+        );
 
         // Fixture 2: ctx.step returning Secret -> PREMIER_E301
         let bad_step = r#"
@@ -464,7 +465,11 @@ mod tests {
         });
         "#;
         let r3 = analyze_typescript_source("ok.ts", good);
-        assert!(r3.diagnostics.is_empty(), "valid SecretRef produced diagnostics: {:?}", r3.diagnostics);
+        assert!(
+            r3.diagnostics.is_empty(),
+            "valid SecretRef produced diagnostics: {:?}",
+            r3.diagnostics
+        );
     }
 
     #[test]
@@ -478,9 +483,21 @@ mod tests {
         });
         "#;
         let res = analyze_typescript_source("wire.ts", bad);
-        let e301s: Vec<&PremierDiagnostic> = res.diagnostics.iter().filter(|d| d.code == "PREMIER_E301").collect();
-        assert!(e301s.iter().any(|d| d.message.contains("doubler") && d.message.contains("Function")));
-        assert!(e301s.iter().any(|d| d.message.contains("body") && d.message.contains("ReadableStream")));
+        let e301s: Vec<&PremierDiagnostic> = res
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "PREMIER_E301")
+            .collect();
+        assert!(
+            e301s
+                .iter()
+                .any(|d| d.message.contains("doubler") && d.message.contains("Function"))
+        );
+        assert!(
+            e301s
+                .iter()
+                .any(|d| d.message.contains("body") && d.message.contains("ReadableStream"))
+        );
     }
 
     #[test]

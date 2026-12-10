@@ -9,7 +9,6 @@ import { pathToFileURL } from "node:url";
 import { scaffoldProject } from "../packages/create-premier/src/index.ts";
 import { checkFile, compileFile } from "../packages/cli/src/index.ts";
 import { createTestRuntime } from "../packages/testing/src/index.ts";
-import { durableGenerate } from "../packages/ai/src/index.ts";
 import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "premier-ttfd-"));
@@ -37,22 +36,19 @@ try {
 
   // 4. Execute real crash-recovery test on node:sqlite
   const tRun0 = performance.now();
-  const compiledJs = fs.readFileSync(outFile, "utf8");
-  const bindKey = `__ttfd_bind_${Date.now()}`;
-  (globalThis as Record<string, unknown>)[bindKey] = {
-    durableGenerate,
-    stripe: {
-      hold: (_s: unknown, id: string) => ({ holdId: `h_${id}` }),
-      release: () => {},
-      capture: (_s: unknown, h: string) => ({ ok: h }),
-    },
+  // What installing the scaffold's dependencies provides: the packages its cell imports.
+  const scope = path.join(sc.targetDir, "node_modules", "@premier");
+  fs.mkdirSync(scope, { recursive: true });
+  for (const pkg of ["core", "ai"]) {
+    fs.symlinkSync(path.resolve(import.meta.dirname, "..", "packages", pkg), path.join(scope, pkg), "junction");
+  }
+  // The scaffolded cell calls a global `stripe`; the compiled module itself is loaded as emitted.
+  (globalThis as Record<string, unknown>).stripe = {
+    hold: (_s: unknown, id: string) => ({ holdId: `h_${id}` }),
+    release: () => {},
+    capture: (_s: unknown, h: string) => ({ ok: h }),
   };
-  const wrapped = path.join(sc.targetDir, "dist", "refund.run.ts");
-  fs.writeFileSync(
-    wrapped,
-    `const durableGenerate = (globalThis as any)[${JSON.stringify(bindKey)}].durableGenerate;\nconst stripe = (globalThis as any)[${JSON.stringify(bindKey)}].stripe;\n${compiledJs}`,
-  );
-  const mod = (await import(pathToFileURL(wrapped).href)) as { RefundAgent: CompiledWorkflow };
+  const mod = (await import(pathToFileURL(outFile).href)) as { RefundAgent: CompiledWorkflow };
   const rt = await createTestRuntime({
     secrets: { STRIPE_KEY: "sk_ttfd" },
     mockAi: { "assess-risk": { score: 0.1, summary: "Clean" } },

@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// `await` of a durable operation in any expression position: lowered positions behave like the
+// plain-JavaScript run (same value, same step order, operands evaluated once and left to right),
+// the rest are refused with a diagnostic instead of emitting an `await` the state machine cannot run.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { assertRefused, assertSameAsNative } from "./harness.ts";
+
+// `note` records evaluation order in handler state, so an operand evaluated twice or late shows up.
+const prelude = `
+  function note(trace: string[], s: string): string { trace.push(s); return s; }
+  function join(...parts: unknown[]): string { return parts.join("|"); }
+`;
+const durable = (body: string) => `${prelude}
+  export const W = premier.durable({ name: "w" }, async (ctx, input: { n: number }) => {
+    const trace: string[] = [];
+    ${body}
+  });
+`;
+
+test("await: call arguments keep left-to-right order and run once", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      const r = join(note(trace, "x"), await ctx.step("a", () => trace.length), note(trace, "z"), await ctx.step("b", () => trace.length));
+      trace.push(String(Math.max(await ctx.step("c", () => 3), input.n)));
+      return { r, trace };
+    `),
+    { n: 5 },
+  );
+  assert.deepEqual(native, { ok: true, value: { r: "x|1|z|2", trace: ["x", "z", "5"] }, steps: ["a", "b", "c"] });
+});
+
+test("await: method call on a computed receiver, and member access on the awaited value", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      const box = { items: [] as number[] };
+      const pick = (await ctx.step("a", () => ({ id: 7, tags: ["t0", "t1"] }))).tags[input.n];
+      box.items.push(await ctx.step("b", () => 2));
+      const n = [note(trace, "recv")].concat(await ctx.step("c", () => trace.length + "")).length;
+      return { pick, items: box.items, n, trace };
+    `),
+    { n: 1 },
+  );
+  assert.deepEqual(native.ok && native.value, { pick: "t1", items: [2], n: 2, trace: ["recv"] });
+});
+
+test("await: optional chain on an awaited value", async () => {
+  const src = durable(`
+    const found = (await ctx.step("find", () => (input.n > 0 ? { user: { name: "ada" } } : null)))?.user.name ?? "nobody";
+    return found;
+  `);
+  assert.deepEqual((await assertSameAsNative(src, { n: 1 })).ok && "ada", "ada");
+  assert.deepEqual(await assertSameAsNative(src, { n: 0 }), { ok: true, value: "nobody", steps: ["find"] });
+});
+
+test("await: object and array literals, spreads and computed keys", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      return {
+        first: note(trace, "first"),
+        a: await ctx.step("a", () => trace.length),
+        list: [note(trace, "l0"), await ctx.step("b", () => trace.length), ...(await ctx.step("c", () => [8, 9]))],
+        [await ctx.step("k", () => "key")]: note(trace, "last"),
+        ...(await ctx.step("rest", () => ({ extra: trace.length }))),
+      };
+    `),
+    { n: 0 },
+  );
+  assert.deepEqual(native, {
+    ok: true,
+    value: { first: "first", a: 1, list: ["l0", 2, 8, 9], key: "last", extra: 3 },
+    steps: ["a", "b", "c", "k", "rest"],
+  });
+});
+
+test("await: template literal, binary operators and conditions", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      const text = \`\${note(trace, "p")}-\${await ctx.step("a", () => trace.length)}-\${await ctx.step("b", () => "B")}\`;
+      const sum = input.n + (await ctx.step("c", () => 1)) + (await ctx.step("d", () => 2)) * 2;
+      let polls = 0;
+      while ((await ctx.step("poll", () => polls)) < 2) polls++;
+      if ((await ctx.step("e", () => 10)) > sum) trace.push("gt");
+      return { text, sum, polls, trace };
+    `),
+    { n: 1 },
+  );
+  assert.deepEqual(native, {
+    ok: true,
+    value: { text: "p-1-B", sum: 6, polls: 2, trace: ["p", "gt"] },
+    steps: ["a", "b", "c", "d", "poll", "poll", "poll", "e"],
+  });
+});
+
+test("await: compound assignment reads the target before the awaited value", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      let total = 1;
+      total += await ctx.step("a", () => 2);
+      total *= (await ctx.step("b", () => 3)) + (await ctx.step("c", () => 1));
+      const acc = { n: 10, list: [1, 2, 3] };
+      let i = 0;
+      acc.n -= await ctx.step("d", () => 4);
+      acc.list[i++] += await ctx.step("e", () => 100);
+      acc.list[i] **= await ctx.step("f", () => 3);
+      return { total, acc, i };
+    `),
+    { n: 0 },
+  );
+  assert.deepEqual(native.ok && native.value, { total: 12, acc: { n: 6, list: [101, 8, 3] }, i: 1 });
+});
+
+test("await: assignment to a member, a computed member and through destructuring", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      const out: Record<string, unknown> = {};
+      out.value = await ctx.step("a", () => 1);
+      out[note(trace, "k") + input.n] = await ctx.step("b", () => trace.length);
+      let x = 0, y = 0, rest: number[] = [];
+      ({ x, y } = await ctx.step("pair", () => ({ x: 3, y: 4 })));
+      [x, y, ...rest] = [y, x, await ctx.step("tail", () => 5), 6];
+      const last = (out.last = await ctx.step("c", () => "z"));
+      return { out, x, y, rest, last };
+    `),
+    { n: 1 },
+  );
+  assert.deepEqual(native.ok && native.value, { out: { value: 1, k1: 1, last: "z" }, x: 4, y: 3, rest: [5, 6], last: "z" });
+});
+
+test("destructuring assignment to handler variables without any await", async () => {
+  const native = await assertSameAsNative(
+    `export const W = premier.durable({ name: "w" }, async (ctx, req: { a: number; b: number }) => {
+      let a = 0, b = 0, c = 0;
+      ({ a, b, c = 9 } = req);
+      const first = await ctx.step("s", () => a + b + c);
+      [a, b] = [b, a];
+      return { first, a, b, c };
+    });`,
+    { a: 1, b: 2 },
+  );
+  assert.deepEqual(native, { ok: true, value: { first: 12, a: 2, b: 1, c: 9 }, steps: ["s"] });
+});
+
+test("await: a durable op as an argument of another durable op, and a returned un-awaited op", async () => {
+  const native = await assertSameAsNative(
+    durable(`
+      const doubled = await ctx.step("outer", { run: () => 21 * 2, meta: await ctx.step("inner", () => "m") });
+      if (input.n > 0) return ctx.step("tail", () => doubled + input.n);
+      return doubled;
+    `),
+    { n: 1 },
+  );
+  assert.deepEqual(native, { ok: true, value: 43, steps: ["inner", "outer", "tail"] });
+});
+
+test("await: positions with no lowering rule are refused, never emitted", async () => {
+  const refusedBodies = {
+    "logical assignment": `let v: number | null = null; v ??= await ctx.step("a", () => 1); return v;`,
+    "behind an optional chain": `const o = input.n ? { f: (x: number) => x } : null; return o?.f(await ctx.step("a", () => 1));`,
+    "update of an awaited key": `const c: Record<string, number> = { a: 1 }; c[await ctx.step("a", () => "a")]++; return c;`,
+    "tagged template": `return String.raw\`\${await ctx.step("a", () => 1)}\`;`,
+    "computed callee held across the await": `const fns = [(x: number) => x]; return fns.at(0)!(await ctx.step("a", () => 1));`,
+    "returned un-awaited op inside try": `try { return ctx.step("a", () => 1); } catch { return 0; }`,
+  };
+  for (const [what, body] of Object.entries(refusedBodies)) {
+    const d = await assertRefused(durable(body), "PREMIER_E105");
+    assert.ok(d.start.line >= 5, `${what}: the diagnostic points into the handler (line ${d.start.line})`);
+  }
+});
+
+test("await: only operations the runtime implements are durable (one list for analyzer and compiler)", async () => {
+  for (const op of ["allSettled", "any", "retry", "durableTool"]) {
+    const d = await assertRefused(durable(`return await ctx.${op}([]);`), "PREMIER_E101");
+    assert.match(d.message, new RegExp(`ctx\\.${op}.*not a durable operation`));
+  }
+  const native = await assertSameAsNative(
+    durable(`
+      const [a, b] = await ctx.all([ctx.step("a", () => 1), ctx.step("b", () => 2)]);
+      const m = await ctx.map([1, 2], (item: number, i: number) => ctx.step("m" + i, () => item * 10));
+      return { a, b, m, at: (await ctx.now()) > 0 };
+    `),
+    { n: 0 },
+  );
+  assert.deepEqual(native.ok && native.value, { a: 1, b: 2, m: [10, 20], at: true });
+});
+
+test("await: an operand read before a later call or write keeps the value it had", async () => {
+  const native = await assertSameAsNative(
+    `${prelude}
+    function bump(box: { count: number }): number { return ++box.count; }
+    export const W = premier.durable({ name: "w" }, async (ctx, input: { n: number }) => {
+      const trace: string[] = [];
+      const box = { count: 0, items: [] as unknown[] };
+      let n = input.n;
+      const a = join(box.count, bump(box), await ctx.step("a", () => box.count));
+      const b = join(n, [0].map(() => n++).length, n, await ctx.step("b", () => n));
+      box.items.push(note(trace, "arg"), await ctx.step("c", () => trace.length));
+      const alias = box.items;
+      alias.push(bump(box), await ctx.step("d", () => box.items.length));
+      return { a, b, box, n, same: alias === box.items };
+    });`,
+    { n: 5 },
+  );
+  assert.deepEqual(native.ok && native.value, { a: "0|1|1", b: "5|1|6|6", box: { count: 2, items: ["arg", 1, 2, 2] }, n: 6, same: true });
+});
+
+test("await: statement headers, operators and control flow around them", async () => {
+  const cases: Record<string, string> = {
+    switchHeaders: `
+      let out = "";
+      switch (await ctx.step("disc", () => input.n)) {
+        case await ctx.step("c0", () => 0): out = "zero"; break;
+        case await ctx.step("c1", () => 1): out = "one";
+        case 99: out += "+fall"; break;
+        default: out = "dflt";
+      }
+      return out;`,
+    forHeaders: `
+      let sum = 0;
+      for (let i = await ctx.step("init", () => 0); i < (await ctx.step("limit", () => 3)); i += await ctx.step("inc", () => 1)) {
+        sum += i;
+        if (sum > 100) break;
+      }
+      return sum;`,
+    throwAwait: `
+      try { throw new Error(await ctx.step("msg", () => "kaboom")); }
+      catch (e) { return (e as Error).message + ":" + (await ctx.step("after", () => 1)); }`,
+    returnInTryFinally: `
+      try { return await ctx.step("a", () => input.n); }
+      finally { await ctx.step("cleanup", () => 0); }`,
+    doWhile: `
+      let i = 0;
+      do { i++; } while ((await ctx.step("more", () => i)) < 3);
+      return i;`,
+    nestedShortCircuit: `
+      const v = input.n > 0 ? await ctx.step("a", () => 0) : (await ctx.step("b", () => 0)) || (await ctx.step("c", () => "c"));
+      const w = (await ctx.step("d", () => null)) ?? ((await ctx.step("e", () => 0)) && (await ctx.step("f", () => 1)));
+      return { v, w };`,
+    destructuringDefault: `
+      const [a = await ctx.step("d", () => 1), b = 2] = [] as number[];
+      const { c = await ctx.step("e", () => 3) } = {} as { c?: number };
+      return a + b + c;`,
+    labeledBreakOutOfTry: `
+      const seen: number[] = [];
+      outer: for (const x of [1, 2, 3]) {
+        try {
+          const r = await ctx.step("s" + x, () => x);
+          if (r === 2) break outer;
+          seen.push(r);
+        } finally {
+          seen.push(-x);
+        }
+      }
+      return seen;`,
+    sequenceAndUnary: `
+      const a = (note(trace, "seq"), await ctx.step("a", () => trace.length));
+      const b = !(await ctx.step("b", () => 0));
+      const c = typeof (await ctx.step("c", () => "s"));
+      void (await ctx.step("d", () => 1));
+      const e = -(await ctx.step("e", () => 4)) + +(await ctx.step("f", () => "2"));
+      return { a, b, c, e };`,
+    newAndSleep: `
+      const t = new Date(await ctx.step("t", () => 86400000)).toISOString();
+      const x = (await ctx.sleep("nap", "1s"), 5);
+      const len = new Array(await ctx.step("len", () => 3)).length;
+      return { t, x, len };`,
+    awaitInCondAndWhileBody: `
+      let n = 0;
+      while (n < 2) {
+        if (await ctx.step("chk" + n, () => n % 2 === 0)) n += await ctx.step("add" + n, () => 1);
+        else n++;
+      }
+      return n;`,
+    inOperatorAndInstanceof: `
+      const o = { k: 1 };
+      const has = (await ctx.step("key", () => "k")) in o;
+      const isArr = (await ctx.step("arr", () => [1])) instanceof Array;
+      return { has, isArr };`,
+    awaitInsideTemplateInStepArg: `
+      const first = await ctx.step("first", () => "x");
+      return await ctx.step(\`second-\${first}\`, () => first + (input.n as number));`,
+    ifElseChain: `
+      if ((await ctx.step("a", () => input.n)) === 0) return "zero";
+      else if ((await ctx.step("b", () => input.n)) === 1) return "one";
+      else return "many";`,
+    catchParamShadow: `
+      const e = "outer";
+      try { await ctx.step("x", () => { throw new Error("inner"); }); }
+      catch (e) { trace.push((e as Error).message); }
+      return { e, trace };`,
+    spreadCallArgs: `
+      const parts = [1, 2];
+      return Math.max(...parts, ...(await ctx.step("more", () => [7, 3])), await ctx.step("one", () => 5));`,
+  };
+  for (const [name, body] of Object.entries(cases)) {
+    const native = await assertSameAsNative(durable(body), { n: 1 }).catch((e: Error) => {
+      throw new Error(`${name}: ${e.message}`);
+    });
+    assert.equal(native.ok, true, name);
+  }
+});

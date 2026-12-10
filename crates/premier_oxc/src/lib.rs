@@ -9,14 +9,14 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrowFunctionBody, AssignmentExpression, AssignmentTarget, BindingPattern,
     BreakStatement, CallExpression, ClassElement, ContinueStatement, Expression, ForInStatement,
-    ForOfStatement, FunctionBody, MemberExpression, NewExpression, Program,
-    ReturnStatement, Statement, TryStatement, UnaryExpression, UnaryOperator, UpdateExpression,
-    VariableDeclaration, VariableDeclarationKind, WithStatement,
+    ForOfStatement, FunctionBody, MemberExpression, NewExpression, Program, ReturnStatement,
+    Statement, TryStatement, UnaryExpression, UnaryOperator, UpdateExpression, VariableDeclaration,
+    VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
-use oxc_span::{SourceType, Span};
+use oxc_span::{GetSpan, SourceType, Span};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
     Ident, ObjectName, ObjectNamePart, ObjectType, Statement as SqlStatement, Visit as SqlVisit,
@@ -88,17 +88,219 @@ pub struct CheckResult {
     pub durable_functions_found: usize,
 }
 
+/// Durable operations the compiler lowers and the runtime implements. The analyzer and the IR
+/// builder both recognise exactly this list, so neither accepts an op the other does not know.
+pub const DURABLE_CTX_OPS: &[&str] = &[
+    "step",
+    "mutate",
+    "sleep",
+    "waitEvent",
+    "now",
+    "all",
+    "race",
+    "map",
+    "continueAsNew",
+];
+pub const DURABLE_FREE_OPS: &[&str] = &["durableGenerate"];
+
+/// Name of the durable op `expr` calls (`<ctx>.step(...)`, `durableGenerate(...)`), if any.
+pub fn durable_op_name<'b>(expr: &'b Expression<'_>, ctx_name: &str) -> Option<&'b str> {
+    let Expression::CallExpression(call) = expr else {
+        return None;
+    };
+    match &call.callee {
+        Expression::StaticMemberExpression(m) => {
+            let name = m.property.name.as_str();
+            (matches!(&m.object, Expression::Identifier(id) if id.name == ctx_name)
+                && DURABLE_CTX_OPS.contains(&name))
+            .then_some(name)
+        }
+        Expression::Identifier(id) => DURABLE_FREE_OPS
+            .contains(&id.name.as_str())
+            .then_some(id.name.as_str()),
+        _ => None,
+    }
+}
+
+/// `premier.durable(...)` or `premier.durable.fn(...)`.
+pub fn is_premier_durable_call(call: &CallExpression<'_>) -> bool {
+    let is_durable = |e: &Expression<'_>| {
+        matches!(e, Expression::StaticMemberExpression(m)
+            if m.property.name == "durable"
+                && matches!(&m.object, Expression::Identifier(id) if id.name == "premier"))
+    };
+    is_durable(&call.callee)
+        || matches!(&call.callee, Expression::StaticMemberExpression(m)
+            if m.property.name == "fn" && is_durable(&m.object))
+}
+
+/// Name of a durable handler's context parameter (`ctx` when it declares none), or the span of
+/// the parameter when it is destructured and so has no name to recognise `ctx.step(...)` by.
+pub fn durable_ctx_name<'b>(call: &'b CallExpression<'_>) -> Result<&'b str, Span> {
+    let params = call.arguments.iter().find_map(|arg| match arg {
+        Argument::ArrowFunctionExpression(arrow) => Some(&arrow.params),
+        Argument::FunctionExpression(func) => Some(&func.params),
+        _ => None,
+    });
+    match params.and_then(|p| p.items.first()).map(|p| &p.pattern) {
+        None => Ok("ctx"),
+        Some(BindingPattern::BindingIdentifier(id)) => Ok(id.name.as_str()),
+        Some(other) => Err(other.span()),
+    }
+}
+
+/// Deepest syntactic nesting the pipeline accepts. Every pass recurses once or more per level,
+/// so beyond this the input is refused instead of risking a stack overflow.
+pub const MAX_NESTING_DEPTH: usize = 2000;
+/// Stack for the thread that parses and compiles; sized for `MAX_NESTING_DEPTH` in debug builds.
+pub const COMPILER_STACK_BYTES: usize = 512 * 1024 * 1024;
+
+/// Byte offset where bracket nesting first exceeds `MAX_NESTING_DEPTH`, found without parsing
+/// (the parser itself recurses per bracket). Strings and comments are skipped.
+fn bracket_depth_overflow(source: &str) -> Option<u32> {
+    let b = source.as_bytes();
+    let (mut i, mut depth) = (0usize, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_NESTING_DEPTH {
+                    return Some(i as u32);
+                }
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q && b[i] != b'\n' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Finds the first AST node nested deeper than `MAX_NESTING_DEPTH` (bracket-free chains such as
+/// `a + a + ...` or `else if` ladders nest without any bracket).
+struct DepthGuard {
+    depth: usize,
+    too_deep_at: Option<Span>,
+}
+
+impl<'a> Visit<'a> for DepthGuard {
+    fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+        self.depth += 1;
+        if self.depth > MAX_NESTING_DEPTH && self.too_deep_at.is_none() {
+            self.too_deep_at = Some(kind.span());
+        }
+    }
+
+    fn leave_node(&mut self, _kind: oxc_ast::AstKind<'a>) {
+        self.depth -= 1;
+    }
+
+    // Once tripped, stop descending: this walk must not be what overflows the stack.
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        if self.too_deep_at.is_none() {
+            walk::walk_expression(self, it);
+        }
+    }
+
+    fn visit_statement(&mut self, it: &Statement<'a>) {
+        if self.too_deep_at.is_none() {
+            walk::walk_statement(self, it);
+        }
+    }
+
+    fn visit_ts_type(&mut self, it: &oxc_ast::ast::TSType<'a>) {
+        if self.too_deep_at.is_none() {
+            walk::walk_ts_type(self, it);
+        }
+    }
+}
+
+fn too_deep(source: &str, line_index: &LineIndex, at: u32) -> CheckResult {
+    let message = format!("Code is nested more than {MAX_NESTING_DEPTH} levels deep");
+    CheckResult {
+        parse_errors: vec![message.clone()],
+        diagnostics: vec![PremierDiagnostic {
+            code: "PREMIER_E108".into(),
+            severity: DiagnosticSeverity::Error,
+            message,
+            start: line_index.line_col(source, at),
+            end: line_index.line_col(source, at + 1),
+            suggested_fix: Some("Split the nested expression or block into named intermediate values or helper functions".into()),
+        }],
+        durable_functions_found: 0,
+    }
+}
+
 /// Parse TypeScript/TSX using lock-step Oxc 0.162.0 and run Tier-1 Premier diagnostics.
+/// A file that does not parse, or is nested too deeply, comes back with `parse_errors` set and
+/// only that diagnostic: nothing downstream may run on it.
 pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
+    let line_index = LineIndex::new(source);
+    if let Some(at) = bracket_depth_overflow(source) {
+        return too_deep(source, &line_index, at);
+    }
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
     let ret = Parser::new(&allocator, source, source_type).parse();
     let parse_errors: Vec<String> = ret.diagnostics.iter().map(|e| e.to_string()).collect();
+    if !parse_errors.is_empty() {
+        let diagnostics = ret
+            .diagnostics
+            .iter()
+            .map(|e| {
+                let span = e.labels.first().map_or(Span::new(0, 0), |l| l.span());
+                PremierDiagnostic {
+                    code: "PREMIER_E103".into(),
+                    severity: DiagnosticSeverity::Error,
+                    message: format!("Syntax error: {e}"),
+                    start: line_index.line_col(source, span.start),
+                    end: line_index.line_col(source, span.end),
+                    suggested_fix: Some(e.help.as_ref().map_or_else(
+                        || {
+                            "Fix the syntax error: the file must parse before it can be compiled"
+                                .to_owned()
+                        },
+                        |h| h.to_string(),
+                    )),
+                }
+            })
+            .collect();
+        return CheckResult {
+            parse_errors,
+            diagnostics,
+            durable_functions_found: 0,
+        };
+    }
+    let mut guard = DepthGuard {
+        depth: 0,
+        too_deep_at: None,
+    };
+    guard.visit_program(&ret.program);
+    if let Some(span) = guard.too_deep_at {
+        return too_deep(source, &line_index, span.start);
+    }
 
     let semantic_ret = SemanticBuilder::new().build(&ret.program);
     let scoping = semantic_ret.semantic.scoping();
 
-    let line_index = LineIndex::new(source);
     let mut visitor = Tier1Visitor {
         source,
         line_index: &line_index,
@@ -108,6 +310,7 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         finally_depth: 0,
         loop_depth_since_finally: Vec::new(),
         durable_functions_found: 0,
+        ctx_name: "ctx".to_owned(),
         outer_mutable_symbols: HashSet::new(),
         outer_const_symbols: HashSet::new(),
         durable_local_symbols: HashSet::new(),
@@ -144,9 +347,7 @@ fn normalize_sql_ident(raw: &str) -> String {
 
 fn is_forbidden_sql_ident(name: &str) -> bool {
     let norm = normalize_sql_ident(name);
-    norm.starts_with("_premier_")
-        || norm.starts_with("__cf_")
-        || norm.starts_with("sqlite_")
+    norm.starts_with("_premier_") || norm.starts_with("__cf_") || norm.starts_with("sqlite_")
 }
 
 fn is_forbidden_pragma_tvf(name: &str) -> bool {
@@ -372,6 +573,8 @@ struct Tier1Visitor<'a> {
     finally_depth: usize,
     loop_depth_since_finally: Vec<usize>,
     durable_functions_found: usize,
+    /// Context parameter name of the durable handler being visited.
+    ctx_name: String,
     outer_mutable_symbols: HashSet<SymbolId>,
     outer_const_symbols: HashSet<SymbolId>,
     durable_local_symbols: HashSet<SymbolId>,
@@ -420,7 +623,10 @@ impl<'a> Tier1Visitor<'a> {
                 match vd.kind {
                     VariableDeclarationKind::Let | VariableDeclarationKind::Var => {
                         for decl in &vd.declarations {
-                            Self::collect_binding_symbols(&decl.id, &mut self.outer_mutable_symbols);
+                            Self::collect_binding_symbols(
+                                &decl.id,
+                                &mut self.outer_mutable_symbols,
+                            );
                         }
                     }
                     VariableDeclarationKind::Const => {
@@ -469,32 +675,12 @@ impl<'a> Tier1Visitor<'a> {
         }
     }
 
-    fn is_premier_durable_call(call: &CallExpression<'_>) -> bool {
-        match &call.callee {
-            Expression::StaticMemberExpression(m) => {
-                if m.property.name == "durable" {
-                    matches!(&m.object, Expression::Identifier(id) if id.name == "premier")
-                } else if m.property.name == "fn" {
-                    if let Expression::StaticMemberExpression(inner) = &m.object {
-                        inner.property.name == "durable"
-                            && matches!(&inner.object, Expression::Identifier(id) if id.name == "premier")
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
-    }
-
-    fn is_ctx_step_call(call: &CallExpression<'_>) -> bool {
+    fn is_ctx_step_call(&self, call: &CallExpression<'_>) -> bool {
         matches!(
             &call.callee,
             Expression::StaticMemberExpression(m)
                 if m.property.name == "step"
-                    && matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+                    && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
         )
     }
 
@@ -511,7 +697,9 @@ impl<'a> Tier1Visitor<'a> {
         }
     }
 
-    fn root_identifier<'b>(expr: &'b Expression<'b>) -> Option<&'b oxc_ast::ast::IdentifierReference<'b>> {
+    fn root_identifier<'b>(
+        expr: &'b Expression<'b>,
+    ) -> Option<&'b oxc_ast::ast::IdentifierReference<'b>> {
         match expr {
             Expression::Identifier(id) => Some(id),
             Expression::StaticMemberExpression(m) => Self::root_identifier(&m.object),
@@ -523,32 +711,42 @@ impl<'a> Tier1Visitor<'a> {
     fn assignment_root_symbol(&self, target: &AssignmentTarget<'_>) -> Option<(SymbolId, String)> {
         match target {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
-                let sym = id.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())?;
+                let sym = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id())?;
                 Some((sym, id.name.as_str().to_owned()))
             }
             AssignmentTarget::StaticMemberExpression(m) => {
                 let root = Self::root_identifier(&m.object)?;
-                let sym = root.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())?;
+                let sym = root
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id())?;
                 Some((sym, root.name.as_str().to_owned()))
             }
             AssignmentTarget::ComputedMemberExpression(m) => {
                 let root = Self::root_identifier(&m.object)?;
-                let sym = root.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())?;
+                let sym = root
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id())?;
                 Some((sym, root.name.as_str().to_owned()))
             }
             _ => None,
         }
     }
 
-    fn expr_contains_ctx_await(expr: &Expression<'_>) -> bool {
-        struct CtxAwaitFinder {
+    fn expr_contains_ctx_await(&self, expr: &Expression<'_>) -> bool {
+        struct CtxAwaitFinder<'c> {
+            ctx_name: &'c str,
             found: bool,
         }
-        impl<'a> Visit<'a> for CtxAwaitFinder {
+        impl<'a> Visit<'a> for CtxAwaitFinder<'_> {
             fn visit_await_expression(&mut self, expr: &oxc_ast::ast::AwaitExpression<'a>) {
                 if let Expression::CallExpression(call) = &expr.argument
                     && let Expression::StaticMemberExpression(m) = &call.callee
-                    && matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+                    && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
                 {
                     self.found = true;
                     return;
@@ -556,7 +754,10 @@ impl<'a> Tier1Visitor<'a> {
                 walk::walk_await_expression(self, expr);
             }
         }
-        let mut finder = CtxAwaitFinder { found: false };
+        let mut finder = CtxAwaitFinder {
+            ctx_name: &self.ctx_name,
+            found: false,
+        };
         finder.visit_expression(expr);
         finder.found
     }
@@ -696,26 +897,42 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if Self::is_premier_durable_call(call) {
+        if is_premier_durable_call(call) {
             self.durable_functions_found += 1;
             self.durable_depth += 1;
             let saved_locals = std::mem::take(&mut self.durable_local_symbols);
             let saved_aliases = std::mem::take(&mut self.nondet_aliases);
+            let saved_ctx = match durable_ctx_name(call) {
+                Ok(name) => std::mem::replace(&mut self.ctx_name, name.to_owned()),
+                Err(span) => {
+                    self.push_error(
+                        "PREMIER_E107",
+                        span,
+                        "The context parameter of a `premier.durable` handler cannot be destructured: durable operations are recognised as calls on the context identifier",
+                        Some("Name the parameter and call through it: `async (ctx, input) => { await ctx.step(...) }`"),
+                    );
+                    self.ctx_name.clone()
+                }
+            };
             for arg in &call.arguments {
-                if let Argument::ArrowFunctionExpression(arrow) = arg {
-                    for p in &arrow.params.items {
-                        Self::collect_binding_symbols(&p.pattern, &mut self.durable_local_symbols);
-                    }
+                let params = match arg {
+                    Argument::ArrowFunctionExpression(arrow) => Some(&arrow.params),
+                    Argument::FunctionExpression(func) => Some(&func.params),
+                    _ => None,
+                };
+                for p in params.iter().flat_map(|p| &p.items) {
+                    Self::collect_binding_symbols(&p.pattern, &mut self.durable_local_symbols);
                 }
                 self.visit_argument(arg);
             }
+            self.ctx_name = saved_ctx;
             self.durable_local_symbols = saved_locals;
             self.nondet_aliases = saved_aliases;
             self.durable_depth -= 1;
             return;
         }
 
-        if self.in_durable_orchestrator() && Self::is_ctx_step_call(call) {
+        if self.in_durable_orchestrator() && self.is_ctx_step_call(call) {
             self.step_depth += 1;
             let saved_tainted = std::mem::take(&mut self.step_tainted_symbols);
             for arg in &call.arguments {
@@ -767,9 +984,14 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 );
             } else if matches!(
                 Self::static_member_chain(&call.callee).as_deref(),
-                Some("Object.assign" | "Object.defineProperty" | "Reflect.set" | "Reflect.deleteProperty")
-            )
-                && let Some(first_arg) = call.arguments.first().and_then(|a| a.as_expression())
+                Some(
+                    "Object.assign"
+                        | "Object.defineProperty"
+                        | "Reflect.set"
+                        | "Reflect.deleteProperty"
+                )
+            ) && let Some(first_arg) =
+                call.arguments.first().and_then(|a| a.as_expression())
                 && let Some(root) = Self::root_identifier(first_arg)
                 && let Some(ref_id) = root.reference_id.get()
                 && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
@@ -832,15 +1054,16 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             // E202: Uncompiled higher-order array methods containing `await ctx.*`
             if let Expression::StaticMemberExpression(m) = &call.callee
                 && UNCOMPILED_HOF_METHODS.contains(&m.property.name.as_str())
-                && !matches!(&m.object, Expression::Identifier(id) if id.name == "ctx")
+                && !matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
             {
                 for arg in &call.arguments {
                     if let Some(expr) = arg.as_expression()
                         && matches!(
                             expr,
-                            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
                         )
-                        && Self::expr_contains_ctx_await(expr)
+                        && self.expr_contains_ctx_await(expr)
                     {
                         self.push_error(
                             "PREMIER_E202",
@@ -984,7 +1207,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             && let MemberExpression::StaticMemberExpression(m) = expr
             && m.property.name == "sql"
             && let Some(chain) = Self::static_member_chain(&m.object)
-            && chain == "ctx.storage"
+            && chain.strip_suffix(".storage") == Some(self.ctx_name.as_str())
         {
             self.push_error(
                 "PREMIER_E303",
@@ -1136,9 +1359,9 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
-        let extends_rpc_target = class.heritage.as_ref().is_some_and(|h| {
-            matches!(&h.expression, Expression::Identifier(id) if id.name == "RpcTarget")
-        });
+        let extends_rpc_target = class.heritage.as_ref().is_some_and(
+            |h| matches!(&h.expression, Expression::Identifier(id) if id.name == "RpcTarget"),
+        );
         if extends_rpc_target {
             for elem in &class.body.body {
                 match elem {
@@ -1181,7 +1404,10 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         walk::walk_class(self, class);
     }
 
-    fn visit_arrow_function_expression(&mut self, arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
         // Keep fn-body walking clean; nested arrow functions inside `finally` have their own return scope.
         let saved_finally = self.finally_depth;
         if self.in_step_inside_durable() {
@@ -1220,7 +1446,13 @@ mod tests {
         let src = "const a = '😀';\nconst b = 1;";
         let idx = LineIndex::new(src);
         let pos_b = src.find("const b").unwrap() as u32;
-        assert_eq!(idx.line_col(src, pos_b), LineCol { line: 1, col_utf16: 0 });
+        assert_eq!(
+            idx.line_col(src, pos_b),
+            LineCol {
+                line: 1,
+                col_utf16: 0
+            }
+        );
         let after_emoji = (src.find("';").unwrap()) as u32;
         assert_eq!(
             idx.line_col(src, after_emoji),
@@ -1249,7 +1481,11 @@ mod tests {
         });
         "#;
         let res = check_typescript_source("wf.ts", src);
-        assert!(res.parse_errors.is_empty(), "parse errors: {:?}", res.parse_errors);
+        assert!(
+            res.parse_errors.is_empty(),
+            "parse errors: {:?}",
+            res.parse_errors
+        );
         assert_eq!(res.durable_functions_found, 1);
 
         let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
@@ -1289,9 +1525,18 @@ mod tests {
         let res = check_typescript_source("triad.ts", src);
         assert!(res.parse_errors.is_empty(), "{:?}", res.parse_errors);
         let codes: Vec<&str> = res.diagnostics.iter().map(|d| d.code.as_str()).collect();
-        assert!(codes.contains(&"PREMIER_E202"), "expected E202 (mutable outer + HOF): {codes:?}");
-        assert!(codes.contains(&"PREMIER_E221"), "expected E221 (for..in + setTimeout): {codes:?}");
-        assert!(codes.contains(&"PREMIER_E231"), "expected E231 (step mutation + return in finally): {codes:?}");
+        assert!(
+            codes.contains(&"PREMIER_E202"),
+            "expected E202 (mutable outer + HOF): {codes:?}"
+        );
+        assert!(
+            codes.contains(&"PREMIER_E221"),
+            "expected E221 (for..in + setTimeout): {codes:?}"
+        );
+        assert!(
+            codes.contains(&"PREMIER_E231"),
+            "expected E231 (step mutation + return in finally): {codes:?}"
+        );
         assert_eq!(
             codes.iter().filter(|&&c| c == "PREMIER_E243").count(),
             2,
@@ -1312,7 +1557,10 @@ mod tests {
             "WITH x AS (SELECT * FROM main.\"_premier_steps\") SELECT * FROM x",
         ] {
             let err = validate_sqlite_query(bypass).expect_err(&format!("must reject: {bypass}"));
-            assert_eq!(err.0, "PREMIER_E303", "expected E303 for {bypass}, got {err:?}");
+            assert_eq!(
+                err.0, "PREMIER_E303",
+                "expected E303 for {bypass}, got {err:?}"
+            );
         }
 
         // Disallowed statements (PRAGMA, pragma_* TVFs, ATTACH, VACUUM, TRIGGER, DROP TABLE, ALTER, stacked)
@@ -1330,8 +1578,12 @@ mod tests {
             "ALTER TABLE users ADD COLUMN evil TEXT",
             "SELECT 1; DROP TABLE users;",
         ] {
-            let err = validate_sqlite_query(bad_stmt).expect_err(&format!("must reject: {bad_stmt}"));
-            assert_eq!(err.0, "PREMIER_E506", "expected E506 for {bad_stmt}, got {err:?}");
+            let err =
+                validate_sqlite_query(bad_stmt).expect_err(&format!("must reject: {bad_stmt}"));
+            assert_eq!(
+                err.0, "PREMIER_E506",
+                "expected E506 for {bad_stmt}, got {err:?}"
+            );
         }
 
         // Clean application queries still pass
