@@ -225,66 +225,68 @@ test("14-day onboarding survives a cold start", async () => {
         z-index: 3;
       }
 
-      /* Layered animated hand-drawn fox world background */
-      .world-bg {
-        position: fixed;
-        inset: 0;
-        z-index: 0;
-        pointer-events: none;
+      /* Full-bleed hand-drawn forest & grounded fox hero stage */
+      .hero-stage {
+        position: relative;
+        width: 100%;
+        min-height: min(670px, 78vh);
         overflow: hidden;
         background: #09090b;
       }
-      .world-mural {
+      .hero-stage-art {
         position: absolute;
-        inset: -4%;
-        background: url('/bg/premier-night-world.jpg') center bottom / cover no-repeat;
-        opacity: 0.9;
+        inset: -2% -1% 0 -1%;
+        background: url('/bg/premier-hero-forest.jpg') right 42% / cover no-repeat;
         will-change: transform;
-        animation: worldDrift 34s ease-in-out infinite alternate;
+        animation: worldDrift 30s ease-in-out infinite alternate;
       }
-      .world-sparks {
+      .hero-stage-aurora {
         position: absolute;
-        inset: -3%;
-        background: url('/bg/premier-flora-sparks.jpg') center center / cover no-repeat;
+        inset: 0;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 46% 36% at 78% 18%, rgba(124, 107, 255, 0.22) 0%, rgba(52, 211, 153, 0.1) 48%, transparent 75%),
+          radial-gradient(circle 160px at 69% 73%, rgba(251, 191, 36, 0.14) 0%, transparent 72%);
         mix-blend-mode: screen;
-        opacity: 0.82;
-        will-change: transform, opacity;
-        animation: sparksFloat 18s ease-in-out infinite alternate;
+        animation: auroraPulse 9s ease-in-out infinite alternate;
       }
       .world-fireflies {
         position: absolute;
         inset: 0;
         width: 100%;
         height: 100%;
-        opacity: 0.92;
+        pointer-events: none;
       }
-      .world-vignette {
+      .hero-stage-fade {
         position: absolute;
         inset: 0;
+        pointer-events: none;
         background:
-          radial-gradient(ellipse 52% 62% at 50% 42%, rgba(9, 9, 11, 0.72) 0%, rgba(9, 9, 11, 0.36) 64%, rgba(9, 9, 11, 0.14) 100%),
-          linear-gradient(180deg, rgba(9, 9, 11, 0.32) 0%, rgba(9, 9, 11, 0.08) 45%, rgba(9, 9, 11, 0.42) 100%);
+          linear-gradient(90deg, rgba(9, 9, 11, 0.88) 0%, rgba(9, 9, 11, 0.56) 36%, rgba(9, 9, 11, 0.08) 62%, transparent 100%),
+          linear-gradient(180deg, rgba(9, 9, 11, 0.42) 0%, rgba(9, 9, 11, 0) 18%, rgba(9, 9, 11, 0) 68%, rgba(9, 9, 11, 0.82) 90%, #09090b 100%);
       }
       @keyframes worldDrift {
-        0% { transform: scale(1.02) translate3d(0px, 0px, 0); }
-        50% { transform: scale(1.055) translate3d(-8px, -6px, 0); }
-        100% { transform: scale(1.035) translate3d(8px, -10px, 0); }
+        0% { transform: scale(1.01) translate3d(0px, 0px, 0); }
+        100% { transform: scale(1.045) translate3d(-8px, -6px, 0); }
       }
-      @keyframes sparksFloat {
-        0% { transform: scale(1.01) translate3d(0px, 4px, 0); opacity: 0.62; }
-        50% { transform: scale(1.045) translate3d(8px, -8px, 0); opacity: 0.94; }
-        100% { transform: scale(1.025) translate3d(-6px, -4px, 0); opacity: 0.74; }
-      }
-      @keyframes foxFloat {
-        0%, 100% { transform: translateY(0px); }
-        50% { transform: translateY(-6px); }
+      @keyframes auroraPulse {
+        0% { opacity: 0.55; transform: translate3d(0px, 0px, 0); }
+        100% { opacity: 1; transform: translate3d(-6px, 4px, 0); }
       }
 
       .wrap {
         position: relative;
         z-index: 2;
-        max-width: 960px;
+        max-width: 1080px;
         margin: 0 auto;
+        padding: 0 32px;
+      }
+
+      .wrap-body {
+        position: relative;
+        z-index: 2;
+        max-width: 960px;
+        margin: -34px auto 0;
         padding: 0 28px;
       }
 
@@ -325,13 +327,11 @@ test("14-day onboarding survives a cold start", async () => {
       nav a { transition: color 0.15s; }
       nav a:hover { color: var(--fg); }
 
-      /* Hero: split layout with one transparent fox illustration on #09090B */
+      /* Hero: left editorial copy framing the grounded fox & forest on the right */
       .hero {
-        display: grid;
-        grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.85fr);
-        align-items: center;
-        gap: 32px;
-        padding-bottom: 64px;
+        display: block;
+        max-width: 540px;
+        padding: 28px 0 118px;
       }
       h1 {
         font-size: clamp(34px, 4.4vw, 50px);
@@ -396,43 +396,9 @@ test("14-day onboarding survives a cold start", async () => {
       }
       .install:hover { border-color: rgba(124, 107, 255, 0.45); }
       .install .p { color: var(--dim); user-select: none; }
-      .install-note { margin-top: 14px; font-size: 13px; color: var(--dim); max-width: 440px; }
-      .install-note a { color: var(--muted); text-decoration: underline; }
-
-      /* Hero fox illustration: transparent PNG, no box behind it */
-      .hero-fox {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-      }
-      .hero-fox-btn {
-        background: transparent;
-        border: none;
-        padding: 0;
-        cursor: pointer;
-        transition: transform 0.22s ease;
-      }
-      .hero-fox-btn:hover { transform: translateY(-4px) scale(1.015); }
-      .hero-fox-btn img {
-        display: block;
-        width: min(296px, 100%);
-        height: auto;
-        animation: foxFloat 6.5s ease-in-out infinite;
-        filter:
-          drop-shadow(0 0 28px rgba(124, 107, 255, 0.28))
-          drop-shadow(0 0 14px rgba(249, 115, 22, 0.16))
-          drop-shadow(0 14px 26px rgba(0, 0, 0, 0.65));
-      }
-      .hero-fox-quip {
-        margin-top: 10px;
-        font-family: var(--mono);
-        font-size: 11.5px;
-        color: var(--dim);
-        min-height: 18px;
-        transition: color 0.15s;
-      }
-      .hero-fox-quip.active { color: var(--accent-bright); }
+      .install-note { margin-top: 16px; font-size: 13px; color: var(--muted); max-width: 440px; }
+      .install-note a { color: #d4d4dc; text-decoration: underline; text-underline-offset: 3px; }
+      .install-note a:hover { color: #ffffff; }
 
       /* 2x2 code-first proof tiles with vibrant accents over the painted dark bg */
       .examples-strip {
@@ -605,9 +571,12 @@ test("14-day onboarding survives a cold start", async () => {
       }
 
       @media (max-width: 760px) {
-        .wrap { padding: 0 18px; }
+        .wrap, .wrap-body { padding: 0 18px; }
+        .wrap-body { margin-top: 0; }
+        .hero-stage { min-height: auto; }
+        .hero-stage-art { background-position: 78% center; opacity: 0.55; }
         header {
-          padding: 18px 0 32px;
+          padding: 18px 0 24px;
           flex-wrap: wrap;
           gap: 14px;
         }
@@ -624,9 +593,7 @@ test("14-day onboarding survives a cold start", async () => {
         nav a { white-space: nowrap; flex-shrink: 0; }
 
         .hero {
-          grid-template-columns: 1fr;
-          gap: 28px;
-          padding-bottom: 40px;
+          padding: 12px 0 56px;
         }
         h1 {
           font-size: clamp(30px, 8.6vw, 38px);
@@ -643,7 +610,6 @@ test("14-day onboarding survives a cold start", async () => {
           height: 44px;
           font-size: 13.5px;
         }
-        .hero-fox-btn img { width: 176px; }
 
         .examples-strip {
           grid-template-columns: 1fr;
@@ -723,7 +689,7 @@ test("14-day onboarding survives a cold start", async () => {
       @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
       @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
       @media (prefers-reduced-motion: reduce) {
-        .pm-home-splash, main, .world-mural, .world-sparks, .hero-fox-btn img, ::view-transition-old(root), ::view-transition-new(root) {
+        .pm-home-splash, main, .hero-stage-art, .hero-stage-aurora, ::view-transition-old(root), ::view-transition-new(root) {
           animation: none !important;
           transition: none !important;
         }
@@ -734,60 +700,55 @@ test("14-day onboarding survives a cold start", async () => {
     <div id="pm-home-splash" class="pm-home-splash" aria-hidden="true">
       <div class="pm-home-splash-mark" set:html={premierMarkSvg} />
     </div>
-    <div class="world-bg" aria-hidden="true">
-      <div class="world-mural"></div>
-      <div class="world-sparks"></div>
-      <canvas id="world-fireflies" class="world-fireflies"></canvas>
-      <div class="world-vignette"></div>
-    </div>
     <div class="edge-line" aria-hidden="true"></div>
 
-    <div class="wrap">
-      <header>
-        <a class="wordmark" href="/">
-          <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
-          <span>premier</span>
-        </a>
-        <nav>
-          <a href="/docs/what-is-premier">Docs</a>
-          <a href="/docs/benchmarks">Benchmarks</a>
-          <a href="/playground">Playground</a>
-          <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Live demo</a>
-          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
-        </nav>
-      </header>
+    <div class="hero-stage" id="hero-stage">
+      <div class="hero-stage-art" aria-hidden="true"></div>
+      <div class="hero-stage-aurora" aria-hidden="true"></div>
+      <canvas id="world-fireflies" class="world-fireflies" aria-hidden="true"></canvas>
+      <div class="hero-stage-fade" aria-hidden="true"></div>
 
-      <main>
+      <div class="wrap">
+        <header>
+          <a class="wordmark" href="/">
+            <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
+            <span>premier</span>
+          </a>
+          <nav>
+            <a href="/docs/what-is-premier">Docs</a>
+            <a href="/docs/benchmarks">Benchmarks</a>
+            <a href="/playground">Playground</a>
+            <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Live demo</a>
+            <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
+          </nav>
+        </header>
+
         <section class="hero">
-          <div>
-            <span class="eyebrow">Replay-Free Durable TypeScript</span>
-            <h1>Async TypeScript that never loses its place.</h1>
-            <p class="lead">
-              Write multi-day jobs, checkouts, and approval flows as plain async TypeScript.
-              Waits checkpoint live variables to SQLite, restarts resume with zero replay, and
-              failures roll back finished steps automatically.
-            </p>
-            <div class="cta-row">
-              <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
-              <a class="install" href="/docs/quickstart">
-                <span class="p">$</span>
-                <span>npx create-premier my-app</span>
-              </a>
-            </div>
-            <p class="install-note">
-              <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Try the live demo &rarr;</a>
-              &nbsp;&middot;&nbsp;
-              <a href="/docs/benchmarks">See benchmarks</a>
-            </p>
+          <span class="eyebrow">Replay-Free Durable TypeScript</span>
+          <h1>Async TypeScript that never loses its place.</h1>
+          <p class="lead">
+            Write multi-day jobs, checkouts, and approval flows as plain async TypeScript.
+            Waits checkpoint live variables to SQLite, restarts resume with zero replay, and
+            failures roll back finished steps automatically.
+          </p>
+          <div class="cta-row">
+            <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
+            <a class="install" href="/docs/quickstart">
+              <span class="p">$</span>
+              <span>npx create-premier my-app</span>
+            </a>
           </div>
-
-          <div class="hero-fox">
-            <button id="hero-fox-btn" class="hero-fox-btn" type="button" aria-label="Show a short fact about Premier">
-              <img src="/mascot/fox-hero.png" alt="A red fox standing, wearing a purple scarf with a hexagonal pendant" width="290" height="290" />
-            </button>
-            <span id="hero-fox-quip" class="hero-fox-quip"></span>
-          </div>
+          <p class="install-note">
+            <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Try the live demo &rarr;</a>
+            &nbsp;&middot;&nbsp;
+            <a href="/docs/benchmarks">See benchmarks</a>
+          </p>
         </section>
+      </div>
+    </div>
+
+    <div class="wrap-body">
+      <main>
 
         <section class="examples-strip" aria-label="How Premier works in code">
           <a class="ex-tile" href="/docs/workflows" style="--tile-accent: #fbbf24;">
@@ -914,26 +875,10 @@ test("14-day onboarding survives a cold start", async () => {
           });
         });
 
-        const foxBtn = document.getElementById('hero-fox-btn');
-        const foxQuip = document.getElementById('hero-fox-quip');
-        if (foxBtn && foxBtn.dataset.bound !== '1') {
-          foxBtn.dataset.bound = '1';
-          const quips = [
-            'A wake-up continues from the stored checkpoint',
-            'One alarm per cell wakes every sleep',
-            'Compensations run in reverse order',
-            'Checkpoints store secret names, not values',
-          ];
-          let qIdx = 0;
-          foxBtn.addEventListener('click', () => {
-            if (!foxQuip) return;
-            foxQuip.textContent = quips[qIdx % quips.length];
-            foxQuip.classList.add('active');
-            qIdx++;
-          });
-        }
+        const stage = document.getElementById('hero-stage');
         const canvas = document.getElementById('world-fireflies') as HTMLCanvasElement | null;
         if (
+          stage &&
           canvas &&
           canvas.dataset.bound !== '1' &&
           !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -942,42 +887,35 @@ test("14-day onboarding survives a cold start", async () => {
           const ctx = canvas.getContext('2d');
           if (ctx) {
             const palette = [
-              { r: 251, g: 191, b: 36 },  // warm amber firefly
-              { r: 249, g: 115, b: 22 },  // copper fox-fire
-              { r: 167, g: 139, b: 250 }, // electric violet crystal
+              { r: 251, g: 191, b: 36 },  // warm lantern amber
+              { r: 249, g: 115, b: 22 },  // copper ember
+              { r: 167, g: 139, b: 250 }, // violet aurora
               { r: 52, g: 211, b: 153 },  // emerald aurora
-              { r: 56, g: 189, b: 248 },  // twilight cyan
             ];
             let w = 0;
             let h = 0;
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             const resize = () => {
-              w = window.innerWidth;
-              h = window.innerHeight;
+              const rect = stage.getBoundingClientRect();
+              w = rect.width;
+              h = rect.height;
               canvas.width = Math.floor(w * dpr);
               canvas.height = Math.floor(h * dpr);
               ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             };
             resize();
 
-            const count = 42;
+            const count = 28;
             const sparks = Array.from({ length: count }, (_, i) => {
               const c = palette[i % palette.length];
-              // Bias particles subtly toward the outer margins & horizon so they frame the text.
-              const side = Math.random();
-              const x = side < 0.42
-                ? Math.random() * w * 0.28
-                : side < 0.84
-                  ? w * 0.72 + Math.random() * w * 0.28
-                  : Math.random() * w;
               return {
-                x,
-                y: Math.random() * h,
-                r: 1.2 + Math.random() * 2.1,
-                vy: -(0.12 + Math.random() * 0.28),
-                vx: (Math.random() - 0.5) * 0.14,
+                x: w * (0.34 + Math.random() * 0.64),
+                y: h * (0.25 + Math.random() * 0.72),
+                r: 0.9 + Math.random() * 1.5,
+                vy: -(0.08 + Math.random() * 0.2),
+                vx: (Math.random() - 0.5) * 0.12,
                 phase: Math.random() * Math.PI * 2,
-                speed: 0.012 + Math.random() * 0.02,
+                speed: 0.014 + Math.random() * 0.02,
                 c,
               };
             });
@@ -988,27 +926,24 @@ test("14-day onboarding survives a cold start", async () => {
               for (const s of sparks) {
                 s.phase += s.speed;
                 s.y += s.vy;
-                s.x += s.vx + Math.sin(s.phase) * 0.18;
-                if (s.y < -16) {
-                  s.y = h + 16;
-                  s.x = Math.random() < 0.8 ? (Math.random() < 0.5 ? Math.random() * w * 0.28 : w * 0.72 + Math.random() * w * 0.28) : Math.random() * w;
+                s.x += s.vx + Math.sin(s.phase) * 0.14;
+                if (s.y < h * 0.08) {
+                  s.y = h * (0.78 + Math.random() * 0.2);
+                  s.x = w * (0.36 + Math.random() * 0.62);
                 }
-                if (s.x < -16) s.x = w + 16;
-                if (s.x > w + 16) s.x = -16;
-
-                const alpha = 0.24 + (Math.sin(s.phase * 1.4) * 0.5 + 0.5) * 0.62;
-                const glow = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 5.2);
+                const alpha = 0.2 + (Math.sin(s.phase * 1.5) * 0.5 + 0.5) * 0.65;
+                const glow = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 5);
                 glow.addColorStop(0, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${alpha.toFixed(3)})`);
-                glow.addColorStop(0.4, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${(alpha * 0.35).toFixed(3)})`);
+                glow.addColorStop(0.45, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${(alpha * 0.3).toFixed(3)})`);
                 glow.addColorStop(1, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, 0)`);
                 ctx.fillStyle = glow;
                 ctx.beginPath();
-                ctx.arc(s.x, s.y, s.r * 5.2, 0, Math.PI * 2);
+                ctx.arc(s.x, s.y, s.r * 5, 0, Math.PI * 2);
                 ctx.fill();
 
-                ctx.fillStyle = `rgba(255, 252, 245, ${(alpha * 0.92).toFixed(3)})`;
+                ctx.fillStyle = `rgba(255, 252, 244, ${(alpha * 0.85).toFixed(3)})`;
                 ctx.beginPath();
-                ctx.arc(s.x, s.y, s.r * 0.65, 0, Math.PI * 2);
+                ctx.arc(s.x, s.y, s.r * 0.6, 0, Math.PI * 2);
                 ctx.fill();
               }
               rafId = requestAnimationFrame(draw);
