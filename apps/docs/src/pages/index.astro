@@ -225,28 +225,42 @@ test("14-day onboarding survives a cold start", async () => {
         z-index: 3;
       }
 
-      /* Full-bleed hand-drawn forest & grounded fox hero stage */
-      .hero-stage {
-        position: relative;
-        width: 100%;
-        min-height: min(800px, 90vh);
+      /* Full-viewport fixed living hand-drawn forest & grounded fox background */
+      .page-bg {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100dvh;
+        z-index: 0;
+        pointer-events: none;
         overflow: hidden;
         background: #09090b;
       }
-      .hero-stage-art {
+      .page-bg-art {
         position: absolute;
-        inset: 48px -1% -2% -1%;
-        background: url('/bg/premier-hero-forest.jpg') right bottom / cover no-repeat;
+        inset: 0;
+        background-color: #09090b;
+        background-image: url('/bg/premier-hero-forest.jpg');
+        background-repeat: no-repeat;
+        background-position: 82% bottom;
+        background-size: cover;
         will-change: transform;
-        animation: worldDrift 30s ease-in-out infinite alternate;
+        animation: worldDrift 32s ease-in-out infinite alternate;
       }
-      .hero-stage-aurora {
+      /* On wide & ultrawide screens, fit full image height so aurora, fox head, lantern & cliff never crop */
+      @media (min-aspect-ratio: 16/9) {
+        .page-bg-art {
+          background-position: right bottom;
+          background-size: auto 100%;
+        }
+      }
+      .page-bg-aurora {
         position: absolute;
         inset: 0;
         pointer-events: none;
         background:
-          radial-gradient(ellipse 46% 36% at 78% 18%, rgba(124, 107, 255, 0.22) 0%, rgba(52, 211, 153, 0.1) 48%, transparent 75%),
-          radial-gradient(circle 180px at 69% 76%, rgba(251, 191, 36, 0.2) 0%, transparent 72%);
+          radial-gradient(ellipse 42% 34% at 82% 16%, rgba(124, 107, 255, 0.22) 0%, rgba(52, 211, 153, 0.1) 50%, transparent 78%),
+          radial-gradient(circle 190px at 73% 72%, rgba(251, 191, 36, 0.2) 0%, transparent 72%);
         mix-blend-mode: screen;
         animation: auroraPulse 9s ease-in-out infinite alternate;
       }
@@ -257,17 +271,17 @@ test("14-day onboarding survives a cold start", async () => {
         height: 100%;
         pointer-events: none;
       }
-      .hero-stage-fade {
+      .page-bg-fade {
         position: absolute;
         inset: 0;
         pointer-events: none;
         background:
-          linear-gradient(90deg, rgba(9, 9, 11, 0.88) 0%, rgba(9, 9, 11, 0.52) 34%, rgba(9, 9, 11, 0.06) 58%, transparent 100%),
-          linear-gradient(180deg, #09090b 0%, #09090b 6%, rgba(9, 9, 11, 0.72) 11%, rgba(9, 9, 11, 0) 22%, rgba(9, 9, 11, 0) 82%, rgba(9, 9, 11, 0.72) 93%, #09090b 100%);
+          linear-gradient(90deg, rgba(9, 9, 11, 0.9) 0%, rgba(9, 9, 11, 0.54) 36%, rgba(9, 9, 11, 0.08) 60%, transparent 100%),
+          linear-gradient(180deg, rgba(9, 9, 11, 0.32) 0%, rgba(9, 9, 11, 0) 14%, rgba(9, 9, 11, 0) 86%, rgba(9, 9, 11, 0.55) 100%);
       }
       @keyframes worldDrift {
-        0% { transform: scale(1.01) translate3d(0px, 0px, 0); }
-        100% { transform: scale(1.045) translate3d(-8px, -6px, 0); }
+        0% { transform: scale(1) translate3d(0px, 0px, 0); }
+        100% { transform: scale(1.03) translate3d(-6px, -4px, 0); }
       }
       @keyframes auroraPulse {
         0% { opacity: 0.55; transform: translate3d(0px, 0px, 0); }
@@ -280,14 +294,6 @@ test("14-day onboarding survives a cold start", async () => {
         max-width: 1080px;
         margin: 0 auto;
         padding: 0 32px;
-      }
-
-      .wrap-body {
-        position: relative;
-        z-index: 2;
-        max-width: 960px;
-        margin: 12px auto 0;
-        padding: 0 28px;
       }
 
       header {
@@ -331,7 +337,7 @@ test("14-day onboarding survives a cold start", async () => {
       .hero {
         display: block;
         max-width: 540px;
-        padding: 28px 0 118px;
+        padding: 40px 0 84px;
       }
       h1 {
         font-size: clamp(34px, 4.4vw, 50px);
@@ -514,16 +520,20 @@ test("14-day onboarding survives a cold start", async () => {
         line-height: 1.7;
       }
 
-      /* Pure typographic 2x2 pillars: zero cards, zero mascot spam */
+      /* Frosted obsidian panels so scrolling pillars stay sharp over the living forest */
       .pillars {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 44px 56px;
-        margin-bottom: 84px;
+        gap: 20px;
+        margin-bottom: 72px;
       }
       .pillar {
-        padding-top: 20px;
-        border-top: 1px solid var(--rule);
+        padding: 22px 24px;
+        border-radius: 12px;
+        background: rgba(11, 11, 16, 0.82);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
       }
       .pillar h2 {
         font-size: 17px;
@@ -571,10 +581,8 @@ test("14-day onboarding survives a cold start", async () => {
       }
 
       @media (max-width: 760px) {
-        .wrap, .wrap-body { padding: 0 18px; }
-        .wrap-body { margin-top: 0; }
-        .hero-stage { min-height: auto; }
-        .hero-stage-art { background-position: 78% center; opacity: 0.55; }
+        .wrap { padding: 0 18px; }
+        .page-bg-art { background-position: 84% bottom; background-size: cover; opacity: 0.55; }
         header {
           padding: 18px 0 24px;
           flex-wrap: wrap;
@@ -689,7 +697,7 @@ test("14-day onboarding survives a cold start", async () => {
       @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
       @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
       @media (prefers-reduced-motion: reduce) {
-        .pm-home-splash, main, .hero-stage-art, .hero-stage-aurora, ::view-transition-old(root), ::view-transition-new(root) {
+        .pm-home-splash, main, .page-bg-art, .page-bg-aurora, ::view-transition-old(root), ::view-transition-new(root) {
           animation: none !important;
           transition: none !important;
         }
@@ -700,29 +708,30 @@ test("14-day onboarding survives a cold start", async () => {
     <div id="pm-home-splash" class="pm-home-splash" aria-hidden="true">
       <div class="pm-home-splash-mark" set:html={premierMarkSvg} />
     </div>
+    <div class="page-bg" aria-hidden="true">
+      <div class="page-bg-art"></div>
+      <div class="page-bg-aurora"></div>
+      <canvas id="world-fireflies" class="world-fireflies"></canvas>
+      <div class="page-bg-fade"></div>
+    </div>
     <div class="edge-line" aria-hidden="true"></div>
 
-    <div class="hero-stage" id="hero-stage">
-      <div class="hero-stage-art" aria-hidden="true"></div>
-      <div class="hero-stage-aurora" aria-hidden="true"></div>
-      <canvas id="world-fireflies" class="world-fireflies" aria-hidden="true"></canvas>
-      <div class="hero-stage-fade" aria-hidden="true"></div>
+    <div class="wrap">
+      <header>
+        <a class="wordmark" href="/">
+          <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
+          <span>premier</span>
+        </a>
+        <nav>
+          <a href="/docs/what-is-premier">Docs</a>
+          <a href="/docs/benchmarks">Benchmarks</a>
+          <a href="/playground">Playground</a>
+          <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Live demo</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </header>
 
-      <div class="wrap">
-        <header>
-          <a class="wordmark" href="/">
-            <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
-            <span>premier</span>
-          </a>
-          <nav>
-            <a href="/docs/what-is-premier">Docs</a>
-            <a href="/docs/benchmarks">Benchmarks</a>
-            <a href="/playground">Playground</a>
-            <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Live demo</a>
-            <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
-          </nav>
-        </header>
-
+      <main>
         <section class="hero">
           <span class="eyebrow">Replay-Free Durable TypeScript</span>
           <h1>Async TypeScript that never loses its place.</h1>
@@ -744,11 +753,6 @@ test("14-day onboarding survives a cold start", async () => {
             <a href="/docs/benchmarks">See benchmarks</a>
           </p>
         </section>
-      </div>
-    </div>
-
-    <div class="wrap-body">
-      <main>
 
         <section class="examples-strip" aria-label="How Premier works in code">
           <a class="ex-tile" href="/docs/workflows" style="--tile-accent: #fbbf24;">
@@ -875,10 +879,8 @@ test("14-day onboarding survives a cold start", async () => {
           });
         });
 
-        const stage = document.getElementById('hero-stage');
         const canvas = document.getElementById('world-fireflies') as HTMLCanvasElement | null;
         if (
-          stage &&
           canvas &&
           canvas.dataset.bound !== '1' &&
           !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -896,9 +898,8 @@ test("14-day onboarding survives a cold start", async () => {
             let h = 0;
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             const resize = () => {
-              const rect = stage.getBoundingClientRect();
-              w = rect.width;
-              h = rect.height;
+              w = window.innerWidth;
+              h = window.innerHeight;
               canvas.width = Math.floor(w * dpr);
               canvas.height = Math.floor(h * dpr);
               ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
