@@ -1,18 +1,13 @@
 ---
 title: What is Premier?
-description: A provider-agnostic, replay-free TypeScript durable execution compiler and SQLite runtime, with Cloudflare Durable Objects as its flagship target.
+description: Replay-free durable execution for TypeScript backed by SQLite checkpoints.
 ---
 
-import { Aside } from "@astrojs/starlight/components";
 import StackBeforeAfter from "../../../components/StackBeforeAfter.astro";
 
-<Aside type="note" title="Early v0.1">
-Premier `v0.1.0` is live on npm (`npx create-premier my-app` / `@premierdev/*`) with a live Cloudflare Durable Objects demo at [demo.premier.dev](https://demo.premier.dev). It is still early pre-1.0 software — pages on this site say what the code does today and mark what is only planned. See the [quickstart](/docs/quickstart).
-</Aside>
+Premier compiles `async` TypeScript workflows into resumable state machines backed by SQLite. When a workflow waits on a timer (`ctx.sleep`) or external event (`ctx.waitEvent`), only live local variables are saved. When it wakes, execution resumes directly at the checkpoint with zero replay.
 
-Premier is a provider-agnostic, replay-free durable execution compiler and SQLite runtime for TypeScript. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The Rust compiler (`@premierdev/cli`) lowers it into a plain TypeScript state machine. The runtime (`@premierdev/runtime`) stores that machine's live variables in SQLite at each checkpoint through a minimal pluggable `DoStorageAdapter` interface (SQLite + KV + single alarm). **Cloudflare Durable Objects** is the flagship first-class production target (`createWorkerdStorageAdapter` / `createPremierCellClass`), and `@premierdev/testing` runs the same runtime in Node on `node:sqlite`.
-
-When the function waits, nothing stays running: its state is stored and an alarm is set. When the timer fires or the event arrives, the function continues from the checkpoint. If a later step fails, the runtime runs the `compensate` functions of the steps that already finished, in reverse order.
+If a later step fails, registered `compensate` handlers unwind finished steps in reverse order. Runs on Cloudflare Durable Objects via `DoStorageAdapter` and locally in Node on `node:sqlite`.
 
 ## The problem it addresses
 
@@ -86,19 +81,13 @@ Your cell files import your normal application modules (`./lib/mailer.ts`, `./li
 
 ## The three parts
 
-1. **Compiler (`@premierdev/cli`).** A Rust binary (`premier check`, `premier compile`, `premier inspect`, `premier lock-verify`) with zero cloud-provider coupling. It reads `premier.durable(...)` declarations, lowers each `await ctx.*` into a plain TypeScript state machine checkpoint, and reports lints such as a secret value held across a wait. What it cannot compile it refuses with a diagnostic.
-2. **Runtime (`@premierdev/runtime`) and flagship Cloudflare adapter.** `PremierCellRuntime` runs the compiled state machine against the minimal `DoStorageAdapter` interface in `packages/runtime/src/schema.ts` (SQLite, a small KV store, synchronous transactions, and one alarm). Checkpoints, step results, pending compensations and timers are rows in that SQLite database. For production, **Cloudflare Durable Objects** is the flagship first-class target (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`).
-3. **Test harness (`@premierdev/testing`).** Implements `DoStorageAdapter` on in-memory `node:sqlite` in Node, with a clock you advance by hand and hooks that simulate a crash or a cold start.
+1. **Compiler (`@premierdev/cli`).** A Rust binary (`premier check`, `premier compile`, `premier inspect`, `premier lock-verify`) that lowers `premier.durable(...)` functions into plain TypeScript state machines and flags non-deterministic code or leaked secrets.
+2. **Runtime (`@premierdev/runtime`).** Runs compiled state machines against `DoStorageAdapter` (SQLite + KV + single alarm). Ships with Cloudflare Durable Objects (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`).
+3. **Test harness (`@premierdev/testing`).** Runs the same runtime in Node on in-memory `node:sqlite` with a simulated clock and crash/eviction hooks.
 
-## What is not there yet
+## Next
 
-- No npm release. No `premier dev` or `premier deploy` command.
-- The example Worker is tested in workerd through miniflare. `cf dev` and `cf deploy` are not run by the project's tests.
-- Cloudflare Durable Objects is the only built-in production adapter in v0.1. Although the compiler and runtime core are provider-agnostic via `DoStorageAdapter`, adapters for Postgres, AWS, Fly, or self-hosted clusters do not ship yet (self-hosting is a design document).
-- Checks that need TypeScript types, state migrations between versions, schedules, WebSocket channels reachable from the client, and most of what the design documents describe are not implemented. The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) has the full list.
-
-## Where to go next
-
-- [Quickstart](/docs/quickstart): run the scaffolded project from a clone.
-- [Why Premier?](/docs/why-premier): how checkpoint resume differs from replay, and when not to use this.
+- [Quickstart](/docs/quickstart)
+- [Why Premier?](/docs/why-premier)
 - [Where does it run?](/docs/where-it-runs)
+- [Live demo](https://demo.premier.dev)

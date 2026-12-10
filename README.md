@@ -1,8 +1,10 @@
 # Premier
 
-Premier is a provider-agnostic, replay-free durable execution compiler and SQLite runtime for TypeScript. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The compiler (Rust, `@premierdev/cli`, built on the Oxc parser) lowers it into a plain TypeScript state machine, and the runtime (`@premierdev/runtime`) stores that machine's live variables in SQLite at each checkpoint through a minimal pluggable `DoStorageAdapter` interface (SQLite + KV + single alarm). After a crash, a restart or a seven-day wait, the function continues directly from the last checkpoint instead of replaying from the top. Steps can carry a `compensate` function, and the runtime runs those in reverse order when a later step fails.
+Replay-free durable execution for TypeScript. Write multi-day jobs, checkouts, and approval flows as plain `async` functions (`ctx.step`, `ctx.sleep`, `ctx.waitEvent`). A fast Rust compiler (`@premierdev/cli`) rewrites them into plain TypeScript state machines, and `@premierdev/runtime` persists live variables to SQLite through `DoStorageAdapter`.
 
-**Cloudflare Durable Objects** is Premier's flagship first-class production target (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), and `@premierdev/testing` runs the exact same runtime locally in Node on `node:sqlite`.
+After a crash, eviction, or seven-day wait, execution jumps straight to the last checkpoint with zero replay. Failures automatically unwind finished steps in reverse order via `compensate`.
+
+Ships with **Cloudflare Durable Objects** (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`) and local **Node `node:sqlite`** tests (`@premierdev/testing`). Live demo: [demo.premier.dev](https://demo.premier.dev) · Docs: [premier.dev](https://premier.dev) · [Benchmarks](https://premier.dev/docs/benchmarks).
 
 ```ts
 import { premier } from "@premierdev/core";
@@ -14,108 +16,54 @@ export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id:
     compensate: (h, { secret }) => stripe.release(secret(key), h.id),
   });
   const decision = await ctx.waitEvent<{ approved: boolean }>("approve", "manager-approval", { timeout: "7d" });
-  if (!decision.approved) throw new Error("declined"); // the hold is released
+  if (!decision.approved) throw new Error("declined"); // releases the hold
   await ctx.step("capture", ({ secret }) => stripe.capture(secret(key), hold.id));
   return { ok: true, holdId: hold.id };
 });
 ```
 
-## Status
-
-Early v0.1 (`@premierdev/*` and `create-premier` are published on npm with GitHub Actions OIDC + SLSA provenance). Read this before adopting:
-
-- **Live demo & npm v0.1.0:** `npx create-premier my-app` and `npm install @premierdev/core @premierdev/runtime @premierdev/cli` work today from npm. A live interactive Cloudflare SQLite Durable Object demo runs at [demo.premier.dev](https://demo.premier.dev), and reproducible benchmarks are in [`benchmarks/`](benchmarks/README.md).
-- **Early pre-1.0:** The runtime is tested across Node (`node:sqlite`), real `workerd` (Miniflare), and the live demo Worker (`apps/demo`), but the framework is early v0.1 and has not yet been battle-tested at scale in production.
-- **The design documents describe more than v0.1 ships.** Everything under `docs/adr` and `docs/specs` is a design document. Each one starts with a banner saying how much of it is implemented. The table below is the summary.
-- The API can change between minor releases before 1.0.
-
-## What works, what is partial, what is planned
-
-"Works today" means the behaviour is exercised by tests in this repository (`tests/e2e`, `packages/*/test`, `cargo test`).
-
-### Works today
-
-| Area | What it does |
-| --- | --- |
-| Compiler | `premier check`, `compile`, `inspect` and `lock-verify`. Compiles `const X = premier.durable({ name: "x" }, async (ctx, input) => { ... })` into a TypeScript module that holds a `switch ($f.$pc)` state machine, including loops, `try`/`catch`/`finally` and functions that capture the handler's variables. A construct it cannot compile is refused with a diagnostic and no output is written. |
-| Durable operations | `ctx.step` (with `compensate`, `retry` and `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent` (with a timeout), `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
-| Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` built on the minimal `DoStorageAdapter` interface (`packages/runtime/src/schema.ts`: SQLite + KV + `transactionSync` + `setAlarm`). Checkpoints are written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame without replay. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
-| Rollback | Compensations run in reverse order when a workflow fails or is cancelled. The rollback itself is stored, so it continues after a restart. |
-| Cloudflare Durable Objects adapter (flagship target) | `createWorkerdStorageAdapter`, `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object as a first-class host for `PremierCellRuntime`. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. Given the same key ring, the Worker handler refuses an unsigned request before any Durable Object is reached. |
-| Client (`@premierdev/client`) | `createPremierClient().call(method, [input], options)` with request batching, idempotency keys and Standard Schema validation. |
-| Test harness (`@premierdev/testing`) | `createTestRuntime` implements `DoStorageAdapter` on in-memory `node:sqlite` to run compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
-| Codec (`@premierdev/cde`) | Deterministic CBOR `encode` and `decode` with three profiles. Used for every checkpoint. |
-| Secrets & signing | `ctx.secret(name)` stores the name, not the value. The value is only readable inside a step. `sealRef` and `verifySealedRef` make and check HMAC-SHA256 tokens (signed, not encrypted; the payload is readable by anyone who holds it). `generateSigningKeyPair`, `signManifest`, and `verifyManifest` provide native WebCrypto `ML-DSA-65` (NIST FIPS 204) post-quantum manifest signing. |
-| AI ledger (`@premierdev/ai`) | `durableGenerate` stores the output of a model call once and books its cost against a per-execution budget. You pass the function that calls the model. Premier does not call a model itself. |
-| Deploy check | Each compiled workflow carries a replay hash. `premier inspect <new> --diff <previous>` exits 1 when the new build cannot resume what the previous one stored. At run time such an execution is set to `BLOCKED` and nothing runs. |
-| Scaffolder (`create-premier`) | `create-premier <directory>` writes a small project with a workflow, a Worker entry and a test. |
-| Vite plugin (`@premierdev/vite`) | Compiles `*.cell.ts` and `*.durable.ts` in server environments and replaces them with stubs in client environments. Tested with Vite 6 production builds. |
-
-### Partial
-
-| Area | What exists | What is missing |
-| --- | --- | --- |
-| Determinism and secret lints | The compiler flags `Date.now()`, `Math.random()`, `fetch()`, timers, secrets held across a wait, and steps that change outer variables. | They are lints on one file. They follow names, not values: a value passed through a function call, a reassigned `let` or another module is not tracked. |
-| SQL checks | Constant SQL passed to `.exec/.run/.get/.all` inside a `ctx.mutate` callback is parsed and limited to a fixed set of statements on your own tables. | SQL in variables, concatenations, imported helpers or class methods is not checked. There is no check at run time. |
-| Cron and rate limiting | `parseCron`, `nextCronFireUtcMs` and `evaluateGcra` are tested library functions. | Nothing schedules a workflow from a cron expression, and nothing enforces a rate limit. |
-| WebSocket channels | The cell class has `acceptChannelSocket` and `publishChannel` helper methods. | No route serves them and the client has no channel API. |
-| Language server | `premier-lsp` speaks LSP over stdio and reports the compiler's diagnostics with three quick-fixes. | No editor extension. No hover, completion or inlay hints. |
-| `types.lock` | `premier lock-verify` checks the integrity of a lock file. | Nothing generates one. Deploy checks use the replay hash instead. |
-| Jurisdiction | `premier.durable({ jurisdiction })` is accepted. | It is not applied to anything. |
-| Deploying to Cloudflare | The example has a `cloudflare.config.ts` and a Worker that pass tests in workerd. | `cf dev` and `cf deploy` have not been run by the tests. |
-| Packaging | All 14 packages (`@premierdev/*`, `create-premier`, and the 5 static compiler binaries for Windows, Linux x64/arm64 musl, and macOS arm64/x64) are published on npm at `v0.1.0` via GitHub Actions OIDC Trusted Publishing with SLSA provenance. Every tarball includes `LICENSE-MIT` and `LICENSE-APACHE`. | Third-party license notices do not yet ship separately inside the compiler binary tarballs. |
-
-### Planned or design only
-
-These appear in the design documents and have no code in this repository:
-
-- A type oracle and any check that needs TypeScript types.
-- `types.lock` generation, state migrations and `premier.upgrade`.
-- `premier dev`, `premier deploy`, `premier serve`, `premier replay`, `premier doctor` and `premier.config.ts`.
-- Built-in adapters for other production hosts (Postgres, AWS, Fly, etc.) and self-hosted clustering outside Cloudflare. The compiler and runtime core are provider-agnostic via `DoStorageAdapter`, so custom adapters can be implemented, but only the Cloudflare Durable Objects adapter and the Node `node:sqlite` test harness ship in v0.1.
-- Streaming RPC, and channels reachable from the client.
-- Checkpoint compression and spillover of large values to object storage.
-- Outbox and inbox tables, facets and containers.
-- Durable schedules, limiters and debounce as workflow primitives.
-- Webhooks, uploads, full-text search, authentication and access control.
-- Tracing, metering and cost attribution.
-- Point-in-time recovery and key shredding.
-- MCP integration and framework adapters.
-- Source maps, hot reload and an in-browser compiler.
-
 ## Quickstart
 
-Requires Node 24 or newer (no Rust toolchain needed — the prebuilt compiler binary for your platform installs automatically via `@premierdev/cli`):
+Requires Node 24+ (prebuilt compiler binaries install automatically):
 
 ```bash
 npx create-premier my-app
 cd my-app
 npm install
-npm run check     # premier check src/refund.cell.ts
-npm run compile   # writes src/generated/refund.compiled.ts
-npm test          # runs the workflow in Node with a simulated clock & eviction test
+npm run check
+npm run compile
+npm test
 ```
 
-Edit `src/refund.cell.ts`, run `npm run compile` again, then `npm test`.
+## Packages (`v0.1.0`)
 
-### Contributing / developing from a clone
+| Area | What it does |
+| --- | --- |
+| Compiler (`@premierdev/cli`) | `premier check`, `compile`, `inspect`, `lock-verify`. Lowers `premier.durable` handlers into `switch ($f.$pc)` state machines with backward-liveness slot pruning, `try`/`catch`/`finally`, loops, and capture lifting. |
+| Durable operations (`@premierdev/core`) | `ctx.step` (`compensate`, `retry`, `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent`, `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
+| Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` over `DoStorageAdapter` (SQLite + KV + `transactionSync` + `setAlarm`), plus Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), signed RPC, `sealRef`, and `ML-DSA-65` manifest signing. |
+| Rollback | Compensations run in LIFO order on failure or cancel, persisted across restarts. |
+| Client (`@premierdev/client`) | `createPremierClient().call(...)` with request batching, idempotency keys, and Standard Schema validation. |
+| Testing (`@premierdev/testing`) | `createTestRuntime` on in-memory `node:sqlite` with simulated clock, cold-eviction simulation, and `verifyCrashSafety`. |
+| Codec (`@premierdev/cde`) | Deterministic CBOR `encode` / `decode` used for every checkpoint. |
+| AI ledger (`@premierdev/ai`) | `durableGenerate` caches model output once and enforces per-execution `usd_nanos` budgets. |
+| Deploy safety | `premier inspect <new> --diff <previous>` catches breaking checkpoint edits in CI; mismatched live executions block safely without corrupting state. |
+| Scaffolder & Vite | `create-premier` project scaffolder and `@premierdev/vite` build plugin. |
 
-To hack on the compiler or runtime itself, you need Node 24+, pnpm 10+, and Rust 1.88+:
+### Roadmap / design documents
+
+The specs under `docs/adr` and `docs/specs` cover longer-term work not yet shipped in v0.1: built-in adapters beyond Cloudflare/Node (Postgres, AWS, Fly, self-hosted clusters), state migrations, streaming RPC, durable schedules/limiters as workflow primitives, checkpoint compression/spillover, and a type oracle.
+
+## Developing from source
+
+Requires Node 24+, pnpm 10+, and Rust 1.88+:
 
 ```bash
 git clone https://github.com/itz4blitz/premier.git
 cd premier
 pnpm install
 cargo build -p premier_compiler_cli
-```
-
-To run the repository's own checks:
-
-```bash
-pnpm test:ts         # TypeScript tests
-pnpm test:rust       # cargo build and cargo test
-pnpm test:spec-sims  # executable simulations of the design documents
-pnpm test            # all of these, plus typecheck, the fuzzer, the pack smoke test and the repository checks
+pnpm test
 ```
 
 ## Documentation

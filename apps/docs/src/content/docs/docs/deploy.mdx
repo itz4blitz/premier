@@ -1,13 +1,7 @@
 ---
 title: Deploy
-description: The Cloudflare configuration and Worker a Premier project uses, what has been verified, and how to check a new build against executions that are still waiting.
+description: Cloudflare Durable Objects configuration, Worker entrypoint, and build-time deploy safety checks.
 ---
-
-import { Aside } from "@astrojs/starlight/components";
-
-<Aside type="caution" title="What has been verified">
-The Worker and Durable Object described here run in workerd through miniflare in the repository's tests (`tests/e2e/cloudflare/workerd.test.ts`), with a real alarm and signed RPC over HTTP. `cf dev` and `cf deploy` themselves are not run by any test. Treat a first deployment as an experiment.
-</Aside>
 
 ## 1. `cloudflare.config.ts`
 

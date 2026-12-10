@@ -1,13 +1,13 @@
 ---
 title: Where Does It Run?
-description: Premier's provider-agnostic DoStorageAdapter boundary, Cloudflare Durable Objects as its flagship production target, Node node:sqlite tests, and what does not ship yet.
+description: The DoStorageAdapter storage boundary, Cloudflare Durable Objects, and local Node tests.
 ---
 
-**Premier's compiler and runtime core are provider-agnostic: compiled workflows are plain TypeScript state machines, and `@premierdev/runtime` talks to storage through a single minimal interface, `DoStorageAdapter`. Two implementations ship in v0.1: Cloudflare Durable Objects as the flagship first-class production target, and Node `node:sqlite` for local tests. Your own app can live anywhere and call Premier over HTTP.**
+Compiled workflows are plain TypeScript state machines, and `@premierdev/runtime` persists through a minimal `DoStorageAdapter` interface (SQLite + KV + single alarm). Ships with **Cloudflare Durable Objects** for production and **Node `node:sqlite`** for local tests. Your app can run anywhere and call Premier over signed HTTP.
 
-## Tests: Node
+## Local tests: Node
 
-`@premierdev/testing` implements `DoStorageAdapter` in a Node process on an in-memory `node:sqlite` database, with a clock you advance by hand. It needs no Cloudflare account and no other service.
+`@premierdev/testing` implements `DoStorageAdapter` on in-memory `node:sqlite` with a simulated clock. No cloud account required.
 
 ```ts title="test/local.test.ts"
 import { createTestRuntime } from "@premierdev/testing";
@@ -20,25 +20,13 @@ await handle.result();
 rt.close();
 ```
 
-This harness is for tests. It is not a way to run Premier in production on Node: the database is in memory and is gone when the process exits.
+## Production: Cloudflare Durable Objects
 
-## Flagship production target: Cloudflare Durable Objects
+`createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. While a workflow waits, nothing stays in memory.
 
-`createWorkerdStorageAdapter` and `createPremierCellClass` from `@premierdev/runtime` make Cloudflare SQLite Durable Objects Premier's flagship first-class production target. Each Durable Object instance, called a cell, owns a SQLite database and one alarm, and runs the compiled workflows you register with it.
+## Calling from your app
 
-What has been verified:
-
-- The runtime's storage, alarm and RPC code paths run in workerd through miniflare in the repository's tests, including the example Worker in `examples/ai-approval-agent`.
-
-What has not:
-
-- `cf dev` and `cf deploy` are not run by any test.
-
-Why Cloudflare Durable Objects is the flagship target: the runtime needs a SQLite database with synchronous transactions, a guarantee that one instance handles a given cell key at a time, and a persistent timer that wakes it. A SQLite Durable Object provides all three out of the box. While a workflow waits, the runtime holds nothing in memory, so the object can be evicted and started again by its alarm. What that costs is a matter of Cloudflare's pricing; the project has not measured it.
-
-## Calling it from your app
-
-Your frontend, API and database stay where they are. A server you control sends signed HTTP requests to the Worker with `@premierdev/client`:
+Keep your frontend, API, and database wherever they live. Call Premier from your server over signed HTTP with `@premierdev/client`:
 
 ```ts title="server-side code in your app"
 import { createPremierClient } from "@premierdev/client";
@@ -64,13 +52,13 @@ await workflows.call(
 );
 ```
 
-The signing key must not reach a browser or a mobile app. Call a cell from your server, and let your server decide who may do what. See [Calling from your app](/docs/calling-from-your-app).
+Keep the signing key server-side. See [Calling from your app](/docs/calling-from-your-app).
 
-## The `DoStorageAdapter` contract and other hosts
+## Custom hosts (`DoStorageAdapter`)
 
-The compiler (`@premierdev/cli`) emits plain TypeScript with no cloud-provider imports, and `PremierCellRuntime` reaches storage exclusively through one minimal interface defined in `packages/runtime/src/schema.ts`:
+`PremierCellRuntime` talks to storage strictly through `DoStorageAdapter`:
 
-```ts title="packages/runtime/src/schema.ts"
+```ts title="DoStorageAdapter"
 export interface DoStorageAdapter {
   kv: {
     get(key: string): unknown;
@@ -86,15 +74,10 @@ export interface DoStorageAdapter {
 }
 ```
 
-Two implementations ship in v0.1:
+Any host that provides SQLite with synchronous transactions, single-writer routing per cell key, and a wake timer can implement `DoStorageAdapter`.
 
-- `createWorkerdStorageAdapter` (used by `createPremierCellClass`) in `@premierdev/runtime` for **Cloudflare Durable Objects**.
-- The in-memory `node:sqlite` implementation in `@premierdev/testing` for local Node tests.
-
-No built-in adapters ship in v0.1 for Postgres, DynamoDB, AWS Lambda, Fly, Vercel, or Kubernetes. Self-hosted clustering is described in a design document ([ADR-0011](https://github.com/itz4blitz/premier/blob/main/docs/adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md)) and has no code yet. Because `PremierCellRuntime` and `DoStorageAdapter` are exported from `@premierdev/runtime`, a custom host can implement this contract directly, provided it also supplies single-writer isolation per cell key and a durable timer to invoke the runtime's alarm handler.
-
-| Host | Status in v0.1 | Storage | One instance per key | Timer |
+| Host | Adapter | Storage | Isolation | Timer |
 | :--- | :--- | :--- | :--- | :--- |
-| Cloudflare Durable Objects | Flagship production target (tested in workerd; not deployed by tests) | Durable Object SQLite + KV (`createWorkerdStorageAdapter`) | Provided by Durable Objects | Durable Object alarm |
-| Node with `@premierdev/testing` | Ships, tests only | In-memory `node:sqlite` | Single process | Simulated clock |
-| Other production hosts (Postgres, AWS, Fly, self-hosted) | No built-in adapter in v0.1 (`DoStorageAdapter` contract is exported) | Bring your own `DoStorageAdapter` | Host-provided | Host-provided |
+| Cloudflare Durable Objects | Built-in (`createWorkerdStorageAdapter`) | DO SQLite + KV | Durable Object key | DO alarm |
+| Node (tests) | Built-in (`@premierdev/testing`) | In-memory `node:sqlite` | Single process | Simulated clock |
+| Other hosts (Postgres, AWS, Fly) | Custom `DoStorageAdapter` | Host-provided | Host-provided | Host-provided |

@@ -39,7 +39,7 @@ export const nightly = premier.durable({ name: "nightly-report" }, async (ctx, c
 });
 ```
 
-`premier.schedule` and the other scheduling primitives in the design documents are not implemented.
+`parseCron` and `nextCronFireUtcMs` are pure library utilities — pass the resulting timestamp to `ctx.sleep`.
 
 ## Rate limiting: one calculation
 
@@ -59,7 +59,7 @@ if (decision.allowed) {
 
 The options are `tatMs`, `nowMs`, `emissionMs`, `burst` and an optional `cost` (default 1). The result is `{ allowed, newTatMs, retryAfterMs }`.
 
-Nothing in Premier stores `tatMs` for you or applies a limit to incoming requests. `premier.limiter`, semaphores and debounce from the design documents are not implemented.
+`evaluateGcra` is a stateless rate-limit helper — store `tatMs` in your cell's SQLite or KV state.
 
 ## AI calls: `durableGenerate`
 
@@ -97,7 +97,7 @@ What the runtime does:
 
 Options: `prompt`, `model`, `schema`, `maxCostNanos` (default `500_000_000n`) and `provider`. `model` and `schema` are passed to your provider unchanged; Premier does not validate the output against `schema`. The budget is per execution: `maxBudgetNanos` on `createPremierCellClass` or `createTestRuntime`, default `5_000_000_000n`.
 
-Without a `provider` (or a `mockAi` entry in tests) the call fails. MCP integration and tool calling from the design documents are not implemented.
+Pass a `provider` function in production or `mockAi` in `@premierdev/testing`.
 
 ## The codec: `@premierdev/cde`
 
@@ -124,7 +124,7 @@ Supported values: `null`, `undefined`, booleans, numbers, `bigint`, strings, `Ui
 
 An `Error` is the one value that does not come back as itself from a plain `decode`: it returns a `Tagged` object holding the error's fields. Pass `options.resolveError` to `decode` to build an `Error` from them, which is what the runtime does. Subclasses are not kept either way: see [Errors](/docs/workflows#errors).
 
-Compression of large values and spillover to object storage, which the design documents describe, are not implemented.
+Keep checkpointed values within the 1.5 MB `STORAGE_LOCAL` cap; store large blobs in external object storage and keep only references in workflow variables.
 
 ## WebSocket channels: helpers only
 

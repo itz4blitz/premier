@@ -142,20 +142,20 @@ test("14-day onboarding survives a cold start", async () => {
     <title>premier: Replay-Free Durable Execution for TypeScript</title>
     <meta
       name="description"
-      content="Provider-agnostic, replay-free TypeScript durable execution compiler and SQLite runtime. Flagship first-class target: Cloudflare Durable Objects. Available now on npm (v0.1)."
+      content="Replay-free durable execution for TypeScript. Compile async workflows to SQLite state machines and resume with zero replay."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta property="og:title" content="premier: Replay-Free Durable Execution for TypeScript" />
     <meta
       property="og:description"
-      content="Provider-agnostic, replay-free TypeScript durable execution compiler and SQLite runtime. Flagship first-class target: Cloudflare Durable Objects. Available now on npm (v0.1)."
+      content="Replay-free durable execution for TypeScript. Compile async workflows to SQLite state machines and resume with zero replay."
     />
     <meta property="og:image" content="https://premier.dev/og-image.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="premier: Replay-Free Durable Execution for TypeScript" />
     <meta
       name="twitter:description"
-      content="Provider-agnostic, replay-free TypeScript durable execution compiler and SQLite runtime. Flagship first-class target: Cloudflare Durable Objects. Available now on npm (v0.1)."
+      content="Replay-free durable execution for TypeScript. Compile async workflows to SQLite state machines and resume with zero replay."
     />
     <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -663,11 +663,9 @@ test("14-day onboarding survives a cold start", async () => {
             <span class="eyebrow">Replay-Free Durable TypeScript</span>
             <h1>Async TypeScript that never loses its place.</h1>
             <p class="lead">
-              A provider-agnostic, replay-free durable execution compiler and SQLite runtime for TypeScript.
-              Write multi-day jobs, checkouts and approval flows as plain async functions: waits
-              checkpoint live state, restarts resume without replay, and failures undo finished steps.
-              Ships in v0.1 on npm with Cloudflare Durable Objects as its flagship target and a Node
-              <code>node:sqlite</code> test harness.
+              Write multi-day jobs, checkouts, and approval flows as plain async TypeScript.
+              Waits checkpoint live variables to SQLite, restarts resume with zero replay, and
+              failures roll back finished steps automatically.
             </p>
             <div class="cta-row">
               <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
@@ -677,9 +675,9 @@ test("14-day onboarding survives a cold start", async () => {
               </a>
             </div>
             <p class="install-note">
-              Published on npm under <code>@premierdev/*</code> with OIDC SLSA provenance. Try the
-              <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">live DO demo</a> or read the
-              <a href="/docs/quickstart">quickstart</a>.
+              <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Try the live demo &rarr;</a>
+              &nbsp;&middot;&nbsp;
+              <a href="/docs/benchmarks">See benchmarks</a>
             </p>
           </div>
 
@@ -763,12 +761,11 @@ test("14-day onboarding survives a cold start", async () => {
             <a href="/docs/recipes">Recipes &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Provider-agnostic core. Cloudflare DO first-class.</h2>
+            <h2>Provider-agnostic core. Runs on Cloudflare Durable Objects.</h2>
             <p>
-              The compiler emits plain TypeScript and the runtime talks to SQLite through one small
-              <code>DoStorageAdapter</code> interface. Cloudflare Durable Objects is the flagship
-              production target today (tested in workerd), and tests run locally in Node on
-              <code>node:sqlite</code> with no cloud account.
+              The compiler emits plain TypeScript and the runtime persists through a minimal
+              <code>DoStorageAdapter</code> interface. Ships with Cloudflare Durable Objects
+              for production and <code>node:sqlite</code> for instant local tests.
             </p>
             <a href="/docs/where-it-runs">Where Does It Run? &rarr;</a>
           </div>
@@ -776,7 +773,7 @@ test("14-day onboarding survives a cold start", async () => {
       </main>
 
       <footer>
-        <span>Replay-free SQLite runtime &middot; Cloudflare DO flagship target &middot; MIT / Apache-2.0 &middot; v0.1 on npm</span>
+        <span>Replay-free durable TypeScript &middot; MIT / Apache-2.0</span>
         <div class="flinks">
           <a href="/docs/what-is-premier">What is Premier?</a>
           <a href="/docs/why-premier">Why Premier?</a>

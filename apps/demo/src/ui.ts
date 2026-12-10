@@ -1145,7 +1145,7 @@ export function renderDemoHtml(): string {
           approvalBody =
             '<div class="prompt-box">' +
               '<div class="prompt-title"><span>Manager Approval Required</span><span style="font-family:var(--mono);font-size:10.5px;color:#c4b5fd;">PARKED IN SQLITE</span></div>' +
-              '<div class="prompt-copy">' + esc(order.customer) + ' requested a <strong>' + esc(order.amount) + '</strong> refund on <code>' + esc(order.id) + '</code> (“' + esc(order.reason) + '”). The workflow is suspended at <code>$pc=' + ins.frame.$pc + '</code> — zero CPU running.</div>' +
+              '<div class="prompt-copy">' + esc(order.customer) + ' requested <strong>' + esc(order.amount) + '</strong> on <code>' + esc(order.id) + '</code>. Suspended at <code>$pc=' + ins.frame.$pc + '</code>.</div>' +
               '<div class="prompt-actions">' +
                 '<button class="btn btn-primary" id="btnApprove" type="button"' + (state.busy ? ' disabled' : '') + '>Approve ' + esc(order.amount) + '</button>' +
                 '<button class="btn btn-danger" id="btnDecline" type="button"' + (state.busy ? ' disabled' : '') + '>Decline &amp; Roll Back</button>' +
@@ -1163,21 +1163,15 @@ export function renderDemoHtml(): string {
           outcomeHtml =
             '<div class="outcome-banner ok">' +
               '<div><div class="outcome-title">Refund captured — ' + esc(order.amount) + ' settled</div>' +
-              '<div class="outcome-sub">Resumed in ' + esc(fmtMs(state.lastLatencyMs, state.lastEdgeRttMs)) + ' · wakeCount=' + snap.wakeCount + ' · 0 steps replayed</div></div>' +
+              '<div class="outcome-sub">' + esc(fmtMs(state.lastLatencyMs, state.lastEdgeRttMs)) + ' · wakeCount=' + snap.wakeCount + ' · 0 replayed</div></div>' +
               '<button class="btn btn-primary" id="btnAgain" type="button">Run Another</button>' +
             '</div>';
         } else if (failedOrCancelled) {
           outcomeHtml =
             '<div class="outcome-banner unwound">' +
-              '<div><div class="outcome-title">Automatic LIFO rollback complete</div>' +
-              '<div class="outcome-sub">1. risk-lock voided → 2. Stripe hold released · ' + esc(fmtMs(state.lastLatencyMs, state.lastEdgeRttMs)) + '</div></div>' +
+              '<div><div class="outcome-title">LIFO rollback complete</div>' +
+              '<div class="outcome-sub">risk-lock voided → Stripe hold released · ' + esc(fmtMs(state.lastLatencyMs, state.lastEdgeRttMs)) + '</div></div>' +
               '<button class="btn" id="btnAgain" type="button">Try Again</button>' +
-            '</div>';
-        } else if (waitingApproval && ins) {
-          outcomeHtml =
-            '<div class="proof-box">' +
-              '<strong>Live Cloudflare DO checkpoint proof:</strong> All ' + ins.frame.liveSlotKeys.length + ' live variables (<code>' + ins.frame.frameCdeBytes + ' B</code> CBOR) are committed in SQLite at <code>$pc=' + ins.frame.$pc + '</code>. ' +
-              'Notice <code>paymentKey</code> stores only <code>tag 40965</code> (the secret name, never the raw Stripe key). Clicking <strong>Approve</strong> wakes straight at line 12 with <strong>0 replayed steps</strong>; clicking <strong>Decline</strong> runs registered compensations in strict reverse (LIFO) order.' +
             '</div>';
         }
 

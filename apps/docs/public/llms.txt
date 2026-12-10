@@ -1,18 +1,16 @@
 # Premier (premier.dev)
 
-> Provider-agnostic, replay-free TypeScript durable execution compiler (Rust) and SQLite runtime (TypeScript). Compiles async TypeScript functions into resumable state machines backed by a minimal pluggable DoStorageAdapter interface (SQLite + KV + single alarm). Cloudflare Durable Objects is the flagship first-class production target; Node node:sqlite powers local tests. Published on npm at v0.1.0 (`@premierdev/*` and `create-premier`) with OIDC SLSA provenance. Live demo at https://demo.premier.dev. MIT OR Apache-2.0.
+> Replay-free durable execution compiler (Rust) and SQLite runtime (TypeScript). Compiles async TypeScript functions into resumable state machines backed by DoStorageAdapter (SQLite + KV + single alarm). Ships with Cloudflare Durable Objects and Node node:sqlite (`@premierdev/*` and `create-premier`, MIT OR Apache-2.0).
 
-## Status
-- Published on npm at v0.1.0 with GitHub Actions OIDC Trusted Publishing and SLSA provenance: `npx create-premier my-app` and `npm install @premierdev/core @premierdev/runtime @premierdev/cli` work directly from npm.
-- Live interactive Cloudflare SQLite Durable Object demo: https://demo.premier.dev (`apps/demo`). Reproducible benchmarks: https://premier.dev/docs/benchmarks (`benchmarks/run.ts`).
-- Shipped adapters in v0.1: the first-class Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter` / `createPremierCellClass` / `createPremierWorkerHandler`, tested in workerd through miniflare and deployed live at `demo.premier.dev`) and the in-memory `node:sqlite` test harness (`@premierdev/testing`).
-- Built-in production adapters for Postgres, AWS, Fly, or self-hosted clusters do not ship in v0.1. The compiler emits plain TypeScript and `PremierCellRuntime` talks only to `DoStorageAdapter` (`packages/runtime/src/schema.ts`), so custom hosts are possible, but only Cloudflare Durable Objects ships as a production target today.
-- The documents under docs/adr and docs/specs in the repository are design documents. Each starts with a banner that says how much of it is implemented.
+## Quickstart
+- Scaffold: `npx create-premier my-app && cd my-app && npm install && npm run compile && npm test`
+- Live demo: https://demo.premier.dev
+- Benchmarks: https://premier.dev/docs/benchmarks
 
-## Published packages on npm (version 0.1.0)
-- `@premierdev/core`: `premier.durable`, `premier.error`, `Secret`, `SecretRef`, `SealedRef`, the `DurableContext` type
-- `@premierdev/cde`: deterministic CBOR codec, `encode(value, profile)` and `decode(bytes, profile)`
-- `@premierdev/runtime`: provider-agnostic `PremierCellRuntime` and `DoStorageAdapter` contract (`packages/runtime/src/schema.ts`), flagship Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), `sealRef`/`verifySealedRef` (signed, not encrypted), `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
+## Packages (`0.1.0`)
+- `@premierdev/core`: `premier.durable`, `premier.error`, `Secret`, `SecretRef`, `SealedRef`, `DurableContext`
+- `@premierdev/cde`: deterministic CBOR codec (`encode`, `decode`)
+- `@premierdev/runtime`: `PremierCellRuntime`, `DoStorageAdapter`, Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), `sealRef`/`verifySealedRef`, `signRpcRequest`/`verifyRpcRequest`, `generateSigningKeyPair`/`signManifest`/`verifyManifest` (ML-DSA-65), `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
 - `@premierdev/ai`: `durableGenerate` (stores a model call's output once and books its cost; you supply the function that calls the model)
 - `@premierdev/client`: `createPremierClient().call` (batched JSON RPC to `POST /_premier/rpc`, idempotency keys, Standard Schema validation). No channel or stream API.
 - `@premierdev/testing`: `createTestRuntime` (implements `DoStorageAdapter` on in-memory `node:sqlite`), `verifyCrashSafety`, `createMockCloudflareDoState`
@@ -20,8 +18,8 @@
 - `@premierdev/vite`: compiles `*.cell.ts` and `*.durable.ts` in Vite server builds
 - `create-premier`: project scaffolder
 
-## Not implemented (design documents only)
-- Built-in adapters for Postgres, AWS, Fly, or self-hosted clusters (custom `DoStorageAdapter` hosts are up to the user today; self-hosted clustering is a design document only)
+## Planned
+- Built-in adapters for Postgres, AWS, Fly, and self-hosted clusters (custom `DoStorageAdapter` hosts work today)
 - Type oracle, `types.lock` generation, state migrations, `premier.upgrade`
 - `premier dev`, `premier deploy`, `premier serve`
 - Streaming RPC, WebSocket channels reachable from the client

@@ -1,19 +1,15 @@
 ---
 title: Quickstart
-description: Scaffold, compile, and test a replay-free Premier workflow in under a minute with npx create-premier.
+description: Scaffold, compile, and test a durable Premier workflow in under a minute.
 ---
 
-import { Steps, FileTree, Aside } from "@astrojs/starlight/components";
+import { Steps, FileTree } from "@astrojs/starlight/components";
 
-<Aside type="note" title="Early v0.1 on npm">
-Premier `v0.1.0` is live on npm under `@premierdev/*` and `create-premier`, published with GitHub Actions OIDC SLSA provenance. No Rust toolchain is needed — the prebuilt compiler binary for Windows, Linux, or macOS installs automatically with `@premierdev/cli`.
-</Aside>
-
-You need **Node 24 or newer** (and `npm` or `pnpm`).
+Requires Node 24+.
 
 <Steps>
 
-1. **Scaffold a project**
+1. **Create a project**
 
    ```bash title="terminal"
    npx create-premier my-app
@@ -21,24 +17,21 @@ You need **Node 24 or newer** (and `npm` or `pnpm`).
    npm install
    ```
 
-   `create-premier` writes a ready-to-run project with a workflow, stand-in APIs, a Cloudflare Worker + Durable Object entry, and a simulated-clock crash test:
-
    <FileTree>
    - my-app/
      - package.json
-     - pnpm-workspace.yaml
      - cloudflare.config.ts
      - src/
-       - **refund.cell.ts** the workflow
-       - lib.ts stand-ins for the payment API and the model
-       - worker.ts the Worker and the Durable Object class
+       - **refund.cell.ts** workflow
+       - lib.ts local stand-ins for payment & model calls
+       - worker.ts Cloudflare Worker + Durable Object entry
      - test/
        - refund.test.ts
    </FileTree>
 
-2. **Read the workflow**
+2. **Inspect the workflow**
 
-   `src/refund.cell.ts` holds money, waits up to seven days for a manager, and releases the hold if the manager says no:
+   `src/refund.cell.ts` places a hold, waits up to 7 days for approval, and releases the hold if declined:
 
    ```ts title="src/refund.cell.ts"
    import { premier } from "@premierdev/core";
@@ -71,16 +64,14 @@ You need **Node 24 or newer** (and `npm` or `pnpm`).
    });
    ```
 
-   `stripe` and `riskModel` in `src/lib.ts` are stand-ins that call nothing, so the project runs with no accounts and no keys.
-
 3. **Check and compile**
 
    ```bash title="terminal"
-   npm run check     # premier check src/refund.cell.ts
-   npm run compile   # premier compile src/refund.cell.ts -o src/generated/refund.compiled.ts
+   npm run check
+   npm run compile
    ```
 
-   `check` prints diagnostics and exits 1 if there are any. `compile` writes a TypeScript module that holds the state machine. The [compiler examples](/playground) show what that module looks like and what the diagnostics look like.
+   `check` validates determinism and secret isolation. `compile` emits the state machine to `src/generated/refund.compiled.ts`. See the [playground](/playground) for compiler output examples.
 
 4. **Run the tests**
 
@@ -88,7 +79,7 @@ You need **Node 24 or newer** (and `npm` or `pnpm`).
    npm test
    ```
 
-   The tests run the compiled workflow in Node on `node:sqlite`. One of them advances the clock two days, throws away everything in memory, delivers the approval and checks that the hold was captured:
+   Tests run locally on `node:sqlite` with a simulated clock and cold-eviction helper:
 
    ```ts title="test/refund.test.ts"
    import assert from "node:assert/strict";
@@ -103,7 +94,7 @@ You need **Node 24 or newer** (and `npm` or `pnpm`).
      assert.equal(holds.get("h_ord_1"), "held");
 
      await rt.clock.advance("2d");
-     await rt.simulateEviction(refund); // everything in memory is gone; the workflow continues from storage
+     await rt.simulateEviction(refund);
      await rt.deliverEvent(refund, "manager-approval", { approved: true });
 
      assert.deepEqual(await refund.result(), { status: "refunded", holdId: "h_ord_1", riskScore: 0.1 });
@@ -112,17 +103,6 @@ You need **Node 24 or newer** (and `npm` or `pnpm`).
    });
    ```
 
-5. **Change it**
-
-   Edit `src/refund.cell.ts`, run `npm run compile` again, then `npm test`.
-
 </Steps>
 
-## Try the live Cloudflare demo or develop from source
-
-- **Live Cloudflare SQLite DO demo:** See a compiled workflow running on real Cloudflare Durable Objects with SQLite checkpoint inspection and LIFO rollback at [demo.premier.dev](https://demo.premier.dev).
-- **Deploying to Cloudflare:** The scaffolded project includes `cloudflare.config.ts` and `dev`/`deploy` scripts (`cf dev` and `cf deploy`). See [Deploy](/docs/deploy) for deployment checks and `premier inspect --diff`.
-- **Vite builds:** `@premierdev/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build.
-- **Developing Premier from a clone:** Clone `https://github.com/itz4blitz/premier`, run `pnpm install && cargo build -p premier_compiler_cli`, and run `pnpm test`.
-
-Next: [Workflows](/docs/workflows), [How it works](/docs/architecture), [Benchmarks](/docs/benchmarks), or [Undo and rollback](/docs/sagas).
+Next: [Workflows](/docs/workflows), [How It Works](/docs/architecture), [Deploy](/docs/deploy), or try the [live demo](https://demo.premier.dev).

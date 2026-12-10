@@ -1,12 +1,12 @@
 ---
 title: How It Works
-description: "How Premier's provider-agnostic compiler and SQLite runtime work: emitted state machines, the DoStorageAdapter boundary, checkpoint turns, and replay-free restarts."
+description: Emitted state machines, the DoStorageAdapter boundary, checkpoint turns, and replay-free restarts.
 ---
 
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
 import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
 
-Premier has two halves, both decoupled from any single cloud provider. A Rust compiler (`@premierdev/cli`) turns a `premier.durable` function into a plain TypeScript state machine. A runtime (`@premierdev/runtime`) runs that state machine inside a cell and stores its state in SQLite after every checkpoint through the minimal `DoStorageAdapter` interface (`packages/runtime/src/schema.ts`). **Cloudflare Durable Objects** is the flagship first-class host (`createWorkerdStorageAdapter` / `createPremierCellClass`), and `@premierdev/testing` runs the same runtime in Node on `node:sqlite`.
+Premier splits into two cloud-agnostic halves: a Rust compiler (`@premierdev/cli`) that lowers `premier.durable` functions into plain TypeScript state machines, and a runtime (`@premierdev/runtime`) that persists checkpoints to SQLite through `DoStorageAdapter`. Ships with Cloudflare Durable Objects (`createWorkerdStorageAdapter` / `createPremierCellClass`) and Node `node:sqlite` (`@premierdev/testing`).
 
 ## 1. What the compiler emits
 
@@ -58,7 +58,7 @@ The animation shows the order of events for one step, and for a crash during a s
 
 ## 3. What is stored
 
-`PremierCellRuntime` never calls cloud-provider storage APIs directly. All persistence goes through `DoStorageAdapter` (`packages/runtime/src/schema.ts`: SQLite `exec`/`run`/`get`/`all`, a small KV store for the schema watermark, `transactionSync`, and `setAlarm`). On the flagship Cloudflare Durable Objects target, `createWorkerdStorageAdapter` bridges `ctx.storage.sql` and `ctx.storage.kv` into `DoStorageAdapter`; in tests, `@premierdev/testing` backs the same interface with `node:sqlite`.
+`PremierCellRuntime` talks to storage through `DoStorageAdapter` (SQLite `exec`/`run`/`get`/`all`, KV, `transactionSync`, and `setAlarm`). `createWorkerdStorageAdapter` connects Cloudflare Durable Objects; `@premierdev/testing` backs the same interface with `node:sqlite`.
 
 Everything lives in the cell's SQLite database, in tables whose names start with `_premier_`. Schema version 5 creates 13 of them (`RUNTIME_CORE_DDL` in `packages/runtime/src/schema.ts`):
 
@@ -76,29 +76,21 @@ Everything lives in the cell's SQLite database, in tables whose names start with
 | `_premier_timers`, `_premier_generations`, `_premier_channel_log` | Named timers, `continueAsNew` generations, channel messages |
 | `_premier_rate_limits` | Nothing yet. The table is created but no code writes to it |
 
-Values are encoded with `@premierdev/cde`. A new cell creates its tables on the first authenticated request or alarm, not when it is constructed. A cell that already has tables brings them up to date when it is constructed. Nothing deletes the rows of a finished execution. A database written by a newer build than the one running refuses to start (`PREMIER_E_SCHEMA_NEWER`).
-
-The design documents describe a larger 21-table schema. The code has the 13 above.
+Values are encoded with `@premierdev/cde`. Tables initialize lazily on the first authenticated request or alarm. A database written by a newer schema refuses to start (`PREMIER_E_SCHEMA_NEWER`).
 
 ## 4. A restart
 
-When the cell's host is evicted (for example, a Cloudflare Durable Object going idle) or the process dies, everything in memory is gone and nothing else is lost. On the next request or alarm:
+When a cell is evicted or restarts, memory is discarded and nothing is lost:
 
-1. The cell is constructed again and sets its alarm from the stored wake times.
-2. For each execution that is due, the runtime checks that the registered workflow's replay hash matches the one stored with the execution. If not, the execution becomes `BLOCKED` and nothing runs.
-3. It loads the frame and calls `step`. The state machine continues at `$f.$pc`.
-4. A step that had a stored result returns it. A step that was running when the process died runs again, with the same idempotency key.
+1. The cell boots and restores its alarm from stored wake times.
+2. The runtime verifies each execution's `replayPlanHash` (mismatches are marked `BLOCKED`).
+3. It loads the stored frame and jumps directly to `$f.$pc`.
+4. Finished steps return their stored result; an in-flight step retries with the same idempotency key.
 
-No earlier step is visited, and there is no history to replay.
+No earlier step is revisited, and there is no event history to replay.
 
 ## 5. Fan-out, rollback and long loops
 
-- `ctx.all`, `ctx.race` and `ctx.map` run branches concurrently inside one turn. Branches cannot wait. See [Workflows](/docs/workflows#fan-out).
-- A failure that leaves the workflow starts a rollback: compensations run newest first, and each one's status is stored. See [Undo and rollback](/docs/sagas).
-- `ctx.continueAsNew(input)` ends the run and starts the workflow again with an empty frame and a new generation, so a loop that runs forever does not accumulate rows for one ever-growing run.
-
-## 6. What exists and what does not
-
-**In the code:** the compiler (`@premierdev/cli`) and its four commands, the provider-agnostic runtime (`PremierCellRuntime` + `DoStorageAdapter`) described on this page, the flagship Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter` / `createPremierCellClass` / `createPremierWorkerHandler`), compensations, the signed RPC route, the client, the Node `node:sqlite` test harness, the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a project scaffolder.
-
-**Only in design documents:** built-in adapters for other production hosts (Postgres, AWS, Fly, etc.) and self-hosted clustering, a type oracle, state migrations, streaming RPC, channels reachable from the client, compression and spillover of large values, schedules, search, webhooks, uploads, authentication, and observability. The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) keeps the list.
+- `ctx.all`, `ctx.race` and `ctx.map` run branches concurrently inside one turn. See [Workflows](/docs/workflows#fan-out).
+- Uncaught failures unwind registered compensations newest first, persisting each step's rollback status. See [Undo and rollback](/docs/sagas).
+- `ctx.continueAsNew(input)` starts a fresh generation with an empty frame so infinite loops stay O(1).

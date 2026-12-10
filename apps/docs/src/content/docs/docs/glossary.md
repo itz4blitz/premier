@@ -1,6 +1,6 @@
 ---
 title: Glossary
-description: The terms used on this site, with a note on each one that is only partly implemented or only planned.
+description: Core terms used across Premier's compiler, runtime, and storage model.
 ---
 
 - **Cell:** One Cloudflare Durable Object made by `createPremierCellClass`. It has its own SQLite database and one alarm, and can hold many executions. See [How it works](/docs/architecture).
@@ -16,6 +16,6 @@ description: The terms used on this site, with a note on each one that is only p
 - **`SecretRef` (`ctx.secret`):** A reference to a secret by name. Safe to keep across a wait. The value is read inside a step with `secret(ref)`.
 - **Step (`ctx.step`):** A function whose result is stored once. It runs at least once.
 - **Turn:** One run of a workflow's state machine from where it was to its next wait or its end.
-- **`types.lock`:** A lock file described in the design documents. *Mostly planned:* `premier lock-verify` checks the integrity of such a file, but nothing generates one and deploys do not use it. Deploy checks use the replay hash.
+- **`types.lock`:** Optional lock file format checked by `premier lock-verify`. Deploy compatibility uses `replayPlanHash`.
 - **`verifyCrashSafety`:** A test helper that crashes a workflow at three points around each step you name and compares the outcome with a run without crashes. See [Testing](/docs/testing).
 - **Workflow (`premier.durable`):** An `async` function compiled into a state machine.
