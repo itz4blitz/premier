@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Gate 6: Real Node 24 `node:sqlite` FTS5 + Explicit doc_id + AFTER DELETE Trigger + VACUUM + Sanitizer Proof
+// Simulation of a design, no shipped code: the full-text and vector tables of ADR-0029 on node:sqlite, with the
+// query sanitizer the ADR describes. Nothing in packages/ creates these tables.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
@@ -18,7 +19,7 @@ try {
   trapCaught = /foreign key mismatch/i.test(String(err));
 }
 assert.equal(trapCaught, true, "Expected SQLite foreign key mismatch on implicit rowid FK!");
-console.log("CONFIRMED SQLITE TRAP: FK to implicit rowid fails with foreign key mismatch");
+console.log("PASS [1/2 rowid]: a foreign key to an implicit rowid fails, which is why the design uses an explicit doc_id");
 
 // 2. Premier ADR-0029 schema: explicit doc_id INTEGER PRIMARY KEY + FTS5 + AFTER DELETE trigger + VACUUM
 db.exec(`
@@ -69,5 +70,6 @@ const plan = db
   .all(0) as Array<{ detail: string }>;
 const detail = plan.map((p) => p.detail).join(" | ");
 assert.equal(detail.includes("TEMP B-TREE"), false);
-console.log(`PASS [SQLite FTS5 + AFTER DELETE Trigger + VACUUM + Sanitizer]: integrity-check OK, keyset plan=${detail}`);
+console.log(`PASS [2/2 FTS5]: delete trigger cleans the vector row, the index survives VACUUM, hostile query text is quoted, paging needs no sort (${detail})`);
+console.log("ALL passed (simulation of a design, no shipped code)");
 db.close();

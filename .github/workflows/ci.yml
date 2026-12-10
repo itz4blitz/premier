@@ -1,46 +1,67 @@
-name: Premier CI (Pure Rust + Pure TypeScript)
+name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   ci:
-    name: Build & Test (${{ matrix.os }})
+    name: Build and test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 12
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - name: Install the stable Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The pnpm version comes from "packageManager" in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          cache: "pnpm"
+          cache: pnpm
+
+      - name: Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy, warnings denied
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests
+        run: cargo test --workspace
+      # The action runs in a container, which GitHub only supports on Linux runners.
+      - name: Licences and advisories of Rust dependencies
+        if: runner.os == 'Linux'
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - name: Build the compiler
+        run: cargo build -p premier_compiler_cli
+
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build native Rust compiler, enforce zero Clippy warnings, & run all 9 crate test suites
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo build -p premier_compiler_cli
-          cargo test --workspace
-      - name: Run TypeScript core, CDE, Vertical-Slice (VS-01..VS-10), & Hardening tests
-        run: node --test packages/core/test/core.test.ts packages/cde/test/cde.test.ts tests/e2e/vertical-slice/vs01-to-vs10.test.ts tests/e2e/hardening/security-and-concurrency.test.ts tests/e2e/hardening/hero-worker.test.ts
-      - name: Build @premier/docs (Astro + Starlight)
-        run: pnpm --filter @premier/docs build
-      - name: Run 300-program Differential CFG Fuzzer
+      - name: Type-check
+        run: pnpm typecheck
+      - name: TypeScript tests
+        run: node --test "tests/e2e/**/*.test.ts" "packages/*/test/*.test.ts"
+      - name: Differential fuzzer (native against compiled, with cold starts)
         run: node scripts/fuzz-differential.ts
-      - name: Run TTFD Stopwatch
-        run: node scripts/bench-ttfd.ts
-      - name: Enforce bundle size & zero-eval gates
+      - name: Pack, install and run the packed packages
+        run: node scripts/pack-smoke.ts
+      - name: Bundle sizes
         run: node scripts/check-bundle-sizes.ts
-      - name: Enforce Pure Rust+TS, SPDX license & DO SQLite invariants
+      - name: Repository invariants
         run: node scripts/check-invariants.ts
-      - name: Run 20-gate Conformance Suite
-        run: node conformance/run_all.ts
+      - name: Shipped-code checks and design simulations
+        run: node spec-simulations/run_all.ts
+      - name: Build the docs site
+        run: pnpm --filter @premier/docs build

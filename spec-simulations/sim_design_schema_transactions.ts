@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Gate 5: Real Node 24 `node:sqlite` Runtime Transactions & Zero-Sort Query Plan Proofs
+// Simulation of a design, no shipped code: statements the design documents describe, run on node:sqlite against the
+// designed 21-table schema in docs/specs/AUTHORITATIVE_SQLITE_SCHEMA.sql. The runtime ships a smaller schema
+// (packages/runtime/src/schema.ts), which shipped_sqlite_schema.ts checks.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -31,7 +33,7 @@ const b1 = db.prepare(`SELECT workflow_ref_count, domain_ref_count FROM _premier
 };
 assert.equal(b1.workflow_ref_count, 0);
 assert.equal(b1.domain_ref_count, 1, "continueAsNew MUST NOT delete domain-owned blobs!");
-console.log("PASS [1/5 _premier_blob_refs]: kid v1->v2 rotation, Direct S3 NULL hmac, split workflow/domain refcounts!");
+console.log("PASS [1/5 blob refs]: dropping the workflow reference leaves a blob the domain still references");
 
 // 2. _premier_compensations: child->parent promotion + deterministic LIFO unwind
 db.prepare(
@@ -48,7 +50,7 @@ const lifo = db
   .prepare(`SELECT promoted_seq FROM _premier_compensations WHERE execution_id='ex1' AND scope_fiber_id='root' AND status='REGISTERED' ORDER BY promoted_seq DESC`)
   .all() as Array<{ promoted_seq: number }>;
 assert.deepEqual(lifo.map((r) => r.promoted_seq), [1, 0]);
-console.log("PASS [2/5 _premier_compensations]: Child->parent promotion + deterministic LIFO unwind order [1, 0]!");
+console.log("PASS [2/5 compensations]: a child compensation promoted to its parent unwinds newest first");
 
 // 3. _premier_events: True O(1) continueAsNew zero-UPDATE + zero temp B-tree seek plan
 const insEv = db.prepare(
@@ -66,7 +68,7 @@ const plan = db
 const detail = plan.map((p) => p.detail).join(" | ");
 assert.equal(detail.includes("TEMP B-TREE"), false, `Unexpected temp B-tree in plan: ${detail}`);
 assert.ok(detail.includes("idx_events_unconsumed"), `Expected idx_events_unconsumed in plan: ${detail}`);
-console.log(`PASS [3/5 _premier_events]: True O(1) continueAsNew (0 temp B-tree) uses ${detail}`);
+console.log(`PASS [3/5 events]: the next-event query needs no sort: ${detail}`);
 
 // 4. _premier_webhooks: Atomic HALF_OPEN single-probe CAS
 db.prepare(
@@ -87,7 +89,7 @@ const cas2 = db
   .run();
 assert.equal(cas1.changes, 1);
 assert.equal(cas2.changes, 0, "Concurrent HALF_OPEN probe MUST lose CAS!");
-console.log("PASS [4/5 _premier_webhooks]: Atomic HALF_OPEN single-probe CAS blocks concurrent race!");
+console.log("PASS [4/5 webhooks]: of two concurrent half-open probes, one update wins");
 
 // 5. _premier_executions: Unindexed billing delta columns piggyback with +0 index rowsWritten
 db.prepare(
@@ -99,6 +101,6 @@ const ex = db
   .prepare(`SELECT bill_turns_delta, bill_steps_delta, bill_bytes_delta FROM _premier_executions WHERE execution_id = 'ex1'`)
   .get() as { bill_turns_delta: number; bill_steps_delta: number; bill_bytes_delta: number };
 assert.deepEqual({ ...ex }, { bill_turns_delta: 1, bill_steps_delta: 2, bill_bytes_delta: 512 });
-console.log("PASS [5/5 _premier_executions]: Unindexed billing delta columns piggyback on turn UPDATE with +0 extra rowsWritten!");
-console.log("\nALL 5/5 REAL SQLITE RUNTIME TRANSACTION PROOFS PASSED 100%!");
+console.log("PASS [5/5 executions]: billing counters update in the same statement as the turn");
+console.log("ALL passed (simulation of a design, no shipped code)");
 db.close();

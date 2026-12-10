@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Hard CI invariant gate: Pure Rust (.rs) + Pure TypeScript (.ts) policy (ZERO .mjs / ZERO .py),
-// MIT OR Apache-2.0 SPDX headers, zero PRAGMA user_version in runtime packages,
-// zero em/en dashes across docs/code, and zero stale GitHub org URLs.
+// Repository rules checked on every file: Rust and TypeScript only (no .mjs, .cjs or .py), an SPDX header on every
+// source file, no PRAGMA user_version in packages/ (Durable Object SQLite forbids it), no em or en dashes,
+// no URL of the old GitHub organisation, and the seven crates in crates/ are exactly the Cargo workspace members.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SCAN_DIRS = ["apps", "crates", "packages", "scripts", "tests", "conformance", "examples", "docs"];
+const SCAN_DIRS = ["apps", "crates", "packages", "scripts", "tests", "spec-simulations", "examples", "docs"];
 const ROOT_FILES = ["README.md", "CONTRIBUTING.md", "SECURITY.md", "Cargo.toml"];
 const TEXT_EXTS = new Set([".rs", ".ts", ".md", ".mdx", ".astro", ".css", ".txt", ".sql", ".toml"]);
 
@@ -82,7 +82,16 @@ for (const f of allFiles) {
   }
 }
 
+const CRATES = ["premier_analyzer", "premier_compiler_cli", "premier_ir", "premier_lock", "premier_lower", "premier_lsp", "premier_oxc"];
+const crateDirs = fs.readdirSync(path.join(ROOT, "crates")).sort();
+const members = [...fs.readFileSync(path.join(ROOT, "Cargo.toml"), "utf8").matchAll(/"crates\/([^"]+)"/g)].map((m) => m[1] as string).sort();
+if (crateDirs.join() !== CRATES.join() || members.join() !== CRATES.join()) {
+  console.error(`FAIL [CRATES]: expected ${CRATES.join(", ")}; crates/ has ${crateDirs.join(", ")}; Cargo.toml lists ${members.join(", ")}`);
+  failed = true;
+}
+
 if (failed) process.exit(1);
 console.log(
-  `PASS [Invariants]: Pure Rust+TS verified (0 .mjs / 0 .py), SPDX MIT OR Apache-2.0 (${checkedCodeFiles} files), 0 PRAGMA user_version, 0 em dashes & 0 stale repo URLs across ${checkedTextFiles} files!`,
+  `PASS [invariants]: ${checkedTextFiles} text files have no em or en dash and no old repo URL; ${checkedCodeFiles} source files carry the SPDX header; ` +
+    `no .mjs, .cjs or .py file; no PRAGMA user_version in packages/; ${CRATES.length} crates match the Cargo workspace`,
 );
