@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Effect lattice & Value-Kind escape analysis (`ADR-0004`, `ADR-0013`):
-//! Enforces `PREMIER_E101` (raw `await` inside `premier.durable`) and `PREMIER_E301`
-//! (`Secret<T>`, closures, and `Wire` handles like `ReadableStream`/`Response` live across
-//! durable suspension points or returned from `ctx.step`).
+//! Effect lattice & Value-Kind lints (`ADR-0004`, `ADR-0013`):
+//! `PREMIER_E101` (raw `await` inside `premier.durable`) and `PREMIER_E301` for a `ctx.step` that
+//! returns a `Secret<T>` or `Wire` value. Which handler bindings hold such a value is classified
+//! here, by symbol and from syntax alone; whether one is live across a suspension is decided by
+//! `premier_ir`, on the same liveness the compiled state machine uses.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AwaitExpression, BindingPattern, CallExpression, Expression, FunctionBody, Statement,
-    VariableDeclarator,
+    Argument, ArrayExpressionElement, AssignmentExpression, AssignmentTarget, AwaitExpression,
+    BindingPattern, CallExpression, Expression, FunctionBody, IdentifierReference,
+    ObjectPropertyKind, Statement, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType, Span};
+use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
+use oxc_span::{GetSpan, SourceType};
 use premier_oxc::{
     DiagnosticSeverity, LineIndex, PremierDiagnostic, check_typescript_source, durable_ctx_name,
     durable_op_name, is_premier_durable_call,
@@ -27,6 +30,17 @@ pub enum ValueKind {
     Secret { origin: String },
 }
 
+impl ValueKind {
+    /// Why a value of this kind cannot be checkpointed, if it cannot.
+    pub fn non_storable_reason(&self) -> Option<String> {
+        match self {
+            ValueKind::Storable | ValueKind::SecretRef => None,
+            ValueKind::Wire { type_name } => Some(format!("non-Storable `{type_name}`")),
+            ValueKind::Secret { origin } => Some(format!("`Secret<T>` ({origin})")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisReport {
     pub parse_errors: Vec<String>,
@@ -34,7 +48,8 @@ pub struct AnalysisReport {
     pub durable_functions_found: usize,
 }
 
-/// Run full Tier-1 (`premier_oxc`) + Tier-2 value-kind & effect analysis (`PREMIER_E101`, `PREMIER_E301`).
+/// Run Tier-1 (`premier_oxc`) + Tier-2 value-kind & effect lints (`PREMIER_E101`, `PREMIER_E301`
+/// on step results). `premier_ir::build_cfg_module` adds everything that needs the CFG.
 pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport {
     let base = check_typescript_source(filename, source);
     let mut diagnostics = base.diagnostics;
@@ -50,11 +65,13 @@ pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
     let ret = Parser::new(&allocator, source, source_type).parse();
+    let semantic_ret = SemanticBuilder::new().build(&ret.program);
     let line_index = LineIndex::new(source);
 
     let mut finder = DurableBodyFinder {
         source,
         line_index: &line_index,
+        scoping: semantic_ret.semantic.scoping(),
         diagnostics: &mut diagnostics,
     };
     finder.visit_program(&ret.program);
@@ -66,62 +83,53 @@ pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport
     }
 }
 
+/// Why each binding of a durable handler `body` that may hold a value no checkpoint can store
+/// cannot be stored, by symbol. A lint: it sees `new Secret(...)`, `.expose()`, closures and
+/// `Wire` constructors in the source, not types, and is not flow-sensitive.
+pub fn non_storable_bindings(
+    source: &str,
+    line_index: &LineIndex,
+    scoping: &Scoping,
+    body: &FunctionBody<'_>,
+    ctx_name: &str,
+) -> FxHashMap<SymbolId, String> {
+    let mut unused = Vec::new();
+    let mut collector = BodyCollector {
+        source,
+        line_index,
+        scoping,
+        kinds: FxHashMap::default(),
+        diagnostics: &mut unused,
+        in_step: false,
+        ctx_name,
+    };
+    collector.visit_function_body(body);
+    collector
+        .kinds
+        .iter()
+        .filter_map(|(sym, kind)| Some((*sym, kind.non_storable_reason()?)))
+        .collect()
+}
+
 struct DurableBodyFinder<'a> {
     source: &'a str,
     line_index: &'a LineIndex,
+    scoping: &'a Scoping,
     diagnostics: &'a mut Vec<PremierDiagnostic>,
 }
 
 impl<'a> DurableBodyFinder<'a> {
     fn analyze_durable_body(&mut self, body: &FunctionBody<'_>, ctx_name: &str) {
-        // 1. Collect value kinds of local declarations and check `ctx.step` return expressions.
-        let mut kinds: FxHashMap<String, (ValueKind, Span)> = FxHashMap::default();
-        let mut suspend_spans: Vec<Span> = Vec::new();
-        let mut var_uses: FxHashMap<String, Vec<Span>> = FxHashMap::default();
-
         let mut collector = BodyCollector {
             source: self.source,
             line_index: self.line_index,
-            kinds: &mut kinds,
-            suspend_spans: &mut suspend_spans,
-            var_uses: &mut var_uses,
+            scoping: self.scoping,
+            kinds: FxHashMap::default(),
             diagnostics: self.diagnostics,
             in_step: false,
             ctx_name,
         };
         collector.visit_function_body(body);
-
-        // 2. For every non-Storable binding (Wire or Secret), check if it is live across ANY
-        //    suspension point (declared before suspend AND referenced at or after suspend).
-        suspend_spans.sort_by_key(|s| s.start);
-        for (name, (kind, decl_span)) in &kinds {
-            let reason = match kind {
-                ValueKind::Storable | ValueKind::SecretRef => continue,
-                ValueKind::Wire { type_name } => format!("non-Storable `{type_name}`"),
-                ValueKind::Secret { origin } => format!("`Secret<T>` ({origin})"),
-            };
-            let Some(uses) = var_uses.get(name) else {
-                continue;
-            };
-            let last_use = uses.iter().map(|s| s.end).max().unwrap_or(0);
-            if let Some(susp) = suspend_spans
-                .iter()
-                .find(|s| decl_span.end <= s.start && last_use >= s.start)
-            {
-                self.diagnostics.push(PremierDiagnostic {
-                    code: "PREMIER_E301".into(),
-                    severity: DiagnosticSeverity::Error,
-                    message: format!(
-                        "Binding `{name}` of {reason} cannot remain live across durable suspension point"
-                    ),
-                    start: self.line_index.line_col(self.source, susp.start),
-                    end: self.line_index.line_col(self.source, susp.end),
-                    suggested_fix: Some(format!(
-                        "Move `{name}` inside `ctx.step(...)` or extract Storable data / `ctx.secret(...)` SecretRef before suspending"
-                    )),
-                });
-            }
-        }
     }
 }
 
@@ -154,87 +162,178 @@ impl<'a> Visit<'a> for DurableBodyFinder<'a> {
     }
 }
 
+/// Finds a `.expose()` or `secret(...)` call whose result the surrounding expression can carry.
+/// A nested function only makes the value when it runs, so it is not entered.
+struct ExposureFinder {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ExposureFinder {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.found |= match &call.callee {
+            Expression::StaticMemberExpression(m) => m.property.name == "expose",
+            Expression::Identifier(id) => id.name == "secret",
+            _ => false,
+        };
+        // A call returns its own value: only its receiver (`s.expose().trim()`) can still be
+        // the secret, never an argument (`charge(secret(ref))`).
+        self.visit_expression(&call.callee);
+    }
+
+    fn visit_new_expression(&mut self, _expr: &oxc_ast::ast::NewExpression<'a>) {}
+
+    // The length of a secret is not the secret.
+    fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        if m.property.name != "length" {
+            self.visit_expression(&m.object);
+        }
+    }
+
+    fn visit_function_body(&mut self, _body: &FunctionBody<'a>) {}
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        _arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+    }
+}
+
 struct BodyCollector<'a> {
     source: &'a str,
     line_index: &'a LineIndex,
-    kinds: &'a mut FxHashMap<String, (ValueKind, Span)>,
-    suspend_spans: &'a mut Vec<Span>,
-    var_uses: &'a mut FxHashMap<String, Vec<Span>>,
+    scoping: &'a Scoping,
+    kinds: FxHashMap<SymbolId, ValueKind>,
     diagnostics: &'a mut Vec<PremierDiagnostic>,
     in_step: bool,
     ctx_name: &'a str,
 }
 
 impl<'a> BodyCollector<'a> {
+    fn symbol_of(&self, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        id.reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+    }
+
+    /// Note what `value` makes of the binding `sym`. Not flow-sensitive: once a binding has held
+    /// a non-Storable value it stays suspect.
+    fn record(&mut self, sym: SymbolId, value: &Expression<'_>) {
+        let kind = self.classify_expr(value);
+        if kind.non_storable_reason().is_some() || !self.kinds.contains_key(&sym) {
+            self.kinds.insert(sym, kind);
+        }
+    }
+
+    /// The first non-Storable kind among the values `parts` evaluate to.
+    fn first_non_storable<'e, 'x: 'e>(
+        &self,
+        parts: impl Iterator<Item = &'e Expression<'x>>,
+    ) -> ValueKind {
+        parts
+            .map(|part| self.classify_expr(part))
+            .find(|kind| kind.non_storable_reason().is_some())
+            .unwrap_or(ValueKind::Storable)
+    }
+
     fn classify_expr(&self, expr: &Expression<'_>) -> ValueKind {
-        match expr {
+        let kind = match expr {
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
                 ValueKind::Wire {
                     type_name: "Function (closure)".into(),
                 }
             }
             Expression::NewExpression(ne) => {
-                if let Expression::Identifier(id) = &ne.callee {
-                    let name = id.name.as_str();
-                    if name == "Secret" {
-                        return ValueKind::Secret {
-                            origin: "new Secret(...)".into(),
-                        };
+                // `new Secret(...)` and `new lib.Secret(...)` alike.
+                let name = match &ne.callee {
+                    Expression::Identifier(id) => id.name.as_str(),
+                    Expression::StaticMemberExpression(m) => m.property.name.as_str(),
+                    _ => "",
+                };
+                if name == "Secret" {
+                    ValueKind::Secret {
+                        origin: "new Secret(...)".into(),
                     }
-                    if matches!(
-                        name,
-                        "ReadableStream"
-                            | "WritableStream"
-                            | "TransformStream"
-                            | "Response"
-                            | "Request"
-                            | "Headers"
-                            | "WebSocket"
-                            | "AbortController"
-                            | "AbortSignal"
-                            | "WeakMap"
-                            | "WeakSet"
-                            | "MessagePort"
-                    ) {
-                        return ValueKind::Wire {
-                            type_name: name.into(),
-                        };
+                } else if matches!(
+                    name,
+                    "ReadableStream"
+                        | "WritableStream"
+                        | "TransformStream"
+                        | "Response"
+                        | "Request"
+                        | "Headers"
+                        | "WebSocket"
+                        | "AbortController"
+                        | "AbortSignal"
+                        | "WeakMap"
+                        | "WeakSet"
+                        | "MessagePort"
+                ) {
+                    ValueKind::Wire {
+                        type_name: name.into(),
                     }
+                } else {
+                    ValueKind::Storable
                 }
-                ValueKind::Storable
             }
             Expression::CallExpression(call) => {
                 // ctx.secret("KEY") -> Storable SecretRef!
-                if let Expression::StaticMemberExpression(m) = &call.callee {
-                    if m.property.name == "secret"
-                        && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
-                    {
-                        return ValueKind::SecretRef;
-                    }
-                    // secret.expose() or secret(stripeKey) -> Secret<T>!
-                    if m.property.name == "expose" {
-                        return ValueKind::Secret {
-                            origin: "Secret.expose()".into(),
-                        };
-                    }
-                }
-                if let Expression::Identifier(id) = &call.callee
-                    && id.name == "secret"
+                if let Expression::StaticMemberExpression(m) = &call.callee
+                    && m.property.name == "secret"
+                    && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
                 {
-                    return ValueKind::Secret {
-                        origin: "secret(...)".into(),
-                    };
+                    return ValueKind::SecretRef;
                 }
                 ValueKind::Storable
             }
             Expression::Identifier(id) => self
-                .kinds
-                .get(id.name.as_str())
-                .map(|(k, _)| k.clone())
+                .symbol_of(id)
+                .and_then(|sym| self.kinds.get(&sym).cloned())
                 .unwrap_or(ValueKind::Storable),
             Expression::AwaitExpression(aw) => self.classify_expr(&aw.argument),
+            // Wrappers that hand the value on, and literals that hold it.
+            Expression::ParenthesizedExpression(e) => self.classify_expr(&e.expression),
+            Expression::TSAsExpression(e) => self.classify_expr(&e.expression),
+            Expression::TSSatisfiesExpression(e) => self.classify_expr(&e.expression),
+            Expression::TSNonNullExpression(e) => self.classify_expr(&e.expression),
+            Expression::ConditionalExpression(e) => {
+                self.first_non_storable([&e.consequent, &e.alternate].into_iter())
+            }
+            Expression::LogicalExpression(e) => {
+                self.first_non_storable([&e.left, &e.right].into_iter())
+            }
+            Expression::SequenceExpression(e) => {
+                self.first_non_storable(e.expressions.last().into_iter())
+            }
+            Expression::ArrayExpression(e) => {
+                self.first_non_storable(e.elements.iter().filter_map(|el| match el {
+                    ArrayExpressionElement::SpreadElement(s) => Some(&s.argument),
+                    ArrayExpressionElement::Elision(_) => None,
+                    other => Some(other.to_expression()),
+                }))
+            }
+            Expression::ObjectExpression(e) => {
+                // (A `{ m() {} }` method is not classified.)
+                self.first_non_storable(e.properties.iter().filter_map(|prop| match prop {
+                    ObjectPropertyKind::ObjectProperty(p) => Some(&p.value),
+                    ObjectPropertyKind::SpreadProperty(s) => Some(&s.argument),
+                    ObjectPropertyKind::MethodProperty(_) => None,
+                }))
+            }
             _ => ValueKind::Storable,
+        };
+        if kind != ValueKind::Storable {
+            return kind;
         }
+        // `"" + s.expose()`, `` `Bearer ${s.expose()}` ``, `s.expose().trim()`: an operator or
+        // method wrapped around an exposed secret still carries it.
+        let mut exposure = ExposureFinder { found: false };
+        exposure.visit_expression(expr);
+        if exposure.found {
+            return ValueKind::Secret {
+                origin: "exposed with `.expose()` or `secret(...)`".into(),
+            };
+        }
+        ValueKind::Storable
     }
 
     fn check_step_body_for_secret_return(&mut self, call: &CallExpression<'_>) {
@@ -309,18 +408,19 @@ impl<'a> BodyCollector<'a> {
         }
 
         for body in step_fns {
-            let mut local_secrets: FxHashSet<String> = FxHashSet::default();
+            let mut local_secrets: FxHashSet<SymbolId> = FxHashSet::default();
             for stmt in &body.statements {
                 if let Statement::VariableDeclaration(vd) = stmt {
                     for decl in &vd.declarations {
                         if let (BindingPattern::BindingIdentifier(id), Some(init)) =
                             (&decl.id, &decl.init)
+                            && let Some(sym) = id.symbol_id.get()
                             && matches!(
                                 self.classify_expr(init),
                                 ValueKind::Secret { .. } | ValueKind::Wire { .. }
                             )
                         {
-                            local_secrets.insert(id.name.as_str().to_owned());
+                            local_secrets.insert(sym);
                         }
                     }
                 }
@@ -328,7 +428,13 @@ impl<'a> BodyCollector<'a> {
                     && let Some(ref arg) = ret.argument
                 {
                     let is_bad = match arg {
-                        Expression::Identifier(id) => local_secrets.contains(id.name.as_str()),
+                        Expression::Identifier(id)
+                            if self
+                                .symbol_of(id)
+                                .is_some_and(|sym| local_secrets.contains(&sym)) =>
+                        {
+                            true
+                        }
                         other => matches!(
                             self.classify_expr(other),
                             ValueKind::Secret { .. } | ValueKind::Wire { .. }
@@ -354,45 +460,53 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
     fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
         if !self.in_step
             && let (BindingPattern::BindingIdentifier(id), Some(init)) = (&decl.id, &decl.init)
+            && let Some(sym) = id.symbol_id.get()
         {
-            let kind = self.classify_expr(init);
-            self.kinds
-                .insert(id.name.as_str().to_owned(), (kind, decl.span));
+            self.record(sym, init);
         }
         walk::walk_variable_declarator(self, decl);
     }
 
+    fn visit_assignment_expression(&mut self, assign: &AssignmentExpression<'a>) {
+        if !self.in_step
+            && let AssignmentTarget::AssignmentTargetIdentifier(id) = &assign.left
+            && let Some(sym) = self.symbol_of(id)
+        {
+            self.record(sym, &assign.right);
+        }
+        walk::walk_assignment_expression(self, assign);
+    }
+
     fn visit_await_expression(&mut self, aw: &AwaitExpression<'a>) {
-        if !self.in_step {
-            if durable_op_name(&aw.argument, self.ctx_name).is_some() {
-                self.suspend_spans.push(aw.span);
-            } else {
-                // `ctx.allSettled(...)` and friends look durable but nothing implements them.
-                let unknown_ctx_op = match &aw.argument {
-                    Expression::CallExpression(call) => match &call.callee {
-                        Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name) => {
-                            Some(m.property.name.as_str())
-                        }
-                        _ => None,
-                    },
+        if !self.in_step && durable_op_name(&aw.argument, self.ctx_name).is_none() {
+            // `ctx.allSettled(...)` and friends look durable but nothing implements them.
+            let unknown_ctx_op = match &aw.argument {
+                Expression::CallExpression(call) => match &call.callee {
+                    Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name) => {
+                        Some(m.property.name.as_str())
+                    }
                     _ => None,
-                };
-                self.diagnostics.push(PremierDiagnostic {
-                    code: "PREMIER_E101".into(),
-                    severity: DiagnosticSeverity::Error,
-                    message: match unknown_ctx_op {
-                        Some(op) => format!(
-                            "`{}.{op}` is not a durable operation (supported: {})",
-                            self.ctx_name,
-                            premier_oxc::DURABLE_CTX_OPS.join(", ")
-                        ),
-                        None => "Raw `await` on non-durable Promise is forbidden inside `premier.durable`".into(),
-                    },
-                    start: self.line_index.line_col(self.source, aw.span.start),
-                    end: self.line_index.line_col(self.source, aw.span.end),
-                    suggested_fix: Some("Wrap in `await ctx.step(\"label\", async () => ...)`".into()),
-                });
-            }
+                },
+                _ => None,
+            };
+            self.diagnostics.push(PremierDiagnostic {
+                code: "PREMIER_E101".into(),
+                severity: DiagnosticSeverity::Error,
+                message: match unknown_ctx_op {
+                    Some(op) => format!(
+                        "`{}.{op}` is not a durable operation (supported: {})",
+                        self.ctx_name,
+                        premier_oxc::DURABLE_CTX_OPS.join(", ")
+                    ),
+                    None => {
+                        "Raw `await` on non-durable Promise is forbidden inside `premier.durable`"
+                            .into()
+                    }
+                },
+                start: self.line_index.line_col(self.source, aw.span.start),
+                end: self.line_index.line_col(self.source, aw.span.end),
+                suggested_fix: Some("Wrap in `await ctx.step(\"label\", async () => ...)`".into()),
+            });
         }
         walk::walk_await_expression(self, aw);
     }
@@ -415,13 +529,6 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
         }
         walk::walk_call_expression(self, call);
     }
-
-    fn visit_identifier_reference(&mut self, ident: &oxc_ast::ast::IdentifierReference<'a>) {
-        self.var_uses
-            .entry(ident.name.as_str().to_owned())
-            .or_default()
-            .push(ident.span);
-    }
 }
 
 #[cfg(test)]
@@ -429,23 +536,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vs05_secret_leak_e301_and_valid_secret_ref() {
-        // Fixture 1: revealed Secret<string> live across ctx.sleep -> PREMIER_E301
-        let bad_sleep = r#"
-        export const wf1 = premier.durable({ name: "leak1" }, async (ctx) => {
-            const rawSecret = new Secret("sk_live_123");
-            await ctx.sleep("wait", "1m");
-            return rawSecret.expose();
-        });
-        "#;
-        let r1 = analyze_typescript_source("leak1.ts", bad_sleep);
-        assert!(
-            r1.diagnostics
-                .iter()
-                .any(|d| d.code == "PREMIER_E301" && d.message.contains("rawSecret"))
-        );
-
-        // Fixture 2: ctx.step returning Secret -> PREMIER_E301
+    fn step_returning_a_secret_is_e301_and_a_secret_ref_is_fine() {
         let bad_step = r#"
         export const wf2 = premier.durable({ name: "leak2" }, async (ctx) => {
             const s = await ctx.step("get", () => new Secret("sk_live_456"));
@@ -455,7 +546,16 @@ mod tests {
         let r2 = analyze_typescript_source("leak2.ts", bad_step);
         assert!(r2.diagnostics.iter().any(|d| d.code == "PREMIER_E301"));
 
-        // Fixture 3: valid SecretRef (ctx.secret("STRIPE_KEY")) across sleep -> 0 errors!
+        // A step-local of the same name as a handler Secret is its own binding.
+        let shadow = r#"
+        export const wf = premier.durable({ name: "shadow" }, async (ctx) => {
+            const raw = new Secret("sk_live");
+            return await ctx.step("get", () => { const raw = 1; return raw; });
+        });
+        "#;
+        let r = analyze_typescript_source("shadow.ts", shadow);
+        assert!(r.diagnostics.is_empty(), "{:?}", r.diagnostics);
+
         let good = r#"
         export const wf3 = premier.durable({ name: "ok" }, async (ctx) => {
             const stripeKey = ctx.secret("STRIPE_KEY");
@@ -469,34 +569,6 @@ mod tests {
             r3.diagnostics.is_empty(),
             "valid SecretRef produced diagnostics: {:?}",
             r3.diagnostics
-        );
-    }
-
-    #[test]
-    fn vs06_non_storable_closure_and_stream_e301() {
-        let bad = r#"
-        export const wf = premier.durable({ name: "wire-leak" }, async (ctx) => {
-            const doubler = (x: number) => x * 2;
-            const body = new ReadableStream();
-            const n = await ctx.step("fetch", () => 21);
-            return { out: doubler(n), stream: body };
-        });
-        "#;
-        let res = analyze_typescript_source("wire.ts", bad);
-        let e301s: Vec<&PremierDiagnostic> = res
-            .diagnostics
-            .iter()
-            .filter(|d| d.code == "PREMIER_E301")
-            .collect();
-        assert!(
-            e301s
-                .iter()
-                .any(|d| d.message.contains("doubler") && d.message.contains("Function"))
-        );
-        assert!(
-            e301s
-                .iter()
-                .any(|d| d.message.contains("body") && d.message.contains("ReadableStream"))
         );
     }
 

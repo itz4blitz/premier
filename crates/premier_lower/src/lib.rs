@@ -5,9 +5,11 @@
 //! - `<exportName>` compiled durable descriptor (`{ $kind: "premier.compiled", name, bundleHash, replayPlanHash, exTable, meta, step }`)
 //! - Exact `switch ($f.$pc)` trampoline supporting:
 //!   - O(1) resumption with zero replay from step 0
-//!   - Sound dead-slot collection across normal, unwind, and `EndFinally` edges
+//!   - Sound dead-slot collection across normal, unwind, and `EndFinally` edges: dead slots are
+//!     dropped before the frame is handed back to the runtime, which encodes all of it
 //!   - `$f.$loop++` on loop back-edges (keeping retry `idempotencyKey` stable while differentiating iterations)
-//!   - Laminar `EX_TABLE` structured exception/finally unwinding + pending completion records (`$f.$comp`)
+//!   - Laminar `EX_TABLE` structured exception/finally unwinding; a `finally` continues at the pc
+//!     held in its own slot, so return/break/continue run every `finally` they cross
 //!   - `PC_MAP` UTF-16 source provenance for readable production stack traces
 
 use oxc_allocator::Allocator;
@@ -39,6 +41,11 @@ pub struct LoweredFunctionMeta {
     pub pc_map: Vec<PcMapEntry>,
     pub ex_table: Vec<premier_ir::ExRegion>,
     pub slots: Vec<String>,
+}
+
+/// Every diagnostic `compile` reports for `source`: `check` and the LSP report this same list.
+pub fn compile_diagnostics(filename: &str, source: &str) -> Vec<PremierDiagnostic> {
+    lower_cfg_module(&premier_ir::build_cfg_module(filename, source), None).diagnostics
 }
 
 /// Emit the compiled module: every `premier.durable` declaration as its state machine, and every
@@ -272,6 +279,13 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
         }
     );
     let _ = writeln!(out, "  exTable: {ex_json},");
+    if !f.compensations.is_empty() {
+        let _ = writeln!(out, "  compensations: {{");
+        for (id, js, _) in &f.compensations {
+            let _ = writeln!(out, "    {}: {js},", serde_json::to_string(id).unwrap());
+        }
+        let _ = writeln!(out, "  }},");
+    }
     let _ = writeln!(
         out,
         "  meta: {{ checkpoints: {cp_json}, pcMap: {pc_map_json}, slots: {slots_json} }},"
@@ -304,14 +318,29 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
     for blk in &f.blocks {
         let _ = writeln!(out, "        case {}: {{", blk.pc);
         // Null dead slots strictly at block entry (AFTER previous step/suspend has completed!)
+        let res_slot = incoming_res_slots.get(&blk.pc);
         if blk.pc > 0 {
-            let res_slot = incoming_res_slots.get(&blk.pc);
             for slot in &f.slots {
                 if !blk.live_in.contains(slot) && res_slot != Some(slot) {
                     let _ = writeln!(out, "          delete $f.s.{slot};");
                 }
             }
         }
+        // The runtime encodes the whole frame as soon as the block suspends, returns, throws or
+        // ends a finally, so what the block leaves behind unread must be gone by then. A
+        // suspend's operation is the exception: its callbacks read their slots after that.
+        let drop_dead = |out: &mut String, indent: &str, still_read: &[String]| {
+            for slot in &f.slots {
+                let present = blk.live_in.contains(slot)
+                    || res_slot == Some(slot)
+                    || blk.instrs.iter().any(
+                        |i| matches!(i, CfgInstr::BindSlot { slot: bound, .. } if bound == slot),
+                    );
+                if present && !blk.live_out.contains(slot) && !still_read.contains(slot) {
+                    let _ = writeln!(out, "{indent}delete $f.s.{slot};");
+                }
+            }
+        };
         for instr in &blk.instrs {
             match instr {
                 CfgInstr::BindSlot { slot, expr_js, .. } => {
@@ -319,21 +348,6 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                 }
                 CfgInstr::ExecExpr { expr_js, .. } => {
                     let _ = writeln!(out, "          ({expr_js});");
-                }
-                CfgInstr::SetPendingComp {
-                    kind,
-                    expr_js,
-                    target_pc,
-                    ..
-                } => {
-                    let val = expr_js.as_deref().unwrap_or("undefined");
-                    let target = target_pc
-                        .map(|t| t.to_string())
-                        .unwrap_or_else(|| "null".to_owned());
-                    let _ = writeln!(
-                        out,
-                        "          $f.$comp = {{ t: {kind}, v: ({val}), target: {target} }};"
-                    );
                 }
                 CfgInstr::NullSlots(dead) => {
                     for d in dead {
@@ -369,11 +383,12 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                 kind,
                 label,
                 op_expr_js,
+                used_slots,
                 result_slot,
                 resume_pc,
-                ..
             } => {
                 let _ = writeln!(out, "          const $op = ({op_expr_js});");
+                drop_dead(out, "          ", used_slots);
                 let _ = writeln!(out, "          $f.$pc = {resume_pc};");
                 let _ = writeln!(
                     out,
@@ -392,13 +407,14 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
             }
             CfgTerminator::Return { expr_js, .. } => {
                 let val = expr_js.as_deref().unwrap_or("undefined");
-                let _ = writeln!(
-                    out,
-                    "          return {{ kind: \"RETURN\", value: ({val}) }};"
-                );
+                let _ = writeln!(out, "          const $ret = ({val});");
+                drop_dead(out, "          ", &[]);
+                let _ = writeln!(out, "          return {{ kind: \"RETURN\", value: $ret }};");
             }
             CfgTerminator::Throw { expr_js, .. } => {
-                let _ = writeln!(out, "          throw ({expr_js});");
+                let _ = writeln!(out, "          const $err = ({expr_js});");
+                drop_dead(out, "          ", &[]);
+                let _ = writeln!(out, "          throw $err;");
             }
             CfgTerminator::ContinueAsNew { input_js, .. } => {
                 let _ = writeln!(
@@ -406,8 +422,14 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                     "          return {{ kind: \"CONTINUE_AS_NEW\", input: ({input_js}) }};"
                 );
             }
-            CfgTerminator::EndFinally => {
-                let _ = writeln!(out, "          return {{ kind: \"END_FINALLY\" }};");
+            CfgTerminator::EndFinally { comp_slot } => {
+                // No continuation: an exception or cancellation is unwinding through here.
+                let _ = writeln!(out, "          if ($f.s.{comp_slot} === undefined) {{");
+                drop_dead(out, "            ", &[]);
+                let _ = writeln!(out, "            return {{ kind: \"END_FINALLY\" }};");
+                let _ = writeln!(out, "          }}");
+                let _ = writeln!(out, "          $f.$pc = $f.s.{comp_slot};");
+                let _ = writeln!(out, "          continue;");
             }
         }
         let _ = writeln!(out, "        }}");

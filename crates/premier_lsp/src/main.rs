@@ -3,7 +3,6 @@
 //! Advertises only what it handles: full-text sync with diagnostics (`source: "premier"`) and
 //! quick-fix code actions (plain LSP `TextEdit`s). Every other request is answered with -32601.
 
-use premier_analyzer::analyze_typescript_source;
 use premier_oxc::PremierDiagnostic;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -86,8 +85,10 @@ impl LspState {
     }
 
     fn publish_diagnostics_notification(&self, uri: &str, text: &str) -> Value {
-        let report = analyze_typescript_source(uri, text);
-        let lsp_diags: Vec<Value> = report.diagnostics.iter().map(to_lsp_diagnostic).collect();
+        let lsp_diags: Vec<Value> = diagnostics(uri, text)
+            .iter()
+            .map(to_lsp_diagnostic)
+            .collect();
         json!({
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
@@ -97,6 +98,14 @@ impl LspState {
             }
         })
     }
+}
+
+/// What `premier-compile compile` would report, minus "nothing to compile": most files an
+/// editor opens are not Cells.
+fn diagnostics(uri: &str, text: &str) -> Vec<PremierDiagnostic> {
+    let mut all = premier_lower::compile_diagnostics(uri, text);
+    all.retain(|d| d.message != premier_ir::NO_DURABLE_DECLARATION);
+    all
 }
 
 fn to_lsp_diagnostic(d: &PremierDiagnostic) -> Value {
@@ -121,12 +130,11 @@ fn position(v: &Value) -> (u64, u64) {
 
 /// Quick-fixes for the diagnostics that touch `range`; a request without a range gets all of them.
 fn build_quick_fixes(uri: &str, src: &str, range: &Value) -> Vec<Value> {
-    let report = analyze_typescript_source(uri, src);
     let wanted = range
         .is_object()
         .then(|| (position(&range["start"]), position(&range["end"])));
     let mut actions = Vec::new();
-    for d in &report.diagnostics {
+    for d in &diagnostics(uri, src) {
         let start = (u64::from(d.start.line), u64::from(d.start.col_utf16));
         let end = (u64::from(d.end.line), u64::from(d.end.col_utf16));
         if wanted.is_some_and(|(from, to)| end < from || to < start) {
@@ -270,6 +278,49 @@ mod tests {
             "method": "textDocument/didOpen",
             "params": { "textDocument": { "uri": uri, "text": src } }
         }))
+    }
+
+    #[test]
+    fn publishes_what_compile_reports_and_nothing_for_a_file_without_a_cell() {
+        let mut lsp = LspState::new();
+        let codes = |notifs: Vec<Value>| -> Vec<String> {
+            notifs[0]["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["code"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        for (expected, body) in [
+            // Reported by the lowering, not by the analysis the server used to stop at.
+            (
+                "PREMIER_E105",
+                r#"const o = { v: 1 }; o.v ||= await ctx.step("a", () => 2); return o.v;"#,
+            ),
+            (
+                "PREMIER_E301",
+                r#"const fmt = () => 1; await ctx.sleep("p", "1s"); return fmt();"#,
+            ),
+            (
+                "PREMIER_E506",
+                r#"await ctx.mutate("m", (db) => { db.exec("VACUUM"); }); return 1;"#,
+            ),
+        ] {
+            let src = format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx) => {{ {body} }});"
+            );
+            let published = codes(open(&mut lsp, "file:///app/w.cell.ts", &src));
+            assert_eq!(published, [expected], "{body}");
+            assert_eq!(
+                published,
+                premier_lower::compile_diagnostics("file:///app/w.cell.ts", &src)
+                    .iter()
+                    .map(|d| d.code.clone())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let plain = open(&mut lsp, "file:///app/util.ts", "export const answer = 42;");
+        assert!(codes(plain).is_empty());
     }
 
     #[test]

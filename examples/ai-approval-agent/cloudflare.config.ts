@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Cloudflare `cf` 1.0 GA configuration for the Durable AI Refund Agent Hero Demo
-// Run `cf dev` locally or `cf deploy` to ship to Cloudflare Workers + DO SQLite.
+// Cloudflare configuration (`cf` 1.0) for the refund agent example: `cf dev` to run it locally, `cf deploy` to ship it.
+// RPC callers sign with the `PREMIER_RPC_KEY` secret (`cf secret put PREMIER_RPC_KEY`).
 
 import { defineConfig, bindings, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
 
+const name = "premier-ai-approval-agent";
+
 export default defineConfig({
-  name: "premier-ai-approval-agent",
-  compatibilityDate: "2026-12-08",
-  compatibilityFlags: ["nodejs_compat", "nodejs_als"],
-  entrypoint,
-  exports: {
-    RefundCell: exports.durableObject({ storage: "sqlite" }),
-  },
-  bindings: {
-    REFUND_CELL: bindings.durableObject({ className: "RefundCell" }),
+  worker: {
+    name,
+    entrypoint,
+    compatibilityDate: "2026-12-08",
+    compatibilityFlags: ["nodejs_als"],
+    exports: {
+      RefundCell: exports.durableObject({ storage: "sqlite" }),
+    },
+    env: {
+      REFUND_CELL: bindings.durableObject({ worker: name, exportName: "RefundCell" }),
+    },
   },
 });

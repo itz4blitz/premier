@@ -23,6 +23,7 @@ export interface WorkerdDoStorageLike {
   sql: WorkerdSqlStorageLike;
   kv?: WorkerdKvLike;
   setAlarm(scheduledTime: number | Date): Promise<void> | void;
+  deleteAlarm?(): Promise<void> | void;
   transactionSync<T>(closure: () => T): T;
 }
 
@@ -30,7 +31,7 @@ export interface WorkerdDoStorageLike {
  * Wrap a live Cloudflare Durable Object `ctx.storage` (SQLite-backed, `exports.durableObject({ storage: "sqlite" })`)
  * as a Premier `DoStorageAdapter` with zero `PRAGMA` calls and synchronous KV schema watermarking.
  */
-export function createWorkerdStorageAdapter(storage: WorkerdDoStorageLike): DoStorageAdapter {
+export function createWorkerdStorageAdapter(storage: WorkerdDoStorageLike): DoStorageAdapter & { deleteAlarm(): void } {
   const fallbackKv = new Map<string, unknown>();
   const kv = storage.kv ?? {
     get: (k: string) => {
@@ -85,6 +86,9 @@ export function createWorkerdStorageAdapter(storage: WorkerdDoStorageLike): DoSt
     },
     setAlarm(tsMs: number): void {
       void storage.setAlarm(tsMs);
+    },
+    deleteAlarm(): void {
+      void storage.deleteAlarm?.();
     },
     transactionSync<T>(fn: () => T): T {
       return storage.transactionSync(fn);

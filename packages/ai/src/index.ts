@@ -8,6 +8,7 @@ export interface DurableGenerateOptions<T = unknown> {
   prompt?: string;
   schema?: unknown;
   maxCostNanos?: bigint;
+  /** Makes the model call. It gets these options with `model` and `maxCostNanos` filled in; a cost it does not report is booked at `maxCostNanos`. */
   provider?: (opts: DurableGenerateOptions<T>) => Promise<{ output?: T; costNanos?: bigint } | T>;
 }
 
@@ -16,10 +17,10 @@ export function durableGenerate<T = unknown>(
   label: string,
   opts: DurableGenerateOptions<T> = {},
 ): DurablePromise<T> {
+  const maxCostNanos = opts.maxCostNanos ?? 500_000_000n;
   return new DurableOp<T>("durableGenerate", {
     label,
-    model: opts.model ?? "claude-sonnet-4-5",
-    maxCostNanos: opts.maxCostNanos ?? 500_000_000n,
-    opts,
+    maxCostNanos,
+    opts: { ...opts, model: opts.model ?? "claude-sonnet-4-5", maxCostNanos },
   });
 }

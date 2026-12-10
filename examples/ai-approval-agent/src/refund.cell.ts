@@ -3,7 +3,7 @@
 
 import { premier } from "@premier/core";
 import { durableGenerate } from "@premier/ai";
-import { refundRepo, stripe } from "./lib.ts";
+import { refundRepo, riskModel, stripe } from "./lib.ts";
 
 export const RefundAgent = premier.durable(
   {
@@ -15,6 +15,7 @@ export const RefundAgent = premier.durable(
     const risk = await durableGenerate(ctx, "assess-risk", {
       model: "claude-sonnet-4-5",
       prompt: `Score refund $${req.amountCents / 100} on ${req.orderId}: ${req.reason}`,
+      provider: riskModel,
     });
     const hold = await ctx.step("hold-funds", {
       retry: { maxAttempts: 3 },
@@ -29,6 +30,8 @@ export const RefundAgent = premier.durable(
     });
     const decision = await ctx.waitEvent("await-mgr", "manager-approval", { timeout: "7d" });
     if (!decision.approved) throw new Error("Manager declined");
+    // Optional pause between approval and capture: the cell sleeps, and its alarm wakes it.
+    if (req.coolingOffMs) await ctx.sleep("cooling-off", req.coolingOffMs);
     await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.holdId));
     await ctx.mutate("audit-refund", refundRepo.record, {
       id: txId,

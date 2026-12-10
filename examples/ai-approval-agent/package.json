@@ -13,5 +13,8 @@
   "dependencies": {
     "@premier/ai": "workspace:*",
     "@premier/core": "workspace:*"
+  },
+  "devDependencies": {
+    "cf": "1.0.0"
   }
 }

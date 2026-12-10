@@ -519,12 +519,12 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
   assert.deepEqual(await verifySealedRef(twice, verifyOpts), { first: { sku: "A1" }, second: { sku: "A1" } });
 
   // Cloudflare DO Adapter: Signed RPC + Nonce Replay + Idempotency + Worker Router
-  const doState = createMockCloudflareDoState();
+  // The cell's identity is the Durable Object's own name, not an option.
+  const doState = createMockCloudflareDoState("cell-A");
   let sideEffectCount = 0;
   let nowMs = Date.UTC(2026, 11, 9, 15, 0, 0);
   const CellClass = createPremierCellClass({
     workflows: [],
-    cellId: "cell-A",
     clock: { now: () => nowMs },
     rpcKeyRing: keyRingV2,
     methods: {
@@ -732,6 +732,7 @@ test("FoundationDB-style verifyCrashSafety fuzzer proves observational equivalen
     input: { x: 5 },
     stepLabels: ["s1", "s2", "s3"],
   });
-  assert.equal(report.schedulesTested, 6);
+  // Three crash points per step: before it runs, between its effect and its commit, after its commit.
+  assert.equal(report.schedulesTested, 9);
   assert.equal((report.goldenResult as { sum: number }).sum, 45);
 });

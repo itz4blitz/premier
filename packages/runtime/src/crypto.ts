@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Real WebCrypto HMAC-SHA256 SealedRef (Tag 40964) & Signed HTTP Batch RPC with dual-kid rotation
+// HMAC-SHA256 SealedRef (Tag 40964) and signed batch RPC; a key ring holds several kids so keys can be rotated.
 
 import { SealedRef } from "../../core/src/index.ts";
 import { type Tagged, decode as cdeDecode, encode as cdeEncode, tagOf } from "../../cde/src/index.ts";
@@ -148,50 +148,51 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Sign an HTTP Batch RPC request with canonical CBOR domain-separated HMAC-SHA256 + kid + cellId + timestamp + nonce. */
+function rpcCanonicalBytes(kid: string, method: string, pathname: string, cellId: string, tsMs: number, nonce: string, bodyHash: string): Uint8Array<ArrayBuffer> {
+  return toBytes(cdeEncode(["premier-rpc-v1", kid, method.toUpperCase(), pathname, cellId, tsMs, nonce, bodyHash], "WIRE_EXTERNAL"));
+}
+
+/**
+ * Sign a batch RPC request for one cell: HMAC-SHA256 over kid, method, pathname, cellId, timestamp, nonce and body hash.
+ * `cellId` is the name of the Durable Object the request is for; the cell that receives it checks it against its own id.
+ * Returns the `x-premier-*` headers to send.
+ */
 export async function signRpcRequest(opts: {
   method: string;
   pathname: string;
   body: Uint8Array | string;
+  cellId: string;
   kid: string;
   secret: string | Uint8Array;
   tsMs: number;
   nonce: string;
-  cellId?: string;
 }): Promise<Record<string, string>> {
   const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
-  const bodyHash = await sha256Hex(bodyBytes);
-  const cellId = opts.cellId ?? "default";
-  const canonical = cdeEncode([
-    "premier-rpc-v1",
-    opts.kid,
-    opts.method.toUpperCase(),
-    opts.pathname,
-    cellId,
-    opts.tsMs,
-    opts.nonce,
-    bodyHash,
-  ], "WIRE_EXTERNAL");
+  const canonical = rpcCanonicalBytes(opts.kid, opts.method, opts.pathname, opts.cellId, opts.tsMs, opts.nonce, await sha256Hex(bodyBytes));
   const key = await importHmacKey(opts.secret);
-  const sigBuf = await crypto.subtle.sign("HMAC", key, toBytes(canonical));
+  const sigBuf = await crypto.subtle.sign("HMAC", key, canonical);
   return {
     "x-premier-kid": opts.kid,
-    "x-premier-cell": cellId,
+    // Routing only (createPremierWorkerHandler): the verifier never reads it.
+    "x-premier-cell": opts.cellId,
     "x-premier-ts": String(opts.tsMs),
     "x-premier-nonce": opts.nonce,
     "x-premier-sig": toBase64Url(new Uint8Array(sigBuf)),
   };
 }
 
-/** Verify a signed HTTP Batch RPC request: ±60s window, cross-cell binding, dual-kid lookup, constant-time HMAC, and future-ts-safe nonce replay check. */
+/**
+ * Verify a signed batch RPC request: timestamp window (60 s by default), kid lookup, constant-time HMAC, then the nonce.
+ * `cellId` must be the receiver's own identity, never a value taken from the request. Never throws for a bad request.
+ */
 export async function verifyRpcRequest(opts: {
   headers: Headers | Record<string, string | undefined>;
   method: string;
   pathname: string;
   body: Uint8Array | string;
+  cellId: string;
   keyRing: KeyRing;
   nowMs: number;
-  cellId?: string;
   windowMs?: number;
   checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean;
 }): Promise<{ ok: true; kid: string } | { ok: false; code: string; message: string }> {
@@ -207,43 +208,30 @@ export async function verifyRpcRequest(opts: {
   }
   const tsMs = Number(tsRaw);
   const windowMs = opts.windowMs ?? 60_000;
-  if (!Number.isFinite(tsMs) || Math.abs(opts.nowMs - tsMs) > windowMs) {
-    return { ok: false, code: "PREMIER_E_RPC_AUTH_EXPIRED", message: "RPC timestamp outside ±60s replay window" };
+  if (!Number.isSafeInteger(tsMs) || Math.abs(opts.nowMs - tsMs) > windowMs) {
+    return { ok: false, code: "PREMIER_E_RPC_AUTH_EXPIRED", message: `RPC timestamp is not within ${windowMs} ms of the cell's clock` };
   }
-  const secret = opts.keyRing.keys[kid];
-  if (!secret) {
-    return { ok: false, code: "PREMIER_E_RPC_AUTH_KID", message: `Unknown RPC signing kid: ${kid}` };
+  // hasOwn: "constructor" or "__proto__" as a kid must not find Object.prototype.
+  const secret = Object.hasOwn(opts.keyRing.keys, kid) ? opts.keyRing.keys[kid] : undefined;
+  if (!secret || secret.length === 0) {
+    return { ok: false, code: "PREMIER_E_RPC_AUTH_KID", message: "Unknown RPC signing kid" };
   }
 
-  const expectedCellId = opts.cellId ?? getH("x-premier-cell") ?? "default";
-  const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
-  const bodyHash = await sha256Hex(bodyBytes);
-  const canonical = cdeEncode([
-    "premier-rpc-v1",
-    kid,
-    opts.method.toUpperCase(),
-    opts.pathname,
-    expectedCellId,
-    tsMs,
-    nonce,
-    bodyHash,
-  ], "WIRE_EXTERNAL");
-  const key = await importHmacKey(secret);
-  let sigBytes: Uint8Array<ArrayBuffer>;
+  let valid = false;
   try {
-    sigBytes = fromBase64Url(sig);
+    const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
+    const canonical = rpcCanonicalBytes(kid, opts.method, opts.pathname, opts.cellId, tsMs, nonce, await sha256Hex(bodyBytes));
+    valid = await crypto.subtle.verify("HMAC", await importHmacKey(secret), fromBase64Url(sig), canonical);
   } catch {
-    return { ok: false, code: "PREMIER_E_RPC_AUTH_SIG", message: "Malformed RPC signature encoding" };
+    // An undecodable signature or header value is a bad signature, not a server error.
   }
-  const valid = await crypto.subtle.verify("HMAC", key, sigBytes, toBytes(canonical));
   if (!valid) {
-    return { ok: false, code: "PREMIER_E_RPC_AUTH_SIG", message: "Invalid RPC HMAC signature (or cross-cell replay)" };
+    return { ok: false, code: "PREMIER_E_RPC_AUTH_SIG", message: "RPC signature does not match this request and this cell" };
   }
-  // Retain nonce until AFTER the signed timestamp itself expires (prevents future-ts 58s replay window!)
+  // The nonce is kept until the signed timestamp itself is out of the window, so a future-dated request cannot be replayed.
   const expiresAtMs = Math.max(opts.nowMs, tsMs) + windowMs + 5_000;
-  const fresh = opts.checkAndRecordNonce(nonce, expiresAtMs);
-  if (!fresh) {
-    return { ok: false, code: "PREMIER_E_RPC_REPLAY", message: `Duplicate RPC nonce rejected: ${nonce}` };
+  if (!opts.checkAndRecordNonce(nonce, expiresAtMs)) {
+    return { ok: false, code: "PREMIER_E_RPC_REPLAY", message: "This RPC request was already received (duplicate nonce)" };
   }
   return { ok: true, kid };
 }

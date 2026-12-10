@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Authoritative 21-table DO SQLite runtime bootstrap (ADR-0010, ADR-0017)
+// DO SQLite runtime schema and its versioned migrations (ADR-0010, ADR-0017)
 // Uses synchronous ctx.storage.kv("_premier:schema_watermark") - never unsupported DO SQLite pragmas!
 
 export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
-export const SCHEMA_VERSION = 1;
 
 export interface DoStorageAdapter {
   kv: {
@@ -152,13 +151,42 @@ CREATE INDEX IF NOT EXISTS idx_comp_pending
   WHERE status = 'PENDING';
 `;
 
-export function ensureRuntimeSchema(storage: DoStorageAdapter): boolean {
-  const current = storage.kv.get(SCHEMA_WATERMARK_KEY);
-  if (current === SCHEMA_VERSION) return false;
+export type Migration = (storage: DoStorageAdapter) => void;
+
+// To change the schema, append a step (e.g. `(s) => s.exec("ALTER TABLE _premier_steps ADD COLUMN x TEXT")`); never edit or reorder an earlier one.
+export const MIGRATIONS: readonly Migration[] = [
+  (s) => s.exec(RUNTIME_CORE_DDL),
+  // Sagas: a compensation keeps what its compiled handler captured and a key that makes registering it idempotent; a fiber keeps the throw it is unwinding.
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_compensations ADD COLUMN comp_key TEXT;
+ALTER TABLE _premier_compensations ADD COLUMN captures_cde BLOB;
+ALTER TABLE _premier_compensations ADD COLUMN error_cde BLOB;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_comp_key ON _premier_compensations (execution_id, comp_key);
+ALTER TABLE _premier_fibers ADD COLUMN unwind_cde BLOB;
+`),
+  // Deploy safety: the replay hash of the build whose frame layout the execution's rows were written with. NULL on rows older than this step.
+  (s) => s.exec(`ALTER TABLE _premier_executions ADD COLUMN replay_plan_hash TEXT;`),
+];
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** Bring the database up to `migrations.length`: the missing steps run in order in one transaction. Returns whether any ran. */
+export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: readonly Migration[] = MIGRATIONS): boolean {
+  const current = storage.kv.get(SCHEMA_WATERMARK_KEY) ?? 0;
+  if (current === migrations.length) return false;
+  if (typeof current !== "number" || !Number.isInteger(current) || current < 0) {
+    throw Object.assign(new Error(`PREMIER_E_SCHEMA_WATERMARK: unreadable schema version ${String(current)}`), { code: "PREMIER_E_SCHEMA_WATERMARK" });
+  }
+  // Written by newer code: running would use tables this build does not know, and stamping would hide that.
+  if (current > migrations.length) {
+    throw Object.assign(
+      new Error(`PREMIER_E_SCHEMA_NEWER: database is at schema version ${current}, this build knows up to ${migrations.length}`),
+      { code: "PREMIER_E_SCHEMA_NEWER" },
+    );
+  }
   storage.transactionSync(() => {
-    if (storage.kv.get(SCHEMA_WATERMARK_KEY) === SCHEMA_VERSION) return;
-    storage.exec(RUNTIME_CORE_DDL);
-    storage.kv.put(SCHEMA_WATERMARK_KEY, SCHEMA_VERSION);
+    for (let v = current; v < migrations.length; v++) migrations[v](storage);
+    storage.kv.put(SCHEMA_WATERMARK_KEY, migrations.length);
   });
   return true;
 }

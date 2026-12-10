@@ -12,6 +12,15 @@ export interface DemoActivityEvent {
 
 export const demoLog: DemoActivityEvent[] = [];
 
+/** Stands in for the model call so the demo needs no API key: scores by the amount in the prompt. Replace it with a real provider call. */
+export async function riskModel(opts: { prompt?: string }) {
+  const highValue = /\$([5-9]\d\d|\d{4,})/.test(opts.prompt ?? "");
+  const score = highValue ? 0.68 : 0.14;
+  const summary = highValue ? "Elevated amount - manager verification recommended" : "Low fraud risk - normal damaged-item refund";
+  demoLog.push({ at: new Date().toISOString(), kind: "ai", detail: `durableGenerate("assess-risk") -> score=${score}` });
+  return { output: { score, summary }, costNanos: 120_000n };
+}
+
 export const stripe = {
   async hold(secretKey: Secret<string>, orderId: string, amountCents: number, idempotencyKey?: string) {
     // Secret<string> is revealed strictly inside ctx.step and never persisted to SQLite!

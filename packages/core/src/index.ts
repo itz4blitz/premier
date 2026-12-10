@@ -27,9 +27,11 @@ export interface DurableContext {
     label: string,
     opts: {
       run: (stepCtx: DurableStepContext) => Promise<T> | T;
-      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string> }) => Promise<void> | void;
+      // Runs at least once: after a crash it runs again, with the same idempotencyKey.
+      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string>; idempotencyKey: string }) => Promise<void> | void;
+      /** A failed attempt is retried up to `maxAttempts` in total, each after a durable wait of `backoffMs` (default: at once). */
       retry?: { maxAttempts?: number; backoffMs?: number };
-      timeoutMs?: number;
+      /** Handed to `run` as `idempotencyKey` in place of the key derived from the step's position. */
       idempotencyKey?: string;
     },
   ): DurablePromise<T>;
@@ -150,7 +152,7 @@ export interface RegisteredErrorConstructor {
 
 const REGISTERED_ERRORS = new Map<string, RegisteredErrorConstructor>();
 
-export function createRegisteredError(name: string, code: string): RegisteredErrorConstructor {
+export function createRegisteredError(name: string, code: string = name): RegisteredErrorConstructor {
   const existing = REGISTERED_ERRORS.get(code);
   if (existing) return existing;
   class PremierRegisteredError extends Error {

@@ -17,5 +17,9 @@
     "check:invariants": "node scripts/check-invariants.ts",
     "test:conformance": "node conformance/run_all.ts",
     "test": "pnpm test:rust && pnpm test:ts && pnpm test:fuzz && pnpm bench:ttfd && pnpm check:sizes && pnpm check:invariants && pnpm test:conformance"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261207.1"
   }
 }

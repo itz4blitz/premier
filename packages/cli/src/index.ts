@@ -76,6 +76,17 @@ export function inspectFile(filePath: string, diffPath: string | null = null): C
 }
 
 /**
+ * For a build script, before a deploy: can the build of `filePath` resume the executions that the build of
+ * `previousPath` left in flight? `changes` says what differs (which checkpoints moved or hold other slots).
+ * The runtime blocks such executions with PREMIER_E_VERSION_MISMATCH; this is the same check ahead of time.
+ * On the command line: `premier inspect <file> --diff <previous>` exits 1 on a breaking change.
+ */
+export function checkDeploy(filePath: string, previousPath: string): { compatible: boolean; changes: string[] } {
+  const env = inspectFile(filePath, previousPath);
+  return { compatible: env.ok, changes: env.diagnostics.map((d) => d.message) };
+}
+
+/**
  * Emit idiomatic Cloudflare `cf` 1.0 GA (`Dec 8, 2026`) `cloudflare.config.ts` from Premier project config (ADR-0019):
  * - Uses `import { defineConfig, bindings, exports } from "cf/config"` + `with { type: "cf-worker" }`
  * - Declares SQLite-backed Durable Objects via `exports.durableObject({ storage: "sqlite" })` (zero legacy Wrangler migration arrays!)

@@ -7,11 +7,12 @@ use std::ops::ControlFlow;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionBody, AssignmentExpression, AssignmentTarget, BindingPattern,
-    BreakStatement, CallExpression, ClassElement, ContinueStatement, Expression, ForInStatement,
-    ForOfStatement, FunctionBody, MemberExpression, NewExpression, Program, ReturnStatement,
-    Statement, TryStatement, UnaryExpression, UnaryOperator, UpdateExpression, VariableDeclaration,
-    VariableDeclarationKind, WithStatement,
+    Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
+    BindingPattern, BreakStatement, CallExpression, ClassElement, ContinueStatement, Declaration,
+    Expression, ForInStatement, ForOfStatement, Function, FunctionBody, MemberExpression,
+    NewExpression, ObjectPropertyKind, Program, PropertyKey, ReturnStatement, Statement,
+    TryStatement, UnaryExpression, UnaryOperator, UpdateExpression, VariableDeclaration,
+    VariableDeclarationKind, VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -301,6 +302,12 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
     let semantic_ret = SemanticBuilder::new().build(&ret.program);
     let scoping = semantic_ret.semantic.scoping();
 
+    let mut aliases = AliasCollector {
+        scoping,
+        aliases: Aliases::new(),
+    };
+    aliases.visit_program(&ret.program);
+
     let mut visitor = Tier1Visitor {
         source,
         line_index: &line_index,
@@ -315,10 +322,13 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         outer_const_symbols: HashSet::new(),
         durable_local_symbols: HashSet::new(),
         step_tainted_symbols: HashSet::new(),
-        nondet_aliases: HashMap::new(),
+        aliases: aliases.aliases,
+        sql_fns: HashMap::new(),
+        sql_checked: HashSet::new(),
         diagnostics: Vec::new(),
     };
     visitor.collect_outer_symbols(&ret.program);
+    visitor.collect_sql_fns(&ret.program);
     visitor.visit_program(&ret.program);
 
     CheckResult {
@@ -535,6 +545,141 @@ pub fn validate_sqlite_query(sql: &str) -> Result<(), (&'static str, String)> {
     Ok(())
 }
 
+/// The text of a string literal, or of a template literal without substitutions.
+fn constant_string<'b>(expr: &'b Expression<'_>) -> Option<&'b str> {
+    match expr {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            t.quasis.first()?.value.cooked?.as_str()
+        }
+        _ => None,
+    }
+}
+
+/// Names the global object goes by.
+const GLOBAL_OBJECTS: &[&str] = &["globalThis", "self", "window"];
+
+/// Local bindings initialised from a global (`const M = Math`), by the path they stand for.
+type Aliases = HashMap<SymbolId, String>;
+
+fn symbol_of(scoping: &Scoping, id: &oxc_ast::ast::IdentifierReference<'_>) -> Option<SymbolId> {
+    id.reference_id
+        .get()
+        .and_then(|r| scoping.get_reference(r).symbol_id())
+}
+
+/// Dotted path of `expr` from the global object (`Math.random`, `fetch`; empty for the global
+/// object itself), seen through `globalThis.`/`self.` prefixes, constant computed keys and
+/// local aliases. `None` when `expr` is not rooted at a global: a local of the same name is not.
+fn global_chain(expr: &Expression<'_>, scoping: &Scoping, aliases: &Aliases) -> Option<String> {
+    let member = |object: &Expression<'_>, prop: &str| {
+        let base = global_chain(object, scoping, aliases)?;
+        Some(match (base.is_empty(), GLOBAL_OBJECTS.contains(&prop)) {
+            (true, true) => base,
+            (true, false) => prop.to_owned(),
+            (false, _) => format!("{base}.{prop}"),
+        })
+    };
+    match expr {
+        Expression::Identifier(id) => match symbol_of(scoping, id) {
+            Some(sym) => aliases.get(&sym).cloned(),
+            None if GLOBAL_OBJECTS.contains(&id.name.as_str()) => Some(String::new()),
+            None => Some(id.name.as_str().to_owned()),
+        },
+        Expression::StaticMemberExpression(m) => member(&m.object, m.property.name.as_str()),
+        Expression::ComputedMemberExpression(m) => {
+            member(&m.object, constant_string(&m.expression)?)
+        }
+        Expression::ParenthesizedExpression(p) => global_chain(&p.expression, scoping, aliases),
+        Expression::TSAsExpression(e) => global_chain(&e.expression, scoping, aliases),
+        Expression::TSNonNullExpression(e) => global_chain(&e.expression, scoping, aliases),
+        _ => None,
+    }
+}
+
+/// Collects [`Aliases`] for the whole file, in source order so an alias of an alias resolves.
+struct AliasCollector<'s> {
+    scoping: &'s Scoping,
+    aliases: Aliases,
+}
+
+impl<'a> Visit<'a> for AliasCollector<'_> {
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let Some(chain) = d
+            .init
+            .as_ref()
+            .and_then(|init| global_chain(init, self.scoping, &self.aliases))
+        {
+            match &d.id {
+                BindingPattern::BindingIdentifier(id) => {
+                    if let Some(sym) = id.symbol_id.get() {
+                        self.aliases.insert(sym, chain);
+                    }
+                }
+                // `const { now } = Date; const { random: r } = Math;`
+                BindingPattern::ObjectPattern(obj) => {
+                    for prop in &obj.properties {
+                        if let PropertyKey::StaticIdentifier(k) = &prop.key
+                            && let BindingPattern::BindingIdentifier(bind) = &prop.value
+                            && let Some(sym) = bind.symbol_id.get()
+                        {
+                            let path = if chain.is_empty() {
+                                k.name.as_str().to_owned()
+                            } else {
+                                format!("{chain}.{}", k.name)
+                            };
+                            self.aliases.insert(sym, path);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk::walk_variable_declarator(self, d);
+    }
+}
+
+/// A function that may be handed to `ctx.mutate`, which passes it the Cell's storage first.
+#[derive(Clone, Copy)]
+enum SqlFn<'b, 'a> {
+    Arrow(&'b ArrowFunctionExpression<'a>),
+    Function(&'b Function<'a>),
+}
+
+impl<'b, 'a> SqlFn<'b, 'a> {
+    fn of(expr: &'b Expression<'a>) -> Option<Self> {
+        match expr {
+            Expression::ArrowFunctionExpression(a) => Some(Self::Arrow(a)),
+            Expression::FunctionExpression(f) => Some(Self::Function(f)),
+            _ => None,
+        }
+    }
+}
+
+/// Finds `<storage>.exec|run|get|all(<constant SQL>)` calls on one storage binding.
+struct SqlCallFinder<'s> {
+    scoping: &'s Scoping,
+    storage: SymbolId,
+    found: Vec<(Span, String)>,
+}
+
+impl<'a> Visit<'a> for SqlCallFinder<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(m) = &call.callee
+            && matches!(m.property.name.as_str(), "exec" | "run" | "get" | "all")
+            && let Expression::Identifier(id) = &m.object
+            && symbol_of(self.scoping, id) == Some(self.storage)
+            && let Some(arg) = call.arguments.first().and_then(|a| a.as_expression())
+            && let Some(sql) = constant_string(arg)
+        {
+            let quoted = arg.span();
+            self.found
+                .push((Span::new(quoted.start + 1, quoted.end - 1), sql.to_owned()));
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
 const MUTATING_METHODS: &[&str] = &[
     "push",
     "pop",
@@ -579,7 +724,12 @@ struct Tier1Visitor<'a> {
     outer_const_symbols: HashSet<SymbolId>,
     durable_local_symbols: HashSet<SymbolId>,
     step_tainted_symbols: HashSet<SymbolId>,
-    nondet_aliases: HashMap<SymbolId, &'static str>,
+    aliases: Aliases,
+    /// Top-level functions, and function members of top-level object literals (by member name;
+    /// empty for the binding itself).
+    sql_fns: HashMap<(SymbolId, String), SqlFn<'a, 'a>>,
+    /// Start offsets of SQL texts already validated: a shared callback is reported once.
+    sql_checked: HashSet<u32>,
     diagnostics: Vec<PremierDiagnostic>,
 }
 
@@ -636,6 +786,109 @@ impl<'a> Tier1Visitor<'a> {
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+
+    fn collect_sql_fns(&mut self, program: &'a Program<'a>) {
+        for stmt in &program.body {
+            let (func, vars) = match stmt {
+                Statement::FunctionDeclaration(f) => (Some(f.as_ref()), None),
+                Statement::VariableDeclaration(vd) => (None, Some(vd.as_ref())),
+                Statement::ExportDeclaration(exp) => match &exp.declaration {
+                    Declaration::FunctionDeclaration(f) => (Some(f.as_ref()), None),
+                    Declaration::VariableDeclaration(vd) => (None, Some(vd.as_ref())),
+                    _ => (None, None),
+                },
+                _ => (None, None),
+            };
+            if let Some(f) = func
+                && let Some(sym) = f.id.as_ref().and_then(|id| id.symbol_id.get())
+            {
+                self.sql_fns
+                    .insert((sym, String::new()), SqlFn::Function(f));
+            }
+            for d in vars.iter().flat_map(|vd| &vd.declarations) {
+                let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) else {
+                    continue;
+                };
+                let Some(sym) = id.symbol_id.get() else {
+                    continue;
+                };
+                if let Some(f) = SqlFn::of(init) {
+                    self.sql_fns.insert((sym, String::new()), f);
+                } else if let Expression::ObjectExpression(obj) = init {
+                    for prop in &obj.properties {
+                        let (key, f) = match prop {
+                            ObjectPropertyKind::ObjectProperty(p) => (&p.key, SqlFn::of(&p.value)),
+                            ObjectPropertyKind::MethodProperty(m) => {
+                                (&m.key, Some(SqlFn::Function(&m.value)))
+                            }
+                            ObjectPropertyKind::SpreadProperty(_) => continue,
+                        };
+                        if let (PropertyKey::StaticIdentifier(k), Some(f)) = (key, f) {
+                            self.sql_fns.insert((sym, k.name.as_str().to_owned()), f);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Validate the constant SQL a `ctx.mutate` callback runs on its storage parameter. Seen:
+    /// an inline function, and a function or object-literal member declared at the top of this
+    /// file. SQL that is not a constant, and callbacks from other files, are not checked.
+    fn check_mutate_sql(&mut self, callback: &Argument<'a>) {
+        let local = |id, member: &str| {
+            let sym = symbol_of(self.scoping, id)?;
+            self.sql_fns.get(&(sym, member.to_owned())).copied()
+        };
+        let f = match callback {
+            Argument::ArrowFunctionExpression(a) => Some(SqlFn::Arrow(a)),
+            Argument::FunctionExpression(f) => Some(SqlFn::Function(f)),
+            Argument::Identifier(id) => local(id, ""),
+            Argument::StaticMemberExpression(m) => match &m.object {
+                Expression::Identifier(id) => local(id, m.property.name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(f) = f else { return };
+        let params = match f {
+            SqlFn::Arrow(a) => &a.params,
+            SqlFn::Function(f) => &f.params,
+        };
+        let Some(BindingPattern::BindingIdentifier(storage)) =
+            params.items.first().map(|p| &p.pattern)
+        else {
+            return;
+        };
+        let Some(storage) = storage.symbol_id.get() else {
+            return;
+        };
+        let mut finder = SqlCallFinder {
+            scoping: self.scoping,
+            storage,
+            found: Vec::new(),
+        };
+        match f {
+            SqlFn::Arrow(a) => finder.visit_arrow_function_expression(a),
+            SqlFn::Function(f) => {
+                if let Some(body) = &f.body {
+                    finder.visit_function_body(body);
+                }
+            }
+        }
+        for (span, sql) in finder.found {
+            if self.sql_checked.insert(span.start)
+                && let Err((code, message)) = validate_sqlite_query(&sql)
+            {
+                self.push_error(
+                    code,
+                    span,
+                    message,
+                    Some("Run one SELECT/INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX statement on your own tables"),
+                );
             }
         }
     }
@@ -764,7 +1017,7 @@ impl<'a> Tier1Visitor<'a> {
 
     fn check_nondet_chain(&mut self, chain: &str, span: Span) {
         match chain {
-            "Date.now" | "performance.now" => {
+            "Date" | "Date.now" | "performance.now" => {
                 self.push_error(
                     "PREMIER_E243",
                     span,
@@ -810,56 +1063,6 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         if self.in_durable_orchestrator() {
             for d in &decl.declarations {
                 Self::collect_binding_symbols(&d.id, &mut self.durable_local_symbols);
-                if let Some(init) = &d.init {
-                    // Alias tracking: `const rng = Math.random;`
-                    if let BindingPattern::BindingIdentifier(id) = &d.id
-                        && let Some(sym) = id.symbol_id.get()
-                        && let Some(chain) = Self::static_member_chain(init)
-                    {
-                        match chain.as_str() {
-                            "Math.random" => {
-                                self.nondet_aliases.insert(sym, "Math.random");
-                            }
-                            "Date.now" => {
-                                self.nondet_aliases.insert(sym, "Date.now");
-                            }
-                            "performance.now" => {
-                                self.nondet_aliases.insert(sym, "performance.now");
-                            }
-                            "crypto.randomUUID" => {
-                                self.nondet_aliases.insert(sym, "crypto.randomUUID");
-                            }
-                            _ => {}
-                        }
-                    }
-                    // Destructuring alias tracking: `const { now } = Date; const { random } = Math;`
-                    if let BindingPattern::ObjectPattern(obj) = &d.id
-                        && let Expression::Identifier(src_id) = init
-                    {
-                        for prop in &obj.properties {
-                            if let oxc_ast::ast::PropertyKey::StaticIdentifier(k) = &prop.key
-                                && let BindingPattern::BindingIdentifier(bind_id) = &prop.value
-                                && let Some(sym) = bind_id.symbol_id.get()
-                            {
-                                match (src_id.name.as_str(), k.name.as_str()) {
-                                    ("Date", "now") => {
-                                        self.nondet_aliases.insert(sym, "Date.now");
-                                    }
-                                    ("Math", "random") => {
-                                        self.nondet_aliases.insert(sym, "Math.random");
-                                    }
-                                    ("performance", "now") => {
-                                        self.nondet_aliases.insert(sym, "performance.now");
-                                    }
-                                    ("crypto", "randomUUID") => {
-                                        self.nondet_aliases.insert(sym, "crypto.randomUUID");
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
         if self.in_step_inside_durable() {
@@ -901,7 +1104,6 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             self.durable_functions_found += 1;
             self.durable_depth += 1;
             let saved_locals = std::mem::take(&mut self.durable_local_symbols);
-            let saved_aliases = std::mem::take(&mut self.nondet_aliases);
             let saved_ctx = match durable_ctx_name(call) {
                 Ok(name) => std::mem::replace(&mut self.ctx_name, name.to_owned()),
                 Err(span) => {
@@ -927,7 +1129,6 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             }
             self.ctx_name = saved_ctx;
             self.durable_local_symbols = saved_locals;
-            self.nondet_aliases = saved_aliases;
             self.durable_depth -= 1;
             return;
         }
@@ -983,7 +1184,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                     Some("Return the updated value from `ctx.step` instead of mutating outer durable bindings"),
                 );
             } else if matches!(
-                Self::static_member_chain(&call.callee).as_deref(),
+                global_chain(&call.callee, self.scoping, &self.aliases).as_deref(),
                 Some(
                     "Object.assign"
                         | "Object.defineProperty"
@@ -1010,9 +1211,17 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         }
 
         if self.in_durable_orchestrator() {
-            // E240 / E221 / aliased E243 on direct identifier calls
-            if let Expression::Identifier(id) = &call.callee {
-                match id.name.as_str() {
+            if let Expression::StaticMemberExpression(m) = &call.callee
+                && m.property.name == "mutate"
+                && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
+                && let Some(callback) = call.arguments.get(1)
+            {
+                self.check_mutate_sql(callback);
+            }
+
+            // E240 / E221 / E243 on calls of a global, however it is spelled
+            if let Some(chain) = global_chain(&call.callee, self.scoping, &self.aliases) {
+                match chain.as_str() {
                     "eval" => {
                         self.push_error(
                             "PREMIER_E240",
@@ -1026,8 +1235,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                             "PREMIER_E221",
                             call.span,
                             format!(
-                                "Unmanaged timer `{}` is forbidden inside `premier.durable` scopes",
-                                id.name
+                                "Unmanaged timer `{chain}` is forbidden inside `premier.durable` scopes"
                             ),
                             Some("Use `await ctx.sleep(ms)` for durable, hibernation-safe timers"),
                         );
@@ -1040,14 +1248,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                             Some("Wrap network I/O in `await ctx.step(\"fetch\", async () => fetch(...))`"),
                         );
                     }
-                    _ => {
-                        if let Some(ref_id) = id.reference_id.get()
-                            && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
-                            && let Some(orig) = self.nondet_aliases.get(&sym).copied()
-                        {
-                            self.check_nondet_chain(orig, call.span);
-                        }
-                    }
+                    _ => self.check_nondet_chain(&chain, call.span),
                 }
             }
 
@@ -1076,11 +1277,6 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                         );
                     }
                 }
-            }
-
-            // E243 / E221 on static member chains
-            if let Some(chain) = Self::static_member_chain(&call.callee) {
-                self.check_nondet_chain(&chain, call.span);
             }
         }
 
@@ -1181,16 +1377,16 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
 
     fn visit_new_expression(&mut self, expr: &NewExpression<'a>) {
         if self.in_durable_orchestrator()
-            && let Expression::Identifier(id) = &expr.callee
+            && let Some(chain) = global_chain(&expr.callee, self.scoping, &self.aliases)
         {
-            if id.name == "Function" {
+            if chain == "Function" {
                 self.push_error(
                     "PREMIER_E240",
                     expr.span,
                     "Dynamic `new Function(...)` is forbidden inside `premier.durable` scopes",
                     None,
                 );
-            } else if id.name == "Date" && expr.arguments.is_empty() {
+            } else if chain == "Date" && expr.arguments.is_empty() {
                 self.push_error(
                     "PREMIER_E243",
                     expr.span,
@@ -1588,6 +1784,16 @@ mod tests {
 
         // Clean application queries still pass
         for ok_stmt in [
+            "INSERT OR REPLACE INTO refunds (id, amount) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO refunds (id, amount) VALUES (?1, ?2)",
+            "INSERT INTO refunds (id, amount) VALUES (:id, :amount) ON CONFLICT(id) DO UPDATE SET amount = excluded.amount",
+            "INSERT INTO refunds (id) VALUES (?) RETURNING id",
+            "SELECT r.id, COUNT(*) AS n FROM refunds r LEFT JOIN orders o ON o.id = r.order_id WHERE r.amount > ? GROUP BY r.id HAVING n > 1 ORDER BY n DESC LIMIT 10 OFFSET 5",
+            "SELECT json_extract(body, '$.id') FROM refunds WHERE id IN (SELECT id FROM orders)",
+            "WITH recent AS (SELECT id FROM refunds ORDER BY created_at DESC LIMIT 5) SELECT id FROM recent",
+            "CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, amount INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP) STRICT",
+            "CREATE TABLE IF NOT EXISTS pairs (a TEXT, b TEXT, PRIMARY KEY (a, b)) WITHOUT ROWID",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_refunds_order ON refunds(order_id) WHERE order_id IS NOT NULL",
             "SELECT id, amount FROM refunds WHERE tenant_id = ?",
             "INSERT INTO refunds (id, amount) VALUES (?, ?)",
             "UPDATE refunds SET status = 'approved' WHERE id = ?",

@@ -14,7 +14,8 @@ name = "premier-lsp"
 path = "src/main.rs"
 
 [dependencies]
-premier_analyzer = { path = "../premier_analyzer" }
+premier_ir = { path = "../premier_ir" }
+premier_lower = { path = "../premier_lower" }
 premier_oxc = { path = "../premier_oxc" }
 serde.workspace = true
 serde_json.workspace = true

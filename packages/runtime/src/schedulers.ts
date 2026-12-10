@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Zero-dependency V8-ICU `hourCycle: "h23"` Cron Scheduler & Exact Integer GCRA Rate Limiter
+// Cron next-fire-time in any IANA time zone (Intl only, no dependency) and an integer GCRA rate limiter.
 
 export type DstPolicy = "advance" | "skip";
 
-interface ParsedCron {
+/** What `parseCron` returns and `nextCronFireUtcMs` also accepts: the allowed values of each of the five fields. */
+export interface ParsedCron {
   minutes: Set<number>;
   hours: Set<number>;
   days: Set<number>;
   months: Set<number>;
+  /** 0 = Sunday .. 6 = Saturday (a `7` in the expression is stored as 0). */
   weekdays: Set<number>;
 }
 
@@ -18,29 +20,21 @@ const WEEKDAY_MAP: Record<string, number> = {
 function parseField(field: string, min: number, max: number): Set<number> {
   const out = new Set<number>();
   for (const part of field.split(",")) {
-    const [rangePart, stepPart] = part.split("/");
-    const step = stepPart ? Number(stepPart) : 1;
-    if (!Number.isInteger(step) || step <= 0) throw new Error(`Invalid cron step: ${part}`);
-    let lo = min;
-    let hi = max;
-    if (rangePart !== "*") {
-      if (rangePart.includes("-")) {
-        const [a, b] = rangePart.split("-").map(Number);
-        lo = a;
-        hi = b;
-      } else {
-        lo = Number(rangePart);
-        hi = lo;
-      }
-    }
-    if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < min || hi > max || lo > hi) {
-      throw new Error(`Invalid cron field "${field}" (bounds ${min}..${max})`);
-    }
+    // `*`, `n`, `a-b`, each with an optional `/step`. Names (MON, JAN) are not supported.
+    const m = /^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(part);
+    if (!m) throw new Error(`Invalid cron field "${field}"`);
+    const step = m[3] === undefined ? 1 : Number(m[3]);
+    if (step <= 0) throw new Error(`Invalid cron step: ${part}`);
+    const lo = m[1] === undefined ? min : Number(m[1]);
+    // `5/15` runs from 5 to the end of the field, as in standard cron.
+    const hi = m[2] !== undefined ? Number(m[2]) : m[1] === undefined || m[3] !== undefined ? max : lo;
+    if (lo < min || hi > max || lo > hi) throw new Error(`Invalid cron field "${field}" (bounds ${min}..${max})`);
     for (let v = lo; v <= hi; v += step) out.add(v);
   }
   return out;
 }
 
+/** Parse a 5-field cron expression (minute hour day-of-month month day-of-week). Throws on anything it cannot mean. */
 export function parseCron(expr: string): ParsedCron {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 5) throw new Error(`Cron expression must have 5 fields: "${expr}"`);
@@ -49,7 +43,7 @@ export function parseCron(expr: string): ParsedCron {
     hours: parseField(parts[1], 0, 23),
     days: parseField(parts[2], 1, 31),
     months: parseField(parts[3], 1, 12),
-    weekdays: parseField(parts[4], 0, 6),
+    weekdays: new Set([...parseField(parts[4], 0, 7)].map((d) => d % 7).sort((x, y) => x - y)),
   };
 }
 
@@ -67,7 +61,7 @@ const FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 function getFormatter(timeZone: string): Intl.DateTimeFormat {
   let fmt = FORMATTER_CACHE.get(timeZone);
   if (!fmt) {
-    // hourCycle: "h23" guarantees midnight is strictly 00, defeating V8's notorious "24:00" bug!
+    // hourCycle "h23": midnight is 00, never 24.
     fmt = new Intl.DateTimeFormat("en-US", {
       timeZone,
       hourCycle: "h23",
@@ -97,92 +91,69 @@ export function getZonedParts(utcMs: number, timeZone: string): ZonedParts {
   return { year, month, day, hour, minute, weekday };
 }
 
+/** How far the zone's wall clock is ahead of UTC at this instant, in milliseconds. */
+function offsetMs(utcMs: number, timeZone: string): number {
+  const p = getZonedParts(utcMs, timeZone);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(utcMs / 60_000) * 60_000;
+}
+
+/** The instant a wall-clock minute happens in a zone: the first one if it happens twice, per `dstPolicy` if it never does. */
+function wallToUtcMs(wallMs: number, timeZone: string, dstPolicy: DstPolicy): number | null {
+  // A day either side brackets any clock change near this wall time.
+  const before = offsetMs(wallMs - 86_400_000, timeZone);
+  const after = offsetMs(wallMs + 86_400_000, timeZone);
+  for (const off of [Math.max(before, after), Math.min(before, after)]) {
+    if (offsetMs(wallMs - off, timeZone) === off) return wallMs - off;
+  }
+  if (dstPolicy === "skip") return null;
+  // The clocks jumped over this minute: find the instant of the jump.
+  let lo = wallMs - after;
+  let hi = wallMs - before;
+  while (hi - lo > 60_000) {
+    const mid = lo + Math.floor((hi - lo) / 120_000) * 60_000;
+    if (offsetMs(mid, timeZone) === after) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
 /**
- * Resolve the next UTC fire timestamp strictly after `fromUtcMs` for a 5-field cron expression
- * in any IANA `timeZone` using zero-bundle V8-ICU (`hourCycle: "h23"`).
+ * The next UTC time, strictly after `fromUtcMs`, at which a 5-field cron expression (or a `parseCron` result) fires in `timeZone`.
  *
- * - Leap-day expressions (`0 0 29 2 *`) jump by whole days/months (< 1 ms).
- * - Fall-back DST folds deduplicate via wall-clock key so ambiguous times never double-fire.
- * - Spring-forward DST gaps fire at the first valid post-gap minute under `"advance"` or skip under `"skip"`.
+ * - Day-of-month and day-of-week: when both are restricted, a day matching either one fires (standard cron); otherwise both must match.
+ * - A wall-clock time that happens twice when clocks go back fires once, the first time.
+ * - A wall-clock time that clocks jump over fires at the instant of the jump under `"advance"`, and not at all that day under `"skip"`.
  */
 export function nextCronFireUtcMs(
-  expr: string,
+  expr: string | ParsedCron,
   fromUtcMs: number,
   timeZone = "UTC",
   dstPolicy: DstPolicy = "advance",
 ): number {
-  const cron = parseCron(expr);
-  const fromLocal = getZonedParts(fromUtcMs, timeZone);
-  const fromWallKey = `${fromLocal.year}-${fromLocal.month}-${fromLocal.day}T${fromLocal.hour}:${fromLocal.minute}`;
+  const cron = typeof expr === "string" ? parseCron(expr) : expr;
+  const hours = [...cron.hours].sort((x, y) => x - y);
+  const minutes = [...cron.minutes].sort((x, y) => x - y);
+  const eitherDay = cron.days.size < 31 && cron.weekdays.size < 7;
+  const from = getZonedParts(fromUtcMs, timeZone);
+  const fromMinuteOfDay = from.hour * 60 + from.minute;
 
-  // Start at the next whole UTC minute strictly > fromUtcMs
-  let candidate = Math.floor(fromUtcMs / 60_000) * 60_000 + 60_000;
-  const maxUtcMs = fromUtcMs + 8 * 366 * 86_400_000; // handles leap years (up to 8y span)
-  let prevParts = getZonedParts(candidate - 60_000, timeZone);
-
-  while (candidate <= maxUtcMs) {
-    const p = getZonedParts(candidate, timeZone);
-    if (!cron.months.has(p.month)) {
-      const jumpDays = Math.max(1, 28 - p.day);
-      candidate += jumpDays * 86_400_000;
-      prevParts = getZonedParts(candidate - 60_000, timeZone);
-      continue;
-    }
-    if (!cron.days.has(p.day) || !cron.weekdays.has(p.weekday)) {
-      // Jump to start of next local day (re-align cleanly to midnight if > 2h away)
-      const remMins = (23 - p.hour) * 60 + (60 - p.minute);
-      candidate += (remMins > 60 ? remMins - 60 : remMins) * 60_000;
-      prevParts = getZonedParts(candidate - 60_000, timeZone);
-      continue;
-    }
-    // Detect spring-forward DST gap BEFORE hour-skipping so post-gap 03:00 fires for skipped 02:30!
-    const prevMinOfDay = prevParts.hour * 60 + prevParts.minute;
-    const curMinOfDay = p.hour * 60 + p.minute;
-    if (
-      dstPolicy === "advance" &&
-      prevParts.year === p.year &&
-      prevParts.month === p.month &&
-      prevParts.day === p.day &&
-      curMinOfDay > prevMinOfDay + 1
-    ) {
-      for (let skipped = prevMinOfDay + 1; skipped < curMinOfDay; skipped++) {
-        const sh = Math.floor(skipped / 60);
-        const sm = skipped % 60;
-        if (cron.hours.has(sh) && cron.minutes.has(sm)) {
-          return candidate;
-        }
+  // Walk the zone's calendar days (as UTC dates, which have no clock changes); 8 years reaches the next 29 February from anywhere.
+  let dayMs = Date.UTC(from.year, from.month - 1, from.day);
+  for (let i = 0; i < 8 * 366; i++, dayMs += 86_400_000) {
+    const date = new Date(dayMs);
+    if (!cron.months.has(date.getUTCMonth() + 1)) continue;
+    const dom = cron.days.has(date.getUTCDate());
+    const dow = cron.weekdays.has(date.getUTCDay());
+    if (eitherDay ? !dom && !dow : !dom || !dow) continue;
+    for (const h of hours) {
+      for (const m of minutes) {
+        if (i === 0 && h * 60 + m < fromMinuteOfDay) continue;
+        const at = wallToUtcMs(dayMs + (h * 60 + m) * 60_000, timeZone, dstPolicy);
+        if (at !== null && at > fromUtcMs) return at;
       }
     }
-
-    if (!cron.hours.has(p.hour)) {
-      const nextHourCheck = candidate + (60 - p.minute) * 60_000;
-      const np = getZonedParts(nextHourCheck, timeZone);
-      const skippedDstGap =
-        dstPolicy === "advance" &&
-        np.year === p.year &&
-        np.month === p.month &&
-        np.day === p.day &&
-        np.hour > p.hour + 1;
-      if (!skippedDstGap) {
-        prevParts = getZonedParts(nextHourCheck - 60_000, timeZone);
-        candidate = nextHourCheck;
-        continue;
-      }
-    }
-
-    if (cron.hours.has(p.hour) && cron.minutes.has(p.minute)) {
-      const wallKey = `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
-      // Fall-back DST fold dedup: never fire twice for the same local wall-clock timestamp!
-      if (wallKey !== fromWallKey) {
-        return candidate;
-      }
-    }
-
-    prevParts = p;
-    candidate += 60_000;
   }
-
-  throw new Error(`No cron match found within 8 years for "${expr}" in ${timeZone}`);
+  throw new Error(`No cron match within 8 years in ${timeZone}`);
 }
 
 export interface GcraDecision {
@@ -192,8 +163,8 @@ export interface GcraDecision {
 }
 
 /**
- * Exact integer Generic Cell Rate Algorithm (GCRA) rate limiter - zero floating-point drift,
- * single-row SQLite state (`tat_ms`), zero background refill timers!
+ * Generic Cell Rate Algorithm in whole milliseconds. The only state is `tatMs` (the theoretical arrival time):
+ * store `newTatMs` when the call is allowed, and pass it back in next time.
  */
 export function evaluateGcra(opts: {
   tatMs: number;

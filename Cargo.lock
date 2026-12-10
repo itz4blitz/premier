@@ -633,6 +633,7 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_parser",
+ "oxc_semantic",
  "oxc_span",
  "premier_oxc",
  "rustc-hash",
@@ -700,7 +701,8 @@ dependencies = [
 name = "premier_lsp"
 version = "0.1.0"
 dependencies = [
- "premier_analyzer",
+ "premier_ir",
+ "premier_lower",
  "premier_oxc",
  "serde",
  "serde_json",

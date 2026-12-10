@@ -17,8 +17,8 @@ use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use premier_oxc::{
-    DiagnosticSeverity, LineCol, LineIndex, PremierDiagnostic, durable_ctx_name, durable_op_name,
-    is_premier_durable_call,
+    DURABLE_CTX_OPS, DURABLE_FREE_OPS, DiagnosticSeverity, LineCol, LineIndex, PremierDiagnostic,
+    durable_ctx_name, durable_op_name, is_premier_durable_call,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,15 @@ pub struct CheckpointMeta {
     pub resume_pc: usize,
     pub kind: SuspendKind,
     pub label: String,
+    /// Slots the resume block reads from the stored frame.
     pub live_slots: Vec<String>,
+    /// Slot the runtime writes the operation's result into before that block runs.
+    #[serde(default)]
+    pub result_slot: Option<String>,
+    /// For a fan-out: the durable operations inside it, in source order, as `op(label)`. Their
+    /// step rows are stored as each branch commits, keyed by branch position and label.
+    #[serde(default)]
+    pub branch_ops: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +74,12 @@ pub struct ExRegion {
     pub finally_pc: Option<usize>,
     pub after_finally_pc: usize,
     pub depth: u16,
+    /// Slots the `catch` / `finally` block can still read when an exception enters it. The
+    /// runtime checkpoints the frame there and keeps only these.
+    #[serde(default)]
+    pub catch_live: Vec<String>,
+    #[serde(default)]
+    pub finally_live: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,14 +93,6 @@ pub enum CfgInstr {
     /// Execute a non-suspending expression statement.
     ExecExpr {
         expr_js: String,
-        used_slots: Vec<String>,
-    },
-    /// Save pending completion (`{ t: 1, v }` for return, `{ t: 2, target }` for break/continue)
-    /// before jumping into an enclosing `finally` block.
-    SetPendingComp {
-        kind: u8,
-        expr_js: Option<String>,
-        target_pc: Option<usize>,
         used_slots: Vec<String>,
     },
     /// Null dead slots explicitly.
@@ -125,7 +131,13 @@ pub enum CfgTerminator {
         input_js: String,
         used_slots: Vec<String>,
     },
-    EndFinally,
+    /// End of a `finally` block. `comp_slot` holds the pc to continue at (the statement after
+    /// the try, the next `finally` out, or the target of the return/break/continue that came
+    /// through); it is `undefined` when an exception or a cancellation entered the block, and
+    /// then the runtime carries on unwinding.
+    EndFinally {
+        comp_slot: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +163,11 @@ pub struct CfgFunction {
     pub ex_table: Vec<ExRegion>,
     pub checkpoints: Vec<CheckpointMeta>,
     pub pc_map: Vec<PcMapEntry>,
+    /// Compensation handlers lifted out of the frame: (handler id, `($c, $arg, $cctx) => ...`,
+    /// sorted names of what it captures). A call site passes `{ $handler: id, $captures: {...} }`
+    /// instead of the function.
+    #[serde(default)]
+    pub compensations: Vec<(String, String, Vec<String>)>,
     pub bundle_hash: String,
     pub replay_plan_hash: String,
 }
@@ -355,27 +372,81 @@ pub fn verify_ir(func: &CfgFunction) -> Result<(), Vec<String>> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplayCompatVerdict {
     Safe,
-    BreakingReplay { reason: String },
+    BreakingReplay { changes: Vec<String> },
 }
 
-/// Compare two compiled workflow versions structurally using their suspension graph.
+/// Compare two builds of a workflow. `Safe` exactly when their `replay_plan_hash` is equal, which
+/// is when a frame stored by one can be resumed by the other; otherwise say what differs.
 pub fn compare_replay_compatibility(old: &CfgFunction, new: &CfgFunction) -> ReplayCompatVerdict {
     if old.replay_plan_hash == new.replay_plan_hash {
         return ReplayCompatVerdict::Safe;
     }
-    let old_seq: Vec<(&SuspendKind, &str)> = old
-        .checkpoints
-        .iter()
-        .map(|c| (&c.kind, c.label.as_str()))
-        .collect();
-    let new_seq: Vec<(&SuspendKind, &str)> = new
-        .checkpoints
-        .iter()
-        .map(|c| (&c.kind, c.label.as_str()))
-        .collect();
-    ReplayCompatVerdict::BreakingReplay {
-        reason: format!("Suspension graph changed: old={old_seq:?} vs new={new_seq:?}"),
+    let show = |c: &CheckpointMeta| {
+        format!(
+            "{:?} `{}` at pc {} resuming at pc {} with slots [{}] and its result in {}{}",
+            c.kind,
+            c.label,
+            c.pc,
+            c.resume_pc,
+            c.live_slots.join(", "),
+            c.result_slot.as_deref().unwrap_or("no slot"),
+            if c.branch_ops.is_empty() {
+                String::new()
+            } else {
+                format!(", running [{}]", c.branch_ops.join(", "))
+            }
+        )
+    };
+    let mut changes = Vec::new();
+    for i in 0..old.checkpoints.len().max(new.checkpoints.len()) {
+        match (old.checkpoints.get(i), new.checkpoints.get(i)) {
+            (Some(o), Some(n)) if show(o) != show(n) => changes.push(format!(
+                "checkpoint {} changed: was {}, now {}",
+                i + 1,
+                show(o),
+                show(n)
+            )),
+            (Some(o), None) => changes.push(format!("checkpoint {} removed: {}", i + 1, show(o))),
+            (None, Some(n)) => changes.push(format!("checkpoint {} added: {}", i + 1, show(n))),
+            _ => {}
+        }
     }
+    if old.param_input != new.param_input {
+        changes.push(format!(
+            "input slot changed: was {:?}, now {:?}",
+            old.param_input, new.param_input
+        ));
+    }
+    if serde_json::to_string(&old.ex_table).unwrap()
+        != serde_json::to_string(&new.ex_table).unwrap()
+    {
+        changes.push("try/catch/finally layout changed".to_owned());
+    }
+    let captures_of = |f: &CfgFunction, id: &str| -> Option<String> {
+        f.compensations
+            .iter()
+            .find(|(i, ..)| i == id)
+            .map(|(_, _, captures)| captures.join(", "))
+    };
+    for (id, _, _) in &old.compensations {
+        match (captures_of(old, id), captures_of(new, id)) {
+            (Some(o), Some(n)) if o != n => changes.push(format!(
+                "compensation `{id}` changed its captures: was [{o}], now [{n}]"
+            )),
+            (_, None) => changes.push(format!("compensation `{id}` removed")),
+            _ => {}
+        }
+    }
+    for (id, _, _) in &new.compensations {
+        if captures_of(old, id).is_none() {
+            changes.push(format!("compensation `{id}` added"));
+        }
+    }
+    if changes.is_empty() {
+        // What is left of the hash: the workflow name, and where a finally block continues.
+        changes.push("frame layout changed".to_owned());
+    }
+    ReplayCompatVerdict::BreakingReplay { changes }
 }
 
 const DURABLE_SHAPE_FIX: &str = "Write `export const Name = premier.durable({ name: \"...\" }, async (ctx, input) => { ... });`";
@@ -397,6 +468,10 @@ fn diag(
         suggested_fix: Some(fix.to_owned()),
     }
 }
+
+/// Message of the diagnostic for a file with nothing to compile (an editor has no use for it).
+pub const NO_DURABLE_DECLARATION: &str =
+    "No `premier.durable(...)` declaration to compile in this file";
 
 /// Parse a TypeScript source file, run `premier_analyzer`, and build verified Small CFG IR +
 /// backward liveness + `PC_MAP` for every `premier.durable(...)` declaration. Every other
@@ -484,7 +559,7 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
             &line_index,
             "PREMIER_E104",
             Span::new(0, 0),
-            "No `premier.durable(...)` declaration to compile in this file",
+            NO_DURABLE_DECLARATION,
             DURABLE_SHAPE_FIX,
         ));
     }
@@ -564,7 +639,16 @@ fn lower_durable_decl(
         builder.lower_input_param(param);
     }
     match body {
-        Ok(body) => builder.lower_body(body),
+        Ok(body) => {
+            builder.non_storable = premier_analyzer::non_storable_bindings(
+                cx.source,
+                cx.line_index,
+                cx.scoping,
+                body,
+                ctx_name,
+            );
+            builder.lower_body(body)
+        }
         Err(expr) => builder.lower_return(expr.span(), Some(expr)),
     }
     let (mut cfg, diagnostics) = builder.finish();
@@ -673,19 +757,29 @@ fn rewrite_expr_with_slots(
     expr: &Expression<'_>,
     scoping: &Scoping,
     sym_to_slot: &FxHashMap<SymbolId, String>,
-    fallback_slots: &FxHashSet<String>,
     replaced: Vec<Replaced>,
 ) -> Lowered {
-    let base_span = expr.span();
     let mut collector = FreeSlotCollector {
         scoping,
         sym_to_slot,
-        fallback_slots,
-        shadowed: FxHashSet::default(),
+        lift: None,
         hits: Vec::new(),
+        captures: Vec::new(),
+        problems: Vec::new(),
     };
     collector.visit_expression(expr);
+    splice(source, expr, replaced, collector.hits)
+}
 
+/// `expr`'s source text with `replaced` and the identifier `hits` applied and TypeScript
+/// assertions dropped, plus the slots the applied edits read.
+fn splice(
+    source: &str,
+    expr: &Expression<'_>,
+    replaced: Vec<Replaced>,
+    hits: Vec<(Span, String, String)>,
+) -> Lowered {
+    let base_span = expr.span();
     let mut ts_strips: Vec<Span> = Vec::new();
     TsAssertionStripper {
         strips: &mut ts_strips,
@@ -696,9 +790,7 @@ fn rewrite_expr_with_slots(
     // identifier hits inside it, which are then skipped as overlapping.
     let mut edits = replaced;
     edits.extend(
-        collector
-            .hits
-            .into_iter()
+        hits.into_iter()
             .map(|(sp, text, slot)| (sp, text, vec![slot])),
     );
     edits.extend(
@@ -744,57 +836,90 @@ impl<'a> Visit<'a> for TsAssertionStripper<'a> {
     }
 }
 
+/// A name a lifted compensation reads from `$c`: (name, its value at the call site, the handler
+/// binding when it is one).
+type Capture = (String, String, Option<SymbolId>);
+
 struct FreeSlotCollector<'a> {
     scoping: &'a Scoping,
     sym_to_slot: &'a FxHashMap<SymbolId, String>,
-    fallback_slots: &'a FxHashSet<String>,
-    shadowed: FxHashSet<String>,
+    /// Set while collecting inside a compensation handler that is being lifted out of the frame
+    /// (its span, and the durable handler's context name). Names are then read from the stored
+    /// captures `$c`, and a binding of an enclosing callback (a `ctx.map` item) is one as well.
+    lift: Option<(Span, &'a str)>,
     /// (span, replacement text, slot read)
     hits: Vec<(Span, String, String)>,
+    captures: Vec<Capture>,
+    /// What makes the handler impossible to lift.
+    problems: Vec<(Span, String)>,
 }
 
 impl<'a> FreeSlotCollector<'a> {
-    fn resolve_slot(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> Option<String> {
-        if let Some(ref_id) = id.reference_id.get()
-            && let Some(sym) = self.scoping.get_reference(ref_id).symbol_id()
-            && let Some(slot) = self.sym_to_slot.get(&sym)
-        {
-            return Some(slot.clone());
+    fn prefix(&self) -> &'static str {
+        if self.lift.is_some() { "$c." } else { "$f.s." }
+    }
+
+    /// By symbol, never by name: a callback's own parameter, local or catch parameter that
+    /// shares a handler variable's name is a different binding and stays as written.
+    fn resolve_slot(&mut self, id: &oxc_ast::ast::IdentifierReference<'_>) -> Option<String> {
+        let reference = self.scoping.get_reference(id.reference_id.get()?);
+        let sym = reference.symbol_id()?;
+        let slot = self.sym_to_slot.get(&sym).cloned();
+        let Some((lifted, ctx)) = self.lift else {
+            return slot;
+        };
+        let is_slot = slot.is_some();
+        let name = match slot {
+            Some(slot) => slot,
+            None => {
+                let decl = self.scoping.symbol_span(sym);
+                if self.scoping.symbol_scope_id(sym) == self.scoping.root_scope_id()
+                    || (decl.start >= lifted.start && decl.end <= lifted.end)
+                {
+                    return None; // module scope, or the lifted function's own parameters and locals
+                }
+                id.name.as_str().to_owned()
+            }
+        };
+        if !is_slot && name == ctx {
+            self.problems.push((
+                id.span,
+                format!("A compensation runs when the workflow is rolling back, so it cannot use `{ctx}`"),
+            ));
+        } else if reference.is_write() {
+            self.problems.push((
+                id.span,
+                format!(
+                    "A compensation gets a stored copy of `{}`, so assigning to it would be lost",
+                    id.name
+                ),
+            ));
         }
-        let name = id.name.as_str();
-        if self.fallback_slots.contains(name) && !self.shadowed.contains(name) {
-            return Some(name.to_owned());
+        if !self.captures.iter().any(|(n, ..)| *n == name) {
+            let at_site = if is_slot {
+                format!("$f.s.{name}")
+            } else {
+                name.clone()
+            };
+            self.captures
+                .push((name.clone(), at_site, is_slot.then_some(sym)));
         }
-        None
+        Some(name)
     }
 }
 
 impl<'a> Visit<'a> for FreeSlotCollector<'a> {
-    fn visit_arrow_function_expression(
-        &mut self,
-        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
-    ) {
-        let mut added = Vec::new();
-        for p in &arrow.params.items {
-            collect_pattern_names(&p.pattern, &mut added);
-        }
-        for n in &added {
-            self.shadowed.insert(n.clone());
-        }
-        walk::walk_arrow_function_expression(self, arrow);
-        for n in added {
-            self.shadowed.remove(&n);
-        }
-    }
-
     fn visit_object_property(&mut self, prop: &oxc_ast::ast::ObjectProperty<'a>) {
         if prop.shorthand
             && let Expression::Identifier(id) = &prop.value
             && let Some(slot) = self.resolve_slot(id)
         {
             let prop_name = id.name.as_str();
-            self.hits
-                .push((id.span, format!("{prop_name}: $f.s.{slot}"), slot));
+            self.hits.push((
+                id.span,
+                format!("{prop_name}: {}{slot}", self.prefix()),
+                slot,
+            ));
             return;
         }
         if !matches!(
@@ -808,7 +933,8 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
 
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
         if let Some(slot) = self.resolve_slot(id) {
-            self.hits.push((id.span, format!("$f.s.{slot}"), slot));
+            self.hits
+                .push((id.span, format!("{}{slot}", self.prefix()), slot));
         }
     }
 
@@ -819,12 +945,177 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
         // `({ a } = v)`: a shorthand target must stay a property name, so spell out `a: <slot>`.
         if let Some(slot) = self.resolve_slot(&prop.binding) {
             let name = prop.binding.name.as_str();
-            self.hits
-                .push((prop.binding.span, format!("{name}: $f.s.{slot}"), slot));
+            self.hits.push((
+                prop.binding.span,
+                format!("{name}: {}{slot}", self.prefix()),
+                slot,
+            ));
         }
         if let Some(init) = &prop.init {
             self.visit_expression(init);
         }
+    }
+}
+
+/// A compensation handler at its call site: the value of `compensate:` in a `ctx.step` options
+/// object, or the handler argument of `ctx.onRollback`.
+struct CompSite {
+    /// What the descriptor replaces: the handler expression, or a whole shorthand property.
+    span: Span,
+    shorthand: bool,
+    /// Where the handler expression starts: one source function is one table entry.
+    key: u32,
+    kind: &'static str,
+    label: String,
+    /// The handler with every captured name read from `$c`.
+    lifted_js: String,
+    captures: Vec<Capture>,
+    problems: Vec<(Span, String)>,
+}
+
+struct CompSiteFinder<'s> {
+    source: &'s str,
+    scoping: &'s Scoping,
+    sym_to_slot: &'s FxHashMap<SymbolId, String>,
+    ctx: &'s str,
+    sites: Vec<CompSite>,
+}
+
+impl CompSiteFinder<'_> {
+    fn lift(
+        &mut self,
+        handler: &Expression<'_>,
+        span: Span,
+        shorthand: bool,
+        kind: &'static str,
+        label: &str,
+    ) {
+        match handler.get_inner_expression() {
+            // The name of a handler registered with the runtime, or no compensation at all.
+            Expression::StringLiteral(_) | Expression::NullLiteral(_) => return,
+            Expression::Identifier(id) if id.name == "undefined" => return,
+            _ => {}
+        }
+        let mut collector = FreeSlotCollector {
+            scoping: self.scoping,
+            sym_to_slot: self.sym_to_slot,
+            lift: Some((handler.span(), self.ctx)),
+            hits: Vec::new(),
+            captures: Vec::new(),
+            problems: Vec::new(),
+        };
+        // Anything else is evaluated when the rollback runs, where it may no longer be a function.
+        if !matches!(
+            handler.get_inner_expression(),
+            Expression::ArrowFunctionExpression(_)
+                | Expression::FunctionExpression(_)
+                | Expression::Identifier(_)
+                | Expression::StaticMemberExpression(_)
+        ) {
+            collector.problems.push((
+                handler.span(),
+                "A compensation must be a function, a reference to one, or the name of a registered handler".into(),
+            ));
+        }
+        collector.visit_expression(handler);
+        let (lifted_js, _) = splice(self.source, handler, Vec::new(), collector.hits);
+        self.sites.push(CompSite {
+            span,
+            shorthand,
+            key: handler.span().start,
+            kind,
+            label: label.to_owned(),
+            lifted_js,
+            captures: collector.captures,
+            problems: collector.problems,
+        });
+    }
+}
+
+impl<'a> Visit<'a> for CompSiteFinder<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(m) = &call.callee
+            && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx)
+        {
+            let label = match call.arguments.first() {
+                Some(Argument::StringLiteral(s)) => s.value.as_str().unwrap_or("?").to_owned(),
+                _ => "?".to_owned(),
+            };
+            match (m.property.name.as_str(), call.arguments.get(1)) {
+                ("step", Some(Argument::ObjectExpression(opts))) => {
+                    for prop in &opts.properties {
+                        let is_comp = |key: &PropertyKey| matches!(key, PropertyKey::StaticIdentifier(k) if k.name == "compensate");
+                        match prop {
+                            ObjectPropertyKind::ObjectProperty(p) if is_comp(&p.key) => {
+                                let span = if p.shorthand { p.span } else { p.value.span() };
+                                self.lift(&p.value, span, p.shorthand, "compensate", &label);
+                            }
+                            ObjectPropertyKind::MethodProperty(p) if is_comp(&p.key) => {
+                                self.sites.push(CompSite {
+                                    span: p.span,
+                                    shorthand: false,
+                                    key: p.span.start,
+                                    kind: "compensate",
+                                    label: label.clone(),
+                                    lifted_js: "undefined".into(),
+                                    captures: Vec::new(),
+                                    problems: vec![(
+                                        p.span,
+                                        "A compensation written as a method or accessor cannot be compiled".into(),
+                                    )],
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ("onRollback", Some(arg)) => {
+                    if let Some(handler) = arg.as_expression() {
+                        self.lift(handler, handler.span(), false, "onRollback", &label);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// Durable operations anywhere inside a fan-out operation, in source order: (span, operation,
+/// label as written).
+struct BranchOpFinder<'c> {
+    ctx: &'c str,
+    source: &'c str,
+    found: Vec<(Span, String, String)>,
+}
+
+impl<'a> Visit<'a> for BranchOpFinder<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `ctx.step(label, ..)` has its label first, `durableGenerate(ctx, label, ..)` second.
+        let op = match &call.callee {
+            Expression::StaticMemberExpression(m)
+                if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx)
+                    && DURABLE_CTX_OPS.contains(&m.property.name.as_str()) =>
+            {
+                Some((m.property.name.as_str(), 0))
+            }
+            Expression::Identifier(id) if DURABLE_FREE_OPS.contains(&id.name.as_str()) => {
+                Some((id.name.as_str(), 1))
+            }
+            _ => None,
+        };
+        if let Some((name, label_at)) = op {
+            // A nested group has no label; its first argument is its branches.
+            let label = match call.arguments.get(label_at) {
+                Some(arg) if !matches!(name, "all" | "race" | "map") => {
+                    arg.span().source_text(self.source)
+                }
+                _ => "",
+            };
+            self.found
+                .push((call.span, name.to_owned(), label.to_owned()));
+        }
+        walk::walk_call_expression(self, call);
     }
 }
 
@@ -1024,31 +1315,6 @@ fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
     })
 }
 
-fn collect_pattern_names(pat: &BindingPattern<'_>, out: &mut Vec<String>) {
-    match pat {
-        BindingPattern::BindingIdentifier(id) => out.push(id.name.as_str().to_owned()),
-        BindingPattern::ObjectPattern(obj) => {
-            for p in &obj.properties {
-                collect_pattern_names(&p.value, out);
-            }
-            if let Some(ref rest) = obj.rest {
-                collect_pattern_names(&rest.argument, out);
-            }
-        }
-        BindingPattern::ArrayPattern(arr) => {
-            for elem in &arr.elements {
-                if let Some(pat) = elem.as_binding_pattern() {
-                    collect_pattern_names(pat, out);
-                }
-            }
-            if let Some(ref rest) = arr.rest {
-                collect_pattern_names(&rest.argument, out);
-            }
-        }
-        BindingPattern::AssignmentPattern(ap) => collect_pattern_names(&ap.left, out),
-    }
-}
-
 #[derive(Debug, Clone)]
 enum ControlFrame {
     Loop {
@@ -1066,9 +1332,26 @@ enum ControlFrame {
         break_pc: usize,
     },
     TryFinally {
-        pending_jumps: Vec<usize>,
-        registered_exits: Vec<usize>,
+        exits: Vec<FinallyExit>,
     },
+}
+
+/// Where a return, break or continue ends up once every `finally` on the way has run.
+#[derive(Debug, Clone)]
+enum ExitDest {
+    Jump(usize),
+    /// Return the value parked in this slot (`None`: plain `return;`).
+    Return(Option<String>),
+}
+
+/// A return/break/continue that leaves through a `finally` that is not lowered yet.
+#[derive(Debug, Clone)]
+struct FinallyExit {
+    from_pc: usize,
+    /// Index of the control frame the destination belongs to; frames above it are left.
+    stop_idx: usize,
+    dest: ExitDest,
+    bump_loop: bool,
 }
 
 struct CfgBuilder<'a> {
@@ -1090,6 +1373,16 @@ struct CfgBuilder<'a> {
     pending_label: Option<String>,
     try_depth: u16,
     finally_extra_succs: FxHashMap<usize, Vec<usize>>,
+    /// Handler bindings that may hold a value no checkpoint can store, and why.
+    non_storable: FxHashMap<SymbolId, String>,
+    /// Where the runtime checkpoints the frame: when the block at this pc suspends, or (`Some`)
+    /// when an exception enters the `catch` or `finally` block starting there.
+    persist_points: Vec<(usize, Span, Option<&'static str>)>,
+    /// By suspend block: the durable operations inside a fan-out (see `CheckpointMeta::branch_ops`).
+    branch_ops: FxHashMap<usize, Vec<String>>,
+    compensations: Vec<(String, String, Vec<String>)>,
+    /// Handler ids already given out, by where the handler expression starts.
+    lifted: FxHashMap<u32, String>,
     current_pc: usize,
     current_terminated: bool,
 }
@@ -1133,6 +1426,11 @@ impl<'a> CfgBuilder<'a> {
             pending_label: None,
             try_depth: 0,
             finally_extra_succs: FxHashMap::default(),
+            non_storable: FxHashMap::default(),
+            persist_points: Vec::new(),
+            branch_ops: FxHashMap::default(),
+            compensations: Vec::new(),
+            lifted: FxHashMap::default(),
             current_pc: 0,
             current_terminated: false,
         }
@@ -1322,15 +1620,95 @@ impl<'a> CfgBuilder<'a> {
         }
     }
 
-    fn rewrite(&self, expr: &Expression<'_>, replaced: Vec<Replaced>) -> Lowered {
-        rewrite_expr_with_slots(
-            self.source,
-            expr,
-            self.scoping,
-            &self.sym_to_slot,
-            &self.slots_set,
-            replaced,
-        )
+    fn rewrite(&mut self, expr: &Expression<'_>, mut replaced: Vec<Replaced>) -> Lowered {
+        replaced.extend(self.lift_compensations(expr));
+        rewrite_expr_with_slots(self.source, expr, self.scoping, &self.sym_to_slot, replaced)
+    }
+
+    /// Lift the compensation handlers in `expr` out of the frame. A closure lives only in the
+    /// isolate that created it, and a cold start between a step and its rollback is the normal
+    /// case. So each handler becomes an entry of the workflow's `compensations` table that reads
+    /// the handler variables it uses from `$c`, and its call site passes
+    /// `{ $handler, $captures }` instead: the runtime stores the captures with the step.
+    fn lift_compensations(&mut self, expr: &Expression<'_>) -> Vec<Replaced> {
+        let mut finder = CompSiteFinder {
+            source: self.source,
+            scoping: self.scoping,
+            sym_to_slot: &self.sym_to_slot,
+            ctx: &self.param_ctx,
+            sites: Vec::new(),
+        };
+        finder.visit_expression(expr);
+        let sites = finder.sites;
+
+        let mut out = Vec::with_capacity(sites.len());
+        for site in sites {
+            let id = match self.lifted.get(&site.key) {
+                Some(id) => id.clone(),
+                None => {
+                    for (span, message) in &site.problems {
+                        self.refuse(
+                            "PREMIER_E111",
+                            *span,
+                            message,
+                            "Write the compensation as an arrow function that only reads handler variables (it gets the step's result as its argument), or pass the name of a handler registered with the runtime",
+                        );
+                    }
+                    // A `ctx.step` is covered by the suspend's own E301 check on the slots it reads.
+                    for (name, _, sym) in &site.captures {
+                        if site.kind == "onRollback"
+                            && let Some(reason) =
+                                sym.and_then(|s| self.non_storable.get(&s)).cloned()
+                        {
+                            self.refuse(
+                                "PREMIER_E301",
+                                site.span,
+                                &format!("Binding `{name}` of {reason} cannot be captured by a rollback handler: captured values are stored"),
+                                "Capture Storable data or a `ctx.secret(...)` SecretRef instead, and build the rest inside the handler",
+                            );
+                        }
+                    }
+                    let base = format!("{}:{}", site.kind, site.label);
+                    let mut id = base.clone();
+                    let mut n = 1;
+                    while self.compensations.iter().any(|(taken, ..)| *taken == id) {
+                        n += 1;
+                        id = format!("{base}#{n}");
+                    }
+                    let mut captured: Vec<String> = site
+                        .captures
+                        .iter()
+                        .map(|(name, ..)| name.clone())
+                        .collect();
+                    captured.sort();
+                    self.compensations.push((
+                        id.clone(),
+                        format!("($c, $arg, $cctx) => ({})($arg, $cctx)", site.lifted_js),
+                        captured,
+                    ));
+                    self.lifted.insert(site.key, id.clone());
+                    id
+                }
+            };
+            let captures: Vec<String> = site
+                .captures
+                .iter()
+                .map(|(name, at_site, _)| format!("{name}: {at_site}"))
+                .collect();
+            let descriptor = format!(
+                "{}{{ $handler: {}, $captures: {{ {} }} }}",
+                if site.shorthand { "compensate: " } else { "" },
+                serde_json::to_string(&id).unwrap(),
+                captures.join(", ")
+            );
+            let slots = site
+                .captures
+                .into_iter()
+                .filter_map(|(name, _, sym)| sym.map(|_| name))
+                .collect();
+            out.push((site.span, descriptor, slots));
+        }
+        out
     }
 
     fn lower_body(&mut self, body: &FunctionBody<'_>) {
@@ -1423,10 +1801,36 @@ impl<'a> CfgBuilder<'a> {
             self.current_terminated = false;
             return;
         }
+        let mut branch_ops = Vec::new();
+        if matches!(
+            kind,
+            SuspendKind::All | SuspendKind::Race | SuspendKind::Map
+        ) {
+            let mut inner = BranchOpFinder {
+                ctx: &self.param_ctx,
+                source: self.source,
+                found: Vec::new(),
+            };
+            inner.visit_expression(op);
+            for (span, name, label) in inner.found {
+                if matches!(name.as_str(), "sleep" | "waitEvent") {
+                    let ctx = self.param_ctx.clone();
+                    self.refuse(
+                        "PREMIER_E110",
+                        span,
+                        &format!("`{ctx}.{name}` cannot wait inside `{ctx}.all`, `{ctx}.race` or `{ctx}.map`: a branch has no checkpoint of its own to park at"),
+                        "Await it before or after the group; for a timeout, pass `{ timeout }` to a `waitEvent` awaited on its own",
+                    );
+                }
+                branch_ops.push(format!("{name}({label})"));
+            }
+        }
         // The op's own arguments may await as well, so they go through the same lowering.
         let (op_expr_js, used_slots) = self.lower_expr_to_js(op);
         let resume_pc = self.new_block();
         self.set_pos(pos);
+        self.persist_points.push((self.current_pc, pos, None));
+        self.branch_ops.insert(self.current_pc, branch_ops);
         self.blocks[self.current_pc].term = CfgTerminator::Suspend {
             kind,
             label,
@@ -1968,17 +2372,33 @@ impl<'a> CfgBuilder<'a> {
         None
     }
 
-    fn emit_jump_to_finally(&mut self, finally_frame_idx: usize, bump_loop: bool) {
+    /// End the current block by leaving for `dest`, which lies outside every control frame from
+    /// `stop_idx` up. Each `finally` in between runs first, innermost first, as in JavaScript:
+    /// the block is handed to the innermost one, which finishes it once its own blocks exist.
+    fn lower_exit(&mut self, stop_idx: usize, dest: ExitDest, bump_loop: bool) {
         let from_pc = self.current_pc;
-        if let ControlFrame::TryFinally { pending_jumps, .. } =
-            &mut self.control_stack[finally_frame_idx]
+        if let Some(fin_idx) = self.innermost_finally_frame_above(stop_idx)
+            && let ControlFrame::TryFinally { exits } = &mut self.control_stack[fin_idx]
         {
-            pending_jumps.push(from_pc);
+            exits.push(FinallyExit {
+                from_pc,
+                stop_idx,
+                dest,
+                bump_loop,
+            });
+        } else {
+            self.blocks[from_pc].term = match dest {
+                ExitDest::Jump(target_pc) => CfgTerminator::Jump {
+                    target_pc,
+                    bump_loop,
+                },
+                ExitDest::Return(slot) => CfgTerminator::Return {
+                    expr_js: slot.as_ref().map(|s| format!("$f.s.{s}")),
+                    used_slots: slot.into_iter().collect(),
+                },
+            };
         }
-        self.blocks[from_pc].term = CfgTerminator::Jump {
-            target_pc: usize::MAX, // patched once finally_pc is allocated strictly after try/catch
-            bump_loop,
-        };
+        self.current_terminated = true;
     }
 
     fn lower_stmt(&mut self, stmt: &Statement<'_>) {
@@ -2435,26 +2855,7 @@ impl<'a> CfgBuilder<'a> {
                         ControlFrame::TryFinally { .. } => None,
                     });
                 if let Some((frame_idx, break_pc)) = found {
-                    if let Some(fin_idx) = self.innermost_finally_frame_above(frame_idx) {
-                        for frame in self.control_stack[frame_idx..].iter_mut() {
-                            if let ControlFrame::TryFinally { registered_exits, .. } = frame {
-                                registered_exits.push(break_pc);
-                            }
-                        }
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::SetPendingComp {
-                            kind: 2,
-                            expr_js: None,
-                            target_pc: Some(break_pc),
-                            used_slots: Vec::new(),
-                        });
-                        self.emit_jump_to_finally(fin_idx, false);
-                    } else {
-                        self.blocks[self.current_pc].term = CfgTerminator::Jump {
-                            target_pc: break_pc,
-                            bump_loop: false,
-                        };
-                    }
-                    self.current_terminated = true;
+                    self.lower_exit(frame_idx, ExitDest::Jump(break_pc), false);
                 } else {
                     self.refuse(
                         "PREMIER_E106",
@@ -2487,26 +2888,7 @@ impl<'a> CfgBuilder<'a> {
                         _ => None,
                     });
                 if let Some((frame_idx, continue_pc, bump)) = found {
-                    if let Some(fin_idx) = self.innermost_finally_frame_above(frame_idx) {
-                        for frame in self.control_stack[frame_idx..].iter_mut() {
-                            if let ControlFrame::TryFinally { registered_exits, .. } = frame {
-                                registered_exits.push(continue_pc);
-                            }
-                        }
-                        self.blocks[self.current_pc].instrs.push(CfgInstr::SetPendingComp {
-                            kind: 2,
-                            expr_js: None,
-                            target_pc: Some(continue_pc),
-                            used_slots: Vec::new(),
-                        });
-                        self.emit_jump_to_finally(fin_idx, bump);
-                    } else {
-                        self.blocks[self.current_pc].term = CfgTerminator::Jump {
-                            target_pc: continue_pc,
-                            bump_loop: bump,
-                        };
-                    }
-                    self.current_terminated = true;
+                    self.lower_exit(frame_idx, ExitDest::Jump(continue_pc), bump);
                 } else {
                     self.refuse(
                         "PREMIER_E106",
@@ -2520,14 +2902,21 @@ impl<'a> CfgBuilder<'a> {
                 self.set_pos(ts.span);
                 self.try_depth += 1;
                 let region_depth = self.try_depth;
-                let has_finally = ts.finalizer.is_some();
-
-                if has_finally {
-                    self.control_stack.push(ControlFrame::TryFinally {
-                        pending_jumps: Vec::new(),
-                        registered_exits: Vec::new(),
-                    });
-                }
+                // Set on every way into the finally except an exception or a cancellation: the
+                // runtime jumps there itself and must get control back when the block ends.
+                let comp_slot = ts.finalizer.as_ref().map(|_| {
+                    let slot = self.alloc_temp("fin");
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::BindSlot {
+                            slot: slot.clone(),
+                            expr_js: "undefined".into(),
+                            used_slots: Vec::new(),
+                        });
+                    self.control_stack
+                        .push(ControlFrame::TryFinally { exits: Vec::new() });
+                    slot
+                });
 
                 // Allocate try blocks strictly contiguously BEFORE catch/finally/after!
                 let try_start_pc = self.new_block();
@@ -2552,6 +2941,7 @@ impl<'a> CfgBuilder<'a> {
                 let mut catch_fallthrough_pc = None;
                 let (catch_pc, catch_end_pc, catch_slot) = if let Some(ref handler) = ts.handler {
                     let cpc = self.new_block();
+                    self.persist_points.push((cpc, handler.span, Some("catch")));
                     // A destructured `catch ({ message })` binds from a temp holding the error.
                     let cslot = handler.param.as_ref().map(|p| match &p.pattern {
                         BindingPattern::BindingIdentifier(id) => self.declare_binding_ident(id),
@@ -2572,32 +2962,28 @@ impl<'a> CfgBuilder<'a> {
                     (None, None, None)
                 };
 
-                let (pending_jumps, mut registered_exits) = if has_finally {
-                    match self.control_stack.pop() {
-                        Some(ControlFrame::TryFinally {
-                            pending_jumps,
-                            registered_exits,
-                        }) => (pending_jumps, registered_exits),
-                        _ => (Vec::new(), Vec::new()),
+                let exits = match (&comp_slot, self.control_stack.last()) {
+                    (Some(_), Some(ControlFrame::TryFinally { .. })) => {
+                        match self.control_stack.pop() {
+                            Some(ControlFrame::TryFinally { exits }) => exits,
+                            _ => Vec::new(),
+                        }
                     }
-                } else {
-                    (Vec::new(), Vec::new())
+                    _ => Vec::new(),
                 };
 
                 // Allocate finally strictly AFTER try and catch!
-                let finally_pc = if let Some(ref fin) = ts.finalizer {
+                let finally_pc = if let (Some(fin), Some(slot)) = (&ts.finalizer, &comp_slot) {
                     let fpc = self.new_block();
-                    for jp in pending_jumps {
-                        if let CfgTerminator::Jump { target_pc, .. } = &mut self.blocks[jp].term {
-                            *target_pc = fpc;
-                        }
-                    }
+                    self.persist_points.push((fpc, fin.span, Some("finally")));
                     self.current_pc = fpc;
                     self.current_terminated = false;
                     self.lower_stmts(&fin.body);
                     let end_fin_pc = self.current_pc;
                     if !self.current_terminated {
-                        self.blocks[end_fin_pc].term = CfgTerminator::EndFinally;
+                        self.blocks[end_fin_pc].term = CfgTerminator::EndFinally {
+                            comp_slot: slot.clone(),
+                        };
                     }
                     Some((fpc, end_fin_pc, !self.current_terminated))
                 } else {
@@ -2608,21 +2994,51 @@ impl<'a> CfgBuilder<'a> {
                 let after_pc = self.new_block();
                 let normal_target = finally_pc.map(|(fpc, _, _)| fpc).unwrap_or(after_pc);
 
-                if let Some(tpc) = try_fallthrough_pc {
-                    self.blocks[tpc].term = CfgTerminator::Jump {
+                for pc in [try_fallthrough_pc, catch_fallthrough_pc]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(slot) = &comp_slot {
+                        self.blocks[pc].instrs.push(CfgInstr::BindSlot {
+                            slot: slot.clone(),
+                            expr_js: after_pc.to_string(),
+                            used_slots: Vec::new(),
+                        });
+                    }
+                    self.blocks[pc].term = CfgTerminator::Jump {
                         target_pc: normal_target,
                         bump_loop: false,
                     };
                 }
-                if let Some(cpc) = catch_fallthrough_pc {
-                    self.blocks[cpc].term = CfgTerminator::Jump {
-                        target_pc: normal_target,
-                        bump_loop: false,
-                    };
-                }
-                if let Some((_, end_fin_pc, true)) = finally_pc {
-                    registered_exits.push(after_pc);
-                    self.finally_extra_succs.insert(end_fin_pc, registered_exits);
+                if let (Some((fpc, end_fin_pc, falls_out)), Some(slot)) = (finally_pc, &comp_slot)
+                {
+                    let mut continuations = vec![after_pc];
+                    for exit in exits {
+                        // What follows this finally: the destination itself, or a block (outside
+                        // this try statement) that goes on to the next finally out or returns.
+                        let next = self.innermost_finally_frame_above(exit.stop_idx);
+                        let cont_pc = match exit.dest {
+                            ExitDest::Jump(pc) if next.is_none() && !exit.bump_loop => pc,
+                            dest => {
+                                self.current_pc = self.new_block();
+                                self.lower_exit(exit.stop_idx, dest, exit.bump_loop);
+                                self.current_pc
+                            }
+                        };
+                        self.blocks[exit.from_pc].instrs.push(CfgInstr::BindSlot {
+                            slot: slot.clone(),
+                            expr_js: cont_pc.to_string(),
+                            used_slots: Vec::new(),
+                        });
+                        self.blocks[exit.from_pc].term = CfgTerminator::Jump {
+                            target_pc: fpc,
+                            bump_loop: false,
+                        };
+                        continuations.push(cont_pc);
+                    }
+                    if falls_out {
+                        self.finally_extra_succs.insert(end_fin_pc, continuations);
+                    }
                 }
 
                 self.ex_table.push(ExRegion {
@@ -2634,6 +3050,8 @@ impl<'a> CfgBuilder<'a> {
                     finally_pc: finally_pc.map(|(fpc, _, _)| fpc),
                     after_finally_pc: after_pc,
                     depth: region_depth,
+                    catch_live: Vec::new(),
+                    finally_live: Vec::new(),
                 });
                 self.try_depth -= 1;
                 self.current_pc = after_pc;
@@ -2698,23 +3116,27 @@ impl<'a> CfgBuilder<'a> {
                 (Some(js), used)
             }
         };
-        if let Some(fin_idx) = self.innermost_finally_frame_above(0) {
-            self.blocks[self.current_pc]
-                .instrs
-                .push(CfgInstr::SetPendingComp {
-                    kind: 1,
-                    expr_js,
-                    target_pc: None,
-                    used_slots: used,
-                });
-            self.emit_jump_to_finally(fin_idx, false);
+        if self.innermost_finally_frame_above(0).is_some() {
+            // The value is fixed now; the finally blocks run before it is returned.
+            let slot = expr_js.map(|expr_js| {
+                let slot = self.alloc_temp("ret");
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::BindSlot {
+                        slot: slot.clone(),
+                        expr_js,
+                        used_slots: used,
+                    });
+                slot
+            });
+            self.lower_exit(0, ExitDest::Return(slot), false);
         } else {
             self.blocks[self.current_pc].term = CfgTerminator::Return {
                 expr_js,
                 used_slots: used,
             };
+            self.current_terminated = true;
         }
-        self.current_terminated = true;
     }
 
     fn finish(mut self) -> (CfgFunction, Vec<PremierDiagnostic>) {
@@ -2736,36 +3158,48 @@ impl<'a> CfgBuilder<'a> {
         let mut uses: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
         let mut defs: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
         let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
+        // Exception edges: (handler pc, the catch parameter the runtime binds on the way in).
+        let mut unwind: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new(); n];
+
+        // The runtime writes a suspend's result before the resume block runs, so that block
+        // starts with the slot defined: reading it there is not a use of an older value.
+        let mut resume_def: FxHashMap<usize, usize> = FxHashMap::default();
+        for b in &self.blocks {
+            if let CfgTerminator::Suspend {
+                result_slot: Some(rs),
+                resume_pc,
+                ..
+            } = &b.term
+                && let Some(&idx) = slot_to_idx.get(rs)
+            {
+                resume_def.insert(*resume_pc, idx);
+            }
+        }
 
         for b in &self.blocks {
-            let mut blk_def = FxHashSet::default();
+            let mut blk_def: FxHashSet<usize> =
+                resume_def.get(&b.pc).copied().into_iter().collect();
             let mut blk_use = FxHashSet::default();
+            let mut read = |used_slots: &[String], blk_def: &FxHashSet<usize>| {
+                for u in used_slots {
+                    if let Some(&idx) = slot_to_idx.get(u)
+                        && !blk_def.contains(&idx)
+                    {
+                        blk_use.insert(idx);
+                    }
+                }
+            };
             for instr in &b.instrs {
                 match instr {
                     CfgInstr::BindSlot {
                         slot, used_slots, ..
                     } => {
-                        for u in used_slots {
-                            if let Some(&idx) = slot_to_idx.get(u)
-                                && !blk_def.contains(&idx)
-                            {
-                                blk_use.insert(idx);
-                            }
-                        }
+                        read(used_slots, &blk_def);
                         if let Some(&idx) = slot_to_idx.get(slot) {
                             blk_def.insert(idx);
                         }
                     }
-                    CfgInstr::ExecExpr { used_slots, .. }
-                    | CfgInstr::SetPendingComp { used_slots, .. } => {
-                        for u in used_slots {
-                            if let Some(&idx) = slot_to_idx.get(u)
-                                && !blk_def.contains(&idx)
-                            {
-                                blk_use.insert(idx);
-                            }
-                        }
-                    }
+                    CfgInstr::ExecExpr { used_slots, .. } => read(used_slots, &blk_def),
                     CfgInstr::NullSlots(_) => {}
                 }
             }
@@ -2777,72 +3211,49 @@ impl<'a> CfgBuilder<'a> {
                     else_pc,
                     ..
                 } => {
-                    for u in used_slots {
-                        if let Some(&idx) = slot_to_idx.get(u)
-                            && !blk_def.contains(&idx)
-                        {
-                            blk_use.insert(idx);
-                        }
-                    }
+                    read(used_slots, &blk_def);
                     succs[b.pc].push(*then_pc);
                     succs[b.pc].push(*else_pc);
                 }
                 CfgTerminator::Suspend {
                     used_slots,
-                    result_slot,
                     resume_pc,
                     ..
                 } => {
-                    for u in used_slots {
-                        if let Some(&idx) = slot_to_idx.get(u)
-                            && !blk_def.contains(&idx)
-                        {
-                            blk_use.insert(idx);
-                        }
-                    }
-                    if let Some(rs) = result_slot
-                        && let Some(&idx) = slot_to_idx.get(rs)
-                    {
-                        defs[*resume_pc].insert(idx);
-                    }
+                    read(used_slots, &blk_def);
                     succs[b.pc].push(*resume_pc);
                 }
                 CfgTerminator::Return { used_slots, .. }
                 | CfgTerminator::Throw { used_slots, .. }
-                | CfgTerminator::ContinueAsNew { used_slots, .. } => {
-                    for u in used_slots {
-                        if let Some(&idx) = slot_to_idx.get(u)
-                            && !blk_def.contains(&idx)
-                        {
-                            blk_use.insert(idx);
-                        }
-                    }
-                }
-                CfgTerminator::EndFinally => {
+                | CfgTerminator::ContinueAsNew { used_slots, .. } => read(used_slots, &blk_def),
+                CfgTerminator::EndFinally { comp_slot } => {
+                    read(std::slice::from_ref(comp_slot), &blk_def);
                     if let Some(targets) = self.finally_extra_succs.get(&b.pc) {
                         succs[b.pc].extend(targets.iter().copied());
                     }
                 }
             }
-            // Add unwind edges from both `try` (to catch & finally) and `catch` (to finally)!
+            // An exception goes from `try` to catch (a cancellation: straight to finally), and
+            // from `catch` to finally.
             for ex in &self.ex_table {
                 if b.pc >= ex.try_start_pc && b.pc <= ex.try_end_pc {
                     if let Some(cpc) = ex.catch_pc {
-                        succs[b.pc].push(cpc);
+                        let caught = ex.catch_slot.as_ref().and_then(|s| slot_to_idx.get(s));
+                        unwind[b.pc].push((cpc, caught.copied()));
                     }
                     if let Some(fpc) = ex.finally_pc {
-                        succs[b.pc].push(fpc);
+                        unwind[b.pc].push((fpc, None));
                     }
                 } else if let (Some(cpc), Some(cend), Some(fpc)) =
                     (ex.catch_pc, ex.catch_end_pc, ex.finally_pc)
                     && b.pc >= cpc
                     && b.pc <= cend
                 {
-                    succs[b.pc].push(fpc);
+                    unwind[b.pc].push((fpc, None));
                 }
             }
             uses[b.pc] = blk_use;
-            defs[b.pc].extend(blk_def);
+            defs[b.pc] = blk_def;
         }
 
         // Fixed-point backward liveness over normal + unwind + EndFinally edges
@@ -2861,6 +3272,16 @@ impl<'a> CfgBuilder<'a> {
                         new_in.insert(v);
                     }
                 }
+                // An exception can leave the block before any of its definitions has run, so
+                // what a handler reads is live on entry whatever the block defines.
+                for &(handler, caught) in &unwind[pc] {
+                    for &v in &live_in[handler] {
+                        if Some(v) != caught {
+                            new_in.insert(v);
+                            new_out.insert(v);
+                        }
+                    }
+                }
                 if new_out != live_out[pc] || new_in != live_in[pc] {
                     live_out[pc] = new_out;
                     live_in[pc] = new_in;
@@ -2869,6 +3290,66 @@ impl<'a> CfgBuilder<'a> {
             }
             if !changed {
                 break;
+            }
+        }
+
+        let slots_order = &self.slots_order;
+        let live_at = |pc: Option<usize>| {
+            let mut live: Vec<String> = pc
+                .into_iter()
+                .flat_map(|pc| live_in[pc].iter().map(|&i| slots_order[i].clone()))
+                .collect();
+            live.sort();
+            live
+        };
+        for ex in &mut self.ex_table {
+            ex.catch_live = live_at(ex.catch_pc);
+            ex.finally_live = live_at(ex.finally_pc);
+        }
+
+        // PREMIER_E301 on the liveness the state machine itself uses: a binding that cannot be
+        // stored must not be in the frame where the runtime checkpoints it. One diagnostic per
+        // binding, at the first such point.
+        let mut suspect: Vec<(usize, SymbolId, &String)> = self
+            .non_storable
+            .iter()
+            .filter_map(|(sym, reason)| {
+                let slot = slot_to_idx.get(self.sym_to_slot.get(sym)?)?;
+                Some((*slot, *sym, reason))
+            })
+            .collect();
+        suspect.sort_by_key(|(slot, ..)| *slot);
+        self.persist_points.sort_by_key(|(_, span, _)| span.start);
+        for (slot, sym, reason) in suspect {
+            let held_at = self.persist_points.iter().find(|&&(pc, _, handler_entry)| {
+                match &self.blocks[pc].term {
+                    _ if handler_entry.is_some() => live_in[pc].contains(&slot),
+                    // The operation's callbacks run after the frame is encoded, so what they
+                    // read is in it too.
+                    CfgTerminator::Suspend { used_slots, .. } => {
+                        live_out[pc].contains(&slot) || used_slots.contains(&self.slots_order[slot])
+                    }
+                    _ => false,
+                }
+            });
+            if let Some(&(_, span, handler_entry)) = held_at {
+                let name = self.scoping.symbol_name(sym);
+                let whence = match handler_entry {
+                    Some(block) => format!(
+                        "into a `{block}` block (the frame is checkpointed when an exception enters it)"
+                    ),
+                    None => "across durable suspension point".to_owned(),
+                };
+                self.diagnostics.push(diag(
+                    self.source,
+                    self.line_index,
+                    "PREMIER_E301",
+                    span,
+                    format!("Binding `{name}` of {reason} cannot remain live {whence}"),
+                    &format!(
+                        "Move `{name}` inside `ctx.step(...)` or extract Storable data / `ctx.secret(...)` SecretRef before suspending"
+                    ),
+                ));
             }
         }
 
@@ -2893,6 +3374,7 @@ impl<'a> CfgBuilder<'a> {
                     kind,
                     label,
                     resume_pc,
+                    result_slot,
                     ..
                 } => {
                     let mut live_at_suspend: Vec<String> = live_in[*resume_pc]
@@ -2906,6 +3388,8 @@ impl<'a> CfgBuilder<'a> {
                         kind: kind.clone(),
                         label: label.clone(),
                         live_slots: live_at_suspend,
+                        result_slot: result_slot.clone(),
+                        branch_ops: self.branch_ops.remove(&b.pc).unwrap_or_default(),
                     });
                     (format!("{kind:?}"), Some(label.clone()))
                 }
@@ -2913,7 +3397,7 @@ impl<'a> CfgBuilder<'a> {
                 CfgTerminator::Return { .. } => ("Return".into(), None),
                 CfgTerminator::Throw { .. } => ("Throw".into(), None),
                 CfgTerminator::ContinueAsNew { .. } => ("ContinueAsNew".into(), None),
-                CfgTerminator::EndFinally => ("EndFinally".into(), None),
+                CfgTerminator::EndFinally { .. } => ("EndFinally".into(), None),
                 CfgTerminator::Jump { .. } => ("Jump".into(), None),
             };
             if let Some(pos) = b.source_pos {
@@ -2928,21 +3412,41 @@ impl<'a> CfgBuilder<'a> {
         }
 
         let digest = Sha256::digest(
-            serde_json::to_string(&(&self.durable_name, &self.blocks, &self.ex_table))
-                .unwrap()
-                .as_bytes(),
+            serde_json::to_string(&(
+                &self.durable_name,
+                &self.blocks,
+                &self.ex_table,
+                &self.compensations,
+            ))
+            .unwrap()
+            .as_bytes(),
         );
         let bundle_hash = format!("sha256:{}", hex::encode(digest));
 
-        // Structural Replay Plan Hash: invariant to local variable renames, comments, and pure code edits!
-        let suspension_sig: Vec<(&SuspendKind, &str)> = checkpoints
+        // Replay-compatibility hash: everything a stored execution is read back with, and nothing
+        // else. A frame holds a pc (0, a resume pc, a catch or finally entry, or a finally
+        // continuation kept in a slot) and its slots by name; a step row is keyed by pc and
+        // label; a compensation row holds a handler id and its captures by name. Two builds
+        // with the same hash can exchange frames, so the runtime resumes on no other.
+        let mut finally_exits: Vec<(&usize, &Vec<usize>)> =
+            self.finally_extra_succs.iter().collect();
+        finally_exits.sort();
+        let comp_sig: Vec<(&String, &Vec<String>)> = self
+            .compensations
             .iter()
-            .map(|c| (&c.kind, c.label.as_str()))
+            .map(|(id, _, captures)| (id, captures))
             .collect();
         let replay_digest = Sha256::digest(
-            serde_json::to_string(&(&self.durable_name, &suspension_sig))
-                .unwrap()
-                .as_bytes(),
+            serde_json::to_string(&(
+                &self.durable_name,
+                &self.param_input,
+                &checkpoints,
+                &self.ex_table,
+                &comp_sig,
+                &finally_exits,
+            ))
+            .unwrap()
+            .as_bytes(),
         );
         let replay_plan_hash = format!("rplan:{}", hex::encode(&replay_digest[..16]));
 
@@ -2957,6 +3461,7 @@ impl<'a> CfgBuilder<'a> {
             ex_table: self.ex_table,
             checkpoints,
             pc_map,
+            compensations: self.compensations,
             bundle_hash,
             replay_plan_hash,
         };
@@ -2967,6 +3472,58 @@ impl<'a> CfgBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_storable_binding_live_across_a_suspension_is_e301_by_liveness() {
+        let e301 = |src: &str| -> Vec<String> {
+            build_cfg_module("w.ts", src)
+                .diagnostics
+                .into_iter()
+                .filter(|d| d.code == "PREMIER_E301")
+                .map(|d| d.message)
+                .collect()
+        };
+        let secret = e301(
+            r#"export const W = premier.durable({ name: "w" }, async (ctx) => {
+                const rawSecret = new Secret("sk_live_123");
+                await ctx.sleep("wait", "1m");
+                return rawSecret.expose();
+            });"#,
+        );
+        assert!(
+            secret.len() == 1 && secret[0].contains("rawSecret"),
+            "{secret:?}"
+        );
+        let wire = e301(
+            r#"export const W = premier.durable({ name: "w" }, async (ctx) => {
+                const doubler = (x: number) => x * 2;
+                const body = new ReadableStream();
+                const n = await ctx.step("fetch", () => 21);
+                return { out: doubler(n), stream: body };
+            });"#,
+        );
+        assert_eq!(wire.len(), 2, "{wire:?}");
+        assert!(wire[0].contains("doubler") && wire[0].contains("Function"));
+        assert!(wire[1].contains("body") && wire[1].contains("ReadableStream"));
+
+        // Dead by the suspension, or only a reference to a secret: nothing to report.
+        for fine in [
+            r#"export const W = premier.durable({ name: "w" }, async (ctx) => {
+                const doubler = (x: number) => x * 2;
+                const twice = doubler(2);
+                const n = await ctx.step("fetch", () => 21);
+                return n + twice;
+            });"#,
+            r#"export const W = premier.durable({ name: "w" }, async (ctx) => {
+                const stripeKey = ctx.secret("STRIPE_KEY");
+                await ctx.sleep("wait", "1m");
+                return await ctx.step("charge", ({ secret }) => chargeApi(secret(stripeKey)));
+            });"#,
+        ] {
+            let module = build_cfg_module("w.ts", fine);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        }
+    }
 
     #[test]
     fn verify_ir_rejects_a_try_range_that_misses_a_block_lowered_inside_it() {
@@ -3072,39 +3629,148 @@ mod tests {
     }
 
     #[test]
-    fn replay_compatibility_distinguishes_safe_refactor_from_step_reorder() {
-        let v1 = r#"
-        export const Wf = premier.durable({ name: "compat" }, async (ctx) => {
-            const a = await ctx.step("one", () => 1);
-            const b = await ctx.step("two", () => a + 1);
-            return b;
-        });
-        "#;
-        let v2_safe = r#"
-        export const Wf = premier.durable({ name: "compat" }, async (ctx) => {
-            // Pure refactor: renamed local variables + extra pure arithmetic
-            const firstVal = await ctx.step("one", () => 1);
-            const secondVal = await ctx.step("two", () => firstVal + 1);
-            return secondVal * 2;
-        });
-        "#;
-        let v3_breaking = r#"
-        export const Wf = premier.durable({ name: "compat" }, async (ctx) => {
-            const b = await ctx.step("two", () => 2);
-            const a = await ctx.step("one", () => b + 1);
-            return a;
-        });
-        "#;
-        let f1 = &build_cfg_module("w.ts", v1).functions[0];
-        let f2 = &build_cfg_module("w.ts", v2_safe).functions[0];
-        let f3 = &build_cfg_module("w.ts", v3_breaking).functions[0];
-        assert_eq!(
-            compare_replay_compatibility(f1, f2),
-            ReplayCompatVerdict::Safe
+    fn replay_compatibility_is_safe_only_when_a_stored_frame_reads_back_the_same() {
+        let build = |body: &str| -> CfgFunction {
+            let src = format!(
+                r#"export const Wf = premier.durable({{ name: "compat" }}, async (ctx, req) => {{ {body} }});"#
+            );
+            let module = build_cfg_module("w.ts", &src);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            module.functions[0].clone()
+        };
+        let changes = |old: &CfgFunction, new: &CfgFunction| -> Vec<String> {
+            match compare_replay_compatibility(old, new) {
+                ReplayCompatVerdict::Safe => Vec::new(),
+                ReplayCompatVerdict::BreakingReplay { changes } => {
+                    assert!(!changes.is_empty());
+                    changes
+                }
+            }
+        };
+        let v1 = build(
+            r#"const a = await ctx.step("one", () => 1);
+               const b = await ctx.step("two", () => a + 1);
+               return b;"#,
         );
-        assert!(matches!(
-            compare_replay_compatibility(f1, f3),
-            ReplayCompatVerdict::BreakingReplay { .. }
-        ));
+
+        // Only what runs between checkpoints changed: the same frames fit.
+        let body_only = build(
+            r#"const a = await ctx.step("one", () => 100);
+               const b = await ctx.step("two", () => a + 2);
+               return b * 2;"#,
+        );
+        assert_ne!(v1.bundle_hash, body_only.bundle_hash);
+        assert_eq!(changes(&v1, &body_only), Vec::<String>::new());
+
+        // A frame stores its slots by name, so the old frame's `a` is not the new build's `firstVal`.
+        let renamed = build(
+            r#"const firstVal = await ctx.step("one", () => 1);
+               const b = await ctx.step("two", () => firstVal + 1);
+               return b;"#,
+        );
+        let diff = changes(&v1, &renamed);
+        assert!(
+            diff.iter()
+                .any(|c| c.contains("`one`") && c.contains("firstVal")),
+            "{diff:?}"
+        );
+
+        let inserted = build(
+            r#"const a = await ctx.step("one", () => 1);
+               await ctx.step("audit", () => a);
+               const b = await ctx.step("two", () => a + 1);
+               return b;"#,
+        );
+        let diff = changes(&v1, &inserted);
+        assert!(diff.iter().any(|c| c.contains("`audit`")), "{diff:?}");
+
+        // Same labels, same slots, other pcs: a pure branch before a checkpoint moves it.
+        let moved = build(
+            r#"const a = await ctx.step("one", () => 1);
+               if (a > 5) { log(a); }
+               const b = await ctx.step("two", () => a + 1);
+               return b;"#,
+        );
+        assert!(!changes(&v1, &moved).is_empty());
+
+        let reordered = build(
+            r#"const b = await ctx.step("two", () => 2);
+               const a = await ctx.step("one", () => b + 1);
+               return a;"#,
+        );
+        assert!(!changes(&v1, &reordered).is_empty());
+
+        // A just-started execution holds only its input, under the input slot's name.
+        let input_a = build(r#"await ctx.sleep("s", "1m"); return 1;"#);
+        let input_b = build(r#"await ctx.sleep("s", "1m"); return req;"#);
+        assert_eq!(changes(&input_a, &input_a.clone()), Vec::<String>::new());
+        assert!(!changes(&input_a, &input_b).is_empty());
+
+        // A compensation row stores a handler id and its captures by name.
+        let comp = |handler: &str| -> CfgFunction {
+            build(&format!(
+                r#"const a = await ctx.step("one", () => 1);
+                   await ctx.step("hold", {{ run: () => 2, compensate: {handler} }});
+                   await ctx.sleep("s", "1m");
+                   return a;"#
+            ))
+        };
+        let c1 = comp("(h) => undo(h, a)");
+        assert_ne!(
+            c1.bundle_hash,
+            comp("(h) => undoAgain(a, h)").bundle_hash,
+            "other compensation code is another bundle"
+        );
+        assert_eq!(
+            changes(&c1, &comp("(h) => undoAgain(a, h)")),
+            Vec::<String>::new()
+        );
+        let diff = changes(&c1, &comp("(h) => undo(h)"));
+        assert!(
+            diff.iter().any(|c| c.contains("compensate:hold")),
+            "{diff:?}"
+        );
+        let diff = changes(&c1, &comp("\"registered-by-name\""));
+        assert!(
+            diff.iter().any(|c| c.contains("compensate:hold")),
+            "{diff:?}"
+        );
+
+        // Where a throw resumes is part of the frame's meaning too.
+        let tried = build(
+            r#"let a = 0;
+               try { a = await ctx.step("one", () => 1); } catch (e) { a = -1; }
+               return a;"#,
+        );
+        let tried_finally = build(
+            r#"let a = 0;
+               try { a = await ctx.step("one", () => 1); } catch (e) { a = -1; } finally { log(a); }
+               return a;"#,
+        );
+        assert!(!changes(&tried, &tried_finally).is_empty());
+
+        // A fan-out is one checkpoint, but its branches' step rows are stored as each commits,
+        // keyed by branch position and label: a turn cut short there re-reads them by those.
+        let group = |ops: &str| -> CfgFunction {
+            build(&format!(
+                "const r = await ctx.all([{ops}]); await ctx.sleep(\"s\", \"1m\"); return r;"
+            ))
+        };
+        let g1 = group(r#"ctx.step("a", () => 1), ctx.step("b", () => 2)"#);
+        assert_eq!(
+            changes(
+                &g1,
+                &group(r#"ctx.step("a", () => 10), ctx.step("b", () => 20)"#)
+            ),
+            Vec::<String>::new()
+        );
+        for other in [
+            r#"ctx.step("b", () => 2), ctx.step("a", () => 1)"#,
+            r#"ctx.step("a", () => 1), ctx.step("b2", () => 2)"#,
+            r#"ctx.step("a", () => 1), ctx.step("b", () => 2), ctx.step("c", () => 3)"#,
+        ] {
+            let diff = changes(&g1, &group(other));
+            assert!(diff.iter().any(|c| c.contains("step(\"a\")")), "{diff:?}");
+        }
     }
 }

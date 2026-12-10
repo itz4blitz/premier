@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native Rust `premier-compile` binary exposing structured `--json` (`schemaVersion: "2.0"`)
-//! commands: `check`, `compile`, `inspect [--diff <other>]`, and `lock-verify` (`ADR-0019`).
+//! commands: `check`, `compile`, `inspect [--diff <previous>]`, and `lock-verify` (`ADR-0019`).
+//! `inspect --diff` exits 1 when the file cannot resume what the previous build left in flight.
 
 use premier_analyzer::analyze_typescript_source;
-use premier_ir::build_cfg_module;
+use premier_ir::{ReplayCompatVerdict, build_cfg_module, compare_replay_compatibility};
 use premier_lock::verify_lockfile_integrity;
 use premier_lower::lower_cfg_module;
 use serde::Serialize;
@@ -120,14 +121,15 @@ fn run() -> ExitCode {
                 }
             };
             let rep = analyze_typescript_source(target, &source);
-            let ok = rep.parse_errors.is_empty() && rep.diagnostics.is_empty();
+            let diagnostics = premier_lower::compile_diagnostics(target, &source);
+            let ok = diagnostics.is_empty();
             emit(
                 cmd,
                 ok,
                 if ok { 0 } else { 1 },
                 start,
                 json!({ "file": target, "durableFunctionsFound": rep.durable_functions_found, "parseErrors": rep.parse_errors }),
-                serde_json::to_value(&rep.diagnostics).unwrap(),
+                serde_json::to_value(&diagnostics).unwrap(),
                 as_json,
             )
         }
@@ -223,6 +225,7 @@ fn run() -> ExitCode {
                 }
             };
             let cfg = build_cfg_module(target, &source);
+            let mut diagnostics = serde_json::to_value(&cfg.diagnostics).unwrap();
             let diff_target = args
                 .windows(2)
                 .find(|w| w[0] == "--diff")
@@ -244,6 +247,13 @@ fn run() -> ExitCode {
                     }
                 };
                 let other_cfg = build_cfg_module(other_path, &other_src);
+                // A previous build that cannot be read proves nothing about its frames.
+                if let Some(d) = other_cfg.diagnostics.first() {
+                    diagnostics.as_array_mut().unwrap().push(json!({
+                        "code": "PREMIER_E_VERSION_MISMATCH",
+                        "message": format!("{other_path} does not compile ({}: {}), so compatibility with it cannot be checked", d.code, d.message),
+                    }));
+                }
                 let mut changes = Vec::new();
                 for f in &cfg.functions {
                     if let Some(prev) = other_cfg
@@ -255,23 +265,61 @@ fn run() -> ExitCode {
                             prev.checkpoints.iter().map(|c| c.label.as_str()).collect();
                         let cur_labels: Vec<&str> =
                             f.checkpoints.iter().map(|c| c.label.as_str()).collect();
-                        let class = if prev.bundle_hash == f.bundle_hash {
-                            "ClassA_Identical"
-                        } else if prev_labels == cur_labels {
-                            "ClassA_Or_B_CompatibleCheckpoints"
-                        } else {
-                            "ClassC_BreakingCheckpointChange"
+                        // Breaking means the runtime will block executions the other build left
+                        // in flight (PREMIER_E_VERSION_MISMATCH), so the command fails.
+                        let (class, breaking) = match compare_replay_compatibility(prev, f) {
+                            ReplayCompatVerdict::Safe if prev.bundle_hash == f.bundle_hash => {
+                                ("ClassA_Identical", Vec::new())
+                            }
+                            ReplayCompatVerdict::Safe => {
+                                ("ClassA_Or_B_CompatibleCheckpoints", Vec::new())
+                            }
+                            ReplayCompatVerdict::BreakingReplay { changes } => {
+                                ("ClassC_BreakingCheckpointChange", changes)
+                            }
                         };
+                        for (i, change) in breaking.iter().enumerate() {
+                            diagnostics.as_array_mut().unwrap().push(json!({
+                                "code": "PREMIER_E_VERSION_MISMATCH",
+                                "message": format!("workflow `{}`: {change}", f.durable_name),
+                                "suggested_fix": (i == 0).then_some("Executions in flight cannot resume on this build. Keep the checkpoints, their order and the variables alive across them as they were, or let those executions finish (or cancel them) on the previous build first"),
+                            }));
+                        }
                         changes.push(json!({
                             "durableName": f.durable_name,
                             "evolutionClass": class,
+                            "breaking": !breaking.is_empty(),
+                            "changes": breaking,
                             "previousCheckpoints": prev_labels,
                             "currentCheckpoints": cur_labels,
                         }));
                     } else {
-                        changes.push(
-                            json!({ "durableName": f.durable_name, "evolutionClass": "Added" }),
-                        );
+                        changes.push(json!({
+                            "durableName": f.durable_name,
+                            "evolutionClass": "Added",
+                            "breaking": false,
+                            "changes": [],
+                        }));
+                    }
+                }
+                for prev in &other_cfg.functions {
+                    if !cfg
+                        .functions
+                        .iter()
+                        .any(|f| f.durable_name == prev.durable_name)
+                    {
+                        let change =
+                            "was removed: its executions in flight have no code to resume on";
+                        diagnostics.as_array_mut().unwrap().push(json!({
+                            "code": "PREMIER_E_VERSION_MISMATCH",
+                            "message": format!("workflow `{}` {change}", prev.durable_name),
+                        }));
+                        changes.push(json!({
+                            "durableName": prev.durable_name,
+                            "evolutionClass": "Removed",
+                            "breaking": true,
+                            "changes": [change],
+                        }));
                     }
                 }
                 json!(changes)
@@ -279,7 +327,7 @@ fn run() -> ExitCode {
                 Value::Null
             };
 
-            let ok = cfg.diagnostics.is_empty();
+            let ok = diagnostics.as_array().is_some_and(|d| d.is_empty());
             emit(
                 cmd,
                 ok,
@@ -291,13 +339,14 @@ fn run() -> ExitCode {
                         "exportName": f.export_name,
                         "durableName": f.durable_name,
                         "bundleHash": f.bundle_hash,
+                        "replayPlanHash": f.replay_plan_hash,
                         "checkpoints": f.checkpoints,
                         "slots": f.slots,
                         "exTable": f.ex_table,
                     })).collect::<Vec<_>>(),
                     "diff": diff_val,
                 }),
-                serde_json::to_value(&cfg.diagnostics).unwrap(),
+                diagnostics,
                 as_json,
             )
         }

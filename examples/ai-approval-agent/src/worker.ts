@@ -1,86 +1,48 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Production Cloudflare Workers + Durable Object (SQLite) entrypoint for `examples/ai-approval-agent`
-// Deploy with `cf dev` / `cf deploy` using `cloudflare.config.ts` (`cf` 1.0 GA).
+// Cloudflare Worker and Durable Object (SQLite) entrypoint for `examples/ai-approval-agent`.
+// Run with `cf dev`, deploy with `cf deploy` (see `cloudflare.config.ts`).
 
 import {
-  PremierCellRuntime,
-  createWorkerdStorageAdapter,
+  createPremierCellClass,
+  createPremierWorkerHandler,
+  type CloudflareDoStateLike,
   type CompiledWorkflow,
-  type DoStorageAdapter,
-  type WorkerdDoStorageLike,
 } from "../../../packages/runtime/src/index.ts";
-import { SecretRef } from "../../../packages/core/src/index.ts";
 import { RefundAgent } from "./generated/refund.compiled.ts";
-import { demoLog, refundRepo, stripe } from "./lib.ts";
-
-interface DoState {
-  storage: WorkerdDoStorageLike;
-  blockConcurrencyWhile<T>(fn: () => Promise<T> | T): Promise<T>;
-}
+import { demoLog } from "./lib.ts";
 
 /**
- * Cloudflare Durable Object Cell backed by SQLite (`exports.durableObject({ storage: "sqlite" })`).
- * Runs the Rust-compiled replay-free `RefundAgent` state machine with $0 idle hibernation.
+ * The cell: runs `RefundAgent` on the Durable Object's SQLite storage, wakes every sleep and timeout from the one
+ * alarm, and serves `POST /_premier/rpc` to callers that sign with `PREMIER_RPC_KEY` (`cf secret put PREMIER_RPC_KEY`).
+ * Without that secret the cell answers every RPC call 401.
  */
+const Cell = createPremierCellClass({
+  workflows: [RefundAgent as unknown as CompiledWorkflow],
+  rpcKeyRing: (env) =>
+    typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined,
+});
+
+/** The Durable Object class (`exports.durableObject({ storage: "sqlite" })`): the cell, plus the `/api/refund/*` routes of the demo page. */
 export class RefundCell {
-  readonly #storage: DoStorageAdapter;
-  readonly #secrets: Record<string, string>;
-  #runtime: PremierCellRuntime;
+  readonly #state: CloudflareDoStateLike;
+  readonly #env: Record<string, unknown>;
+  #cell: InstanceType<typeof Cell>;
 
-  constructor(state: DoState, env: Record<string, unknown> = {}) {
-    this.#storage = createWorkerdStorageAdapter(state.storage);
-    this.#secrets = {
-      STRIPE_KEY: typeof env.STRIPE_KEY === "string" ? env.STRIPE_KEY : "sk_test_premier_live_demo_99",
-    };
-    this.#runtime = this.#bootRuntime();
+  constructor(state: CloudflareDoStateLike, env: Record<string, unknown> = {}) {
+    this.#state = state;
+    this.#env = { STRIPE_KEY: "sk_test_premier_live_demo_99", ...env };
+    this.#cell = new Cell(state, this.#env);
   }
 
-  #bootRuntime(): PremierCellRuntime {
-    const rt = new PremierCellRuntime({
-      storage: this.#storage,
-      clock: { now: () => Date.now() },
-      secrets: this.#secrets,
-      handlers: {
-        "step-comp:hold-funds": (h, ctx) => {
-          const hold = h as { holdId: string };
-          const sec = (ctx as { secret: (ref: SecretRef) => unknown }).secret(new SecretRef("STRIPE_KEY"));
-          return stripe.release(sec as never, hold.holdId);
-        },
-        "onRollback:audit-rollback": (arg, ctx) => refundRepo.record(arg, ctx),
-      },
-      mockAi: {
-        "assess-risk": (opts: unknown) => {
-          const prompt = String((opts as { prompt?: string })?.prompt ?? "");
-          const highValue = /\$([5-9]\d\d|\d{4,})/.test(prompt);
-          const score = highValue ? 0.68 : 0.14;
-          const summary = highValue
-            ? "Elevated amount - manager verification recommended"
-            : "Low fraud risk - normal damaged-item refund";
-          demoLog.push({
-            at: new Date().toISOString(),
-            kind: "ai",
-            detail: `durableGenerate("assess-risk") -> score=${score} ($0.00012 settled in _premier_ai_ledger)`,
-          });
-          return { score, summary };
-        },
-      },
-    });
-    rt.register(RefundAgent as unknown as CompiledWorkflow);
-    return rt;
-  }
-
-  async alarm(): Promise<void> {
-    const waiting = this.#storage.all(
-      `SELECT execution_id FROM _premier_fibers WHERE status = 'WAITING' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ?`,
-      [Date.now()],
-    );
-    for (const row of waiting) {
-      await this.#runtime.driveTurn(String(row.execution_id));
-    }
+  alarm(): Promise<void> {
+    return this.#cell.alarm();
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    // The demo routes below are open on purpose (the public demo page calls them); real callers use the signed RPC route.
+    if (url.pathname === "/_premier/rpc") return this.#cell.fetch(request);
+    const runtime = this.#cell.runtime;
     const json = (data: unknown, status = 200) =>
       new Response(JSON.stringify(data), {
         status,
@@ -101,17 +63,17 @@ export class RefundCell {
         const reason = body.reason || "Package arrived damaged";
         demoLog.length = 0;
 
-        this.#runtime.startExecution(executionId, RefundAgent as unknown as CompiledWorkflow, {
+        runtime.startExecution(executionId, RefundAgent as unknown as CompiledWorkflow, {
           orderId,
           amountCents,
           reason,
         });
-        const state = await this.#runtime.driveTurn(executionId);
+        const state = await runtime.driveTurn(executionId);
         if (state?.waitKind === "WaitEvent") {
           demoLog.push({
             at: new Date().toISOString(),
             kind: "wait",
-            detail: `Hibernated at PC=${state.pc} awaiting "manager-approval" ($0.00 idle billing)`,
+            detail: `Hibernated at PC=${state.pc} awaiting "manager-approval"`,
           });
         }
         return json({ executionId, state, steps: this.#steps(executionId), log: [...demoLog] });
@@ -119,9 +81,9 @@ export class RefundCell {
 
       if (url.pathname === "/api/refund/evict" && request.method === "POST") {
         const { executionId } = (await request.json()) as { executionId: string };
-        // Cold-boot a brand new PremierCellRuntime from SQLite - simulates Cloudflare DO eviction!
-        this.#runtime = this.#bootRuntime();
-        const state = this.#runtime.getExecutionState(executionId);
+        // A new cell on the same storage is what an eviction leaves behind: everything in memory is gone.
+        this.#cell = new Cell(this.#state, this.#env);
+        const state = this.#cell.runtime.getExecutionState(executionId);
         demoLog.push({
           at: new Date().toISOString(),
           kind: "evict",
@@ -136,8 +98,8 @@ export class RefundCell {
           approved: boolean;
           managerId?: string;
         };
-        this.#runtime.deliverEvent(executionId, "manager-approval", { approved: Boolean(approved), managerId });
-        const state = await this.#runtime.driveTurn(executionId);
+        runtime.deliverEvent(executionId, "manager-approval", { approved: Boolean(approved), managerId });
+        const state = await runtime.driveTurn(executionId);
         demoLog.push({
           at: new Date().toISOString(),
           kind: approved ? "complete" : "rollback",
@@ -150,7 +112,7 @@ export class RefundCell {
 
       if (url.pathname === "/api/refund/state" && request.method === "GET") {
         const executionId = url.searchParams.get("id") ?? "";
-        const state = this.#runtime.getExecutionState(executionId);
+        const state = runtime.getExecutionState(executionId);
         if (!state) return json({ error: "Execution not found" }, 404);
         return json({ executionId, state, steps: this.#steps(executionId), log: [...demoLog] });
       }
@@ -162,24 +124,22 @@ export class RefundCell {
   }
 
   #steps(executionId: string) {
-    return this.#storage.all(
+    return this.#cell.storage.all(
       `SELECT step_key, status, attempts FROM _premier_steps WHERE execution_id = ?`,
       [executionId],
     );
   }
 }
 
+const cells = createPremierWorkerHandler({
+  cellBindingName: "REFUND_CELL",
+  resolveCellKey: (request) => request.headers.get("x-premier-cell") ?? "demo",
+});
+
 export default {
   async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname.startsWith("/api/refund/")) {
-      const ns = env.REFUND_CELL as {
-        idFromName(name: string): unknown;
-        get(id: unknown): { fetch(req: Request): Promise<Response> };
-      };
-      const cellKey = request.headers.get("x-premier-cell") ?? "demo";
-      return ns.get(ns.idFromName(cellKey)).fetch(request);
-    }
+    const { pathname } = new URL(request.url);
+    if (pathname === "/_premier/rpc" || pathname.startsWith("/api/refund/")) return cells.fetch(request, env);
     const assets = env.ASSETS as { fetch(req: Request): Promise<Response> } | undefined;
     if (assets) return assets.fetch(request);
     return new Response("Not Found", { status: 404 });

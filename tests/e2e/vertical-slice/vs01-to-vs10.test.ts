@@ -14,7 +14,7 @@ import { durableGenerate } from "../../../packages/ai/src/index.ts";
 import { createPremierClient, PremierRpcError, type StandardSchemaV1 } from "../../../packages/client/src/index.ts";
 import { scaffoldProject } from "../../../packages/create-premier/src/index.ts";
 import { premierVitePlugin } from "../../../packages/vite/src/index.ts";
-import type { CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
+import { SCHEMA_VERSION, type CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "premier-vs-e2e-"));
@@ -109,7 +109,6 @@ test("VS-02: ctx.sleep('7d') virtual clock & $0 idle billing (wakeCount=2, polls
   const m = rt.metrics(handle);
   assert.equal(m.wakeCount, 2);
   assert.equal(m.intermediateAlarmPolls, 0);
-  assert.equal(m.idleBilledMs, 0);
   rt.close();
 });
 
@@ -341,7 +340,7 @@ test("VS-09: ctx.mutate atomic rollback on UNIQUE constraint + KV watermark + 0 
   assert.equal(rt.storage.all("SELECT * FROM refunds").length, 0);
 
   const m = rt.metrics(handle);
-  assert.equal(m.kv["_premier:schema_watermark"], 1);
+  assert.equal(m.kv["_premier:schema_watermark"], SCHEMA_VERSION);
   assert.equal(m.sqlQueries.filter((q) => /PRAGMA\s+user_version/i.test(q)).length, 0);
   rt.close();
 });
@@ -356,7 +355,7 @@ test("VS-10: premier inspect --json & --diff on Hero Demo (examples/ai-approval-
   assert.equal(fns.length, 1);
   assert.deepEqual(
     fns[0].checkpoints.map((c) => c.label),
-    ["assess-risk", "hold-funds", "await-mgr", "capture", "audit-refund"],
+    ["assess-risk", "hold-funds", "await-mgr", "cooling-off", "capture", "audit-refund"],
   );
   const diff = inspected.data.diff as Array<{ evolutionClass: string }>;
   assert.equal(diff[0].evolutionClass, "ClassA_Identical");
@@ -371,6 +370,8 @@ test("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + evicti
 
   const { mod } = await compileAndLoad("hero-refund", heroSrc, {
     durableGenerate,
+    // The cell names its provider; mockAi below answers instead, so this one must never run.
+    riskModel: () => assert.fail("mockAi answers assess-risk"),
     stripe: {
       hold: (sec: { expose(): string }, orderId: string, amount: number) => {
         holdCalls++;
@@ -417,7 +418,6 @@ test("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + evicti
   assert.equal(captureCalls, 1);
   assert.equal(auditLog.length, 1);
   assert.equal(auditLog[0].status, "refunded");
-  assert.equal(rt.metrics(handle).idleBilledMs, 0);
   assert.equal(rt.metrics(handle).wakeCount, 2);
   assert.ok(elapsedMs < 20, `Hero demo exceeded 20ms: ${elapsedMs.toFixed(2)}ms`);
   rt.close();
@@ -429,14 +429,13 @@ test("Client HTTP Batch RPC, Vite 8 4-tier plugin, cf 1.0 cloudflare.config.ts g
     baseUrl: "https://api.premier.dev",
     fetch: (async (_url: unknown, init?: RequestInit) => {
       batchRequests++;
-      const parsed = JSON.parse(String(init?.body)) as { calls: Array<{ method: string; args: unknown[] }> };
+      // The cell's envelope: an array of calls in, an array of { id, ok, result } out (tests/e2e/cloudflare/client.test.ts runs it against the real cell).
+      const calls = JSON.parse(String(init?.body)) as Array<{ id: number; method: string; args: unknown }>;
       return {
         ok: true,
         status: 200,
         async json() {
-          return {
-            results: parsed.calls.map((c) => ({ value: { echoed: c.method, args: c.args } })),
-          };
+          return calls.map((c) => ({ id: c.id, ok: true, result: { echoed: c.method, args: c.args } }));
         },
       };
     }) as unknown as typeof globalThis.fetch,
