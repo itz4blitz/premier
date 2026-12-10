@@ -60,27 +60,29 @@ And the workflow it starts:
 
 ```ts title="src/onboarding.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
+import { sendEmail } from "./lib/mailer.ts";
+import { hasCompletedSetup } from "./lib/projects.ts";
 
 export const onboarding = premier.durable(
   { name: "onboarding" },
   async (ctx: DurableContext, user: { userId: string; email: string }) => {
-    await ctx.step("welcome-email", () => sendWelcomeEmail(user.email));
+    await ctx.step("welcome-email", () => sendEmail(user.email, "welcome"));
 
     // State is stored and an alarm is set. Three days later the function continues here.
     await ctx.sleep("day-3-wait", "3d");
 
     const activated = await ctx.step("check-setup", () => hasCompletedSetup(user.userId));
     if (!activated) {
-      await ctx.step("nudge-email", () => sendSetupNudge(user.email));
+      await ctx.step("nudge-email", () => sendEmail(user.email, "setup-nudge"));
     }
 
     await ctx.sleep("trial-end", "11d");
-    await ctx.step("upgrade-prompt", () => sendUpgradePrompt(user.email));
+    await ctx.step("upgrade-prompt", () => sendEmail(user.email, "trial-ending"));
   },
 );
 ```
 
-`sendWelcomeEmail` and the other helpers are your own functions.
+Your cell files import your normal application modules (`./lib/mailer.ts`, `./lib/projects.ts`), and the compiler automatically rebases those relative imports in the generated output.
 
 ## The three parts
 

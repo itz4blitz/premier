@@ -67,9 +67,15 @@ const examples = playground.examples;
         height: 64px; display: flex; align-items: center; justify-content: space-between;
         border-bottom: 1px solid var(--border); margin-bottom: 24px;
       }
-      .brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 15px; }
-      .mark { display: inline-flex; width: 22px; height: 22px; flex-shrink: 0; }
-      .mark svg { width: 100%; height: 100%; }
+      .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px; letter-spacing: -0.03em; }
+      .mark {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(124, 107, 255, 0.14));
+        border: 1px solid rgba(167, 139, 250, 0.28);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      }
+      .mark svg { height: 21px; width: auto; display: block; }
       nav { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
       nav a:hover, nav a.active { color: var(--fg); }
       h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }

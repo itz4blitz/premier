@@ -22,23 +22,26 @@ const tabs = [
     label: "onboarding.cell.ts",
     lang: "ts" as const,
     code: `import { premier, type DurableContext } from "@premier/core";
+import { sendEmail } from "./lib/mailer.ts";
+import { hasCreatedProject } from "./lib/projects.ts";
 
 // One function instead of a cron job plus an onboarding_step column
 export const onboarding = premier.durable(
   { name: "onboarding" },
   async (ctx: DurableContext, user: { id: string; email: string }) => {
-    await ctx.step("welcome", () => sendWelcomeEmail(user.email));
+    await ctx.step("welcome", () => sendEmail(user.email, "welcome"));
 
     // The state is saved and an alarm is set. Three days later the function continues here.
     await ctx.sleep("day-3", "3d");
 
     const active = await ctx.step("check", () => hasCreatedProject(user.id));
     if (!active) {
-      await ctx.step("nudge", () => sendSetupNudge(user.email));
+      await ctx.step("nudge", () => sendEmail(user.email, "setup-nudge"));
     }
 
     await ctx.sleep("trial-end", "11d");
-    await ctx.step("upgrade", () => sendUpgradePrompt(user.email));
+    await ctx.step("upgrade", () => sendEmail(user.email, "trial-ending"));
+    return { nudged: !active, completed: true };
   },
 );`,
   },
@@ -47,6 +50,9 @@ export const onboarding = premier.durable(
     label: "checkout.cell.ts",
     lang: "ts" as const,
     code: `import { premier, type DurableContext } from "@premier/core";
+import { stripe } from "./lib/payments.ts";
+import { inventory } from "./lib/inventory.ts";
+import { carrier } from "./lib/shipping.ts";
 
 export const checkout = premier.durable(
   { name: "checkout" },
@@ -108,6 +114,7 @@ export async function POST(req: Request) {
     label: "onboarding.test.ts",
     lang: "ts" as const,
     code: `import test from "node:test";
+import assert from "node:assert/strict";
 import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
 import { onboarding as compiled } from "../src/generated/onboarding.compiled.ts";
@@ -123,7 +130,8 @@ test("14-day onboarding survives a cold start", async () => {
   await rt.clock.advance("3d");
   await rt.clock.advance("11d");
 
-  await handle.result();
+  const result = (await handle.result()) as { completed: boolean };
+  assert.equal(result.completed, true);
   rt.close();
 });`,
   },
@@ -235,16 +243,23 @@ test("14-day onboarding survives a cold start", async () => {
         align-items: center;
         gap: 10px;
         font-weight: 600;
-        font-size: 15px;
-        letter-spacing: -0.02em;
+        font-size: 18px;
+        letter-spacing: -0.03em;
         color: var(--fg);
       }
       .wordmark-icon {
         display: inline-flex;
-        width: 24px;
-        height: 24px;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(124, 107, 255, 0.14));
+        border: 1px solid rgba(167, 139, 250, 0.28);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        flex-shrink: 0;
       }
-      .wordmark-icon svg { width: 100%; height: 100%; }
+      .wordmark-icon svg { height: 21px; width: auto; display: block; }
       nav {
         display: flex;
         gap: 28px;
