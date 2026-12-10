@@ -221,13 +221,68 @@ test("14-day onboarding survives a cold start", async () => {
         inset: 0 0 auto 0;
         height: 1px;
         pointer-events: none;
-        background: linear-gradient(90deg, transparent 12%, rgba(167, 153, 255, 0.35) 50%, transparent 88%);
-        z-index: 2;
+        background: linear-gradient(90deg, transparent 10%, rgba(167, 139, 250, 0.45) 38%, rgba(52, 211, 153, 0.35) 62%, transparent 90%);
+        z-index: 3;
+      }
+
+      /* Layered animated hand-drawn fox world background */
+      .world-bg {
+        position: fixed;
+        inset: 0;
+        z-index: 0;
+        pointer-events: none;
+        overflow: hidden;
+        background: #09090b;
+      }
+      .world-mural {
+        position: absolute;
+        inset: -4%;
+        background: url('/bg/premier-night-world.jpg') center bottom / cover no-repeat;
+        opacity: 0.9;
+        will-change: transform;
+        animation: worldDrift 34s ease-in-out infinite alternate;
+      }
+      .world-sparks {
+        position: absolute;
+        inset: -3%;
+        background: url('/bg/premier-flora-sparks.jpg') center center / cover no-repeat;
+        mix-blend-mode: screen;
+        opacity: 0.82;
+        will-change: transform, opacity;
+        animation: sparksFloat 18s ease-in-out infinite alternate;
+      }
+      .world-fireflies {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        opacity: 0.92;
+      }
+      .world-vignette {
+        position: absolute;
+        inset: 0;
+        background:
+          radial-gradient(ellipse 52% 62% at 50% 42%, rgba(9, 9, 11, 0.72) 0%, rgba(9, 9, 11, 0.36) 64%, rgba(9, 9, 11, 0.14) 100%),
+          linear-gradient(180deg, rgba(9, 9, 11, 0.32) 0%, rgba(9, 9, 11, 0.08) 45%, rgba(9, 9, 11, 0.42) 100%);
+      }
+      @keyframes worldDrift {
+        0% { transform: scale(1.02) translate3d(0px, 0px, 0); }
+        50% { transform: scale(1.055) translate3d(-8px, -6px, 0); }
+        100% { transform: scale(1.035) translate3d(8px, -10px, 0); }
+      }
+      @keyframes sparksFloat {
+        0% { transform: scale(1.01) translate3d(0px, 4px, 0); opacity: 0.62; }
+        50% { transform: scale(1.045) translate3d(8px, -8px, 0); opacity: 0.94; }
+        100% { transform: scale(1.025) translate3d(-6px, -4px, 0); opacity: 0.74; }
+      }
+      @keyframes foxFloat {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-6px); }
       }
 
       .wrap {
         position: relative;
-        z-index: 1;
+        z-index: 2;
         max-width: 960px;
         margin: 0 auto;
         padding: 0 28px;
@@ -358,12 +413,16 @@ test("14-day onboarding survives a cold start", async () => {
         cursor: pointer;
         transition: transform 0.22s ease;
       }
-      .hero-fox-btn:hover { transform: translateY(-3px); }
+      .hero-fox-btn:hover { transform: translateY(-4px) scale(1.015); }
       .hero-fox-btn img {
         display: block;
-        width: min(290px, 100%);
+        width: min(296px, 100%);
         height: auto;
-        filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.55));
+        animation: foxFloat 6.5s ease-in-out infinite;
+        filter:
+          drop-shadow(0 0 28px rgba(124, 107, 255, 0.28))
+          drop-shadow(0 0 14px rgba(249, 115, 22, 0.16))
+          drop-shadow(0 14px 26px rgba(0, 0, 0, 0.65));
       }
       .hero-fox-quip {
         margin-top: 10px;
@@ -375,35 +434,72 @@ test("14-day onboarding survives a cold start", async () => {
       }
       .hero-fox-quip.active { color: var(--accent-bright); }
 
-      .metrics {
+      /* 2x2 code-first proof tiles with vibrant accents over the painted dark bg */
+      .examples-strip {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 20px;
-        padding: 24px 0;
-        border-top: 1px solid var(--rule);
-        border-bottom: 1px solid var(--rule);
-        margin-bottom: 56px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 48px;
       }
-      .metric strong {
-        display: block;
+      .ex-tile {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 14px 16px;
+        border-radius: 10px;
+        background: rgba(13, 13, 19, 0.78);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-left: 2.5px solid var(--tile-accent, var(--accent));
+        transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+      }
+      .ex-tile:hover {
+        transform: translateY(-1px);
+        background: rgba(17, 17, 25, 0.88);
+        border-color: rgba(255, 255, 255, 0.15);
+        border-left-color: var(--tile-accent, var(--accent));
+      }
+      .ex-code {
         font-family: var(--mono);
-        font-size: 19px;
-        font-weight: 500;
-        color: var(--fg);
-        letter-spacing: -0.02em;
-        margin-bottom: 4px;
-      }
-      .metric span {
         font-size: 13px;
+        line-height: 1.4;
+        color: #f4f4f6;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ex-code .kw { color: #c4b5fd; }
+      .ex-code .fn { color: #7dd3fc; }
+      .ex-code .str { color: #86efac; }
+      .ex-code .num { color: #fcd34d; }
+      .ex-foot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+      }
+      .ex-out {
+        color: var(--tile-accent, var(--accent-bright));
+        font-weight: 500;
+      }
+      .ex-note {
         color: var(--muted);
+        font-family: var(--sans);
+        font-size: 12px;
       }
 
       /* Single flush interactive Shiki code showcase */
       .showcase {
-        margin-bottom: 76px;
-        border-radius: 10px;
-        background: var(--surface);
-        border: 1px solid rgba(255, 255, 255, 0.05);
+        margin-bottom: 72px;
+        border-radius: 12px;
+        background: rgba(13, 13, 19, 0.84);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
         overflow: hidden;
       }
       .tabbar {
@@ -502,7 +598,7 @@ test("14-day onboarding survives a cold start", async () => {
       .flinks { display: flex; gap: 22px; }
 
       .hero > div,
-      .metric,
+      .ex-tile,
       .showcase,
       .pillar {
         min-width: 0;
@@ -549,14 +645,12 @@ test("14-day onboarding survives a cold start", async () => {
         }
         .hero-fox-btn img { width: 176px; }
 
-        .metrics {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 18px 14px;
-          padding: 20px 0;
-          margin-bottom: 36px;
+        .examples-strip {
+          grid-template-columns: 1fr;
+          gap: 10px;
+          margin-bottom: 34px;
         }
-        .metric strong { font-size: 15.5px; }
-        .metric span { font-size: 12px; line-height: 1.4; display: block; }
+        .ex-code { font-size: 12px; }
 
         .showcase { margin-bottom: 48px; }
         .tabbar {
@@ -629,7 +723,7 @@ test("14-day onboarding survives a cold start", async () => {
       @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
       @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
       @media (prefers-reduced-motion: reduce) {
-        .pm-home-splash, main, ::view-transition-old(root), ::view-transition-new(root) {
+        .pm-home-splash, main, .world-mural, .world-sparks, .hero-fox-btn img, ::view-transition-old(root), ::view-transition-new(root) {
           animation: none !important;
           transition: none !important;
         }
@@ -639,6 +733,12 @@ test("14-day onboarding survives a cold start", async () => {
   <body>
     <div id="pm-home-splash" class="pm-home-splash" aria-hidden="true">
       <div class="pm-home-splash-mark" set:html={premierMarkSvg} />
+    </div>
+    <div class="world-bg" aria-hidden="true">
+      <div class="world-mural"></div>
+      <div class="world-sparks"></div>
+      <canvas id="world-fireflies" class="world-fireflies"></canvas>
+      <div class="world-vignette"></div>
     </div>
     <div class="edge-line" aria-hidden="true"></div>
 
@@ -689,23 +789,35 @@ test("14-day onboarding survives a cold start", async () => {
           </div>
         </section>
 
-        <section class="metrics" aria-label="What it does">
-          <div class="metric">
-            <strong>Wait for days</strong>
-            <span>State is stored; one alarm wakes it</span>
-          </div>
-          <div class="metric">
-            <strong>Resume at the checkpoint</strong>
-            <span>Finished steps are not run again</span>
-          </div>
-          <div class="metric">
-            <strong>Simulated clock in tests</strong>
-            <span>Advance days inside a Node test</span>
-          </div>
-          <div class="metric">
-            <strong>Called over HTTP</strong>
-            <span>Signed JSON requests from your server</span>
-          </div>
+        <section class="examples-strip" aria-label="How Premier works in code">
+          <a class="ex-tile" href="/docs/workflows" style="--tile-accent: #fbbf24;">
+            <code class="ex-code"><span class="kw">await</span> <span class="fn">ctx.sleep</span>(<span class="str">"trial"</span>, <span class="str">"14d"</span>);</code>
+            <div class="ex-foot">
+              <span class="ex-out">&rarr; 0% idle CPU</span>
+              <span class="ex-note">1 alarm wakes it</span>
+            </div>
+          </a>
+          <a class="ex-tile" href="/docs/benchmarks" style="--tile-accent: #a78bfa;">
+            <code class="ex-code"><span class="kw">switch</span> ($f.$pc) &#123; <span class="kw">case</span> <span class="num">3</span>: &#125;</code>
+            <div class="ex-foot">
+              <span class="ex-out">&rarr; 0.64 ms &middot; 17 B</span>
+              <span class="ex-note">zero replay on wake</span>
+            </div>
+          </a>
+          <a class="ex-tile" href="/docs/testing" style="--tile-accent: #34d399;">
+            <code class="ex-code"><span class="kw">await</span> <span class="fn">rt.clock.advance</span>(<span class="str">"7d"</span>);</code>
+            <div class="ex-foot">
+              <span class="ex-out">&rarr; 12 ms in Node</span>
+              <span class="ex-note">simulated clock &amp; eviction</span>
+            </div>
+          </a>
+          <a class="ex-tile" href="https://demo.premier.dev" target="_blank" rel="noreferrer" style="--tile-accent: #fb7185;">
+            <code class="ex-code">compensate: (h) =&gt; <span class="fn">release</span>(h)</code>
+            <div class="ex-foot">
+              <span class="ex-out">&rarr; auto LIFO undo</span>
+              <span class="ex-note">survives crashes</span>
+            </div>
+          </a>
         </section>
 
         <section class="showcase" aria-label="Code examples">
@@ -819,6 +931,96 @@ test("14-day onboarding survives a cold start", async () => {
             foxQuip.classList.add('active');
             qIdx++;
           });
+        }
+        const canvas = document.getElementById('world-fireflies') as HTMLCanvasElement | null;
+        if (
+          canvas &&
+          canvas.dataset.bound !== '1' &&
+          !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+        ) {
+          canvas.dataset.bound = '1';
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const palette = [
+              { r: 251, g: 191, b: 36 },  // warm amber firefly
+              { r: 249, g: 115, b: 22 },  // copper fox-fire
+              { r: 167, g: 139, b: 250 }, // electric violet crystal
+              { r: 52, g: 211, b: 153 },  // emerald aurora
+              { r: 56, g: 189, b: 248 },  // twilight cyan
+            ];
+            let w = 0;
+            let h = 0;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const resize = () => {
+              w = window.innerWidth;
+              h = window.innerHeight;
+              canvas.width = Math.floor(w * dpr);
+              canvas.height = Math.floor(h * dpr);
+              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            };
+            resize();
+
+            const count = 42;
+            const sparks = Array.from({ length: count }, (_, i) => {
+              const c = palette[i % palette.length];
+              // Bias particles subtly toward the outer margins & horizon so they frame the text.
+              const side = Math.random();
+              const x = side < 0.42
+                ? Math.random() * w * 0.28
+                : side < 0.84
+                  ? w * 0.72 + Math.random() * w * 0.28
+                  : Math.random() * w;
+              return {
+                x,
+                y: Math.random() * h,
+                r: 1.2 + Math.random() * 2.1,
+                vy: -(0.12 + Math.random() * 0.28),
+                vx: (Math.random() - 0.5) * 0.14,
+                phase: Math.random() * Math.PI * 2,
+                speed: 0.012 + Math.random() * 0.02,
+                c,
+              };
+            });
+
+            let rafId = 0;
+            const draw = () => {
+              ctx.clearRect(0, 0, w, h);
+              for (const s of sparks) {
+                s.phase += s.speed;
+                s.y += s.vy;
+                s.x += s.vx + Math.sin(s.phase) * 0.18;
+                if (s.y < -16) {
+                  s.y = h + 16;
+                  s.x = Math.random() < 0.8 ? (Math.random() < 0.5 ? Math.random() * w * 0.28 : w * 0.72 + Math.random() * w * 0.28) : Math.random() * w;
+                }
+                if (s.x < -16) s.x = w + 16;
+                if (s.x > w + 16) s.x = -16;
+
+                const alpha = 0.24 + (Math.sin(s.phase * 1.4) * 0.5 + 0.5) * 0.62;
+                const glow = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 5.2);
+                glow.addColorStop(0, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${alpha.toFixed(3)})`);
+                glow.addColorStop(0.4, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${(alpha * 0.35).toFixed(3)})`);
+                glow.addColorStop(1, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, 0)`);
+                ctx.fillStyle = glow;
+                ctx.beginPath();
+                ctx.arc(s.x, s.y, s.r * 5.2, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = `rgba(255, 252, 245, ${(alpha * 0.92).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.arc(s.x, s.y, s.r * 0.65, 0, Math.PI * 2);
+                ctx.fill();
+              }
+              rafId = requestAnimationFrame(draw);
+            };
+            rafId = requestAnimationFrame(draw);
+
+            window.addEventListener('resize', resize, { passive: true });
+            document.addEventListener('astro:before-swap', () => {
+              cancelAnimationFrame(rafId);
+              window.removeEventListener('resize', resize);
+            }, { once: true });
+          }
         }
       }
       bindHome();
