@@ -62,8 +62,15 @@ export function renderDemoHtml(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>premier — Live Durable Object Demo</title>
-  <meta name="description" content="Interactive refund approval and scheduled alarm demo running live on a Cloudflare SQLite Durable Object with real-time checkpoint inspection." />
+  <title>premier — Live Durable Execution Demo</title>
+  <meta name="description" content="Interactive durable TypeScript workflows running live on SQLite Durable Objects with real-time checkpoint inspection, isolate kill/resume, and Monaco editor." />
+  <meta property="og:title" content="premier — Live Durable Execution Demo" />
+  <meta property="og:description" content="Run durable TypeScript workflows live, kill the isolate mid-wait, and watch them resume from SQLite with zero replay." />
+  <meta property="og:image" content="https://premier.dev/og-image.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />

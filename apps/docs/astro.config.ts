@@ -48,6 +48,9 @@ export default defineConfig({
       },
       head: [
         { tag: "meta", attrs: { property: "og:image", content: "https://premier.dev/og-image.jpg" } },
+        { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
+        { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
+        { tag: "meta", attrs: { property: "og:image:alt", content: "Premier — Async TypeScript that never loses its place." } },
         { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" } },
         { tag: "meta", attrs: { name: "twitter:image", content: "https://premier.dev/og-image.jpg" } },
       ],
