@@ -1,0 +1,420 @@
+{
+  "schemaVersion": "1.0",
+  "environment": {
+    "date": "2026-12-10T14:49:17.460Z",
+    "nodeVersion": "v24.20.0",
+    "os": "Windows_NT 10.0.26300 (win32/x64)",
+    "cpuModel": "AMD Ryzen 9 5900X 12-Core Processor",
+    "cpuCores": 24,
+    "compilerBinary": "premier-compile.exe",
+    "compilerProfile": "debug"
+  },
+  "methodology": {
+    "replayBaselineNote": "Event-sourced replay baseline executes the exact same uncompiled TypeScript workflow function on in-process node:sqlite with zero network, gRPC, or cluster overhead. This makes the baseline intentionally optimistic relative to remote Temporal or Cloudflare Workflows orchestrators.",
+    "frameColumnNote": "Premier persists the active checkpoint frame in `_premier_fibers.slots_cde` (CDE-encoded live slots) and loads only this row on resume. Per-step idempotency receipts are stored separately in `_premier_steps` on disk and are not read during checkpoint resume."
+  },
+  "benchmarks": {
+    "coldEvictionResumeLatency": {
+      "warmupTrials": 5,
+      "measuredTrials": 35,
+      "compileMs": 39.36,
+      "rows": [
+        {
+          "steps": 10,
+          "premier": {
+            "trials": 35,
+            "minMs": 0.6369,
+            "p50Ms": 0.7212,
+            "p95Ms": 1.4414,
+            "p99Ms": 1.4543,
+            "meanMs": 0.7939,
+            "maxMs": 1.4543,
+            "frameBytesAtPark": 26,
+            "sqlQueriesOnResume": 26
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1352,
+            "p50Ms": 0.1533,
+            "p95Ms": 0.2751,
+            "p99Ms": 0.2937,
+            "meanMs": 0.1616,
+            "maxMs": 0.2937,
+            "historyRowsReadOnResume": 10,
+            "historyBytesAtPark": 470
+          },
+          "speedupP50": 0.21,
+          "speedupP95": 0.19
+        },
+        {
+          "steps": 50,
+          "premier": {
+            "trials": 35,
+            "minMs": 0.6164,
+            "p50Ms": 0.6836,
+            "p95Ms": 0.82,
+            "p99Ms": 0.9325,
+            "meanMs": 0.6954,
+            "maxMs": 0.9325,
+            "frameBytesAtPark": 27,
+            "sqlQueriesOnResume": 26
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1992,
+            "p50Ms": 0.2156,
+            "p95Ms": 0.2737,
+            "p99Ms": 0.3002,
+            "meanMs": 0.2211,
+            "maxMs": 0.3002,
+            "historyRowsReadOnResume": 50,
+            "historyBytesAtPark": 2459
+          },
+          "speedupP50": 0.32,
+          "speedupP95": 0.33
+        },
+        {
+          "steps": 100,
+          "premier": {
+            "trials": 35,
+            "minMs": 0.5925,
+            "p50Ms": 0.6945,
+            "p95Ms": 0.9181,
+            "p99Ms": 2.3289,
+            "meanMs": 0.7503,
+            "maxMs": 2.3289,
+            "frameBytesAtPark": 27,
+            "sqlQueriesOnResume": 26
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.2867,
+            "p50Ms": 0.3018,
+            "p95Ms": 0.6261,
+            "p99Ms": 0.6847,
+            "meanMs": 0.3418,
+            "maxMs": 0.6847,
+            "historyRowsReadOnResume": 100,
+            "historyBytesAtPark": 4946
+          },
+          "speedupP50": 0.43,
+          "speedupP95": 0.68
+        },
+        {
+          "steps": 250,
+          "premier": {
+            "trials": 35,
+            "minMs": 0.5997,
+            "p50Ms": 0.6415,
+            "p95Ms": 0.8234,
+            "p99Ms": 0.8275,
+            "meanMs": 0.6592,
+            "maxMs": 0.8275,
+            "frameBytesAtPark": 27,
+            "sqlQueriesOnResume": 26
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.4932,
+            "p50Ms": 0.5237,
+            "p95Ms": 0.6185,
+            "p99Ms": 0.8474,
+            "meanMs": 0.5366,
+            "maxMs": 0.8474,
+            "historyRowsReadOnResume": 250,
+            "historyBytesAtPark": 12707
+          },
+          "speedupP50": 0.82,
+          "speedupP95": 0.75
+        },
+        {
+          "steps": 500,
+          "premier": {
+            "trials": 35,
+            "minMs": 0.6154,
+            "p50Ms": 0.6422,
+            "p95Ms": 0.8771,
+            "p99Ms": 0.9259,
+            "meanMs": 0.6702,
+            "maxMs": 0.9259,
+            "frameBytesAtPark": 28,
+            "sqlQueriesOnResume": 26
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.8759,
+            "p50Ms": 0.9338,
+            "p95Ms": 2.3456,
+            "p99Ms": 2.818,
+            "meanMs": 1.0969,
+            "maxMs": 2.818,
+            "historyRowsReadOnResume": 500,
+            "historyBytesAtPark": 25644
+          },
+          "speedupP50": 1.45,
+          "speedupP95": 2.67
+        }
+      ]
+    },
+    "checkpointFrameLivenessPruning": {
+      "payloadBytesPerStep": 2048,
+      "rows": [
+        {
+          "steps": 10,
+          "payloadBytesPerStep": 2048,
+          "compileMs": 122.79,
+          "deadDeletesEmitted": 10,
+          "premierPrunedFrameBytes": 15,
+          "premierLiveSlotsAtPark": [
+            "digest"
+          ],
+          "unprunedFrameBytes": 20685,
+          "replayHistoryBytes": 20660,
+          "premierStepReceiptsOnDiskBytes": 20650,
+          "frameReductionVsUnpruned": 1379,
+          "frameReductionVsReplayHistory": 1377.3
+        },
+        {
+          "steps": 50,
+          "payloadBytesPerStep": 2048,
+          "compileMs": 58.36,
+          "deadDeletesEmitted": 50,
+          "premierPrunedFrameBytes": 17,
+          "premierLiveSlotsAtPark": [
+            "digest"
+          ],
+          "unprunedFrameBytes": 103434,
+          "replayHistoryBytes": 103340,
+          "premierStepReceiptsOnDiskBytes": 103276,
+          "frameReductionVsUnpruned": 6084.4,
+          "frameReductionVsReplayHistory": 6078.8
+        },
+        {
+          "steps": 100,
+          "payloadBytesPerStep": 2048,
+          "compileMs": 74.94,
+          "deadDeletesEmitted": 100,
+          "premierPrunedFrameBytes": 17,
+          "premierLiveSlotsAtPark": [
+            "digest"
+          ],
+          "unprunedFrameBytes": 206884,
+          "replayHistoryBytes": 206690,
+          "premierStepReceiptsOnDiskBytes": 206576,
+          "frameReductionVsUnpruned": 12169.6,
+          "frameReductionVsReplayHistory": 12158.2
+        },
+        {
+          "steps": 250,
+          "payloadBytesPerStep": 2048,
+          "compileMs": 142.16,
+          "deadDeletesEmitted": 250,
+          "premierPrunedFrameBytes": 17,
+          "premierLiveSlotsAtPark": [
+            "digest"
+          ],
+          "unprunedFrameBytes": 517384,
+          "replayHistoryBytes": 516890,
+          "premierStepReceiptsOnDiskBytes": 516476,
+          "frameReductionVsUnpruned": 30434.4,
+          "frameReductionVsReplayHistory": 30405.3
+        },
+        {
+          "steps": 500,
+          "payloadBytesPerStep": 2048,
+          "compileMs": 220.58,
+          "deadDeletesEmitted": 500,
+          "premierPrunedFrameBytes": 17,
+          "premierLiveSlotsAtPark": [
+            "digest"
+          ],
+          "unprunedFrameBytes": 1035129,
+          "replayHistoryBytes": 1033890,
+          "premierStepReceiptsOnDiskBytes": 1033220,
+          "frameReductionVsUnpruned": 60889.9,
+          "frameReductionVsReplayHistory": 60817.1
+        }
+      ]
+    },
+    "buildTimeDeploySafety": {
+      "warmupTrials": 3,
+      "measuredTrials": 25,
+      "scenarios": [
+        {
+          "scenario": "compatible edit (step body change, 4 checkpoints)",
+          "checkpoints": 4,
+          "expectedBreaking": false,
+          "exitCode": 0,
+          "evolutionClass": "ClassA_Or_B_CompatibleCheckpoints",
+          "diagnosticCode": null,
+          "changes": [],
+          "cliWallClock": {
+            "trials": 25,
+            "minMs": 33.4676,
+            "p50Ms": 37.1755,
+            "p95Ms": 593.3812,
+            "p99Ms": 653.9131,
+            "meanMs": 105.7385,
+            "maxMs": 653.9131
+          },
+          "compilerInternal": {
+            "trials": 25,
+            "minMs": 4,
+            "p50Ms": 4,
+            "p95Ms": 6,
+            "p99Ms": 6,
+            "meanMs": 4.24,
+            "maxMs": 6
+          }
+        },
+        {
+          "scenario": "breaking edit: removed checkpoint (4 -> 3 checkpoints)",
+          "checkpoints": 4,
+          "expectedBreaking": true,
+          "exitCode": 1,
+          "evolutionClass": "ClassC_BreakingCheckpointChange",
+          "diagnosticCode": "PREMIER_E_VERSION_MISMATCH",
+          "changes": [
+            "checkpoint 1 changed: was Step `reserve-inventory` at pc 0 resuming at pc 1 with slots [req] and its result in hold, now Step `reserve-inventory` at pc 0 resuming at pc 1 with slots [] and its result in hold",
+            "checkpoint 2 changed: was Step `fraud-check` at pc 1 resuming at pc 2 with slots [hold] and its result in score, now WaitEvent `manager-gate` at pc 1 resuming at pc 2 with slots [hold] and its result in approval",
+            "checkpoint 3 changed: was WaitEvent `manager-gate` at pc 2 resuming at pc 3 with slots [hold, score] and its result in approval, now Step `capture-payment` at pc 2 resuming at pc 3 with slots [] and its result in receipt",
+            "checkpoint 4 removed: Step `capture-payment` at pc 3 resuming at pc 4 with slots [] and its result in receipt"
+          ],
+          "cliWallClock": {
+            "trials": 25,
+            "minMs": 32.4879,
+            "p50Ms": 36.4636,
+            "p95Ms": 587.331,
+            "p99Ms": 611.4259,
+            "meanMs": 103.5851,
+            "maxMs": 611.4259
+          },
+          "compilerInternal": {
+            "trials": 25,
+            "minMs": 4,
+            "p50Ms": 4,
+            "p95Ms": 5,
+            "p99Ms": 6,
+            "meanMs": 4.2,
+            "maxMs": 6
+          }
+        },
+        {
+          "scenario": "breaking edit: reordered checkpoints (4 checkpoints)",
+          "checkpoints": 4,
+          "expectedBreaking": true,
+          "exitCode": 1,
+          "evolutionClass": "ClassC_BreakingCheckpointChange",
+          "diagnosticCode": "PREMIER_E_VERSION_MISMATCH",
+          "changes": [
+            "checkpoint 1 changed: was Step `reserve-inventory` at pc 0 resuming at pc 1 with slots [req] and its result in hold, now Step `fraud-check` at pc 0 resuming at pc 1 with slots [req] and its result in score",
+            "checkpoint 2 changed: was Step `fraud-check` at pc 1 resuming at pc 2 with slots [hold] and its result in score, now Step `reserve-inventory` at pc 1 resuming at pc 2 with slots [score] and its result in hold"
+          ],
+          "cliWallClock": {
+            "trials": 25,
+            "minMs": 34.0758,
+            "p50Ms": 40.2964,
+            "p95Ms": 581.0297,
+            "p99Ms": 719.9799,
+            "meanMs": 110.6154,
+            "maxMs": 719.9799
+          },
+          "compilerInternal": {
+            "trials": 25,
+            "minMs": 4,
+            "p50Ms": 4,
+            "p95Ms": 5,
+            "p99Ms": 5,
+            "meanMs": 4.28,
+            "maxMs": 5
+          }
+        },
+        {
+          "scenario": "breaking edit: removed checkpoint in 100-step workflow",
+          "checkpoints": 100,
+          "expectedBreaking": true,
+          "exitCode": 1,
+          "evolutionClass": "ClassC_BreakingCheckpointChange",
+          "diagnosticCode": "PREMIER_E_VERSION_MISMATCH",
+          "changes": [
+            "checkpoint 51 changed: was Step `s_50` at pc 50 resuming at pc 51 with slots [digest] and its result in tmp_50, now Step `s_51` at pc 50 resuming at pc 51 with slots [digest] and its result in tmp_51",
+            "checkpoint 52 changed: was Step `s_51` at pc 51 resuming at pc 52 with slots [digest] and its result in tmp_51, now Step `s_52` at pc 51 resuming at pc 52 with slots [digest] and its result in tmp_52",
+            "checkpoint 53 changed: was Step `s_52` at pc 52 resuming at pc 53 with slots [digest] and its result in tmp_52, now Step `s_53` at pc 52 resuming at pc 53 with slots [digest] and its result in tmp_53",
+            "checkpoint 54 changed: was Step `s_53` at pc 53 resuming at pc 54 with slots [digest] and its result in tmp_53, now Step `s_54` at pc 53 resuming at pc 54 with slots [digest] and its result in tmp_54",
+            "checkpoint 55 changed: was Step `s_54` at pc 54 resuming at pc 55 with slots [digest] and its result in tmp_54, now Step `s_55` at pc 54 resuming at pc 55 with slots [digest] and its result in tmp_55",
+            "checkpoint 56 changed: was Step `s_55` at pc 55 resuming at pc 56 with slots [digest] and its result in tmp_55, now Step `s_56` at pc 55 resuming at pc 56 with slots [digest] and its result in tmp_56",
+            "checkpoint 57 changed: was Step `s_56` at pc 56 resuming at pc 57 with slots [digest] and its result in tmp_56, now Step `s_57` at pc 56 resuming at pc 57 with slots [digest] and its result in tmp_57",
+            "checkpoint 58 changed: was Step `s_57` at pc 57 resuming at pc 58 with slots [digest] and its result in tmp_57, now Step `s_58` at pc 57 resuming at pc 58 with slots [digest] and its result in tmp_58",
+            "checkpoint 59 changed: was Step `s_58` at pc 58 resuming at pc 59 with slots [digest] and its result in tmp_58, now Step `s_59` at pc 58 resuming at pc 59 with slots [digest] and its result in tmp_59",
+            "checkpoint 60 changed: was Step `s_59` at pc 59 resuming at pc 60 with slots [digest] and its result in tmp_59, now Step `s_60` at pc 59 resuming at pc 60 with slots [digest] and its result in tmp_60",
+            "checkpoint 61 changed: was Step `s_60` at pc 60 resuming at pc 61 with slots [digest] and its result in tmp_60, now Step `s_61` at pc 60 resuming at pc 61 with slots [digest] and its result in tmp_61",
+            "checkpoint 62 changed: was Step `s_61` at pc 61 resuming at pc 62 with slots [digest] and its result in tmp_61, now Step `s_62` at pc 61 resuming at pc 62 with slots [digest] and its result in tmp_62",
+            "checkpoint 63 changed: was Step `s_62` at pc 62 resuming at pc 63 with slots [digest] and its result in tmp_62, now Step `s_63` at pc 62 resuming at pc 63 with slots [digest] and its result in tmp_63",
+            "checkpoint 64 changed: was Step `s_63` at pc 63 resuming at pc 64 with slots [digest] and its result in tmp_63, now Step `s_64` at pc 63 resuming at pc 64 with slots [digest] and its result in tmp_64",
+            "checkpoint 65 changed: was Step `s_64` at pc 64 resuming at pc 65 with slots [digest] and its result in tmp_64, now Step `s_65` at pc 64 resuming at pc 65 with slots [digest] and its result in tmp_65",
+            "checkpoint 66 changed: was Step `s_65` at pc 65 resuming at pc 66 with slots [digest] and its result in tmp_65, now Step `s_66` at pc 65 resuming at pc 66 with slots [digest] and its result in tmp_66",
+            "checkpoint 67 changed: was Step `s_66` at pc 66 resuming at pc 67 with slots [digest] and its result in tmp_66, now Step `s_67` at pc 66 resuming at pc 67 with slots [digest] and its result in tmp_67",
+            "checkpoint 68 changed: was Step `s_67` at pc 67 resuming at pc 68 with slots [digest] and its result in tmp_67, now Step `s_68` at pc 67 resuming at pc 68 with slots [digest] and its result in tmp_68",
+            "checkpoint 69 changed: was Step `s_68` at pc 68 resuming at pc 69 with slots [digest] and its result in tmp_68, now Step `s_69` at pc 68 resuming at pc 69 with slots [digest] and its result in tmp_69",
+            "checkpoint 70 changed: was Step `s_69` at pc 69 resuming at pc 70 with slots [digest] and its result in tmp_69, now Step `s_70` at pc 69 resuming at pc 70 with slots [digest] and its result in tmp_70",
+            "checkpoint 71 changed: was Step `s_70` at pc 70 resuming at pc 71 with slots [digest] and its result in tmp_70, now Step `s_71` at pc 70 resuming at pc 71 with slots [digest] and its result in tmp_71",
+            "checkpoint 72 changed: was Step `s_71` at pc 71 resuming at pc 72 with slots [digest] and its result in tmp_71, now Step `s_72` at pc 71 resuming at pc 72 with slots [digest] and its result in tmp_72",
+            "checkpoint 73 changed: was Step `s_72` at pc 72 resuming at pc 73 with slots [digest] and its result in tmp_72, now Step `s_73` at pc 72 resuming at pc 73 with slots [digest] and its result in tmp_73",
+            "checkpoint 74 changed: was Step `s_73` at pc 73 resuming at pc 74 with slots [digest] and its result in tmp_73, now Step `s_74` at pc 73 resuming at pc 74 with slots [digest] and its result in tmp_74",
+            "checkpoint 75 changed: was Step `s_74` at pc 74 resuming at pc 75 with slots [digest] and its result in tmp_74, now Step `s_75` at pc 74 resuming at pc 75 with slots [digest] and its result in tmp_75",
+            "checkpoint 76 changed: was Step `s_75` at pc 75 resuming at pc 76 with slots [digest] and its result in tmp_75, now Step `s_76` at pc 75 resuming at pc 76 with slots [digest] and its result in tmp_76",
+            "checkpoint 77 changed: was Step `s_76` at pc 76 resuming at pc 77 with slots [digest] and its result in tmp_76, now Step `s_77` at pc 76 resuming at pc 77 with slots [digest] and its result in tmp_77",
+            "checkpoint 78 changed: was Step `s_77` at pc 77 resuming at pc 78 with slots [digest] and its result in tmp_77, now Step `s_78` at pc 77 resuming at pc 78 with slots [digest] and its result in tmp_78",
+            "checkpoint 79 changed: was Step `s_78` at pc 78 resuming at pc 79 with slots [digest] and its result in tmp_78, now Step `s_79` at pc 78 resuming at pc 79 with slots [digest] and its result in tmp_79",
+            "checkpoint 80 changed: was Step `s_79` at pc 79 resuming at pc 80 with slots [digest] and its result in tmp_79, now Step `s_80` at pc 79 resuming at pc 80 with slots [digest] and its result in tmp_80",
+            "checkpoint 81 changed: was Step `s_80` at pc 80 resuming at pc 81 with slots [digest] and its result in tmp_80, now Step `s_81` at pc 80 resuming at pc 81 with slots [digest] and its result in tmp_81",
+            "checkpoint 82 changed: was Step `s_81` at pc 81 resuming at pc 82 with slots [digest] and its result in tmp_81, now Step `s_82` at pc 81 resuming at pc 82 with slots [digest] and its result in tmp_82",
+            "checkpoint 83 changed: was Step `s_82` at pc 82 resuming at pc 83 with slots [digest] and its result in tmp_82, now Step `s_83` at pc 82 resuming at pc 83 with slots [digest] and its result in tmp_83",
+            "checkpoint 84 changed: was Step `s_83` at pc 83 resuming at pc 84 with slots [digest] and its result in tmp_83, now Step `s_84` at pc 83 resuming at pc 84 with slots [digest] and its result in tmp_84",
+            "checkpoint 85 changed: was Step `s_84` at pc 84 resuming at pc 85 with slots [digest] and its result in tmp_84, now Step `s_85` at pc 84 resuming at pc 85 with slots [digest] and its result in tmp_85",
+            "checkpoint 86 changed: was Step `s_85` at pc 85 resuming at pc 86 with slots [digest] and its result in tmp_85, now Step `s_86` at pc 85 resuming at pc 86 with slots [digest] and its result in tmp_86",
+            "checkpoint 87 changed: was Step `s_86` at pc 86 resuming at pc 87 with slots [digest] and its result in tmp_86, now Step `s_87` at pc 86 resuming at pc 87 with slots [digest] and its result in tmp_87",
+            "checkpoint 88 changed: was Step `s_87` at pc 87 resuming at pc 88 with slots [digest] and its result in tmp_87, now Step `s_88` at pc 87 resuming at pc 88 with slots [digest] and its result in tmp_88",
+            "checkpoint 89 changed: was Step `s_88` at pc 88 resuming at pc 89 with slots [digest] and its result in tmp_88, now Step `s_89` at pc 88 resuming at pc 89 with slots [digest] and its result in tmp_89",
+            "checkpoint 90 changed: was Step `s_89` at pc 89 resuming at pc 90 with slots [digest] and its result in tmp_89, now Step `s_90` at pc 89 resuming at pc 90 with slots [digest] and its result in tmp_90",
+            "checkpoint 91 changed: was Step `s_90` at pc 90 resuming at pc 91 with slots [digest] and its result in tmp_90, now Step `s_91` at pc 90 resuming at pc 91 with slots [digest] and its result in tmp_91",
+            "checkpoint 92 changed: was Step `s_91` at pc 91 resuming at pc 92 with slots [digest] and its result in tmp_91, now Step `s_92` at pc 91 resuming at pc 92 with slots [digest] and its result in tmp_92",
+            "checkpoint 93 changed: was Step `s_92` at pc 92 resuming at pc 93 with slots [digest] and its result in tmp_92, now Step `s_93` at pc 92 resuming at pc 93 with slots [digest] and its result in tmp_93",
+            "checkpoint 94 changed: was Step `s_93` at pc 93 resuming at pc 94 with slots [digest] and its result in tmp_93, now Step `s_94` at pc 93 resuming at pc 94 with slots [digest] and its result in tmp_94",
+            "checkpoint 95 changed: was Step `s_94` at pc 94 resuming at pc 95 with slots [digest] and its result in tmp_94, now Step `s_95` at pc 94 resuming at pc 95 with slots [digest] and its result in tmp_95",
+            "checkpoint 96 changed: was Step `s_95` at pc 95 resuming at pc 96 with slots [digest] and its result in tmp_95, now Step `s_96` at pc 95 resuming at pc 96 with slots [digest] and its result in tmp_96",
+            "checkpoint 97 changed: was Step `s_96` at pc 96 resuming at pc 97 with slots [digest] and its result in tmp_96, now Step `s_97` at pc 96 resuming at pc 97 with slots [digest] and its result in tmp_97",
+            "checkpoint 98 changed: was Step `s_97` at pc 97 resuming at pc 98 with slots [digest] and its result in tmp_97, now Step `s_98` at pc 97 resuming at pc 98 with slots [digest] and its result in tmp_98",
+            "checkpoint 99 changed: was Step `s_98` at pc 98 resuming at pc 99 with slots [digest] and its result in tmp_98, now Step `s_99` at pc 98 resuming at pc 99 with slots [digest] and its result in tmp_99",
+            "checkpoint 100 changed: was Step `s_99` at pc 99 resuming at pc 100 with slots [digest] and its result in tmp_99, now WaitEvent `park` at pc 99 resuming at pc 100 with slots [digest] and its result in gate",
+            "checkpoint 101 removed: WaitEvent `park` at pc 100 resuming at pc 101 with slots [digest] and its result in gate"
+          ],
+          "cliWallClock": {
+            "trials": 25,
+            "minMs": 79.9494,
+            "p50Ms": 92.5416,
+            "p95Ms": 708.8702,
+            "p99Ms": 709.4332,
+            "meanMs": 291.1876,
+            "maxMs": 709.4332
+          },
+          "compilerInternal": {
+            "trials": 25,
+            "minMs": 44,
+            "p50Ms": 51,
+            "p95Ms": 59,
+            "p99Ms": 63,
+            "meanMs": 51.44,
+            "maxMs": 63
+          }
+        }
+      ],
+      "replayRuntimeContrast": {
+        "scenario": "OrderFlow v1 parked -> deploy v2 (removed fraud-check) -> deliver approval event",
+        "detectedAtBuildTime": false,
+        "runtimeErrorCode": "REPLAY_NONDETERMINISM",
+        "runtimeErrorMessage": "Replay nondeterminism at history seq 1: recorded step(\"fraud-check\"), but workflow code executed waitEvent(\"manager-gate\", \"approval\")"
+      }
+    }
+  }
+}
