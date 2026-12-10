@@ -83,6 +83,7 @@ export default defineConfig({
           label: "Deep Dive & Reference",
           items: [
             { label: "How It Works", slug: "docs/architecture" },
+            { label: "Benchmarks", slug: "docs/benchmarks" },
             { label: "API Reference", slug: "docs/api-reference" },
             { label: "Error Codes", slug: "docs/errors" },
             { label: "FAQ", slug: "docs/faq" },

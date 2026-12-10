@@ -1,0 +1,112 @@
+---
+title: Benchmarks
+description: Reproducible local measurements of Premier's O(1) cold-eviction resume latency, backward-liveness frame pruning, and build-time deploy-safety checks.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+This page reports measurements from `benchmarks/run.ts` in the repository. Every Premier number comes from the shipped Rust compiler (`premier-compile`), `@premierdev/core`, `@premierdev/runtime`, `@premierdev/cde`, and `@premierdev/testing` running on `node:sqlite` with real `simulateEviction()` cold starts.
+
+<Aside type="note" title="About the replay baseline">
+The event-sourced replay numbers below come from a local, in-process `node:sqlite` reference implementation of event-sourced replay (the Temporal / Cloudflare Workflows execution model) running the **exact same uncompiled TypeScript workflow function** as Premier. It has **zero network, gRPC, or cluster overhead** and no external orchestrator round-trips, which makes the baseline intentionally optimistic compared to remote replay engines. All numbers are reproducible locally in one command: `node benchmarks/run.ts`.
+</Aside>
+
+## Test environment
+
+Results checked into `benchmarks/results.json`:
+
+| Property | Value |
+| :--- | :--- |
+| **Date** | `2026-12-10` |
+| **Node.js** | `v24.20.0` |
+| **OS** | `Windows_NT 10.0.26300 (win32/x64)` |
+| **CPU** | `AMD Ryzen 9 5900X 12-Core Processor` (24 logical cores) |
+| **Compiler** | `premier-compile.exe` (`debug` Rust build) |
+
+## 1. Cold-eviction resume latency
+
+A real `premier.durable` workflow executes `N` sequential `ctx.step()` calls in a loop (each returning a small ~50-byte object), parks on `await ctx.waitEvent("resume-gate", "go")`, and runs one final `ctx.step("final", ...)` after waking.
+
+- **Premier (shipped):** Runs through step `N` on `@premierdev/testing`, calls `simulateEviction()` to tear down the isolate and construct a fresh `PremierCellRuntime`, delivers the `"go"` event, loads the single fiber checkpoint from `_premier_fibers`, jumps directly via `switch ($f.$pc)` to the resume case, and executes step `N + 1`.
+- **Event-sourced replay baseline:** Tears down in-memory state via `coldClone()`, delivers `"go"`, loads all `N` historical step rows from `_replay_history` in SQLite, re-executes the uncompiled workflow function from line 1 validating determinism and deserializing each cached step output, and executes step `N + 1`.
+
+Each step count runs **5 warmup trials + 35 measured trials** (`performance.now()`). Both engines are asserted to return identical results on every trial.
+
+| Steps (`N`) | Premier p50 | Premier p95 | Premier p99 | Replay p50 | Replay p95 | Replay p99 | Replay / Premier (p50) | Replay rows read |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **10** | 0.721 ms | 1.441 ms | 1.454 ms | 0.153 ms | 0.275 ms | 0.294 ms | 0.21x | 10 |
+| **50** | 0.684 ms | 0.820 ms | 0.932 ms | 0.216 ms | 0.274 ms | 0.300 ms | 0.32x | 50 |
+| **100** | 0.695 ms | 0.918 ms | 2.329 ms | 0.302 ms | 0.626 ms | 0.685 ms | 0.43x | 100 |
+| **250** | 0.641 ms | 0.823 ms | 0.828 ms | 0.524 ms | 0.619 ms | 0.847 ms | 0.82x | 250 |
+| **500** | 0.642 ms | 0.877 ms | 0.926 ms | 0.934 ms | 2.346 ms | 2.818 ms | **1.45x** | 500 |
+
+What the scaling curves show:
+
+- **Premier stays flat at O(1):** From 10 to 500 completed steps, Premier's p50 resume time stays between `0.641 ms` and `0.721 ms`, executes a constant **26 SQL queries** on wake, and reads a **26–28 byte** checkpoint frame (`_premier_fibers.slots_cde`).
+- **Replay scales linearly at O(N):** Even against an in-process SQLite reference baseline with tiny ~50-byte step payloads and zero network latency, replay slows down **6.1x** from 10 to 500 steps (`0.153 ms` → `0.934 ms` p50; `0.275 ms` → `2.346 ms` p95) as history reads grow from 10 to 500 rows (`470 B` → `25.0 KiB`).
+- **Fixed cost vs slope:** At low step counts with tiny local payloads, the bare-bones 3-table replay script has less fixed per-turn work than Premier's full cell runtime (schema checks, replay-hash verification, CDE codec, fencing, and alarm scheduling). Replay crosses Premier's constant line between 250 and 500 steps locally — at 500 steps Premier is **1.45x faster at p50** and **2.67x faster at p95**. Larger step payloads or remote history fetches move that crossover much earlier.
+
+## 2. Checkpoint frame byte size with exact backward-liveness pruning
+
+This benchmark compiles an `N`-step workflow where every step `tmp_0` … `tmp_{N-1}` returns a ~2 KiB temporary payload (`2,048`-byte string plus metadata) that is folded into a numeric `digest` and never referenced again before suspending at `await ctx.waitEvent("park", "go")`.
+
+During compilation, `premier_ir` computes exact backward liveness across the control-flow graph and `premier_lower` emits `delete $f.s.tmp_<k>;` before subsequent suspensions (see [How It Works](/docs/architecture)). The benchmark compares three real SQLite byte measurements when parked after step `N`:
+
+1. **Premier (`_premier_fibers.slots_cde`):** The actual CDE-encoded frame loaded and rewritten on every wake.
+2. **Unpruned frame:** The exact same compiled state machine, runtime, and CDE codec with `delete $f.s.<dead>;` stripped out.
+3. **Event-sourced replay history (`_replay_history`):** The cumulative serialized step payloads the replay engine must retain and read on wake.
+
+| Steps (`N`) | Live slots at park | Dead `delete`s emitted | Premier `slots_cde` | Unpruned `slots_cde` | Replay history log | Reduction vs unpruned | Reduction vs replay |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **10** | `digest` | 10 | **15 B** | 20.2 KiB | 20.2 KiB | 1,379.0x | 1,377.3x |
+| **50** | `digest` | 50 | **17 B** | 101.0 KiB | 100.9 KiB | 6,084.4x | 6,078.8x |
+| **100** | `digest` | 100 | **17 B** | 202.0 KiB | 201.8 KiB | 12,169.6x | 12,158.2x |
+| **250** | `digest` | 250 | **17 B** | 505.3 KiB | 504.8 KiB | 30,434.4x | 30,405.3x |
+| **500** | `digest` | 500 | **17 B** | 1,010.9 KiB | 1,009.7 KiB | **60,889.9x** | **60,817.1x** |
+
+At `N = 10`, `digest` fits in a CBOR `uint16` (`15 B` total frame); at `N >= 50` it encodes as a `uint32` (`17 B` total frame) and stays completely flat at **17 bytes** all the way to 500 steps while both the unpruned frame and replay history grow past **1 MiB**.
+
+<Aside type="note" title="Active frame vs on-disk step receipts">
+Premier still persists per-step idempotency receipts in `_premier_steps.result_cde` on disk (`20.2 KiB` at 10 steps to `1,009.0 KiB` at 500 steps in `benchmarks/results.json`) so a crash mid-step never re-executes a committed step. Unlike a replay log, `_premier_steps` is **not** read when resuming a parked workflow — only `_premier_fibers.slots_cde` (17 bytes) is loaded and rewritten per wake.
+</Aside>
+
+## 3. Build-time deploy-safety detection (`premier inspect --diff`)
+
+When you edit a workflow that has parked executions in flight, `premier inspect <new> --diff <previous>` compares the compiled checkpoint plans and `replayPlanHash` before you deploy (see [Deploy](/docs/deploy)).
+
+Each scenario runs **3 warmup trials + 25 measured trials**. The table reports both end-to-end CLI wall-clock latency (spawning the `premier-compile` subprocess on Windows) and the compiler's internal analysis time (`envelope.durationMs`, on a `debug` Rust build).
+
+| Scenario | Exit code | CLI p50 | CLI p95 | Compiler internal p50 | Compiler internal p95 | Classification |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| Compatible edit (step body change, 4 checkpoints) | `0` | 37.18 ms | 593.38 ms | **4 ms** | 6 ms | `ClassA_Or_B_CompatibleCheckpoints` |
+| Breaking edit: removed checkpoint (4 → 3) | `1` | 36.46 ms | 587.33 ms | **4 ms** | 5 ms | `ClassC_BreakingCheckpointChange` |
+| Breaking edit: reordered checkpoints (4) | `1` | 40.30 ms | 581.03 ms | **4 ms** | 5 ms | `ClassC_BreakingCheckpointChange` |
+| Breaking edit: removed checkpoint in 100-step workflow | `1` | 92.54 ms | 708.87 ms | **51 ms** | 59 ms | `ClassC_BreakingCheckpointChange` |
+
+On breaking edits, `premier inspect --diff` exits with status `1` and emits `PREMIER_E_VERSION_MISMATCH` naming the exact affected checkpoints, program counters, and live slots — in **4 ms** of compiler time for a 4-checkpoint workflow and **51 ms** for a 100-checkpoint workflow (even in a debug build; the occasional ~580–700 ms CLI p95 tail is Windows process-spawn / AV scanning jitter, not compiler work).
+
+### Contrast with event-sourced replay
+
+The benchmark also runs the exact same breaking edit (removing `fraud-check` from a parked `OrderFlow` execution) against the event-sourced replay baseline:
+
+- **Build / deploy time:** Passes with **0 errors** (`detectedAtBuildTime: false`). TypeScript compiles cleanly and the deploy succeeds silently.
+- **Runtime wake (when the parked workflow receives `"approval"`):** Crashes with a nondeterminism error:
+
+```text
+[REPLAY_NONDETERMINISM] Replay nondeterminism at history seq 1:
+recorded step("fraud-check"), but workflow code executed waitEvent("manager-gate", "approval")
+```
+
+With Premier, that mismatch is flagged before deploy by `premier inspect --diff`, and even if a build is deployed anyway, the runtime checks `replayPlanHash` on wake and blocks the execution untouched instead of partially replaying it.
+
+## Run it yourself
+
+Clone the repository, install dependencies, build the native compiler, and run the benchmark script:
+
+```bash title="terminal"
+pnpm install
+cargo build -p premier_compiler_cli
+node benchmarks/run.ts
+```
+
+The script prints all three tables to stdout and writes the full machine-readable output (environment metadata, per-trial percentile stats, SQL query counts, frame byte counts, and diff diagnostics) to `benchmarks/results.json`. See [Testing](/docs/testing) for details on the `@premierdev/testing` harness it uses, or [Why Premier?](/docs/why-premier) for the architectural trade-offs behind these numbers.
