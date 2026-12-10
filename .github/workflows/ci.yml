@@ -16,16 +16,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: "pnpm"
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
       - name: Build native Rust compiler, enforce zero Clippy warnings, & run all 9 crate test suites
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo build -p premier_compiler_cli
           cargo test --workspace
-      - name: Run TypeScript package, Vertical-Slice (VS-01..VS-10), & Security/Concurrency Hardening tests
-        run: node --test packages/core/test/core.test.ts packages/cde/test/cde.test.ts tests/e2e/vertical-slice/vs01-to-vs10.test.ts tests/e2e/hardening/security-and-concurrency.test.ts
+      - name: Run TypeScript core, CDE, Vertical-Slice (VS-01..VS-10), & Hardening tests
+        run: node --test packages/core/test/core.test.ts packages/cde/test/cde.test.ts tests/e2e/vertical-slice/vs01-to-vs10.test.ts tests/e2e/hardening/security-and-concurrency.test.ts tests/e2e/hardening/hero-worker.test.ts
+      - name: Build @premier/docs (Astro + Starlight)
+        run: pnpm --filter @premier/docs build
       - name: Run 300-program Differential CFG Fuzzer
         run: node scripts/fuzz-differential.ts
       - name: Run TTFD Stopwatch

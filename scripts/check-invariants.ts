@@ -19,7 +19,8 @@ function walk(dir: string, out: string[] = []): string[] {
       entry.name === "target" ||
       entry.name === ".git" ||
       entry.name === "dist" ||
-      entry.name === ".astro"
+      entry.name === ".astro" ||
+      entry.name === ".cloudflare"
     ) {
       continue;
     }

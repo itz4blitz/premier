@@ -11,7 +11,9 @@ catalog:
 onlyBuiltDependencies:
   - esbuild
   - sharp
+  - workerd
 
 allowBuilds:
   esbuild: true
   sharp: true
+  workerd: true

@@ -10,7 +10,14 @@ const ROOT = path.resolve(CONFORMANCE_DIR, "..");
 
 function walkFiles(dir: string, out: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === ".git" || entry.name === "node_modules" || entry.name === "target") continue;
+    if (
+      entry.name === ".git" ||
+      entry.name === "node_modules" ||
+      entry.name === "target" ||
+      entry.name === "dist" ||
+      entry.name === ".astro" ||
+      entry.name === ".cloudflare"
+    ) continue;
     const p = path.join(dir, entry.name);
     if (entry.isDirectory()) walkFiles(p, out);
     else out.push(p);
@@ -25,14 +32,35 @@ const failures: string[] = [];
 console.log("=== [1/20] Markdown Link Integrity ===");
 const linkRe = /\[[^\]]*\]\(([^)]+)\)/g;
 const brokenLinks: Array<[string, string]> = [];
+const DOCS_ROOT = path.join(ROOT, "apps", "docs");
+function astroRouteExists(routePath: string): boolean {
+  const clean = routePath.replace(/^\/+|\/+$/g, "");
+  if (!clean) return fs.existsSync(path.join(DOCS_ROOT, "src", "pages", "index.astro"));
+  const candidates = [
+    path.join(DOCS_ROOT, "src", "content", "docs", `${clean}.md`),
+    path.join(DOCS_ROOT, "src", "content", "docs", `${clean}.mdx`),
+    path.join(DOCS_ROOT, "src", "content", "docs", clean, "index.md"),
+    path.join(DOCS_ROOT, "src", "content", "docs", clean, "index.mdx"),
+    path.join(DOCS_ROOT, "src", "pages", `${clean}.astro`),
+    path.join(DOCS_ROOT, "public", clean),
+  ];
+  return candidates.some((c) => fs.existsSync(c));
+}
 for (const f of mdFiles) {
   const txt = fs.readFileSync(f, "utf8");
   const txtNoCode = txt.replace(/```[\s\S]*?```/g, "");
+  const isAstroDoc = f.startsWith(path.join(DOCS_ROOT, "src", "content", "docs") + path.sep);
   for (const m of txtNoCode.matchAll(linkRe)) {
     const rawTarget = m[1].trim();
     if (/^(https?:|mailto:|#)/i.test(rawTarget)) continue;
     const targetPath = rawTarget.split("#")[0];
     if (!targetPath) continue;
+    if (isAstroDoc && targetPath.startsWith("/")) {
+      if (!astroRouteExists(targetPath)) {
+        brokenLinks.push([path.relative(ROOT, f), rawTarget]);
+      }
+      continue;
+    }
     const resolved = path.resolve(path.dirname(f), targetPath);
     if (!fs.existsSync(resolved)) {
       brokenLinks.push([path.relative(ROOT, f), rawTarget]);
