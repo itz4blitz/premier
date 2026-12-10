@@ -206,7 +206,7 @@ export function coerceErrorCause(
     try {
       const e = x as Record<string, unknown>;
       const out: CoercedCause = {
-        name: typeof e.name === "string" ? e.name : "Error",
+        name: typeof e.name === "string" ? scrub(e.name) : "Error",
         message: scrub(typeof e.message === "string" ? e.message : String(x)),
       };
       if (typeof e.code === "string") out.code = scrub(e.code);

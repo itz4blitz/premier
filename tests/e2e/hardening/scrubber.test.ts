@@ -143,3 +143,73 @@ test("docs-truth R6: a secret of 8 characters or more is scrubbed from Base64 wh
     }
   }
 });
+
+test("RT3-7: secrets in error.name, cause.name, and AggregateError member names are scrubbed", async () => {
+  const mod = await load(
+    `export const LeakName = premier.durable({ name: "rt3-7-name" }, async (ctx) => {
+      const key = ctx.secret("API_KEY");
+      try {
+        await ctx.step("call", ({ secret }) => {
+          const s = secret(key).expose("call");
+          const inner = Object.assign(new Error("inner"), { name: "InnerErr " + s });
+          const cause = new AggregateError([inner], "agg");
+          cause.name = "CauseErr " + s;
+          const top = new Error("top", { cause });
+          top.name = "TopErr " + s;
+          throw top;
+        });
+      } catch (e: any) {
+        return { name: e.name, causeName: e.cause?.name };
+      }
+    });`,
+  );
+  const rt = await createTestRuntime({ secrets: { API_KEY: SECRET } });
+  const h = await rt.start(mod.LeakName, {});
+  assert.equal(h.status()?.status, "COMPLETED");
+  const res = h.status()?.result as { name: string; causeName: string };
+  assert.ok(!res.name.includes(SECRET), res.name);
+  assert.match(res.name, /\[REDACTED:Secret\]/);
+  assert.ok(!res.causeName.includes(SECRET), res.causeName);
+  assert.match(res.causeName, /\[REDACTED:Secret\]/);
+  const stepRow = rt.storage.get(`SELECT error_cde FROM _premier_steps WHERE execution_id = ?`, [h.executionId]);
+  assert.ok(!Buffer.from(stepRow?.error_cde as Uint8Array).toString("utf8").includes(SECRET));
+  rt.close();
+});
+
+test("RT3-8: oversized step and workflow errors over 4 MiB are truncated so catch runs and step row is FAILED", async () => {
+  const big = "x".repeat(5_000_000);
+  const mod = await load(
+    `export const HugeErr = premier.durable({ name: "rt3-8-huge" }, async (ctx, req) => {
+      if (req.uncaughtBody) throw new Error(mk());
+      try {
+        await ctx.step("call", {
+          retry: { maxAttempts: 2 },
+          run: () => {
+            const err = new Error(mk());
+            err.name = mk();
+            throw err;
+          },
+        });
+      } catch (e: any) {
+        return { caught: true, truncated: String(e.message).endsWith("[truncated]") };
+      }
+    });`,
+    { mk: () => big },
+  );
+  // Step throwing a 5 MB message + 5 MB name inside try/catch reaches catch with step row FAILED/2.
+  const rt1 = await createTestRuntime();
+  const h1 = await rt1.start(mod.HugeErr, { uncaughtBody: false });
+  assert.equal(h1.status()?.status, "COMPLETED");
+  assert.deepEqual(h1.status()?.result, { caught: true, truncated: true });
+  const stepRow = rt1.storage.get(`SELECT status, attempts FROM _premier_steps WHERE execution_id = ?`, [h1.executionId]);
+  assert.deepEqual([stepRow?.status, stepRow?.attempts], ["FAILED", 2]);
+  rt1.close();
+
+  // Workflow body throwing a 5 MB error uncaught fails with the truncated user error, not a codec error.
+  const rt2 = await createTestRuntime();
+  const h2 = await rt2.start(mod.HugeErr, { uncaughtBody: true });
+  assert.equal(h2.status()?.status, "FAILED");
+  assert.notEqual(h2.status()?.error?.name, "CdeError");
+  assert.ok(String(h2.status()?.error?.message).endsWith("[truncated]"));
+  rt2.close();
+});

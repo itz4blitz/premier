@@ -143,3 +143,126 @@ test("runtime R3: a cancel while parked on a sleep or an event still unwinds fro
   assert.deepEqual(log, [], "nothing of the workflow ran");
   rt.close();
 });
+
+test("RT3-1: cancel during the last step of a try block or at a cut entering finally still runs the finally", async () => {
+  const log: string[] = [];
+  let onWork: (() => void) | null = null;
+  const mod = await load(
+    `export const OneStepTry = premier.durable({ name: "rt3-1" }, async (ctx) => {
+      await ctx.step("lock", { run: () => { fx("lock"); return "L"; }, compensate: () => { fx("UNDO-lock"); } });
+      try {
+        await ctx.step("work", () => { fx("work"); hook(); });
+      } finally {
+        await ctx.step("release", () => { fx("release"); });
+        await ctx.step("release-2", () => { fx("release-2"); });
+      }
+      return "done";
+    });`,
+    { fx: (s: string) => void log.push(s), hook: () => onWork?.() },
+  );
+
+  // Case A: cancel requested while the last step of the try block is running.
+  const rt1 = await createTestRuntime();
+  onWork = () => rt1.runtime.requestCancel("exec-a");
+  const h1 = await rt1.start(mod.OneStepTry, {}, { executionId: "exec-a" });
+  assert.equal(h1.status()?.status, "CANCELLED");
+  assert.deepEqual(log, ["lock", "work", "release", "release-2", "UNDO-lock"]);
+  rt1.close();
+
+  // Case B: turn cut at before-step:release, then cancel before cold start.
+  log.length = 0;
+  onWork = null;
+  const rt2 = await createTestRuntime();
+  rt2.setCrashHook("before-step:release", crash);
+  const h2 = await rt2.start(mod.OneStepTry, {}, { executionId: "exec-b" });
+  rt2.runtime.requestCancel(h2.executionId);
+  await rt2.simulateEviction(h2);
+  assert.equal(h2.status()?.status, "CANCELLED");
+  assert.deepEqual(log, ["lock", "work", "release", "release-2", "UNDO-lock"]);
+  rt2.close();
+});
+
+test("RT3-2: cancel requested while a step is running is not lost when that step fails under a catch", async () => {
+  const log: string[] = [];
+  let onFail: (() => void) | null = null;
+  const mod = await load(
+    `export const CaughtFail = premier.durable({ name: "rt3-2" }, async (ctx) => {
+      await ctx.step("lock", { run: () => { fx("lock"); return 1; }, compensate: () => { fx("UNDO-lock"); } });
+      try {
+        await ctx.step("work", () => { fx("work"); hook(); throw new Error("boom"); });
+      } catch {
+        fx("caught");
+      }
+      await ctx.step("after", () => { fx("after"); });
+      return "done";
+    });`,
+    { fx: (s: string) => void log.push(s), hook: () => onFail?.() },
+  );
+  const rt = await createTestRuntime();
+  onFail = () => rt.runtime.requestCancel("exec-rt3-2");
+  const h = await rt.start(mod.CaughtFail, {}, { executionId: "exec-rt3-2" });
+  assert.equal(h.status()?.status, "CANCELLED");
+  assert.deepEqual(log, ["lock", "work", "UNDO-lock"]);
+  rt.close();
+});
+
+test("RT3-3: a throw escaping a cancellation's finally block cannot be swallowed by an outer catch", async () => {
+  const log: string[] = [];
+  const mod = await load(
+    `export const OuterCatch = premier.durable({ name: "rt3-3" }, async (ctx) => {
+      await ctx.step("reserve", { run: () => { fx("reserve"); return 1; }, compensate: () => { fx("UNDO-reserve"); } });
+      try {
+        try {
+          try {
+            await ctx.sleep("nap", "1h");
+          } finally {
+            await ctx.step("release", () => { fx("release"); throw new Error("release failed"); });
+          }
+        } finally {
+          await ctx.step("outer-fin", () => { fx("outer-fin"); });
+        }
+      } catch {
+        fx("outer-catch");
+      }
+      await ctx.step("ship", () => { fx("ship"); });
+      return "shipped";
+    });`,
+    { fx: (s: string) => void log.push(s) },
+  );
+  const rt = await createTestRuntime();
+  const h = await rt.start(mod.OuterCatch, {});
+  await rt.cancel(h);
+  assert.equal(h.status()?.status, "CANCELLED");
+  assert.deepEqual(log, ["reserve", "release", "outer-fin", "UNDO-reserve"]);
+  rt.close();
+});
+
+test("RT3-4: a duplicate cancel while a cancellation's finally is parked leaves that finally alone", async () => {
+  const log: string[] = [];
+  const mod = await load(
+    `export const DupCancel = premier.durable({ name: "rt3-4" }, async (ctx) => {
+      await ctx.step("acquire", { run: () => { fx("acquire"); return 1; }, compensate: () => { fx("UNDO-acquire"); } });
+      try {
+        await ctx.sleep("nap", "1h");
+      } finally {
+        await ctx.step("close-1", () => { fx("close-1"); });
+        await ctx.sleep("fin-nap", "10m");
+        await ctx.step("close-2", () => { fx("close-2"); });
+      }
+      return "done";
+    });`,
+    { fx: (s: string) => void log.push(s) },
+  );
+  const rt = await createTestRuntime();
+  const h = await rt.start(mod.DupCancel, {});
+  await rt.cancel(h);
+  assert.equal(h.status()?.status, "RUNNING");
+  assert.equal(h.status()?.waitKind, "Sleep");
+  // Second cancel while the first cancel's finally is sleeping must not cut close-2 short.
+  await rt.cancel(h);
+  assert.equal(h.status()?.status, "RUNNING");
+  await rt.clock.advance("10m");
+  assert.equal(h.status()?.status, "CANCELLED");
+  assert.deepEqual(log, ["acquire", "close-1", "close-2", "UNDO-acquire"]);
+  rt.close();
+});

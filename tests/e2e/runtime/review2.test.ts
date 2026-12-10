@@ -189,3 +189,81 @@ test("security R3: one alarm drives every due execution side by side, so a slow 
 // docs-truth R5: checked by `pnpm typecheck`, never run. The ctx.mutate shape the docs show must pass strict tsc.
 export const documentedMutate = (ctx: import("../../../packages/core/src/index.ts").DurableContext, invoiceId: string, chargedAt: number) =>
   ctx.mutate("record-invoice", (db, row) => db.run("INSERT INTO invoices (id, at) VALUES (?, ?)", [row.id, row.at]), { id: invoiceId, at: chargedAt });
+
+test("RT3-5: an unstorable step inside ctx.race still settles its compensation after a crash", async () => {
+  class Unstorable {
+    readonly id = "u1";
+  }
+  const log: string[] = [];
+  const mod = await load(
+    `export const Race = premier.durable({ name: "rt3-5-race" }, async (ctx) => {
+      const winner = await ctx.race([
+        ctx.step("charge-a", {
+          run: () => { fx("charge-a"); return mk(); },
+          compensate: (r, c) => { fx("REFUND-a:" + String(c.resultUnavailable)); },
+        }),
+        ctx.step("charge-b", async () => { await tick(); fx("charge-b"); return "B"; }),
+      ]);
+      await ctx.step("ship", () => { fx("ship"); return winner; });
+      return winner;
+    });`,
+    {
+      fx: (s: string) => void log.push(s),
+      mk: () => new Unstorable(),
+      tick: () => new Promise((r) => setTimeout(r, 15)),
+    },
+  );
+  const rt = await createTestRuntime();
+  rt.setCrashHook("after-step:charge-a", crash);
+  const h = await rt.start(mod.Race, {});
+  await rt.simulateEviction(h);
+  assert.equal(h.status()?.status, "COMPLETED");
+  assert.equal(rt.storage.get(`SELECT status FROM _premier_compensations WHERE label = 'compensate:charge-a'`)?.status, "EXECUTED");
+  assert.ok(log.includes("REFUND-a:true"), `expected REFUND-a:true in ${JSON.stringify(log)}`);
+  rt.close();
+});
+
+test("RT3-6: alarm waits on an in-flight caller turn instead of spinning on a past retry time", async () => {
+  const mod = await load(
+    `export const Slow = premier.durable({ name: "rt3-6-alarm" }, async (ctx) => {
+      await ctx.sleep("nap", "1h");
+      await ctx.step("work", async () => { await wait(); return "ok"; });
+      return "done";
+    });`,
+    { wait: () => new Promise((r) => setTimeout(r, 25)) },
+  );
+  const rt = await createTestRuntime();
+  const f = fault(rt);
+  const h = await rt.start(mod.Slow, {});
+  // First wake hits a storage fault -> retry_at_ms is set 1 minute out.
+  f.on = true;
+  await rt.clock.advance("1h");
+  f.on = false;
+  // One second before the retry time, a caller starts driving the execution while its step awaits a timer.
+  await rt.clock.advance("59s");
+  const callerTurn = rt.runtime.driveTurn(h.executionId);
+  // Advancing across the retry time must finish once instead of spinning forever.
+  await rt.clock.advance("2s");
+  await callerTurn;
+  assert.equal(h.status()?.status, "COMPLETED");
+  rt.close();
+});
+
+test("C3 runtime: aliased or dropped DurableOps fail with PREMIER_E_OP_NOT_AWAITED instead of being silently skipped", async () => {
+  const ran: string[] = [];
+  const mod = await load(
+    `const fire = (c: any) => { c.step("email", () => { hit("email"); }); };
+    export const Alias = premier.durable({ name: "c3-alias" }, async (ctx) => {
+      fire(ctx);
+      await ctx.step("last", () => { hit("last"); return "ok"; });
+      return "done";
+    });`,
+    { hit: (s: string) => void ran.push(s) },
+  );
+  const rt = await createTestRuntime();
+  const h = await rt.start(mod.Alias, {});
+  assert.equal(h.status()?.status, "FAILED");
+  assert.equal(h.status()?.error?.code, "PREMIER_E_OP_NOT_AWAITED");
+  assert.deepEqual(ran, []);
+  rt.close();
+});

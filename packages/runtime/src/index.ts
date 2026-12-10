@@ -157,9 +157,10 @@ function recordableError(err: unknown, scrub: (s: string) => string): RecordedEr
       return undefined;
     }
   };
-  const text = (v: unknown): string => {
+  const text = (v: unknown, max = 65_536): string => {
     try {
-      return scrub(typeof v === "string" ? v : String(v));
+      const s = scrub(typeof v === "string" ? v : String(v));
+      return s.length > max ? `${s.slice(0, max)}[truncated]` : s;
     } catch {
       return "[unprintable]";
     }
@@ -169,17 +170,24 @@ function recordableError(err: unknown, scrub: (s: string) => string): RecordedEr
   const code = read("code");
   let cause: unknown;
   try {
-    cause = coerceErrorCause(read("cause"), 0, { scrub: text });
+    cause = coerceErrorCause(read("cause"), 0, { scrub: (s) => text(s) });
   } catch {
     // recorded without its cause
   }
-  return {
-    name: typeof name === "string" ? name : "Error",
+  const rec: RecordedError = {
+    name: typeof name === "string" ? text(name, 256) : "Error",
     message: text(message ?? err),
     // As text: a numeric code (an HTTP status, a DOMException's) reaches a catch as a string, which is what a checkpoint keeps anyway.
-    code: code ? text(code) : undefined,
+    code: code ? text(code, 256) : undefined,
     cause,
   };
+  try {
+    encodeSafe(rec);
+  } catch {
+    // A very wide AggregateError cause tree can still exceed the 4 MiB storage cap; drop the cause so the error itself stays catchable.
+    rec.cause = undefined;
+  }
+  return rec;
 }
 
 const thrown = (e: RecordedError): Error => reviveError(e.code, e.name, e.message, e.cause);
@@ -395,6 +403,8 @@ export class PremierCellRuntime {
   readonly crashHooks = new Map<string, () => void>();
   readonly #activeTurnIds = new Map<string, symbol>();
   readonly #turnQueues = new Map<string, Promise<unknown>>();
+  /** DurableOps created during the current synchronous step or map callback, to catch operations that were never awaited. */
+  #opTracker: DurableOp[] | null = null;
   /** False from construction (a cold start) until its first alarm has picked up the turns the eviction cut off. */
   #recovered = false;
 
@@ -517,6 +527,17 @@ export class PremierCellRuntime {
 
   requestCancel(executionId: string): void {
     this.storage.transactionSync(() => {
+      // A cancellation already on its way out through a finally block is left alone: unwinding again from inside the block would drop the rest of it.
+      const at = this.storage.get(
+        `SELECT f.pc, f.unwind_cde, e.durable_name FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id WHERE f.execution_id = ? AND f.fiber_id = 'root'`,
+        [executionId],
+      );
+      const wf = at && this.workflows.get(String(at.durable_name));
+      if (at && wf) {
+        for (let p = this.#pendingUnwind(wf, at.unwind_cde, Number(at.pc)); p; p = this.#pendingUnwind(wf, p.outer, Number(at.pc))) {
+          if (p.t === 4) return;
+        }
+      }
       // A rollback that is already running, or an execution that ended, is left alone.
       this.storage.run(
         `UPDATE _premier_fibers SET status = 'CANCELLING', pending_comp = 'CANCEL', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root' AND status IN ('READY', 'WAITING')`,
@@ -620,7 +641,16 @@ export class PremierCellRuntime {
     const idle = (r: Record<string, unknown>): boolean => !this.#turnQueues.has(String(r.id));
     const driveDue = (): void => {
       const now = this.clock.now();
-      const due = this.storage.all(`SELECT id FROM (${DUE_SQL}) ORDER BY t, id`, [now, now]).filter(idle).map((r) => String(r.id));
+      const rows = this.storage.all(`SELECT id FROM (${DUE_SQL}) ORDER BY t, id`, [now, now]);
+      // Due, but a caller's turn has it: stay open until that turn ends, then look again. Returning now would re-arm to a time already past.
+      for (const r of rows) {
+        const busy = this.#turnQueues.get(String(r.id));
+        if (busy) {
+          const wait: Promise<void> = busy.then(() => void running.delete(wait));
+          running.add(wait);
+        }
+      }
+      const due = rows.filter(idle).map((r) => String(r.id));
       if (!this.#recovered) due.push(...this.#interrupted());
       this.#recovered = true;
       for (const id of due) {
@@ -831,14 +861,23 @@ export class PremierCellRuntime {
       // Every unwind move is written to storage and the loop carries on from there, so an eviction resumes it.
       if (fib.status === "CANCELLING" || fib.pending_comp === "CANCEL") {
         // Only a sleep or an event wait stores the frame where the workflow stands. Otherwise the frame is the last
-        // checkpoint and a step after it may have run (it is in backoff, or its turn was cut): the workflow is taken
-        // to that operation, which is not run, so the finally blocks around it see the cancellation.
+        // checkpoint and a step after it may have run (it is in backoff, or its turn was cut): try advancing a copy
+        // to that operation, adopting it only if it stays inside every try/catch the stored frame is in.
         if (fib.wait_kind !== "Sleep" && fib.wait_kind !== "WaitEvent") {
+          const ahead: CompiledFrame = { ...frame, s: decodeSafe(fib.slots_cde as ArrayLike<number>) as Record<string, unknown> };
           try {
-            this.#runInTurnToken(executionId, () => wf.step(frame, this.#makeDurableCtx(executionId, frame, activeGen), undefined, false));
+            this.#runInTurnToken(executionId, () => wf.step(ahead, this.#makeDurableCtx(executionId, ahead, activeGen), undefined, false));
           } catch {
             // the cancellation outranks what the workflow threw on the way
           }
+          const guards = (pc: number) =>
+            (wf.exTable ?? []).filter(
+              (r) =>
+                (r.try_start_pc <= pc && pc <= r.try_end_pc) ||
+                (r.catch_pc != null && r.catch_end_pc != null && r.catch_pc <= pc && pc <= r.catch_end_pc),
+            );
+          const after = guards(ahead.$pc);
+          if (guards(frame.$pc).every((r) => after.includes(r))) Object.assign(frame, ahead);
         }
         this.#unwind(executionId, wf, frame, { t: 4, error: new Error("Cancelled") });
         continue;
@@ -869,11 +908,24 @@ export class PremierCellRuntime {
 
       const ctx = this.#makeDurableCtx(executionId, frame, activeGen);
       let outcome: ReturnType<CompiledWorkflow["step"]>;
+      const createdOps: DurableOp[] = [];
+      const prevTracker = this.#opTracker;
+      this.#opTracker = createdOps;
       try {
         outcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, undefined, false));
       } catch (err) {
+        this.#opTracker = prevTracker;
         this.#unwind(executionId, wf, frame, { t: 2, error: err });
         continue;
+      } finally {
+        this.#opTracker = prevTracker;
+      }
+      if (createdOps.length > 0) {
+        const dropped = this.#findDroppedOp(createdOps, outcome.kind === "SUSPEND" ? outcome.op : undefined);
+        if (dropped) {
+          this.#unwind(executionId, wf, frame, { t: 2, error: dropped });
+          continue;
+        }
       }
 
       // The finally block an unwind was waiting for has ended (a cancellation is not stopped by a `return` in it either).
@@ -1233,6 +1285,7 @@ export class PremierCellRuntime {
       }
       // A step that failed for good stays failed: the workflow gets the same error and the body does not run again.
       if (existing?.status === "FAILED") {
+        if (comp) branchComps?.push(stepKey); // a step whose result could not be stored still registered its compensation
         return { parked: false, threw: true, error: thrown(decodeSafe(existing.error_cde as ArrayLike<number>) as RecordedError) };
       }
       if (backoffMs > 0 && fiberId !== "root") {
@@ -1342,6 +1395,9 @@ export class PremierCellRuntime {
 
     if (kind === "all") {
       // Concurrent fan-out; the first failure aborts the siblings, and every branch is awaited so nothing runs on unobserved.
+      if (!Array.isArray(payload.ops) || !payload.ops.every((o) => o instanceof DurableOp)) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", "ctx.all expects an array of durable operations") };
+      }
       const ops = payload.ops as DurableOp[];
       const ac = new AbortController();
       const perBranchComps: string[][] = ops.map(() => []);
@@ -1370,6 +1426,9 @@ export class PremierCellRuntime {
     }
 
     if (kind === "race") {
+      if (!Array.isArray(payload.ops) || !payload.ops.every((o) => o instanceof DurableOp)) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", "ctx.race expects an array of durable operations") };
+      }
       const ops = payload.ops as DurableOp[];
       const raceKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, "__race__");
       const raceWhere = [executionId, fiberId, raceKey];
@@ -1447,7 +1506,29 @@ export class PremierCellRuntime {
           if (ac.signal.aborted) return;
           const idx = cursor++;
           if (idx >= items.length) return;
-          const childOp = this.#runInTurnToken(executionId, () => fn(items[idx], idx));
+          const mapOps: DurableOp[] = [];
+          const prevTracker = this.#opTracker;
+          this.#opTracker = mapOps;
+          let childOp: DurableOp;
+          try {
+            childOp = this.#runInTurnToken(executionId, () => fn(items[idx], idx));
+          } catch (error) {
+            this.#opTracker = prevTracker;
+            if (!firstErr) firstErr = { parked: false, threw: true, error };
+            ac.abort(error);
+            return;
+          } finally {
+            this.#opTracker = prevTracker;
+          }
+          const badOp =
+            !(childOp instanceof DurableOp)
+              ? coded("PREMIER_E_OP_NOT_AWAITED", `ctx.map callback at index ${idx} must return a durable operation`)
+              : this.#findDroppedOp(mapOps, childOp);
+          if (badOp) {
+            if (!firstErr) firstErr = { parked: false, threw: true, error: badOp };
+            ac.abort(badOp);
+            return;
+          }
           const res = await this.#handleSuspendOp(
             executionId,
             wf,
@@ -1587,6 +1668,11 @@ export class PremierCellRuntime {
    * from what was stored, so an eviction at any point resumes the unwind and never the code that threw.
    */
   #unwind(executionId: string, wf: CompiledWorkflow, frame: CompiledFrame, comp: Unwind): void {
+    // A cancel requested while the operation that threw was in flight outranks the throw, so no catch takes it.
+    if (comp.t === 2) {
+      const f = this.storage.get(`SELECT status, pending_comp FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+      if (f?.status === "CANCELLING" || f?.pending_comp === "CANCEL") comp = { t: 4, error: new Error("Cancelled") };
+    }
     const pc = frame.$pc;
     const within = (lo: number | null | undefined, hi: number | null | undefined): boolean => lo != null && hi != null && pc >= lo && pc <= hi;
     const enter = (targetPc: number, unwindBlob: unknown, live?: readonly string[]): void => {
@@ -1618,13 +1704,40 @@ export class PremierCellRuntime {
       );
 
     const table = wf.exTable ?? [];
+    const holds = (u: Unwind, at: number): boolean => {
+      const r = u.region == null ? undefined : table[u.region];
+      return !!r && r.finally_pc != null && at >= r.finally_pc && at < r.after_finally_pc;
+    };
+    // A throw raised inside a cancellation's finally block may be caught inside that block, but once it would leave
+    // the block the cancellation resumes instead so an outer catch cannot swallow it.
+    let cancel: Unwind | null = null;
+    if (comp.t === 2) {
+      for (let p = stillDue(pc); p; p = this.#pendingUnwind(wf, p.outer, pc)) {
+        if (p.t === 4) {
+          cancel = p;
+          break;
+        }
+      }
+    }
     for (let i = 0; i < table.length; i++) {
       const region = table[i];
       const insideTry = within(region.try_start_pc, region.try_end_pc);
       if (!insideTry && !within(region.catch_pc, region.catch_end_pc)) continue;
+      if (cancel) {
+        const target = insideTry && region.catch_pc != null ? region.catch_pc : region.finally_pc;
+        if (target == null) continue;
+        if (!holds(cancel, target)) break;
+      }
 
       if (insideTry && comp.t === 2 && region.catch_pc != null) {
-        if (region.catch_slot) frame.s[region.catch_slot] = comp.error;
+        if (region.catch_slot) {
+          try {
+            encodeSafe(comp.error);
+            frame.s[region.catch_slot] = comp.error;
+          } catch {
+            frame.s[region.catch_slot] = thrown(recorded);
+          }
+        }
         // This throw is caught. One that an enclosing finally block interrupted is still due when that block ends.
         const outer = stillDue(region.catch_pc);
         enter(region.catch_pc, outer && encodeSafe(outer), region.catch_live);
@@ -1634,6 +1747,11 @@ export class PremierCellRuntime {
         enter(region.finally_pc, encodeUnwind(i, stillDue(region.finally_pc)), region.finally_live);
         return;
       }
+    }
+
+    if (cancel) {
+      this.#unwind(executionId, wf, frame, cancel);
+      return;
     }
 
     // Nothing in the workflow handles it.
@@ -1673,6 +1791,32 @@ export class PremierCellRuntime {
     });
   }
 
+  #trackOp(op: DurableOp): DurableOp {
+    this.#opTracker?.push(op);
+    return op;
+  }
+
+  #findDroppedOp(created: readonly DurableOp[], root: unknown): (Error & { code: string }) | null {
+    const used = new Set<DurableOp>();
+    const visit = (v: unknown): void => {
+      if (!(v instanceof DurableOp) || used.has(v)) return;
+      used.add(v);
+      const p = v.payload as Record<string, unknown> | null | undefined;
+      if ((v.kind === "all" || v.kind === "race") && Array.isArray(p?.ops)) {
+        for (const child of p.ops) visit(child);
+      }
+    };
+    visit(root);
+    const dropped = created.find((o) => !used.has(o));
+    if (!dropped) return null;
+    const dp = dropped.payload as Record<string, unknown> | null | undefined;
+    const label = typeof dp?.label === "string" ? ` "${dp.label}"` : "";
+    return coded(
+      "PREMIER_E_OP_NOT_AWAITED",
+      `Durable operation ctx.${dropped.kind}${label} was created but never awaited (or returned from ctx.all/race/map)`,
+    );
+  }
+
   #makeDurableCtx(executionId: string, frame: CompiledFrame, activeGen: number) {
     let rollbacks = 0;
     const assertTick = (): void => {
@@ -1702,25 +1846,25 @@ export class PremierCellRuntime {
       },
       now: () => {
         assertTick();
-        return new DurableOp("now", {});
+        return this.#trackOp(new DurableOp("now", {}));
       },
       sleep: (label: string, duration: string | number) => {
         assertTick();
-        return new DurableOp("sleep", { label, duration });
+        return this.#trackOp(new DurableOp("sleep", { label, duration }));
       },
       waitEvent: (label: string, eventName: string, opts: { timeout?: string | number } = {}) => {
         assertTick();
-        return new DurableOp("waitEvent", { label, eventName, timeout: opts.timeout });
+        return this.#trackOp(new DurableOp("waitEvent", { label, eventName, timeout: opts.timeout }));
       },
       step: (label: string, fnOrOpts: unknown) => {
         assertTick();
         const opts = typeof fnOrOpts === "function" ? { run: fnOrOpts } : (fnOrOpts as Record<string, unknown>);
         compensationRef(opts.compensate, `ctx.step("${label}")`); // refuses a closure before the step can run
-        return new DurableOp("step", { label, ...opts });
+        return this.#trackOp(new DurableOp("step", { label, ...opts }));
       },
       mutate: (label: string, fn: unknown, args?: unknown) => {
         assertTick();
-        return new DurableOp("mutate", { label, fn, args });
+        return this.#trackOp(new DurableOp("mutate", { label, fn, args }));
       },
       onRollback: (label: string, handler?: unknown, args: unknown = null) => {
         assertTick();
@@ -1733,19 +1877,19 @@ export class PremierCellRuntime {
       },
       all: (ops: readonly DurableOp[]) => {
         assertTick();
-        return new DurableOp("all", { ops });
+        return this.#trackOp(new DurableOp("all", { ops }));
       },
       race: (ops: readonly DurableOp[]) => {
         assertTick();
-        return new DurableOp("race", { ops });
+        return this.#trackOp(new DurableOp("race", { ops }));
       },
       map: (items: readonly unknown[], fn: (item: unknown, idx: number) => DurableOp, opts?: { concurrency?: number }) => {
         assertTick();
-        return new DurableOp("map", { items, fn, opts });
+        return this.#trackOp(new DurableOp("map", { items, fn, opts }));
       },
       continueAsNew: (nextInput: unknown) => {
         assertTick();
-        return new DurableOp("continueAsNew", { nextInput });
+        return this.#trackOp(new DurableOp("continueAsNew", { nextInput }));
       },
     };
   }
