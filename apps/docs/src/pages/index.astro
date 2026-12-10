@@ -402,63 +402,6 @@ test("14-day onboarding survives a cold start", async () => {
       .install-note a { color: #d4d4dc; text-decoration: underline; text-underline-offset: 3px; }
       .install-note a:hover { color: #ffffff; }
 
-      /* 2x2 code-first proof tiles with vibrant accents over the painted dark bg */
-      .examples-strip {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-        margin-bottom: 48px;
-      }
-      .ex-tile {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 14px 16px;
-        border-radius: 10px;
-        background: rgba(13, 13, 19, 0.78);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-left: 2.5px solid var(--tile-accent, var(--accent));
-        transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease;
-      }
-      .ex-tile:hover {
-        transform: translateY(-1px);
-        background: rgba(17, 17, 25, 0.88);
-        border-color: rgba(255, 255, 255, 0.15);
-        border-left-color: var(--tile-accent, var(--accent));
-      }
-      .ex-code {
-        font-family: var(--mono);
-        font-size: 13px;
-        line-height: 1.4;
-        color: #f4f4f6;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .ex-code .kw { color: #c4b5fd; }
-      .ex-code .fn { color: #7dd3fc; }
-      .ex-code .str { color: #86efac; }
-      .ex-code .num { color: #fcd34d; }
-      .ex-foot {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        font-family: var(--mono);
-        font-size: 11.5px;
-      }
-      .ex-out {
-        color: var(--tile-accent, var(--accent-bright));
-        font-weight: 500;
-      }
-      .ex-note {
-        color: var(--muted);
-        font-family: var(--sans);
-        font-size: 12px;
-      }
-
       /* Single flush interactive Shiki code showcase */
       .showcase {
         margin-bottom: 72px;
@@ -577,7 +520,6 @@ test("14-day onboarding survives a cold start", async () => {
       .flinks { display: flex; flex-wrap: wrap; gap: 22px; }
 
       .hero > div,
-      .ex-tile,
       .showcase,
       .pillar {
         min-width: 0;
@@ -621,13 +563,6 @@ test("14-day onboarding survives a cold start", async () => {
           height: 44px;
           font-size: 13.5px;
         }
-
-        .examples-strip {
-          grid-template-columns: 1fr;
-          gap: 10px;
-          margin-bottom: 34px;
-        }
-        .ex-code { font-size: 12px; }
 
         .showcase { margin-bottom: 48px; }
         .tabbar {
@@ -753,37 +688,6 @@ test("14-day onboarding survives a cold start", async () => {
             &nbsp;&middot;&nbsp;
             <a href="/docs/benchmarks">See benchmarks</a>
           </p>
-        </section>
-
-        <section class="examples-strip" aria-label="How Premier works in code">
-          <a class="ex-tile" href="/docs/workflows" style="--tile-accent: #fbbf24;">
-            <code class="ex-code"><span class="kw">await</span> <span class="fn">ctx.sleep</span>(<span class="str">"trial"</span>, <span class="str">"14d"</span>);</code>
-            <div class="ex-foot">
-              <span class="ex-out">&rarr; 0% idle CPU</span>
-              <span class="ex-note">1 alarm wakes it</span>
-            </div>
-          </a>
-          <a class="ex-tile" href="/docs/benchmarks" style="--tile-accent: #a78bfa;">
-            <code class="ex-code"><span class="kw">switch</span> ($f.$pc) &#123; <span class="kw">case</span> <span class="num">3</span>: &#125;</code>
-            <div class="ex-foot">
-              <span class="ex-out">&rarr; 0.64 ms &middot; 17 B</span>
-              <span class="ex-note">zero replay on wake</span>
-            </div>
-          </a>
-          <a class="ex-tile" href="/docs/testing" style="--tile-accent: #34d399;">
-            <code class="ex-code"><span class="kw">await</span> <span class="fn">rt.clock.advance</span>(<span class="str">"7d"</span>);</code>
-            <div class="ex-foot">
-              <span class="ex-out">&rarr; 12 ms in Node</span>
-              <span class="ex-note">simulated clock &amp; eviction</span>
-            </div>
-          </a>
-          <a class="ex-tile" href="https://demo.premier.dev" target="_blank" rel="noreferrer" style="--tile-accent: #fb7185;">
-            <code class="ex-code">compensate: (h) =&gt; <span class="fn">release</span>(h)</code>
-            <div class="ex-foot">
-              <span class="ex-out">&rarr; auto LIFO undo</span>
-              <span class="ex-note">survives crashes</span>
-            </div>
-          </a>
         </section>
 
         <section class="showcase" aria-label="Code examples">
