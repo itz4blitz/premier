@@ -1,40 +1,62 @@
 ---
 title: FAQ
-description: Straight answers and honest trade-offs for teams evaluating Premier.
+description: Answers to common questions about what Premier does today and what it does not do yet.
 ---
 
-## 1. Can I use any npm package inside a Premier workflow?
+## 1. Can I install it from npm?
 
-Yes, inside `ctx.step(...)` (or a regular Worker/Container). Premier only puts guardrails on the outer workflow function itself (for example, no `eval`, no raw `await`, and no open sockets crossing a pause) so it can save your variables cleanly to SQLite when a workflow sleeps.
+Not yet. The packages build and pack, but nothing is published. You run Premier from a clone of the repository. See the [quickstart](/docs/quickstart).
 
-## 2. How is Premier different from Temporal, Restate, or Cloudflare Workflows?
+## 2. Is it ready for production?
 
-Most workflow engines wake up by re-running your function from line 1 and replaying past step results from a log. If you accidentally call `Date.now()` or edit code mid-flight, replay breaks in production. Premier compiles your workflow into a bookmarkable state machine at build time: it catches unsafe code before you deploy and wakes straight on the paused line without replaying anything. Trade-off: Premier is TypeScript-only; if your backend is Go, Java, or Python, Temporal or Restate is a better fit.
+No. It is early v0.1. The runtime is tested in Node and in workerd through miniflare, and the project's tests do not run `cf dev` or `cf deploy`. The API can change.
 
-## 3. Will putting SQLite inside each workflow hit storage or cost limits?
+## 3. Can I use any npm package inside a workflow?
 
-Each workflow or tenant gets its own private SQLite database (up to 10 GB on Cloudflare Durable Objects), so reads and writes stay fast and isolated without needing Redis or extra queues. Rate-limit rejections do not write to the database at all. Trade-off: one single Cell is capped at 10 GB and processes writes one at a time, so global hot keys should be split across multiple Cells.
+Inside a `ctx.step` callback, yes: it is ordinary code. The workflow body itself is compiled, and the compiler restricts it. It refuses a raw `await` of anything that is not a `ctx` operation, declarations of functions and classes inside the handler, and a few `await` positions. See [Workflows](/docs/workflows).
 
-## 4. How do I run cross-customer analytics or BI dashboards?
+## 4. How is this different from a replay-based workflow engine?
 
-You do not run live `JOIN` queries across thousands of isolated Cells. Premier is built for fast per-user or per-order state; for company-wide dashboards, export events asynchronously to Cloudflare Analytics Engine or Parquet files in R2. Trade-off: if you want one big shared Postgres database to point Metabase at directly, Postgres (Neon, Supabase, RDS) is simpler.
+A replay-based engine wakes a workflow by running the function again from the top against the recorded results of its finished steps. Premier compiles the function into a state machine and stores its live variables at each checkpoint, so a wake-up continues from the stored frame.
 
-## 5. What happens to 50,000 paused workflows when I deploy new code?
+What this does not remove: code between two checkpoints can still run twice after a crash, and changing a workflow while executions wait is still a compatibility problem. See [Why Premier?](/docs/why-premier). Premier is TypeScript-only and unproven. An established engine is the safer choice for production work today.
 
-Premier checks your build against `types.lock` before you ship. Safe edits update in place, state shape changes run your `premier.upgrade` function once on wakeup, and major rewrites let already-running workflows finish on the code version they started with while new runs use the latest version.
+## 5. What happens to waiting executions when I deploy new code?
 
-## 6. How does Premier keep secrets safe?
+Each compiled workflow carries a hash of its checkpoint layout. If the new build's hash equals the old one, waiting executions continue on the new code. If it differs, each affected execution becomes `BLOCKED` when the new build picks it up: nothing runs and nothing stored changes. Redeploying a build with the original hash unblocks it.
 
-Secrets are tracked at build time (`PREMIER_E301`). You pass around a safe `ctx.secret("KEY")` reference and only unwrap it inside the `ctx.step` that makes the API call via `secret(ref).expose()`. Premier also scrubs revealed keys out of error messages before saving anything to disk.
+`premier inspect <new> --diff <previous>` tells you before the deploy. You have to run it yourself. There is no migration of stored state and no way to run two versions side by side. See [Deploy](/docs/deploy).
 
-## 7. How does Premier stop runaway AI agent loops from burning money?
+## 6. How are secrets kept out of stored state?
 
-`@premier/ai` lets you set a hard dollar cap before calling an AI model. Premier reserves the max cost upfront, settles the real cost when the reply returns, and keeps crashed calls locked so a crash loop can never keep retrying past your budget.
+`ctx.secret("NAME")` gives the workflow a reference that holds only the name. The value is read inside a step with `secret(ref)`. A `Secret` object cannot be encoded into a checkpoint, and a compiler lint (`PREMIER_E301`) reports a secret value held across a wait. Errors stored from a step have the secrets that step read replaced with a placeholder.
 
-## 8. Am I locked into Cloudflare?
+The limits: the raw string from `.expose()` is an ordinary string, and if your step returns it, it is stored. The lint does not follow a value through a function call. See [Secrets and security](/docs/security).
 
-No. Local tests already run directly on Node's built-in SQLite in under 20 ms without a Cloudflare account, and the same compiled code runs on Cloudflare's open-source `workerd` runtime. A self-hosted Kubernetes runner is also on the roadmap after `v0.1`. Trade-off: today, `v0.1` is tuned first and foremost for Cloudflare Workers and Durable Objects.
+## 7. Does Premier call AI models?
 
-## 9. What is ready today vs. coming next?
+No. `durableGenerate` from `@premier/ai` wraps a model call that you provide as a function. It stores the output once, so a resumed workflow does not make the call again, and it counts the cost you report against a per-execution budget. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
 
-Ready today: the Rust compiler, bookmark-based runtime, automatic undo/rollback, built-in WebSockets, timezone schedules, rate limiting, AI spending caps, typed RPC client, sub-20 ms local crash tests, and `cf 1.0` deployment. Coming next: self-hosted Kubernetes runner, large file streaming to R2, built-in per-Cell full-text and vector search, and automated regional compliance backups.
+## 8. Does each workflow get its own database?
+
+Each cell does. A cell is one Durable Object with one SQLite database, and it can hold many executions. Which cell a request goes to is your choice: the Worker routes by the `x-premier-cell` header, or by a function you pass. `ctx.mutate` lets a workflow read and write tables in its cell's database in the same transaction as its checkpoint.
+
+A cell processes one thing at a time and is subject to Cloudflare's limits for a Durable Object. The project has not measured throughput or cost.
+
+## 9. Can I query across cells?
+
+No. There is no cross-cell query, no export pipeline and no analytics integration. If you need reporting across all your data, keep that data in your own database and write to it from steps.
+
+## 10. Am I tied to Cloudflare?
+
+For production, today, yes: a SQLite Durable Object is the only target. The runtime reaches storage through one interface, and the test harness implements it on `node:sqlite`, but no adapter exists for another production host. Self-hosting is described in a design document and has no code. See [Where does it run?](/docs/where-it-runs).
+
+## 11. What exists today and what is planned?
+
+**Exists:** the compiler (`check`, `compile`, `inspect`, `lock-verify`), the runtime with checkpoints, steps, waits, fan-out and compensations, the signed RPC route and client, the test harness, the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a scaffolder.
+
+**Partly:** lints for determinism, secrets and SQL, with stated limits; WebSocket channel helpers that no route serves; a minimal language server.
+
+**Planned, with no code:** a type oracle, state migrations, self-hosting, streaming RPC, schedules as a primitive, search, webhooks, uploads, authentication, observability, compression and spillover of large values.
+
+The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) has the table.

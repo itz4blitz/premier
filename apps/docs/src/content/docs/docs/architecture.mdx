@@ -1,50 +1,101 @@
 ---
 title: How It Works
-description: How Premier turns everyday async TypeScript into crash-proof code that sleeps for free while waiting.
+description: What the compiler emits, what the runtime stores at each checkpoint, how a turn runs and how a restart continues from it.
 ---
 
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
 import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
 
-Most backends glue together five or six separate tools: an API server, a database, Redis, a job queue, a workflow engine, and cron jobs. Bugs happen in the gaps between them whenever a server restarts halfway through a request.
+Premier has two halves. A compiler turns a `premier.durable` function into a state machine. A runtime runs that state machine inside a cell and stores its state in SQLite after every checkpoint.
 
-Premier replaces that glue with plain TypeScript. When you build your app, Premier compiles your `async` functions so every pause point saves a bookmark to a tiny private SQLite database. While a workflow waits for a user, a webhook, or a timer, it sleeps for free. When it wakes up, it jumps straight to the exact line where it paused.
+## 1. What the compiler emits
 
-## 1. What Happens When You Build
-
-Click any stage or output target below to see what Premier handles for you at build time:
+Select a stage to read what it does:
 
 <CompilerPipeline />
 
-- **One database per workflow or tenant:** Every running workflow lives in its own isolated **Cell** backed by SQLite, so you do not need Redis or a separate message queue to keep state in sync.
-- **Rich JavaScript types out of the box:** Premier saves `Date`, `BigInt`, `Map`, `Set`, `URL`, `Uint8Array`, and custom errors cleanly across pauses without manual `JSON.stringify` glue.
+The output is a TypeScript module. Your imports and module-level code are carried over, and each workflow becomes a frozen object:
 
-## 2. How Each Step Survives a Crash
+```ts
+export const Refund = Object.freeze({
+  $kind: "premier.compiled",
+  name: "refund",
+  bundleHash: "sha256:...",
+  replayPlanHash: "rplan:...",
+  compensations: { "compensate:hold": ($c, $arg, $cctx) => /* your compensate function */ },
+  meta: { checkpoints: [/* ... */], pcMap: [/* ... */], slots: ["req", "key", "hold", "decision"] },
+  step($f, ctx, $resumeVal, $hasResume) {
+    while (true) {
+      switch ($f.$pc) {
+        case 0: /* ... return { kind: "SUSPEND", ... } */
+        case 1: /* ... */
+      }
+    }
+  },
+});
+```
 
-External API calls never hold a database lock. Click **Run Turn** or **Simulate Crash** below to see how Premier executes a step and recovers if the server dies mid-flight:
+- `$f` is the frame: `$f.$pc` is the program counter and `$f.s` holds the workflow's variables.
+- Each `await ctx.*` ends a case by returning a `SUSPEND` record. The runtime performs the operation, stores the frame, and calls `step` again with the result.
+- Before a case suspends, variables that nothing reads afterwards are deleted from `$f.s`, so they are not stored.
+- `meta.pcMap` maps each program counter to a source line and column. There are no source maps.
+- `replayPlanHash` identifies the checkpoint layout. See [Deploy](/docs/deploy).
+
+The [compiler examples](/playground) show a full compiled module.
+
+## 2. One turn
+
+A turn is one run of the state machine from where it was to its next wait or its end. A turn starts when an RPC call arrives (`premier.start`, `premier.deliverEvent`) or when the cell's alarm fires.
+
+The animation shows the order of events for one step, and for a crash during a step. It is an illustration, not a live system:
 
 <ThreePhaseTurn />
 
-- **Fast wakeups:** Waking a paused workflow loads only the saved variables needed for the next line and never re-runs earlier steps.
-- **Built-in timers:** Sleeps, retries, and recurring schedules share one automatic timer per workflow, so waking up for a retry never cancels a pending sleep or cron job.
+- **Steps run outside a transaction.** The step's function is `await`ed with no transaction open. Its result, the new frame and any compensation are then stored in one synchronous transaction.
+- **`ctx.mutate` runs inside that transaction.** That is the difference between the two: a mutate is applied exactly once together with the checkpoint, a step runs at least once.
+- **One alarm per cell.** Sleeps, event timeouts and retry waits of every execution in the cell are rows with a wake time. The cell's single alarm is set to the earliest one.
 
-## 3. Parallel Work, Rollbacks, and Infinite Loops
+## 3. What is stored
 
-- **Parallel steps:** Run multiple steps at once with `ctx.all`, `ctx.map`, or `ctx.race`. If one fails, the others cancel cleanly. See [Workflows](/docs/workflows).
-- **Automatic undo:** Attach a `compensate` function to any step and Premier undoes finished steps in reverse order if something fails later. See [Undo & Rollback](/docs/sagas).
-- **Long-running loops:** Call `ctx.continueAsNew(nextInput)` in recurring workflows (like monthly billing) to start a fresh run without letting history grow forever.
+Everything lives in the cell's SQLite database, in tables whose names start with `_premier_`. Schema version 4 creates 13 of them (`RUNTIME_CORE_DDL` in `packages/runtime/src/schema.ts`):
 
-## 4. Shipping Updates Without Breaking Running Workflows
+| Table | Holds |
+| :--- | :--- |
+| `_premier_executions` | One row per execution: status, result or error, replay hash |
+| `_premier_fibers` | The frame: program counter, variables, what it is waiting for |
+| `_premier_steps` | Each step's status, attempts, result or error |
+| `_premier_compensations` | Pending, executed and failed compensations |
+| `_premier_events` | Delivered events, until they are consumed |
+| `_premier_ai_ledger` | Reservations and costs of `durableGenerate` calls |
+| `_premier_idempotency` | Outcomes of RPC calls made with an idempotency key |
+| `_premier_rpc_nonces` | Nonces of recently verified requests |
+| `_premier_meta` | A small key-value store, including the schema version |
+| `_premier_timers`, `_premier_generations`, `_premier_channel_log` | Named timers, `continueAsNew` generations, channel messages |
+| `_premier_rate_limits` | Nothing yet. The table is created but no code writes to it |
 
-When you deploy new code while thousands of workflows are paused mid-run, Premier compares your new build against `types.lock` and handles the upgrade automatically:
+Values are encoded with `@premier/cde`. The schema is brought up to date when the cell is constructed. A database written by a newer build than the one running refuses to start (`PREMIER_E_SCHEMA_NEWER`).
 
-| Change Type | What Changed | What Happens to Running Workflows |
-| :--- | :--- | :--- |
-| **Safe edit** | Logic tweaks with compatible saved state | Updates in place automatically. |
-| **State change** | You added or reshaped saved variables | Runs your `premier.upgrade` function once on wakeup. |
-| **Major rewrite** | Steps were removed or reordered | Running workflows finish cleanly on the version they started with; new runs use the new code. |
+The design documents describe a larger 21-table schema. The code has the 13 above.
 
-## 5. What Is Ready Today
+## 4. A restart
 
-- **Available now:** Rust compiler, bookmark-based runtime, automatic undo/rollback, built-in WebSockets, timezone schedules, rate limiting, AI spending caps, typed RPC client, sub-20 ms local crash tests, and `cf 1.0` Cloudflare deployment.
-- **Coming next:** Self-hosted Kubernetes runtime, large file streaming to object storage, built-in per-Cell full-text and vector search, and automated regional compliance backups.
+When the Durable Object is evicted or the process dies, everything in memory is gone and nothing else is lost. On the next request or alarm:
+
+1. The cell is constructed again and sets its alarm from the stored wake times.
+2. For each execution that is due, the runtime checks that the registered workflow's replay hash matches the one stored with the execution. If not, the execution becomes `BLOCKED` and nothing runs.
+3. It loads the frame and calls `step`. The state machine continues at `$f.$pc`.
+4. A step that had a stored result returns it. A step that was running when the process died runs again, with the same idempotency key.
+
+No earlier step is visited, and there is no history to replay.
+
+## 5. Fan-out, rollback and long loops
+
+- `ctx.all`, `ctx.race` and `ctx.map` run branches concurrently inside one turn. Branches cannot wait. See [Workflows](/docs/workflows#fan-out).
+- A failure that leaves the workflow starts a rollback: compensations run newest first, and each one's status is stored. See [Undo and rollback](/docs/sagas).
+- `ctx.continueAsNew(input)` ends the run and starts the workflow again with an empty frame and a new generation, so a loop that runs forever does not accumulate rows for one ever-growing run.
+
+## 6. What exists and what does not
+
+**In the code:** the compiler and its four commands, the runtime described on this page, compensations, the signed RPC route, the client, the test harness, the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a project scaffolder.
+
+**Only in design documents:** a type oracle, state migrations, self-hosting, streaming RPC, channels reachable from the client, compression and spillover of large values, schedules, search, webhooks, uploads, authentication, and observability. The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) keeps the list.

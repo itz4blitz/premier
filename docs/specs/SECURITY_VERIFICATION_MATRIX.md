@@ -1,5 +1,9 @@
 # Premier v3 Security Verification Matrix & Automated Red-Team Penetration Test Suite
 
+> **Status: design document, partly implemented.** The `SEC-01` to `SEC-24` suite as specified does not exist. The security tests that exist are `tests/e2e/hardening/security-and-concurrency.test.ts` and `tests/e2e/cloudflare/rpc-auth.test.ts`; they cover a subset of this matrix. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; `packages/compiler-fuzz`.
+
 - **Document Path:** `docs/specs/SECURITY_VERIFICATION_MATRIX.md`
 - **Target System:** Premier (`premier.dev`) - v3 Runtime, Compiler, Dynamic Worker, Container & Self-Hosted Control Plane
 - **Normative Alignment:** `ADR-0004`, `ADR-0006`, `ADR-0007`, `ADR-0009`, `ADR-0011`, `ADR-0013`, `ADR-0017`, `ADR-0019`, `ADR-0020`, `ADR-0021`

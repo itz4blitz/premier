@@ -1,5 +1,9 @@
 # Premier `v0.1`: 90-Day Viral Wedge Implementation Blueprint
 
+> **Status: design document, partly implemented.** This is the original plan. The README lists which parts exist. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premier/cde`); STIR and the Moore-bisimulation subtype checker; `premier_native` and `napi-rs` bindings; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`).
+
 - **Document Path:** `docs/specs/V0_1_IMPLEMENTATION_BLUEPRINT.md`
 - **Status:** Locked Implementation Specification (M1-M3 / Weeks 1-12, v3 Reconciled)
 - **License:** 100% `MIT OR Apache-2.0` across all Rust crates, TypeScript packages, and transitive dependencies (enforced in CI via `cargo-deny` and license-checker)

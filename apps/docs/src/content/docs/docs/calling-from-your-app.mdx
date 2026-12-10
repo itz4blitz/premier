@@ -1,98 +1,149 @@
 ---
 title: Calling From Your App
-description: Start workflows, deliver webhooks or approvals to paused runs, and read live status from Next.js, Express, Hono, or React.
+description: Start a workflow, deliver an event to a waiting one and read its status from your own server, using signed requests through @premier/client.
 ---
 
-You do not need to move your frontend or main API into Premier. Keep Next.js, Express, Hono, or your mobile app where it lives today, and talk to Premier over standard HTTP using `@premier/client`.
+Your app talks to a cell over HTTP. `@premier/client` sends JSON to one route, `POST /_premier/rpc`, and a cell answers three built-in methods: `premier.start`, `premier.deliverEvent` and `premier.status`.
 
-Every workflow lifecycle comes down to three calls: **start**, **deliver an event**, and **check status**.
+## Every request is signed
 
-## 1. Start a Workflow (Returns Immediately)
+A cell made by `createPremierCellClass` rejects a request unless it carries an HMAC signature made with a key from the cell's key ring. Without a key ring it answers every request with status 401 and `PREMIER_E_RPC_AUTH_REQUIRED`. There is no bearer-token check and no user login: the signature proves that the caller holds the key, nothing more.
 
-Starting a workflow does **not** hold your HTTP request open for 14 days. Premier runs up to the first pause point (`ctx.sleep`, `ctx.waitEvent`, or async step), saves the bookmark, and returns immediately:
+Make one client and reuse it. `signRpcRequest` from `@premier/runtime` produces the headers:
+
+```ts title="lib/premier.ts"
+import { createPremierClient } from "@premier/client";
+import { signRpcRequest } from "@premier/runtime";
+
+const CELL = "default"; // the cell the Worker routes to when no x-premier-cell header is sent
+
+export const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: (req) =>
+    signRpcRequest({
+      ...req, // method, pathname and body of the request being sent
+      cellId: CELL,
+      kid: "k1", // the key id in the cell's key ring
+      secret: process.env.PREMIER_RPC_KEY!,
+      tsMs: Date.now(),
+      nonce: crypto.randomUUID(),
+    }),
+});
+```
+
+The signature covers the method, the path, the body, the cell id, a timestamp and a nonce. The cell accepts a timestamp within 60 seconds of its own clock and refuses a nonce it has already seen.
+
+Keep the key on a server. Code that runs in a browser or a mobile app cannot hold it, so those call your server, and your server decides whether the user may start or approve anything.
+
+## 1. Start a workflow
+
+`premier.start` creates the execution and runs its first turn. The call resolves when the workflow reaches its first wait (a `ctx.sleep`, a `ctx.waitEvent`, a retry backoff) or finishes, whichever comes first. Steps that run before that first wait run inside the call.
 
 ```ts title="app/api/signup/route.ts"
-import { createPremierClient } from "@premier/client";
-
-const premier = createPremierClient({
-  baseUrl: process.env.PREMIER_URL!,
-  headers: { authorization: `Bearer ${process.env.PREMIER_TOKEN}` },
-});
+import { premier } from "../../../lib/premier";
 
 export async function POST(req: Request) {
   const { userId, email } = await req.json();
 
-  // Returns immediately after saving the first pause point
-  await premier.call(
+  const snapshot = await premier.call(
     "premier.start",
-    [
-      {
-        executionId: `onboard:${userId}`,
-        workflow: "onboarding",
-        input: { id: userId, email },
-      },
-    ],
-    {
-      idempotencyKey: `onboard:${userId}`,
-      signal: AbortSignal.timeout(5000),
-    },
+    [{ executionId: `onboard:${userId}`, workflow: "onboarding", input: { userId, email } }],
+    { idempotencyKey: `onboard:${userId}`, signal: AbortSignal.timeout(5000) },
   );
 
-  return Response.json({ started: true, executionId: `onboard:${userId}` });
+  return Response.json({ started: true, snapshot });
 }
 ```
 
-Passing an `idempotencyKey` guarantees that if the user double-clicks or a network retry fires, the workflow only starts once.
+- `workflow` is the `name` given to `premier.durable`. The cell must have that compiled workflow in its `workflows` list.
+- `executionId` is yours to choose. Starting an id that already exists is answered with an error.
+- With an `idempotencyKey`, the cell stores the outcome of the call under that key for 24 hours. A repeat with the same key gets the stored outcome and nothing runs a second time.
 
-## 2. Wake a Paused Workflow From a Webhook or Button
+## 2. Deliver an event
 
-When a workflow is paused at `await ctx.waitEvent("await-mgr", "manager-approval", { timeout: "7d" })`, wake it up from your Stripe webhook, Slack action, or admin dashboard by sending `premier.deliverEvent`:
+A workflow waiting at `await ctx.waitEvent("await-mgr", "manager-approval", { timeout: "7d" })` continues when an event with that name arrives:
 
 ```ts title="app/api/approvals/route.ts"
-import { createPremierClient } from "@premier/client";
-
-const premier = createPremierClient({
-  baseUrl: process.env.PREMIER_URL!,
-  headers: { authorization: `Bearer ${process.env.PREMIER_TOKEN}` },
-});
+import { premier } from "../../../lib/premier";
 
 export async function POST(req: Request) {
   const { executionId, approved } = await req.json();
 
   await premier.call("premier.deliverEvent", [
-    {
-      executionId,
-      eventName: "manager-approval",
-      payload: { approved },
-    },
+    { executionId, eventName: "manager-approval", payload: { approved } },
   ]);
 
   return Response.json({ delivered: true });
 }
 ```
 
-Premier wakes the sleeping workflow in under a millisecond, hands `{ approved }` directly to the `waitEvent` call, and continues on the next line.
+The payload becomes the value of the `waitEvent` call. The call runs the workflow's next turn and resolves with a snapshot, like `premier.start`.
 
-## 3. Check Live Progress for Your UI
+An event that arrives before the workflow reaches the matching `waitEvent` is stored and consumed when it gets there. An event for an execution that does not exist is answered with an error.
 
-Poll `premier.status` from your backend or frontend whenever you want to display whether a workflow is still waiting, completed, or rolled back:
+## 3. Read the status
 
 ```ts title="app/api/orders/[id]/status/route.ts"
-import { createPremierClient } from "@premier/client";
+import { premier } from "../../../../../lib/premier";
 
-const premier = createPremierClient({
-  baseUrl: process.env.PREMIER_URL!,
-});
-
-export async function GET(
-  _req: Request,
-  { params }: { params: { id: string } },
-) {
-  const state = await premier.call("premier.status", [
-    { executionId: `order:${params.id}` },
-  ]);
+export async function GET(_req: Request, { params }: { params: { id: string } }) {
+  const state = await premier.call("premier.status", [{ executionId: `order:${params.id}` }]);
   return Response.json(state);
 }
 ```
 
-Need real-time push updates instead of polling? Connect a live WebSocket to `/_premier/channel/:name` (see [WebSockets, Schedules & AI](/docs/primitives)).
+The result is `null` for an unknown id, otherwise a snapshot:
+
+| Field | Meaning |
+| :--- | :--- |
+| `status` | `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED` |
+| `result` | The return value, once `COMPLETED` |
+| `error` | `{ name, message, code, cause }`, once `FAILED` |
+| `waitKind`, `wakeAtMs` | What a running execution is waiting for (`Sleep`, `WaitEvent`, `Retry`) and when its timer fires |
+| `pc`, `wakeCount`, `activeGeneration` | Program counter, number of wake-ups, and the `continueAsNew` generation |
+| `executionId`, `durableName` | What you passed to `premier.start` |
+
+`BLOCKED` means the deployed build cannot resume what an earlier build stored. See [Deploy](/docs/deploy).
+
+There is no push channel to the client. To show progress, poll `premier.status` from your server.
+
+## Client details
+
+`createPremierClient(options)` returns an object with one method, `call`.
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `baseUrl` | `""` | Origin of the Worker. Requests go to `<baseUrl>/_premier/rpc`. |
+| `headers` | none | An object, or a function `(req) => headers` called with `{ method: "POST", pathname, body }`. May be async. |
+| `fetch` | global `fetch` | Replace it in tests. |
+| `batching` | `true` | Calls made in the same tick are sent as one request. |
+
+`call(method, [input], options)` takes at most one argument in the array. Options:
+
+| Option | Meaning |
+| :--- | :--- |
+| `idempotencyKey` | Deduplicates the call on the cell for 24 hours. |
+| `signal` | An `AbortSignal`. An aborted call rejects with `PREMIER_E_ABORTED`. |
+| `inputSchema`, `outputSchema` | Standard Schema validators, run in the client before sending and after receiving. A failure rejects with `PREMIER_E_VALIDATION` and the issues. |
+
+A failed call rejects with a `PremierRpcError` that has `code`, `status` and `issues`.
+
+## Your own methods
+
+`createPremierCellClass` takes a `methods` map. Each entry is served on the same signed route:
+
+```ts title="src/worker.ts"
+export const OrderCell = createPremierCellClass({
+  workflows: [checkout as unknown as CompiledWorkflow],
+  rpcKeyRing: (env) => ({ activeKid: "k1", keys: { k1: String(env.PREMIER_RPC_KEY) } }),
+  methods: {
+    "order.cancel": async (args, runtime) => {
+      const { executionId } = args as { executionId: string };
+      runtime.requestCancel(executionId);
+      return await runtime.driveTurn(executionId); // runs the rollback and returns the snapshot
+    },
+  },
+});
+```
+
+There is no built-in cancel method. `runtime.requestCancel` marks the execution, and `runtime.driveTurn` runs its next turn, which is how a method like the one above cancels it.

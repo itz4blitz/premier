@@ -1,5 +1,7 @@
 # Premier v3 Compiler Lowering Worked Examples
 
+> **Status: design document, partly implemented.** The compiler lowers to a `switch ($f.$pc)` state machine of this general shape. The listings here are hand-written design examples and are not compared with compiler output; real output is in `apps/docs/src/data/playground.json`. `premier.upgrade` lenses are not implemented. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+
 > **Document:** `docs/specs/CFG_LOWERING_WORKED_EXAMPLES.md`  
 > **Status:** Normative Reference / Verification Suite  
 > **Covers:** ADR-0005 (CFG State-Machine Lowering), ADR-0008 (Class A/B `premier.upgrade` Lenses), ADR-0014 (Direct-Style Multi-Frame Call Stack & Structured Concurrency), ADR-0018 (Rust `CfgIr`), ADR-0021 (LIFO Saga Rollback)  

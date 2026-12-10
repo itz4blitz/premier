@@ -1,5 +1,9 @@
 # ADR-0020: AI-Agent-Native Primitives, Zero-Boilerplate MCP v2 & Code Mode, `continueAsNew` & `premier replay` Wire Spec
 
+> **Status: design document, partly implemented.** In the code: `durableGenerate` with a reserve-then-settle ledger in integer nanos (`packages/ai`, `_premier_ai_ledger`) and `ctx.continueAsNew`. No MCP, Code Mode or chunk reaping. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v3 - Round 7D Verified Against Dec 2026 MCP v2, Code Mode & Vercel AI SDK v6)
 - **Date:** 2026-12-09
 - **Deciders:** Premier AI & Agent Platform Architecture

@@ -1,5 +1,9 @@
 # ADR-0013: Security Threat Model, Capability Auth, Multi-Tenant Isolation & Cryptography
 
+> **Status: design document, partly implemented.** In the code: `Secret` and `SecretRef` handling, HMAC-signed `SealedRef` tokens (signed, not encrypted), and signed RPC requests with a nonce table. No Ed25519 manifests, per-tenant salts, jurisdiction pinning or WebSocket revocation. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); checkpoint compression and R2 spillover.
+
 - **Status:** Proposed (v3 - Round 6B & Round 7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Security & Runtime Architecture

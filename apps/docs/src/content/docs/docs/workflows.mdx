@@ -1,97 +1,167 @@
 ---
 title: Workflows
-description: Write normal async TypeScript that pauses for days, retries failed API calls, and runs steps in parallel.
+description: How to write a premier.durable function, what each ctx operation does, how steps retry and fail, and which TypeScript the compiler accepts.
 ---
 
-Wrap any `async` function in `premier.durable(...)` to make it crash-proof. Whenever your code hits a step, a sleep, or an approval wait, Premier saves a bookmark of your local variables. If the server restarts or the workflow sleeps for a week, it picks up on the exact next line without re-running anything that already finished.
+A workflow is an `async` function passed to `premier.durable`. Each `await` of a `ctx` operation is a checkpoint: the runtime stores the function's live variables there, and that is where the function continues after a wait or a restart.
 
-## Everyday Workflow Building Blocks
+Two consequences shape how you write one:
 
-```ts title="src/subscription.cell.ts"
+- **Side effects go in `ctx.step`.** A step's result is stored once. When the workflow continues, it reads the stored result and the step's function is not called again.
+- **Code between two checkpoints can run more than once.** If the process dies before the next checkpoint is stored, that stretch runs again from the previous one. Keep it free of side effects and of anything that gives a different answer the second time. `ctx.now()`, `ctx.random()` and `ctx.uuid()` exist for that reason.
+
+## The shape the compiler accepts
+
+```ts title="src/billing.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
+import { chargeCustomer } from "./lib.ts";
 
 export const billingCycle = premier.durable(
   { name: "billing-cycle" },
   async (ctx: DurableContext, sub: { customerId: string; cents: number }) => {
-    const invoiceId = ctx.uuid(); // Same ID even if the server restarts
-    const chargedAt = await ctx.now(); // Crash-safe timestamp
+    const invoiceId = ctx.uuid(); // the same value if this stretch runs again
+    const chargedAt = await ctx.now(); // recorded once
 
-    // Runs your external API call once and saves the result
-    await ctx.step("charge", () =>
-      stripe.charge(sub.customerId, sub.cents, invoiceId),
-    );
+    await ctx.step("charge", ({ idempotencyKey }) => chargeCustomer(sub.customerId, sub.cents, idempotencyKey));
 
-    // Saves a row in this workflow's private SQLite database
+    // Runs in the same transaction as the checkpoint
     await ctx.mutate(
       "record-invoice",
-      (sql, row) =>
-        sql.run("INSERT INTO invoices VALUES (?, ?)", [row.id, row.at]),
+      (db, row) => db.run("INSERT INTO invoices (id, at) VALUES (?, ?)", [row.id, row.at]),
       { id: invoiceId, at: chargedAt },
     );
 
-    // Sleeps for free for 30 days, then starts next month's cycle cleanly
     await ctx.sleep("next-month", "30d");
-    return ctx.continueAsNew(sub);
+    return ctx.continueAsNew(sub); // start over with a fresh frame
   },
 );
 ```
 
-## Automatic Retries and Custom Errors
+- The declaration must be `const Name = premier.durable(config, handler)` or `export const Name = ...`, with the handler written inline as an `async` arrow function or function expression taking `(ctx, input)`.
+- `config.name` is the name you start the workflow by.
+- The first parameter can have any name, but it cannot be destructured (`PREMIER_E107`).
+- `export default`, a handler passed by reference, an alias of `premier` and `premier.durable.fn` are refused with `PREMIER_E104`.
+- Functions, classes and enums cannot be declared inside the handler (`PREMIER_E106`). Declare them at module level.
 
-Add a `retry` option to any step to back off automatically on flaky APIs. Define custom errors with `premier.error` so `instanceof` checks still work after a crash or pause:
+The compiler writes a complete TypeScript module: your imports and module-level helpers are carried over, and the workflow becomes a state machine object. Write it to a `.ts` file (`premier compile in.cell.ts -o out.compiled.ts`).
 
-```ts title="src/retries.cell.ts"
+## Operations
+
+| Operation | What it does |
+| :--- | :--- |
+| `await ctx.step(label, fn)` or `await ctx.step(label, { run, ... })` | Runs `fn` and stores its result. |
+| `await ctx.mutate(label, (db, args) => value, args?)` | Runs synchronous SQL against the cell's SQLite database in the transaction that stores the checkpoint. Applied exactly once. |
+| `await ctx.sleep(label, duration)` | Waits. Duration is milliseconds or `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
+| `await ctx.waitEvent<T>(label, eventName, { timeout? })` | Waits for an event delivered with `premier.deliverEvent`. Its payload is the result. |
+| `await ctx.now()` | The current time in milliseconds, recorded once. |
+| `ctx.random()`, `ctx.uuid()` | A number in `[0, 1)` and a UUID, from a stored sequence, so a re-run gets the same values. Not awaited. |
+| `ctx.secret(name)` | A `SecretRef`. See [Secrets and security](/docs/security). Not awaited. |
+| `await ctx.all([...])`, `await ctx.race([...])`, `await ctx.map(items, fn, { concurrency? })` | Fan-out. See below. |
+| `ctx.onRollback(label, fn, args?)` | Registers a compensation that is not tied to a step. See [Undo and rollback](/docs/sagas). Not awaited. |
+| `return ctx.continueAsNew(nextInput)` | Ends this run and starts the workflow again with a new input and an empty frame. |
+| `await durableGenerate(ctx, label, options)` | A model call with a cost ledger, from `@premier/ai`. See [AI calls](/docs/primitives#ai-calls-durablegenerate). |
+
+Any other awaited `ctx.*` call, such as `ctx.allSettled` or `ctx.any`, is refused with `PREMIER_E101`. So is a raw `await` of anything that is not one of these operations: put it inside a step.
+
+## Steps
+
+```ts
+const charge = await ctx.step("charge", {
+  run: ({ idempotencyKey, attempt, signal, secret }) => chargeCustomer(order.id, order.cents, idempotencyKey),
+  retry: { maxAttempts: 4, backoffMs: 500 },
+  compensate: (c) => refundCharge(c.id),
+});
+```
+
+- `run` receives `{ idempotencyKey, attempt, signal, secret }`. The key is derived from the execution and the step's position, and is the same on every attempt. Pass it to the API you call.
+- `retry.maxAttempts` is the total number of attempts. The default is 1: no retry.
+- `retry.backoffMs` is a fixed wait between attempts. It is a stored wait like a sleep, so it survives a restart. Without it, attempts follow each other immediately. It is refused inside `ctx.all`, `ctx.race` and `ctx.map` (`PREMIER_E_RETRY_BACKOFF_IN_BRANCH`), where a step cannot wait.
+- `idempotencyKey` replaces the derived key that `run` receives. It does not merge two steps into one.
+- There is no step timeout option. `signal` aborts when a sibling branch of a `ctx.all`, `ctx.race` or `ctx.map` fails.
+
+How a step ends:
+
+- **It returns.** The result is stored, in the same transaction as its compensation. The result must be a value the codec can store. If it is not, the step fails once with a `CdeError` and is not run again, because its function already ran.
+- **It throws on its last attempt.** The error is stored and the step is final: when the workflow reaches it again it gets the same error and the function does not run.
+- **The process dies while it runs.** Nothing was stored, so after the restart the function runs again with the same idempotency key. A step runs at least once, not exactly once.
+
+A step must return its effect on the workflow. Assigning to, or mutating, a variable of the workflow from inside a step is reported by the compiler as `PREMIER_E231`. The runtime also compares the frame before and after a top-level step and fails the step with `PREMIER_E221` if it changed.
+
+## Errors
+
+A stored error comes back as an `Error` with the original `name`, `message` and `code`. Its `cause`, if any, is a plain object, not an `Error`. To get `instanceof` back, register the class:
+
+```ts
 import { premier } from "@premier/core";
 
 export const DeclinedError = premier.error("DeclinedError");
 
-const charge = await ctx.step("charge", {
-  run: () => stripe.charge(req.id, req.cents),
-  retry: { maxAttempts: 4, backoffMs: 500 },
-  compensate: (c) => stripe.refund(c.id),
-});
+// in the workflow
+try {
+  await ctx.step("charge", () => chargeOrThrowDeclined(order));
+} catch (err) {
+  if (err instanceof DeclinedError) return { declined: true };
+  throw err;
+}
 ```
 
-## Running Steps in Parallel
+`premier.error(name, code = name)` returns an `Error` subclass with that `code`. A stored error with a registered code is rebuilt as an instance of it.
 
-Run multiple tasks at the same time, cap how many run concurrently, or race providers for the fastest answer:
+An error that leaves the workflow starts the rollback and the execution ends `FAILED`. See [Undo and rollback](/docs/sagas).
 
-```ts title="src/parallel.cell.ts"
-// Run in parallel; if one fails, cancel the other and undo what succeeded
+## Waiting
+
+`ctx.sleep` and `ctx.waitEvent` store the frame and set the cell's alarm. Nothing runs until the alarm fires or the event is delivered.
+
+`ctx.waitEvent` with a `timeout` throws an `Error` with code `PREMIER_E_WAIT_TIMEOUT` into the workflow when the time passes. You can catch it. An event delivered before the workflow reaches the wait is kept and consumed when it gets there.
+
+## Fan-out
+
+```ts
+// Both run. If one fails, the other is signalled to abort and the group throws the first failure.
 const [flight, hotel] = await ctx.all([
-  ctx.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
-  ctx.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
+  ctx.step("flight", { run: () => bookFlight(req), compensate: (f) => cancelFlight(f.id) }),
+  ctx.step("hotel", { run: () => bookHotel(req), compensate: (h) => cancelHotel(h.id) }),
 ]);
 
-// Process a list with at most 5 running at once
-const receipts = await ctx.map(
-  users,
-  (user) => ctx.step(`send-${user.id}`, () => sendEmail(user)),
-  { concurrency: 5 },
-);
+// At most five at a time. The default is four.
+const receipts = await ctx.map(users, (user) => ctx.step("send", () => sendEmail(user)), { concurrency: 5 });
 
-// Take the first response and cancel the rest
-const fastest = await ctx.race([
-  ctx.step("vendor-a", () => quoteA(req)),
-  ctx.step("vendor-b", () => quoteB(req)),
+// The first branch that returns without throwing wins.
+const quote = await ctx.race([
+  ctx.step("vendor-a", { run: () => quoteA(req), compensate: (q) => releaseQuoteA(q.id) }),
+  ctx.step("vendor-b", { run: () => quoteB(req), compensate: (q) => releaseQuoteB(q.id) }),
 ]);
 ```
 
-## Normal JavaScript Control Flow Works
+- **`ctx.all`** fails with the first failure. The other branches get an abort on their `signal`, and every branch is awaited before the group ends, so nothing keeps running unobserved.
+- **`ctx.race` waits for every branch to settle.** It does not return early. The first branch to return without throwing is the winner. Branches that also completed are losers: their compensations run right away. A race is about which result you keep, not about saving time.
+- **`ctx.map`** runs the function for each item with bounded concurrency. The first error aborts the rest.
+- **Branches cannot wait.** `ctx.sleep` and `ctx.waitEvent` inside a group are refused by the compiler (`PREMIER_E110`) and by the runtime (`PREMIER_E_WAIT_IN_BRANCH`). So is `retry.backoffMs`.
+- `ctx.mutate` inside a branch is applied exactly once, like outside.
+- If the process dies in the middle of a group, the group is entered again: branches whose steps were stored return their stored results, and the others run.
 
-You do not need a special DSL or JSON graph. Write regular TypeScript around your `await ctx.*` calls:
+## Control flow
 
-- `if` / `else`, ternaries (`?:`), and `&&`, `||`, `??`
-- `for`, `for..of`, `while`, `do..while`, and `switch`
-- `break`, `continue`, and object/array destructuring
-- `try` / `catch` / `finally`
+Ordinary TypeScript works around the operations: `if`/`else`, `?:`, `&&`, `||`, `??`, `for`, `for..of`, `while`, `do..while`, `switch`, `break`, `continue`, labels, destructuring, and `try`/`catch`/`finally`.
 
-## Three Simple Rules (Checked at Build Time)
+An `await` of an operation is refused with `PREMIER_E105` in a few positions: on the right of `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, and as an un-awaited `return ctx.step(...)` inside `try`. The fix is the same each time: await into a `const` first.
 
-Premier catches these mistakes before your code ever runs:
+Also refused: `for await` (`PREMIER_E211`), `for..in` (`PREMIER_E221`), `this` (`PREMIER_E204`), and `return`, `break` or `continue` out of a `finally` block (`PREMIER_E231`).
 
-- **Wrap async calls in `ctx.step` (`PREMIER_E101`):** Don't call raw `await fetch(...)` directly inside a durable function.
-- **Use `await ctx.now()` and `ctx.uuid()` (`PREMIER_E243`):** Don't call `Date.now()` or `Math.random()` directly outside a step.
-- **Return new values from steps (`PREMIER_E231`):** Instead of mutating an outer array inside `ctx.step`, return the updated value and assign it.
+## Lints
 
-See [Error Codes](/docs/errors) for quick before-and-after fixes.
+The compiler also reports a set of lints. They catch common mistakes in the workflow body. They are not guarantees: they work on one file and do not follow a value through a function call or into another module.
+
+- **`PREMIER_E243`**: `Date.now()`, `new Date()`, `Math.random()` or `crypto.randomUUID()` in the workflow body. Use `await ctx.now()`, `ctx.random()`, `ctx.uuid()`.
+- **`PREMIER_E221`**: a direct `fetch()`, a timer, or a `Promise.race`-style call in the workflow body. Put it in a step.
+- **`PREMIER_E202`**: the workflow captures a mutable module-level binding, or mutates a module-level `const`.
+- **`PREMIER_E301`**: a secret value is held across a wait.
+
+See [Error codes](/docs/errors) for the full list.
+
+## When a turn itself fails
+
+If running a turn throws something that is not the workflow's own error, for example storage refusing a write, the alarm tries the turn again after 1, 2, 4, 8, 16, 32 and 60 minutes. The eighth failure in a row is the last: the execution rolls back and ends `FAILED` with `PREMIER_E_TURN_FAILED`, with the last error as its `cause`.
+
+If a live variable or the return value cannot be stored by the codec, the execution rolls back and ends `FAILED` with a `PREMIER_E_CDE_*` code. The workflow's own `catch` and `finally` blocks do not run for that failure.

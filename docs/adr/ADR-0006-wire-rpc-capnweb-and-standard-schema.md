@@ -1,5 +1,9 @@
 # ADR-0006: Wire RPC (`capnweb`), Hibernation Split, Security Hardening & Dual Standard Schema v1.1 Codegen
 
+> **Status: design document, partly implemented.** In the code: a signed JSON batch RPC route (`POST /_premier/rpc`) and Standard Schema validation in `@premier/client`. No promise pipelining, `stream`, `channel` route or lease renewal. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`).
+
 - **Status:** Proposed
 - **Date:** 2026-12-09
 - **Deciders:** Premier Wire & Ecosystem Interop Architecture

@@ -1,5 +1,9 @@
 # Premier Architecture Overview
 
+> **Status: design document, describes the design, not the code.** This tour describes the full design. Most of it is not built. Checked against the source on 2026-12-10. The [README](../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; the 21-table schema (the runtime creates the 13 tables in `packages/runtime/src/schema.ts`); Rolldown integration; `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 **Premier (`premier.dev`)** is a 100% MIT/Apache-2.0 distributed compiler and actor runtime written in **Rust** (`Oxc 0.160.x`, `Rolldown`, `tsrs_api`/`tsgo`, `sqlparser 0.64.0`) and **TypeScript**. You write one standard TypeScript codebase - with zero framework directives (`"use server"`, `"use client"`) and zero runtime decorators - and Premier statically compiles it across four execution tiers: Browser (`client`), Edge (`worker`), Stateful Durable Actor (`cell`), and Heavy Compute (`container`).
 
 The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers + Durable Objects (SQLite) + R2 + Containers (`premier deploy`), or on self-hosted Kubernetes running `workerd` + `celld` (`premier serve`). This document is a 10-minute visual tour covering both the mental model for engineers new to Premier and the formal invariants verified across Premier's **30 ADRs (`ADR-0001`-`ADR-0030`)**, **13 machine-verified engineering specs**, and **20-gate conformance suite**.

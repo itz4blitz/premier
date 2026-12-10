@@ -1,99 +1,177 @@
 ---
 title: API Reference
-description: Scannable TypeScript signature reference for @premier/core, @premier/client, @premier/ai, @premier/runtime, and @premier/testing.
+description: The exported functions and types of the Premier packages as they are in the source today, and the premier command.
 ---
 
-Exact TypeScript signatures shipped in Premier `v0.1`.
+Everything on this page is exported by the source under `packages/*/src` on the current branch. The packages are at version 0.1.0 and are not published to npm. The API can change.
 
 ## `@premier/core`
 
-Define durable workflows and typed errors.
-
-```ts title="Defining a workflow"
+```ts
 import { premier, type DurableContext } from "@premier/core";
 
-export const MyFlow = premier.durable(
-  { name: "my-flow" },
-  async (ctx: DurableContext, input: { id: string }) => {
-    // ...
-  },
-);
+export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableContext, input: { id: string }) => {
+  // ...
+});
 ```
 
-### `DurableContext` Methods
+| Export | What it is |
+| :--- | :--- |
+| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `jurisdiction` is accepted and not used by anything yet. |
+| `premier.error(name, code = name)` | Returns an `Error` subclass with that `code`. Stored errors with a registered code are rebuilt as instances of it. |
+| `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security). |
+| `DurableContext`, `DurableStepContext`, `DurablePromise` | Types. |
+| `PremierUncompiledFrameError` | Thrown, with code `PREMIER_E_UNCOMPILED_FRAME`, when a `ctx` operation is awaited in code that was not compiled. |
 
-| Method | Signature | What It Does |
+`premier.cell`, `premier.worker`, `premier.upgrade` and `premier.durable.fn` also exist. They return inert objects that nothing reads, and the compiler refuses `premier.durable.fn`. Do not build on them.
+
+### `DurableContext`
+
+| Method | Signature | Notes |
 | :--- | :--- | :--- |
-| `ctx.step` | `ctx.step(label, (stepCtx) => Promise<T> \| T)` | Runs an external call once and saves the result. |
-| `ctx.step` (options) | `ctx.step(label, { run, compensate?, retry?, timeoutMs?, idempotencyKey? })` | Runs with retries (`{ maxAttempts, backoffMs }`) and automatic undo (`compensate`). |
-| `ctx.sleep` | `ctx.sleep(label, duration)` | Sleeps for free (`"30s"`, `"15m"`, `"7d"`, or milliseconds). |
-| `ctx.waitEvent` | `ctx.waitEvent<T>(label, eventName, { timeout? })` | Sleeps for free until `premier.deliverEvent` arrives or times out. |
-| `ctx.mutate` | `ctx.mutate(label, (sql, args) => T, args?)` | Runs an atomic SQLite read/write inside the workflow's Cell. |
-| `ctx.onRollback` | `ctx.onRollback(label, fn, args?)` | Registers an extra cleanup handler if the workflow later fails or cancels. |
-| `ctx.secret` | `ctx.secret(keyName)` | Returns a safe `SecretRef`. Read raw values inside `ctx.step` via `secret(ref).expose()`. |
-| `ctx.now` | `await ctx.now()` | Crash-safe current timestamp in milliseconds. |
-| `ctx.uuid` | `ctx.uuid()` | Crash-safe UUID string. |
-| `ctx.random` | `ctx.random()` | Crash-safe deterministic number in `[0, 1)`. |
-| `ctx.all` | `ctx.all([op1, op2])` | Runs durable operations in parallel; fails fast and cancels siblings on error. |
-| `ctx.race` | `ctx.race([op1, op2])` | Returns the first finished operation and cancels the losers. |
-| `ctx.map` | `ctx.map(items, (item, i) => op, { concurrency? })` | Maps an array with optional bounded concurrency. |
-| `ctx.continueAsNew` | `ctx.continueAsNew(nextInput)` | Cleanly restarts an infinite loop workflow in a fresh run. |
+| `step` | `step<T>(label, fn: (stepCtx) => T \| Promise<T>)` | Runs `fn`, stores the result. |
+| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey? })` | `retry` is `{ maxAttempts?, backoffMs? }`. `compensate` is `(result, { secret, idempotencyKey }) => unknown`. No timeout option. |
+| `mutate` | `mutate<T>(label, fn: (storage, args?) => T, args?)` | `fn` runs synchronously inside the checkpoint transaction. Both parameters are typed `unknown` today, so annotate them. |
+| `sleep` | `sleep(label, duration: string \| number)` | Milliseconds, or `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
+| `waitEvent` | `waitEvent<T>(label, eventName, { timeout? })` | Throws `PREMIER_E_WAIT_TIMEOUT` on timeout. |
+| `now` | `now(): DurablePromise<number>` | Awaited. Recorded once. |
+| `random` | `random(): number` | Not awaited. |
+| `uuid` | `uuid(): string` | Not awaited. |
+| `secret` | `secret(keyName): SecretRef` | Not awaited. |
+| `all` | `all<T>(ops): DurablePromise<T[]>` | |
+| `race` | `race<T>(ops): DurablePromise<T>` | Waits for every branch. |
+| `map` | `map<T, R>(items, fn: (item, index) => DurablePromise<R>, { concurrency? })` | Default concurrency is 4. |
+| `onRollback` | `onRollback(label, fn?, args?): void` | Not awaited. |
+| `continueAsNew` | `continueAsNew(nextInput): DurablePromise<never>` | |
 
-### `stepCtx` (Passed into `ctx.step` `run` callback)
+The behaviour of each is on the [Workflows](/docs/workflows) page.
 
-- `stepCtx.idempotencyKey: string` (pass straight to Stripe or payment APIs)
-- `stepCtx.attempt: number` (current retry attempt)
-- `stepCtx.signal: AbortSignal` (fires if the step times out or cancels)
-- `stepCtx.secret(ref: SecretRef): Secret<string>` (call `.expose()` to read the raw string)
+### `DurableStepContext`
+
+What a step's `run` function receives:
+
+- `idempotencyKey: string`
+- `attempt: number`, starting at 1
+- `signal: AbortSignal`
+- `secret(ref: SecretRef): Secret<string>`
 
 ## `@premier/client`
 
-Browser- and Node-safe HTTP Batch RPC client (`<= 15 kB` gzipped).
+```ts
+import { createPremierClient, PremierRpcError } from "@premier/client";
 
-```ts title="Creating a client"
-import { createPremierClient } from "@premier/client";
-
-const client = createPremierClient({
-  baseUrl: "https://api.example.com",
-  headers: () => ({ authorization: `Bearer ${getToken()}` }),
-});
+const client = createPremierClient({ baseUrl, headers, fetch, batching });
+const result = await client.call<T>(method, [input], { idempotencyKey, signal, inputSchema, outputSchema });
 ```
 
-Built-in RPC methods via `client.call(method, [args], opts?)`:
+- `createPremierClient({ baseUrl?, headers?, fetch?, batching? })` returns `{ call }`. There is nothing else on the client: no channel, stream or subscribe method.
+- `headers` is a record, or a function of `{ method: "POST", pathname, body }` that returns one, possibly as a promise. Use it to sign requests.
+- `call(method, args, options)`: `args` is an array with at most one element.
+- `PremierRpcError` has `code`, `status` and `issues`.
+- `validateStandardSchema` and the type `StandardSchemaV1` are exported for the schema options.
 
-- `"premier.start"`: `[{ executionId, workflow, input }]`
-- `"premier.deliverEvent"`: `[{ executionId, eventName, payload }]`
-- `"premier.status"`: `[{ executionId }]`
-
-Optional call options: `{ idempotencyKey?, signal?, inputSchema?, outputSchema? }`.
-
-## `@premier/ai`
-
-```ts title="Hard-capped AI calls"
-import { durableGenerate } from "@premier/ai";
-
-const result = await durableGenerate(ctx, "step-label", {
-  model: "claude-sonnet-4-5",
-  prompt: "Summarize order #42",
-  maxCostNanos: 250_000_000n, // $0.25 cap
-});
-```
+Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }`, `"premier.deliverEvent"` with `{ executionId, eventName, payload }`, `"premier.status"` with `{ executionId }`, and whatever you pass as `methods`. See [Calling from your app](/docs/calling-from-your-app).
 
 ## `@premier/runtime`
 
-Wire compiled workflows into a Cloudflare Durable Object and Worker:
+### Cloudflare
 
-- `createPremierCellClass({ workflows: [MyFlow], secrets?, maxBudgetNanos?, methods? })`
-- `createPremierWorkerHandler({ cellBindingName: "MY_CELL", resolveCellKey? })`
-- `parseCron(expr)` / `nextCronFireUtcMs(schedule, fromMs, timeZone, policy)`
-- `evaluateGcra({ nowMs, tatMs, emissionIntervalMs, burstToleranceMs })`
-- `sealRef(payload, keyRing, aad)` / `verifySealedRef(token, keyRing, expectedAad)`
-- `signRpcRequest(opts)` / `verifyRpcRequest(opts)`
+| Export | Signature |
+| :--- | :--- |
+| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, dangerouslyAllowUnauthenticatedRpc?, secrets?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
+| `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey? })` returns `{ fetch(request, env) }`. |
+| `createWorkerdStorageAdapter` | Wraps a Durable Object's storage as a `DoStorageAdapter`. The cell class calls it for you. |
+
+See [Deploy](/docs/deploy) for the options.
+
+### Signing
+
+| Export | Signature |
+| :--- | :--- |
+| `signRpcRequest` | `({ method, pathname, body, cellId, kid, secret, tsMs, nonce }): Promise<Record<string, string>>` |
+| `verifyRpcRequest` | `({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce }): Promise<{ ok: true, kid } \| { ok: false, code, message }>` |
+| `sealRef` | `<T>(payload: T, { keyRing, aad, expiresAtMs }): Promise<SealedRef<T>>` |
+| `verifySealedRef` | `<T>(ref: SealedRef<T>, { keyRing, expectedAad, nowMs }): Promise<T>` |
+| `KeyRing` | `{ keys: Record<string, string \| Uint8Array>; activeKid: string }` |
+| `SealedRefAad` | `{ tenantId, workflowId, executionId, stepSeq, purpose }` |
+
+See [Secrets and security](/docs/security).
+
+### Cron and rate limiting
+
+| Export | Signature |
+| :--- | :--- |
+| `parseCron` | `(expr: string): ParsedCron` |
+| `nextCronFireUtcMs` | `(expr: string \| ParsedCron, fromUtcMs: number, timeZone = "UTC", dstPolicy: "advance" \| "skip" = "advance"): number` |
+| `evaluateGcra` | `({ tatMs, nowMs, emissionMs, burst, cost? }): { allowed, newTatMs, retryAfterMs }` |
+
+These compute values. Nothing schedules or limits anything with them. See [Cron, rate limits, AI and the codec](/docs/primitives).
+
+### The runtime itself
+
+`PremierCellRuntime` is what the cell class and the test harness wrap. You need it only for custom RPC methods and for assertions in tests.
+
+- `new PremierCellRuntime({ storage, clock, secrets?, handlers?, mockAi?, maxBudgetNanos?, strictPurity? })`
+- `register(workflow)`, `startExecution(executionId, workflow, input)`, `driveTurn(executionId)`, `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId)`, `getExecutionState(executionId)`, `alarm()`, `syncAlarm()`
+
+Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultiplexer`, the schema constants (`RUNTIME_CORE_DDL`, `MIGRATIONS`, `SCHEMA_VERSION`, `ensureRuntimeSchema`), and the types `CompiledWorkflow`, `ExecutionSnapshot` and `DoStorageAdapter`.
+
+`ExecutionSnapshot` is `{ executionId, durableName, status, activeGeneration, wakeCount, result, error, pc, waitKind, wakeAtMs }`.
+
+## `@premier/ai`
+
+```ts
+durableGenerate<T>(ctx, label, {
+  prompt?, model?, schema?, maxCostNanos?: bigint,
+  provider?: (options) => Promise<{ output?: T; costNanos?: bigint } | T>,
+}): DurablePromise<T>
+```
+
+`provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
+
+## `@premier/cde`
+
+- `encode(value, profile, options?): Uint8Array`
+- `decode(bytes, profile, options?): unknown`
+- `profile` is `"STORAGE_LOCAL"`, `"WIRE_SANDBOX"` or `"WIRE_EXTERNAL"`, and is required.
+- `CdeError` has a `code` that starts with `PREMIER_E_CDE_`.
+- Also exported: `PROFILES`, `Tagged`, `tagOf`, `CDE_TAG`, `MAGIC`, `compareCdeKeyBytes`.
 
 ## `@premier/testing`
 
-Run fast local crash and time-travel tests on `node:sqlite`:
+- `createTestRuntime({ secrets?, mockAi?, handlers?, clockStartMs?, maxBudgetNanos? })`
+- `verifyCrashSafety({ workflow, input, stepLabels, secrets?, mockAi?, handlers?, onResetSideEffects? }): Promise<{ schedulesTested, goldenResult }>`
+- `createMockCloudflareDoState(name = "default")`
 
-- `createTestRuntime({ secrets?, maxBudgetNanos? })` -> `{ start, deliverEvent, simulateEviction, clock, metrics, close }`
-- `verifyCrashSafety({ workflow, input, stepLabels, secrets?, onResetSideEffects? })`
-- `createMockCloudflareDoState()`
+See [Testing](/docs/testing).
+
+## `@premier/cli`
+
+The `premier` command wraps the compiler binary:
+
+```bash
+premier check <file>                     # report diagnostics
+premier compile <file> -o <out.ts>       # write the compiled module
+premier inspect <file>                   # print checkpoints and the replay hash
+premier inspect <file> --diff <previous> # exit 1 if <file> cannot resume <previous>
+premier lock-verify <file>               # check the integrity of a types.lock file
+```
+
+- `--json` prints a JSON envelope: `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. Positions in it are zero-based.
+- Exit codes: 0 for success, 1 when there are diagnostics, 2 for a usage or file error.
+- There are no `dev`, `deploy`, `serve`, `replay` or `doctor` commands.
+
+The same from code:
+
+- `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope.
+- `checkDeploy(file, previous)` returns `{ compatible, changes }`.
+- `resolveCompilerBinary()` returns the path of the compiler binary. It looks at `PREMIER_COMPILE_BIN`, then the platform package `@premier/compiler-<os>-<cpu>`, then, inside a clone of the repository, cargo's build output.
+- `emitCloudflareConfig({ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? })` returns the text of a `cloudflare.config.ts`.
+
+## `@premier/vite`
+
+`premierVitePlugin()` takes no options. In server environments it compiles files named `*.cell.ts` and `*.durable.ts`. In client environments it replaces them with stubs that export only each workflow's `{ name }`, so workflow code and its imports stay out of browser bundles. It is tested with Vite 6 production builds. It does not generate a typed client.
+
+## `create-premier`
+
+`create-premier <directory>` writes a project into an empty directory. `scaffoldProject(directory, { projectName? })` does the same from code. See the [quickstart](/docs/quickstart).

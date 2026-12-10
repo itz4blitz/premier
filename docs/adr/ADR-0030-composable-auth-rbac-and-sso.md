@@ -1,5 +1,9 @@
 # ADR-0030: Composable Zero-Trust Authentication, RBAC/ABAC Policies, Scoped API Keys & Enterprise SSO Adapters (`premier.auth`)
 
+> **Status: design document, not implemented.** There is no `premier.auth`, session, API key, RBAC or SCIM code. The only authentication in the code is the signed RPC key ring. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Accepted (Premier v5.3 Red-Team Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Core Runtime & Compiler Team

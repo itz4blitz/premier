@@ -1,5 +1,9 @@
 # ADR-0029: Per-Tenant Full-Text Search (`FTS5`), Hybrid Vector Retrieval & Co-Transactional Agent Memory (`premier.search`)
 
+> **Status: design document, not implemented.** There is no search or vector code in the packages. Scripts in `spec-simulations/` simulate parts of this design in `node:sqlite`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** `celld` and `premier serve`.
+
 - **Status:** Accepted (v5.3 Red-Team Hardened)
 - **Date:** 2026-12-09
 - **Target:** Premier v5.3 (`premier.dev`: MIT/Apache-2.0 Rust + TypeScript compiler/runtime for Cloudflare Workers/DO SQLite & self-hosted `workerd` + `celld`)

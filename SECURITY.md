@@ -1,74 +1,53 @@
 # Security Policy
 
-Security is foundational to **Premier (`premier.dev`)**. We appreciate responsible disclosure from researchers, users, and contributors helping keep Premier and its ecosystem safe.
+Premier is early v0.1 software. Nothing is published to npm and it has not run in production. Treat it accordingly.
 
-## Supported Versions
+## Supported versions
 
-Security fixes are backported and released for the following version lines:
+Only the `main` branch is supported. There are no released versions yet, so there is nothing to backport to.
 
-| Version Line | Supported | Notes |
-| --- | --- | --- |
-| `v1.x` (`N` and `N-1` minor) | Yes | Active security patches and advisories |
-| `v0.x` (latest minor only) | Yes | Pre-1.0 security fixes on the latest minor release |
-| Older `v0.x` / `< N-1` `v1.x` | No | Please upgrade to a supported minor release |
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+Report vulnerabilities through **GitHub private vulnerability reporting**. This is the only reporting channel.
 
-**Please do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
+1. Open the repository's **Security** tab.
+2. Choose **Report a vulnerability**, or go straight to <https://github.com/itz4blitz/premier/security/advisories/new>.
 
-Use one of the following private channels:
+Do not report vulnerabilities in public issues, discussions or pull requests.
 
-1. **GitHub Private Vulnerability Reporting (Preferred):** Open a private advisory via the **Security -> Advisories -> Report a vulnerability** tab in this repository.
-2. **Email:** Send a report to **`security@premier.dev`**. PGP encryption is optional; our current public key fingerprint is published at `https://premier.dev/.well-known/security.txt`.
+It helps if the report includes:
 
-Include as much of the following as possible to speed up triage:
+- the package or crate and the commit you tested,
+- steps to reproduce, or a failing test,
+- what an attacker gains and what they need beforehand.
 
-- Affected crate(s), package(s), version(s), and trust boundary (`B1`-`B6` below).
-- Minimal reproduction steps, proof-of-concept payload, or failing test vector.
-- Estimated impact, preconditions, and any suggested remediation.
+This is a small project. There is no committed response time. Reports are read and answered as soon as a maintainer can, and fixes are credited in the advisory unless you ask otherwise.
 
-## Response & Disclosure SLAs
+## What is in scope
 
-We commit to the following target timelines from receipt of an actionable report:
+Reports against code that exists in this repository:
 
-| Milestone | Target SLA |
-| --- | --- |
-| Initial acknowledgment | **24 hours** |
-| Triage, severity rating (CVSS v3.1), and scope confirmation | **72 hours** |
-| Patch & release for **Critical** vulnerabilities | **7 days** |
-| Patch & release for **High** vulnerabilities | **30 days** |
-| Coordinated public disclosure window | **90 days** (or earlier by mutual agreement once patched) |
+- **RPC ingress** (`packages/runtime/src/cloudflare.ts`, `packages/runtime/src/crypto.ts`): request signing and verification, replay protection, the rule that a cell rejects unsigned requests unless `dangerouslyAllowUnauthenticatedRpc` is set.
+- **The checkpoint codec** (`packages/cde`): decoding untrusted bytes under the `WIRE_EXTERNAL` and `WIRE_SANDBOX` profiles, including depth and size limits.
+- **Secrets** (`Secret`, `SecretRef`, `SealedRef` in `packages/core` and `packages/runtime`): a secret value reaching a checkpoint, a stored step result, a stored error or a log; forging or replaying a `SealedRef` token.
+- **The compiler** (`crates/`): input that makes it emit code that does something other than what the source says, or that crashes it.
+- **The runtime** (`packages/runtime`): a caller who can sign requests for one cell affecting another, corrupting stored executions, or bypassing the AI budget.
+- **The lock file check** (`crates/premier_lock`, `premier lock-verify`): accepting a tampered file.
 
-Validated reports receive a GitHub Security Advisory, CVE assignment where applicable, and public credit in release notes unless you prefer anonymity.
+Two known limits are documented and are not vulnerabilities on their own:
 
-## In-Scope Trust Boundaries
+- A `SealedRef` token is signed, not encrypted. Anyone who holds the token can read its payload.
+- The compiler's determinism, secret and SQL checks are lints with stated limits (see the [security page](apps/docs/src/content/docs/docs/security.mdx)). Code that gets around a lint through a function call or another module is expected. A way around a rule that the page says is enforced is worth reporting.
 
-Reports targeting any of Premier's six core security boundaries are explicitly in scope (see [SECURITY_VERIFICATION_MATRIX.md](docs/specs/SECURITY_VERIFICATION_MATRIX.md)):
+## What is out of scope
 
-- **`B1`: Edge, RPC, Webhook & Upload Ingress:** Request framing, signature and replay verification, auth context propagation, multipart/streaming upload limits, and malformed edge transport handling.
-- **`B2`: `Premier-CDE` & `DecodeProfile`:** Canonical deterministic CBOR encoding/decoding, strict `DecodeProfile` (`WIRE_EXTERNAL` / `WIRE_SANDBOX` / `STORAGE_LOCAL`) enforcement (depth, byte, and streaming inflate caps), non-canonical smuggling, and Rust/TypeScript (`premier_cde` / `@premier/cde`) parser differentials.
-- **`B3`: `Secret<T>`, `SecretRef` (Tag `40965`) & `SealedRef` (Tag `40964`):** Secret exfiltration through logs, errors, traces, checkpoints, or wire serialization; forgery, replay, or cross-tenant/cross-jurisdiction misuse of CBOR Tag `40964` (`SealedRef`) tokens; and secret-handling bypasses.
-- **`B4`: Tiered Dynamic Worker / MCP Code Mode Sandbox & `PremierOutboundGuard`:** Sandbox/isolate escapes, capability escalation in `PREMIER_UNTRUSTED_EXECUTOR` / MCP Code Mode execution, DNS rebinding, redirect smuggling, or SSRF bypasses against `PremierOutboundGuard` (loopback, RFC 1918, link-local, CGNAT, and cloud metadata ranges).
-- **`B5`: R2 Spillover, Encryption & GDPR Crypto-Shredding:** Envelope encryption flaws, nonce/key reuse, cross-tenant spillover object access, incomplete key destruction, or recovery of data after `<2s` GDPR Art. 17 crypto-shredding.
-- **`B6`: `types.lock` & SQLite Repository Safety:** Lockfile tampering or schema-downgrade bypasses, SQL injection or parameter-binding flaws in generated SQLite DDL/queries, and repository isolation escapes.
+- Features that exist only in the design documents under `docs/`: the sandbox for untrusted code, object-storage spillover and its encryption, key shredding, webhooks, uploads, authentication and access control. There is no code to attack. [`docs/specs/SECURITY_VERIFICATION_MATRIX.md`](docs/specs/SECURITY_VERIFICATION_MATRIX.md) is a design document, not a list of tests that run.
+- Denial of service that needs more traffic than the target can be expected to absorb, without amplification.
+- Social engineering, physical attacks, or a compromised developer machine.
+- Vulnerabilities in third-party dependencies or in Cloudflare that cannot be triggered through Premier.
+- Findings that need the attacker to already control the host or the build.
+- Scanner output with no exploit scenario, such as missing headers on the documentation site.
 
-## Out of Scope
+## Good-faith research
 
-The following are generally out of scope unless chained with an in-scope Premier vulnerability:
-
-- Volumetric DoS or resource exhaustion requiring disproportionate attacker bandwidth without algorithmic amplification.
-- Social engineering, phishing, physical attacks, or compromised maintainer/developer endpoints.
-- Vulnerabilities exclusively in third-party dependencies or hosting providers that cannot be triggered through Premier's defaults or documented APIs.
-- Bugs requiring an attacker to already hold administrative/host execution privileges or modify local build scripts.
-- Scanner-only findings lacking a realistic exploit scenario (e.g., missing headers on static documentation pages).
-
-## Safe Harbor
-
-We support good-faith security research conducted in accordance with this policy. If you make a good-faith effort to:
-
-- Test only against your own local instances or dedicated test deployments,
-- Avoid accessing, modifying, or exfiltrating data belonging to others,
-- Avoid degrading availability for other users, and
-- Report findings promptly under our coordinated disclosure process,
-
-then Premier maintainers will treat your research as authorized, will not pursue legal action or DMCA claims against you, and will work transparently with you to validate and resolve the issue.
+If you test only against your own copies, do not access or change other people's data, do not degrade a service for others, and report what you find through the channel above, the maintainers will treat your research as authorized and will work with you on a fix.

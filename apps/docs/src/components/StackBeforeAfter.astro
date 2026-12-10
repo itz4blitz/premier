@@ -6,16 +6,16 @@
 <div class="pm-compare not-content" data-before-after>
   <div class="pm-ba-tabs" role="tablist">
     <button type="button" role="tab" class="pm-ba-tab active" data-ba="before" aria-selected="true">
-      Without Premier (6 moving parts)
+      Without Premier
     </button>
     <button type="button" role="tab" class="pm-ba-tab" data-ba="after" aria-selected="false">
-      With Premier (1 async function)
+      With Premier
     </button>
   </div>
 
   <div class="pm-ba-panel active" data-ba-panel="before">
     <p class="pm-ba-intro">
-      To build a 14-day onboarding flow or multi-step checkout today, you usually glue together six separate systems and pray nothing crashes between them:
+      A 14-day onboarding flow or a multi-step checkout is often built from pieces like these:
     </p>
     <div class="pm-ba-grid">
       <div class="pm-ba-item">
@@ -39,36 +39,36 @@
         <span>Cleans up zombie accounts or uncaptured holds when step 4 fails.</span>
       </div>
       <div class="pm-ba-item">
-        <strong>6. Slow E2E Tests</strong>
-        <span>Needs Docker, Redis, and mock clocks just to test a retry.</span>
+        <strong>6. Integration tests</strong>
+        <span>Need the queue, the database and a mocked clock to test one retry.</span>
       </div>
     </div>
   </div>
 
   <div class="pm-ba-panel" data-ba-panel="after">
     <p class="pm-ba-intro">
-      With Premier, you keep your existing frontend and main database, and replace all six pieces of glue with one plain TypeScript function:
+      With Premier you keep your frontend and main database, and the flow itself becomes one TypeScript function:
     </p>
     <div class="pm-ba-flow">
       <div class="pm-ba-step">
         <span class="pm-ba-num">1</span>
         <div>
           <strong>Your existing app triggers it over HTTP</strong>
-          <span><code>client.call("premier.start", [&#123; executionId, workflow, input &#125;])</code> from Next.js, Express, or Hono.</span>
+          <span><code>client.call("premier.start", [&#123; executionId, workflow, input &#125;])</code> as a signed request from your server.</span>
         </div>
       </div>
       <div class="pm-ba-step">
         <span class="pm-ba-num">2</span>
         <div>
-          <strong>One readable async function owns the whole flow</strong>
-          <span>Steps, <code>await ctx.sleep("3d")</code>, webhooks, and <code>compensate</code> undo live together in order.</span>
+          <strong>One async function holds the whole flow</strong>
+          <span>Steps, <code>await ctx.sleep("wait", "3d")</code>, <code>ctx.waitEvent</code> and <code>compensate</code> sit together in order.</span>
         </div>
       </div>
       <div class="pm-ba-step">
         <span class="pm-ba-num">3</span>
         <div>
-          <strong>Sleeps for free, wakes on the exact paused line</strong>
-          <span>Private SQLite saves your bookmark automatically. Test the full 14-day flow locally in under 20 ms.</span>
+          <strong>State is stored at each checkpoint</strong>
+          <span>The cell's SQLite database holds the frame. A test advances a simulated clock through the 14 days.</span>
         </div>
       </div>
     </div>

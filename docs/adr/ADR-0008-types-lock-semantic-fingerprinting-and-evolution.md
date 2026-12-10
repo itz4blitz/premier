@@ -1,5 +1,9 @@
 # ADR-0008: `types.lock`, Semantic Suspension Fingerprinting, Forward Lenses & Expand-and-Contract DB Gate
 
+> **Status: design document, not implemented.** The only related code is `premier lock-verify` (`crates/premier_lock`), which checks the integrity hash of a lock file. Nothing generates `types.lock`, and there are no fingerprints, lenses or upgrade classes. The runtime instead refuses to resume a checkpoint whose replay hash differs from the deployed code (`PREMIER_E_VERSION_MISMATCH`). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker.
+
 - **Status:** Proposed (v3 - Round 6 & Round 7B/7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Evolution & Contract Architecture

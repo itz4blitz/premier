@@ -1,5 +1,9 @@
 # ADR-0004: Two-Color Effect Lattice (`Async`/`Durable`), Value-Kind Typing (`Storable`/`Wire`) & `$premierFrame` Guard
 
+> **Status: design document, partly implemented.** In the code: syntactic lints in `crates/premier_oxc` and `crates/premier_analyzer`, and a runtime turn-token guard in `packages/runtime`. Type-directed value kinds and the effect lattice need the type oracle and are not implemented. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`).
+
 - **Status:** Proposed
 - **Date:** 2026-12-09
 - **Deciders:** Premier Language & Safety Architecture

@@ -1,5 +1,9 @@
 # ADR-0016: Public TypeScript API (`@premier/core`), Frontend Integration (`@premier/client`), Local Testing (`@premier/testing`) & Incremental Adoption
 
+> **Status: design document, partly implemented.** In the code: `@premier/core`, `@premier/testing` and `@premier/client`. Size and timing budgets here are targets; the checks that exist are `scripts/check-bundle-sizes.ts` and the timing assertions in `tests/e2e/vertical-slice/vs01-to-vs10.test.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** Rolldown integration; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v3 - Round 6E & Round 7C/7D/7E Unified)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Developer Experience & API Architecture

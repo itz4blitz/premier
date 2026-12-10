@@ -1,13 +1,13 @@
 ---
-title: Real-World Recipes
-description: "Four everyday backend workflows built in plain TypeScript with Premier: onboarding drips, payment dunning, provisioning rollbacks, and AI agents."
+title: Recipes
+description: "Four workflows written with Premier: an onboarding sequence, failed-payment follow-up, provisioning with rollback, and an approval flow around a model call."
 ---
 
-See how everyday multi-step features that normally take cron jobs, Redis queues, and webhook tables collapse into one readable TypeScript file.
+Four multi-step flows, each as one workflow. Every example passes `premier check`. The helpers they call (`sendEmail`, `db`, `stripe`, `workspaces`, `mailer`, `callModel`) are your own code and are not shown.
 
-## 1. 14-Day SaaS Onboarding & Trial Drip
+## 1. A 14-day onboarding sequence
 
-Replace cron jobs and `onboarding_step` database columns with one readable function that sleeps for free between emails:
+Three emails over fourteen days, two of them conditional. The position in the sequence is the workflow's stored frame, not a column you maintain:
 
 ```ts title="src/onboarding.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
@@ -21,7 +21,7 @@ export const onboarding = premier.durable(
       sendEmail(secret(resendKey), user.email, "welcome"),
     );
 
-    // Sleeps for free for 3 days
+    // The frame is stored and an alarm is set for three days from now
     await ctx.sleep("wait-day-3", "3d");
 
     const hasProject = await ctx.step("check-activated", () =>
@@ -45,9 +45,9 @@ export const onboarding = premier.durable(
 );
 ```
 
-## 2. Failed Payment Recovery (Stripe Dunning)
+## 2. Following up a failed payment
 
-Trigger this when Stripe sends `invoice.payment_failed`. Wait for a `payment-succeeded` webhook, send reminders on day 3 and day 6, and pause the workspace only if they never pay:
+Start this when your payment provider reports a failed invoice. Your webhook handler delivers a `payment-succeeded` event with `premier.deliverEvent` when the customer pays. A `ctx.waitEvent` whose timeout passes throws, and the workflow catches that to move on:
 
 ```ts title="src/dunning.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
@@ -57,7 +57,7 @@ export const paymentDunning = premier.durable(
   async (ctx: DurableContext, sub: { orgId: string; email: string }) => {
     await ctx.step("warn-1", () => sendBillingAlert(sub.email, "Card failed"));
 
-    // Wait up to 3 days for Stripe's invoice.paid webhook
+    // Wait up to three days for the payment-succeeded event
     try {
       await ctx.waitEvent("wait-paid-1", "payment-succeeded", { timeout: "3d" });
       return { recovered: true };
@@ -78,9 +78,9 @@ export const paymentDunning = premier.durable(
 );
 ```
 
-## 3. Workspace Provisioning With Automatic Undo
+## 3. Provisioning with rollback
 
-Create a Stripe customer, provision a workspace, and invite the team. If any step fails, Premier automatically rolls back the earlier steps in reverse order so you never leave behind half-created zombie accounts:
+Create a customer, create a workspace, send an invitation. If a later step fails for good, the compensations of the earlier ones run in reverse order:
 
 ```ts title="src/provision.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
@@ -100,8 +100,7 @@ export const provisionWorkspace = premier.durable(
       compensate: (w) => workspaces.destroy(w.id),
     });
 
-    // If inviting the owner fails, Premier automatically destroys the workspace
-    // and deletes the Stripe customer in reverse order.
+    // If all three attempts fail, the workspace is destroyed and then the customer is deleted.
     await ctx.step("send-invite", {
       retry: { maxAttempts: 3, backoffMs: 500 },
       run: () => mailer.sendOwnerInvite(req.ownerEmail, workspace.url),
@@ -112,27 +111,28 @@ export const provisionWorkspace = premier.durable(
 );
 ```
 
-## 4. Human-in-the-Loop AI Agent With Hard Budget Cap
+## 4. An approval flow around a model call
 
-Score a refund request with an LLM (capped at `$0.25` max spend), place a hold, pause up to 7 days for a human to click Approve in Slack, and release the hold automatically if rejected:
+Score a refund request with a model call, place a hold, wait up to seven days for a person to approve, and release the hold if they decline or nobody answers. `callModel` is your function that calls the model: Premier stores its output and counts its reported cost, and does not call a model itself.
 
 ```ts title="src/refund-agent.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
 import { durableGenerate } from "@premier/ai";
+import { callModel, stripe } from "./lib.ts";
 
 export const refundAgent = premier.durable(
   { name: "refund-agent" },
   async (ctx: DurableContext, req: { orderId: string; amountCents: number }) => {
     const stripeKey = ctx.secret("STRIPE_KEY");
 
-    // Hard $0.25 pre-call spending cap enforced before the LLM call runs
+    // maxCostNanos is reserved against the execution's budget before callModel runs
     const risk = await durableGenerate<{ score: number; summary: string }>(
       ctx,
       "assess-risk",
       {
-        model: "claude-sonnet-4-5",
-        prompt: `Score refund risk for order ${req.orderId} ($${req.amountCents / 100})`,
+        prompt: `Score refund risk for order ${req.orderId} (${req.amountCents / 100})`,
         maxCostNanos: 250_000_000n,
+        provider: callModel,
       },
     );
 
@@ -142,7 +142,7 @@ export const refundAgent = premier.durable(
       compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.holdId),
     });
 
-    // Sleeps for free until a human approves or declines (up to 7 days)
+    // Nothing runs while it waits. After seven days the wait throws and the hold is released.
     const decision = await ctx.waitEvent<{ approved: boolean }>(
       "await-manager",
       "manager-approval",

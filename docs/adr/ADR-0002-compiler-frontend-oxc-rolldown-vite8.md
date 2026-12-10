@@ -1,5 +1,9 @@
 # ADR-0002: Compiler Frontend - Oxc, Custom CFG IR, Vite 8 Environment API & `napi-rs` Hook Filters
 
+> **Status: design document, partly implemented.** In the code: the Oxc parser frontend (`crates/premier_oxc`, oxc 0.162.0) and a small Vite plugin (`packages/vite`, developed against Vite 6). The compiler is a separate binary, `premier-compile`; there is no Vite 8 Environment API integration. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); `premier_native` and `napi-rs` bindings; Rolldown integration; `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`).
+
 - **Status:** Proposed
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler Architecture

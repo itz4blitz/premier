@@ -1,5 +1,9 @@
 # ADR-0001: Vision, Positioning, Prior-Art Proof & Explicit Non-Goals
 
+> **Status: design document, partly implemented.** In the code: the compiler and runtime core (CFG lowering, SQLite checkpoints, sagas, the test harness). Comparisons with other products describe the design; no figure here is measured. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; Rolldown integration; `celld` and `premier serve`.
+
 - **Status:** Proposed
 - **Date:** 2026-12-09
 - **Deciders:** Premier Core Architecture

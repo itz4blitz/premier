@@ -1,42 +1,42 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Interactive side-by-side visualizer: Event-Sourced Replay vs Premier Bookmark Jump
+// Side-by-side illustration of replay and checkpoint resume. It is an animation, not a measurement.
 ---
 
 <div class="pm-rvb not-content" data-rvb>
   <div class="pm-rvb-head">
-    <span class="pm-rvb-title">What happens when a paused workflow wakes up at Step 50?</span>
-    <button type="button" class="pm-rvb-run" data-rvb-run>Simulate Wakeup &rarr;</button>
+    <span class="pm-rvb-title">A paused workflow wakes up at step 50 (illustration, not a benchmark)</span>
+    <button type="button" class="pm-rvb-run" data-rvb-run>Play &rarr;</button>
   </div>
 
   <div class="pm-rvb-cols">
     <div class="pm-rvb-col">
       <div class="pm-rvb-label">
-        <strong>Replay Engines</strong>
-        <span>Temporal, Inngest, CF Workflows</span>
+        <strong>Replay</strong>
+        <span>The function runs again against its recorded history</span>
       </div>
       <div class="pm-rvb-track" data-track-replay>
-        <span class="pm-chip" data-r="1">Step 1 (cache)</span>
-        <span class="pm-chip" data-r="2">Step 2 (cache)</span>
+        <span class="pm-chip" data-r="1">Step 1 (from history)</span>
+        <span class="pm-chip" data-r="2">Step 2 (from history)</span>
         <span class="pm-chip" data-r="3">... Steps 3 to 49</span>
         <span class="pm-chip" data-r="4">Run Step 50</span>
       </div>
       <p class="pm-rvb-note" data-note-replay>
-        Re-runs your function from line 1 every time it wakes. Editing code mid-flight can cause runtime replay errors.
+        The function starts from the top. Finished steps return their recorded results until it reaches step 50.
       </p>
     </div>
 
     <div class="pm-rvb-col pm-rvb-premier">
       <div class="pm-rvb-label">
-        <strong>Premier (Bookmark Resume)</strong>
+        <strong>Premier (checkpoint resume)</strong>
         <span>Compiled state machine</span>
       </div>
       <div class="pm-rvb-track" data-track-premier>
-        <span class="pm-chip" data-p="1">Load bookmark (1 row)</span>
-        <span class="pm-chip" data-p="2">Jump straight to Step 50</span>
+        <span class="pm-chip" data-p="1">Load the stored frame</span>
+        <span class="pm-chip" data-p="2">Continue at step 50</span>
       </div>
       <p class="pm-rvb-note" data-note-premier>
-        Loads only the live variables still needed and jumps directly to Step 50. Zero replay, and breaking deploys are caught at build time.
+        The stored frame holds the program counter and the variables that are still live. The state machine continues at step 50.
       </p>
     </div>
   </div>
@@ -61,33 +61,33 @@
         rChips.forEach((c) => c.classList.remove("lit", "done"));
         pChips.forEach((c) => c.classList.remove("lit", "done"));
 
-        // Premier finishes in 2 instant beats while replay is still walking history
+        // The delays below are for the animation only
         pChips[0]?.classList.add("lit");
         rChips[0]?.classList.add("lit");
-        if (pNote) pNote.textContent = "Reading saved bookmark for Step 50...";
-        if (rNote) rNote.textContent = "Replaying history from line 1: checking Step 1 cache...";
+        if (pNote) pNote.textContent = "Reading the stored frame...";
+        if (rNote) rNote.textContent = "Running from the top: step 1 returns its recorded result...";
         await wait(320);
 
         pChips[0]?.classList.replace("lit", "done");
         pChips[1]?.classList.add("lit");
-        if (pNote) pNote.textContent = "Running Step 50 now (0.4 ms, 0 earlier steps replayed).";
+        if (pNote) pNote.textContent = "Continuing at step 50. Steps 1 to 49 are not visited.";
 
         rChips[0]?.classList.replace("lit", "done");
         rChips[1]?.classList.add("lit");
-        if (rNote) rNote.textContent = "Replaying Step 2 from history log...";
+        if (rNote) rNote.textContent = "Step 2 returns its recorded result...";
         await wait(450);
 
         pChips[1]?.classList.replace("lit", "done");
-        if (pNote) pNote.textContent = "Done. Premier finished Step 50 while replay is still walking old steps.";
+        if (pNote) pNote.textContent = "Done.";
 
         rChips[1]?.classList.replace("lit", "done");
         rChips[2]?.classList.add("lit");
-        if (rNote) rNote.textContent = "Walking Steps 3 through 49... any code change here risks a replay error.";
+        if (rNote) rNote.textContent = "Steps 3 to 49 return their recorded results...";
         await wait(650);
 
         rChips[2]?.classList.replace("lit", "done");
         rChips[3]?.classList.add("lit");
-        if (rNote) rNote.textContent = "Finally reached Step 50 after replaying 49 prior steps.";
+        if (rNote) rNote.textContent = "Reached step 50. Done.";
         await wait(450);
 
         rChips[3]?.classList.replace("lit", "done");

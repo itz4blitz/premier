@@ -1,5 +1,9 @@
 # ADR-0007: `Premier-CDE` Deterministic CBOR, Inline Deflate & >512 KiB Multi-Owner R2 Spillover
 
+> **Status: design document, partly implemented.** In the code: the TypeScript codec `@premier/cde` (see the status line in [the wire spec](../specs/PREMIER_CDE_WIRE_SPEC.md)). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premier/cde`); checkpoint compression and R2 spillover.
+
 - **Status:** Proposed (v3 - Round 6 & Round 7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Storage, Security & Billing Architecture

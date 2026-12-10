@@ -1,5 +1,9 @@
 # `Premier-CDE` Binary Wire & Checkpoint Codec Specification
 
+> **Status: design document, partly implemented.** See the **Implemented today** line below for the sections `@premier/cde` implements. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** checkpoint compression and R2 spillover.
+
 - **Document Path:** `docs/specs/PREMIER_CDE_WIRE_SPEC.md`
 - **Status:** Normative - Premier v3 Architecture
 - **Scope:** Wire format, checkpoint serialization, R2 spillover framing, and security invariants for `@premier/cde` (pure TypeScript, about 5 kB gzip, zero `eval`/`new Function`).

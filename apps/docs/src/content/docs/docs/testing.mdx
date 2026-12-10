@@ -1,68 +1,131 @@
 ---
 title: Testing
-description: Fast-forward 7-day waits, simulate crashes, and test recovery locally in under 20 ms.
+description: Run compiled workflows in Node with a simulated clock, simulated cold starts and injected crashes, using @premier/testing.
 ---
 
-You should never wait 7 days or spin up Docker Compose just to test a workflow. `@premier/testing` runs your workflows on local in-memory SQLite, lets you fast-forward time in one line, and injects crashes at every step to prove recovery works.
+`@premier/testing` runs the real runtime in a Node process on an in-memory `node:sqlite` database. Time is a clock you advance by hand, so a seven-day wait takes one call. Nothing in it talks to Cloudflare.
 
-## Fast-Forward Time and Simulate Crashes
+## A test with a wait and a cold start
 
 ```ts title="test/refund.test.ts"
-import test from "node:test";
 import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
-import { Refund } from "../src/generated/refund.compiled.ts";
+import { RefundAgent as compiled } from "../src/generated/refund.compiled.ts";
 
-test("times out after 7 days and rolls back Stripe hold", async () => {
-  const rt = await createTestRuntime({
-    secrets: { STRIPE_KEY: "sk_test_123" },
-  });
+const RefundAgent = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
 
-  const handle = await rt.start(Refund, {
-    orderId: "ord_9",
-    amountCents: 2500,
-  });
-  await rt.simulateEviction(handle); // Wipe server memory mid-run
+test("the refund fails when nobody approves within seven days", async () => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
 
-  // Jump ahead 7 days + 1 second in under 1 ms
+  const refund = await rt.start(RefundAgent, { orderId: "ord_9", amountCents: 2500, reason: "Arrived late" });
+  await rt.simulateEviction(refund); // cold start: a new runtime on the same storage
+
   await rt.clock.advance("7d");
   await rt.clock.advance("1s");
 
-  await assert.rejects(() => handle.result());
-  assert.equal(rt.metrics(handle).intermediateAlarmPolls, 0);
+  await assert.rejects(() => refund.result(), /Timeout waiting for event/);
+  assert.equal(refund.status()?.status, "FAILED");
   rt.close();
 });
 ```
 
-## Automatic Crash Fuzzing (`verifyCrashSafety`)
+You test the compiled module, so run `premier compile` first. The scaffolded project's `compile` script does that.
 
-Instead of writing separate crash tests for every step, `verifyCrashSafety` runs your workflow once as a baseline, then automatically crashes it right before and right after every step to verify the final result is always identical:
+## `createTestRuntime(options)`
 
-```ts title="test/fuzz.test.ts"
+All options are optional:
+
+| Option | Meaning |
+| :--- | :--- |
+| `secrets` | Values for `ctx.secret(name)`, by name |
+| `mockAi` | Outputs for `durableGenerate`, by label. A value, or a function that returns one |
+| `handlers` | Compensation handlers by name, for hand-written workflow objects. Compiled workflows carry their own |
+| `clockStartMs` | Where the simulated clock starts |
+| `maxBudgetNanos` | AI budget per execution |
+
+It returns:
+
+| Member | What it does |
+| :--- | :--- |
+| `start(workflow, input, { executionId? })` | Starts an execution, runs its first turn, returns a handle |
+| `clock.now()`, `clock.advance(duration)` | Reads the clock; moves it forward and fires every alarm that comes due |
+| `deliverEvent(handle, eventName, payload, schema?)` | Delivers an event and runs the next turn. `schema` is an optional Standard Schema validator for the payload |
+| `cancel(handle)` | Requests cancellation and runs the rollback |
+| `simulateEviction(handle)` | Replaces the runtime with a new one on the same storage, as after a cold start, and continues |
+| `setCrashHook(point, fn)` | Runs `fn` at a crash point. Throw from it to simulate the process dying there |
+| `metrics(handle)` | `{ wakeCount, intermediateAlarmPolls, sqlQueries, kv }` |
+| `runtime`, `storage` | The `PremierCellRuntime` and the storage, for assertions on rows |
+| `close()` | Closes the database. `await using` works too |
+
+A handle has `executionId`, `status()` (the execution snapshot) and `result()`. `result()` resolves with the return value of a `COMPLETED` execution and rejects otherwise: with the workflow's error when it `FAILED`, and with an error when it is cancelled or still waiting.
+
+Durations are a number of milliseconds or a string such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`.
+
+## Crash points
+
+`setCrashHook` takes a point and a step label, joined by a colon:
+
+| Point | When it fires |
+| :--- | :--- |
+| `before-step:<label>` | Before the step's function runs |
+| `after-run:<label>` | After the function returned, before its result is stored |
+| `after-step:<label>` | After the step's result, or its final failure, is stored |
+| `after-mutate:<label>` | After a `ctx.mutate` committed |
+| `after-generate:<label>` | After a `durableGenerate` result is stored |
+| `after-comp:<label>` | After a compensation ran |
+| `after-wake:<label>` | After a sleep, a retry wait or a `waitEvent` resumed |
+
+The hook must throw an error whose `code` is `"INJECTED_CRASH"`. The harness treats that as the process dying; any other error is treated as a real failure.
+
+```ts
+rt.setCrashHook("after-run:hold-funds", () => {
+  throw Object.assign(new Error("simulated crash"), { code: "INJECTED_CRASH" });
+});
+```
+
+A crash at `after-run` is the interesting one: the step's function ran, but its result was not stored, so after the restart the function runs a second time with the same `idempotencyKey`. That is why a step that calls an external API should pass the key along.
+
+## `verifyCrashSafety`
+
+`verifyCrashSafety` runs a workflow once without crashes, then once per crash point for each label you list, at `before-step`, `after-run` and `after-step`. Each run crashes there, cold-starts and continues. It throws if a run ends with a different status or a different result than the first one.
+
+```ts title="test/crash.test.ts"
 import { verifyCrashSafety } from "@premier/testing";
 
 const report = await verifyCrashSafety({
   workflow: Checkout,
   input: { orderId: "ord_42", amountCents: 5000 },
   stepLabels: ["charge-hold", "reserve-sku", "capture"],
-  secrets: { STRIPE_KEY: "sk_test_123" },
-  onResetSideEffects: () => mockLedger.reset(),
+  secrets: { STRIPE_KEY: "sk_test_example" },
+  onResetSideEffects: () => fakeLedger.reset(),
 });
-// Automatically tested 6 crash points (before and after all 3 steps)
+// report.schedulesTested === 9: three points for each of three labels
+// report.goldenResult is the result of the run without crashes
 ```
 
-## Local WebSocket & Timer Simulator
+Its limits:
 
-Test zero-wake WebSocket heartbeats and timer behavior locally without touching the cloud:
+- It starts the workflow and cold-starts it once. It does not advance the clock or deliver events, so it only reaches the steps that run before the first `ctx.sleep` or `ctx.waitEvent`. For steps after a wait, write the crash test by hand with `setCrashHook`.
+- It compares the final status and the JSON form of the result. It does not count side effects: a step whose function ran twice still passes if the result is the same. Check that yourself with a fake that records its calls, reset in `onResetSideEffects`.
 
-```ts title="test/do-contract.test.ts"
+Other options: `mockAi` and `handlers`, as for `createTestRuntime`.
+
+## A stand-in for Durable Object state
+
+`createMockCloudflareDoState(name = "default")` returns an object shaped like the `state` a Durable Object receives: in-memory storage, an `id`, `acceptWebSocket`, `getWebSockets` and `setWebSocketAutoResponse`. Use it to construct a class made by `createPremierCellClass` in a Node test:
+
+```ts title="test/cell.test.ts"
 import { createMockCloudflareDoState } from "@premier/testing";
 
-const doState = createMockCloudflareDoState();
-doState.setWebSocketAutoResponse("ping", "pong");
-
-const ws = doState.createMockSocket();
-doState.acceptWebSocket(ws, ["room:42"]);
-const woke = doState.deliverIncomingSocketMessage(ws, "ping");
-// woke === false, doState.wakeCount === 0, ws.sent === ["pong"]
+const state = createMockCloudflareDoState("default");
+const cell = new RefundCell(state, { PREMIER_RPC_KEY: "test-key", STRIPE_KEY: "sk_test_example" });
+const response = await cell.fetch(signedRequest);
 ```
+
+It also models the WebSocket auto-response: after `state.setWebSocketAutoResponse({ request: "ping", response: "pong" })`, `state.deliverIncomingSocketMessage(ws, "ping")` answers on the socket, returns `false` and leaves `state.wakeCount` unchanged. This is a model of the platform's behaviour for unit tests, not the platform.
+
+## What the numbers mean
+
+The repository's own vertical-slice test (`tests/e2e/vertical-slice/vs01-to-vs10.test.ts`) asserts that a flow with a simulated six-day wait, a cold start and an event finishes in under 20 ms of real time on the machine that runs it. That is a statement about the simulated clock and an in-memory database. It says nothing about latency on Cloudflare, which the project has not measured.

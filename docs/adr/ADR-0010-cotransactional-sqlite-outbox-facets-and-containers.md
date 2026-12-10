@@ -1,5 +1,9 @@
 # ADR-0010: Authoritative DO SQLite Schema, Co-Transactional Commits, Outbox/Inbox, Facets & Containers
 
+> **Status: design document, partly implemented.** In the code: checkpoints and `ctx.mutate` commit in one SQLite transaction (`packages/runtime`). No outbox, facets or containers. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the 21-table schema (the runtime creates the 13 tables in `packages/runtime/src/schema.ts`); `celld` and `premier serve`; checkpoint compression and R2 spillover; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v4 - Round 10A Zero-Contradiction Authoritative DDL)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Runtime, State & Billing Architecture

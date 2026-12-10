@@ -1,51 +1,136 @@
-# Premier (`premier.dev`)
+# Premier
 
-> **The Distributed TypeScript Compiler & Reified Type Plane for the Edge, Stateful Actors, and AI Agents.**
+Premier is a compiler and a runtime for long-running TypeScript functions. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The compiler (Rust, built on the Oxc parser) turns it into a state machine, and the runtime (TypeScript) stores that machine's live variables in the SQLite database of a Cloudflare Durable Object at each checkpoint. After a crash, a restart or a seven-day wait, the function continues from the last checkpoint instead of running again from the top. Steps can carry a `compensate` function, and the runtime runs those in reverse order when a later step fails.
 
-**Premier** is an open-source (**100% MIT / Apache-2.0**) Rust (`Oxc` + `Rolldown` + `tsrs_api`/`tsgo` + `sqlparser`) compiler and lightweight TypeScript runtime that compiles **one standard TypeScript codebase** into a **replay-free O(1), deploy-safe, multi-tier distributed application** across:
+```ts
+import { premier } from "@premier/core";
 
-- **Browser** (`client`: Vite 8 ESM, `@premier/client <= 15 kB min+gzip`, adapters `<= 4 kB`: Astro, React, TanStack Query/Start, Vue, Solid, Svelte, Hono)
-- **Edge Worker** (`worker`: stateless sub-millisecond `workerd` isolates with default-deny auth, `placement: { mode: "off" }` multi-jurisdiction routing, and edge webhook gates)
-- **Stateful Actor Cell** (`cell`: SQLite-backed Durable Objects with `$0` idle hibernation, KV schema watermark cold boot, Drizzle `>=0.44.7` typed Repositories, compiler-native LIFO Sagas, and structured concurrency)
-- **Heavy Container** (`container`: Cloudflare Containers `SANDBOX_TRANSPORT: "rpc"` / OCI microVMs for >128 MB RAM & untrusted native/Python/AI sandboxes)
+export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id: string; cents: number }) => {
+  const key = ctx.secret("STRIPE_KEY");
+  const hold = await ctx.step("hold", {
+    run: ({ secret }) => stripe.hold(secret(key), req.id, req.cents),
+    compensate: (h, { secret }) => stripe.release(secret(key), h.id),
+  });
+  const decision = await ctx.waitEvent<{ approved: boolean }>("approve", "manager-approval", { timeout: "7d" });
+  if (!decision.approved) throw new Error("declined"); // the hold is released
+  await ctx.step("capture", ({ secret }) => stripe.capture(secret(key), hold.id));
+  return { ok: true, holdId: hold.id };
+});
+```
 
-With:
-- **Zero string directives & zero decorators** (`"use server"`, `"use workflow"`, `@premier.pin` banned) - 100% standard TypeScript.
-- **Replay-free O(1) durable continuations, structured concurrency & LIFO Sagas**: CFG `switch ($f.$pc)` lowering, cold `DurableOp<T>` combinators (`ctx.all`, `ctx.race`, `ctx.map`, `ctx.retry`), `CompRecord { t: 4 }` cancellation skipping `catch {}` while draining shielded `finally` + LIFO `ctx.step({ run, compensate })` / `ctx.onRollback`, compile-time `Async`/`Durable` & `Storable`/`Wire`/`Secret<T>` checking (`SecretRef`), and a 4-layer hybrid `$premierFrame` shadow-stack guard.
-- **Zero schema duplication & zero-trust capabilities**: compile-time **Standard Schema v1.1** (`StandardSchemaV1` + `StandardJSONSchemaV1`), **Cap'n Web** native JSON HTTP Batch + zero-wake Hibernatable `channel` (`setWebSocketAutoResponse`) / credit-based `stream` split, jurisdiction-pinned HMAC **`SealedRef<T>`**, fail-closed `eu`/`fedramp` R2 & executor isolation, and Ed25519-signed Dynamic Worker manifests.
-- **Deploy-safe mid-flight evolution (`types.lock`)**: Moore-bisimulation equi-recursive STIR fingerprinting, coinductive `is_subtype` Class A/B/C diffing, compiler-verified pure forward lenses (`premier.upgrade`), CI expand-and-contract DB gates, Split Tiered Dynamic Worker offloading, and crash-proof `0→1`/`1→0` version-presence transitions.
-- **AI-Agent & Production-Grade Cloudflare Economics**: `@premier/ai` split-plane durable LLM steps with 2-phase Reserve→Settle integer `usd_nanos` budget ledgers, `premier.mcp(...)` v2 + untrusted Code Mode (`>=16` tools), true O(1) 2-phase `ctx.continueAsNew(...)`, 3.2×-7.7× lower DO SQLite `rowsWritten` (`$0.45/mo` net for 1M 10-step SaaS workflows!), shared-isolate `8 MiB/DO` (`32 MiB` isolate-wide `instanceEpoch`-tagged Lease Table) Chunked Fair Alarm Pump, runaway-spend circuit breakers, OTel `premier.*` conventions + real-time per-tenant COGS attribution + 12-check `premier doctor`, native multi-tenant `premier.webhook` + zero-DO-buffering `premier.upload`, and `<20 ms` Vitest local testing (`@premier/testing`).
-- **Zero vendor lock-in**: runs identically via `premier dev`, `premier deploy` (Cloudflare Edge), and `premier serve` (self-hosted multi-node `workerd`+`celld` + S3/R2/GCS), plus `premier replay --live-fork` (v1.5).
+## Status
 
-## Start Here (Plain-English Guide, 10-Minute Tour & Governance)
+Early v0.1. Read this before anything else:
 
-- **[Premier, Explained Simply (`docs/EXPLAINED_SIMPLY.md`)](docs/EXPLAINED_SIMPLY.md)**: Warm, jargon-free 5-minute plain-English guide using everyday analogies (no cloud-architecture degree required). Start here to get your toes wet!
-- **[Architecture Overview (`docs/ARCHITECTURE_OVERVIEW.md`)](docs/ARCHITECTURE_OVERVIEW.md)**: Visual 10-minute tour with 5 Mermaid diagrams covering the 4-tier compiler, 3-phase SQLite turn, promoted LIFO Sagas, `types.lock` Class A/B/C evolution, and `workerd`+`celld` zero-lock-in parity.
-- **[Engineering FAQ: Hard Questions & Honest Trade-offs (`docs/FAQ.md`)](docs/FAQ.md)**: Direct, number-backed answers to the 10 toughest skeptical systems questions, including where Premier intentionally loses.
-- **[Premier Glossary (`docs/GLOSSARY.md`)](docs/GLOSSARY.md)**: Plain-English + technically exact reference for all 30 core Premier concepts, CBOR tags, tables, and budgets.
-- **[Executable Conformance Suite (`conformance/run_all.ts`)](conformance/README.md)**: Zero-dependency pure TypeScript **20-gate** proof suite running in `~3s` on Node 24 against real built-in `node:sqlite`, V8 ICU, real WebCrypto (`HKDF`/`AES-256-GCM`/`Ed25519`), Draft 2020-12 JSON Schema, Moore-STIR, CFG/Saga unwind, DRR/Tier-B LRU, `celld` S3 CAS, Dual-Gate WS/CSRF, PITR/`PRMR`, and bijective `Premier-CDE` encode+decode TV/AV vectors (`node conformance/run_all.ts`).
-- **[Contributing Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md)** · **[Security Policy (`SECURITY.md`)](SECURITY.md)** · **Dual Licensed: [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE)**
+- **Nothing is published to npm.** The packages build and pack, and `scripts/pack-smoke.ts` installs them from tarballs, but `npm install @premier/core` and `npx create-premier` do not work yet. You try Premier from a clone of this repository.
+- **It has not run in production.** The runtime is tested in Node on `node:sqlite`, and the example Worker is tested in workerd through miniflare. `cf dev` and `cf deploy` are not exercised by any test here.
+- **The design documents describe much more than the code does.** Everything under `docs/adr` and `docs/specs` is a design document. Each one starts with a banner saying how much of it is implemented. The table below is the summary.
+- The API can change without notice until a first release.
 
-## Architecture Decision Records (30 ADRs - v5.4 Machine-Verified & Adversarial Zero-Regression Hardened)
+## What works, what is partial, what is planned
 
-- **[Master ADR Index, Diagnostic Registry (`E101`-`E519`, `W301`-`W302`) & v5.4 System Invariants](docs/adr/README.md)**
-- **Strategy, Compiler Frontend & Formal IR:** [ADR-0001](docs/adr/ADR-0001-vision-positioning-and-prior-art-boundaries.md) · [ADR-0002](docs/adr/ADR-0002-compiler-frontend-oxc-rolldown-vite8.md) · [ADR-0003](docs/adr/ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md) · [ADR-0018](docs/adr/ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md)
-- **Language Semantics, Lowering & Structured Concurrency:** [ADR-0004](docs/adr/ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md) · [ADR-0005](docs/adr/ADR-0005-cfg-lowering-liveness-and-source-maps.md) · [ADR-0014](docs/adr/ADR-0014-structured-concurrency-stacks-and-cancellation.md)
-- **Wire Protocols, Codec, Auth, Webhooks, Uploads & Security:** [ADR-0006](docs/adr/ADR-0006-wire-rpc-capnweb-and-standard-schema.md) · [ADR-0007](docs/adr/ADR-0007-durable-checkpoint-codec-and-r2-spillover.md) · [ADR-0013](docs/adr/ADR-0013-security-threat-model-and-capability-auth.md) · [ADR-0019](docs/adr/ADR-0019-wire-protocols-config-and-cli.md) · [ADR-0027](docs/adr/ADR-0027-webhooks-outbound-delivery-and-edge-gate.md) · [ADR-0028](docs/adr/ADR-0028-static-assets-uploads-and-media-pipelines.md) · [ADR-0030](docs/adr/ADR-0030-composable-auth-rbac-and-sso.md)
-- **Evolution, Repositories, Search/RAG, Runtime, Scheduling, Ops, DR & Self-Hosting:** [ADR-0008](docs/adr/ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md) · [ADR-0009](docs/adr/ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md) · [ADR-0010](docs/adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md) · [ADR-0011](docs/adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md) · [ADR-0015](docs/adr/ADR-0015-production-ops-billing-alarms-and-observability.md) · [ADR-0017](docs/adr/ADR-0017-repository-layer-migrations-and-drizzle.md) · [ADR-0021](docs/adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md) · [ADR-0023](docs/adr/ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md) · [ADR-0025](docs/adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md) · [ADR-0026](docs/adr/ADR-0026-observability-cost-attribution-and-doctor.md) · [ADR-0029](docs/adr/ADR-0029-per-tenant-fts5-and-hybrid-rag.md)
-- **AI Agents, MCP, Tooling/LSP/HMR, Migration & Execution Roadmap:** [ADR-0016](docs/adr/ADR-0016-public-api-frontend-testing-and-adoption.md) · [ADR-0020](docs/adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) · [ADR-0022](docs/adr/ADR-0022-ecosystem-migration-and-adoption-guides.md) · [ADR-0024](docs/adr/ADR-0024-lsp-stateful-hmr-and-wasm-playground.md) · [ADR-0012](docs/adr/ADR-0012-differential-fuzzing-verification-and-roadmap.md)
+"Works today" means the behaviour is exercised by tests in this repository (`tests/e2e`, `packages/*/test`, `cargo test`).
 
-## Deep Engineering Specifications & Machine-Verified Artifacts (`docs/specs/`)
+### Works today
 
-- **[Competitive Landscape & Prior-Art Engineering Matrix](docs/specs/COMPETITIVE_PRIOR_ART_MATRIX.md)**: Objective 20-dimension comparison of Premier against Temporal, Restate, Inngest, Cloudflare Workflows/Agents, Vercel WDK, Convex, Rivet, Trigger.dev, and Encore + the 4-way unsolved intersection proof.
-- **[Day-1 Starter Template (`npx create-premier`, 6 Files, 60s TTFD)](docs/specs/DAY1_STARTER_TEMPLATE.md)**: Complete copy-paste-ready 6-file Durable AI Refund Agent app (`package.json`, `premier.config.ts`, Drizzle repo, Cell + Saga + Stripe webhook + PDF upload, React client, and `<20 ms` Vitest crash test).
-- **[10 Worked Failure Scenarios & Chaos Traces](docs/specs/WORKED_FAILURE_SCENARIOS.md)**: Turn-by-turn SQLite/R2/alarm recovery traces for Stripe crash mid-commit, DST/dateline storms, EU Class C 9-version deploys, 30d PITR rewind, `<60s` GDPR Art. 17 erasure, runaway AI budgets, dead webhooks, 16-DO isolate OOM, `celld` `SIGKILL`, and 5-vector exploit chains.
-- **[Authoritative 21-Table DO SQLite DDL (`AUTHORITATIVE_SQLITE_SCHEMA.sql`)](docs/specs/AUTHORITATIVE_SQLITE_SCHEMA.sql)**: Executable, idempotent SQLite 3.50.4-verified DDL (13 Core + 8 Subsystem tables, 17 partial indexes, 0 non-partial indexes, 0 `PRAGMA user_version`).
-- **[`types.lock` v1 JSON Schema (`types-lock.v1.schema.json`)](docs/specs/types-lock.v1.schema.json)** & **[Verified Real-World Example (`types-lock.v1.example.json`)](docs/specs/types-lock.v1.example.json)**: Draft 2020-12 schema + 40-type validated lockfile with verified RFC 8785 JCS SHA-256 `lock1:` integrity hash.
-- **[v0.1 90-Day Viral Wedge Implementation Blueprint](docs/specs/V0_1_IMPLEMENTATION_BLUEPRINT.md)**: Exact monorepo `Cargo.toml` / `pnpm-workspace.yaml`, 12-week plan, 10 vertical-slice tests (`VS-01`-`VS-10`), 45-line Hero Demo, and 60s TTFD gate.
-- **[Rust Compiler IR, STIR Subtyping & `napi-rs` Reference](docs/specs/RUST_COMPILER_IR_REFERENCE.md)**: Complete 2,279-line compile-ready Rust struct & algorithm reference for `premier_type_oracle`, `premier_ir`, `premier_lock`, and `premier_native`.
-- **[`Premier-CDE` Binary Wire & Checkpoint Codec Spec](docs/specs/PREMIER_CDE_WIRE_SPEC.md)**: Byte-level RFC 8949 §4.2 layout, tag registry (`40960`-`40968`), `Error.cause` safe coercion, 12 V8-executed hex test vectors (`TV-01`-`TV-12`), and 10 V8-executed adversarial reject vectors (`AV-01`-`AV-10`).
-- **[CFG Lowering Worked Examples](docs/specs/CFG_LOWERING_WORKED_EXAMPLES.md)**: End-to-end TypeScript → ANF-Lite → CFG IR → `switch ($f.$pc)` + `EX_TABLE` + `META` traces for 5 torture cases.
-- **[Performance, Latency Budgets & Cloudflare Cost SLOs](docs/specs/PERFORMANCE_AND_COST_SLOS.md)**: End-to-end p50/p95/p99 latency budgets, 5 monthly cost models vs Temporal/Inngest/Vercel/Ably/AWS, 16-DO shared-isolate 92 MiB RSS proof, and hard CI regression gates.
-- **[Security Verification Matrix & Red-Team Pen-Test Suite](docs/specs/SECURITY_VERIFICATION_MATRIX.md)**: 24-threat STRIDE matrix across `B1`-`B6`, 8-path `Secret<T>` exfiltration bypass matrix, Container/`PremierOutboundGuard` SSRF matrix, and 24 automated CI penetration tests (`SEC-01`-`SEC-24`).
-- **[Open-Source Governance, RFC Process & 4-Stage GTM Playbook](docs/specs/OSS_GOVERNANCE_AND_GTM.md)**: 100% MIT/Apache-2.0 + DCO commitments, SemVer & `types.lock`/`PC\x01`/`abiVersion` stability guarantees, 5-section RFC process, `SECURITY.md`, contributor onboarding map, and 4-stage launch playbook.
+| Area | What it does |
+| --- | --- |
+| Compiler | `premier check`, `compile`, `inspect` and `lock-verify`. Compiles `const X = premier.durable({ name }, async (ctx, input) => { ... })` into a TypeScript module that holds a `switch ($f.$pc)` state machine, including loops and `try`/`catch`/`finally`. A construct it cannot compile is refused with a diagnostic and no output is written. |
+| Durable operations | `ctx.step` (with `compensate`, `retry` and `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent` (with a timeout), `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
+| Runtime (`@premier/runtime`) | Checkpoints in SQLite, written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
+| Rollback | Compensations run in reverse order when a workflow fails or is cancelled. The rollback itself is stored, so it continues after a restart. |
+| Cloudflare layer | `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. |
+| Client (`@premier/client`) | `createPremierClient().call(method, [input], options)` with request batching, idempotency keys and Standard Schema validation. |
+| Test harness (`@premier/testing`) | `createTestRuntime` runs compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
+| Codec (`@premier/cde`) | Deterministic CBOR `encode` and `decode` with three profiles. Used for every checkpoint. |
+| Secrets | `ctx.secret(name)` stores the name, not the value. The value is only readable inside a step. `sealRef` and `verifySealedRef` make and check HMAC-signed tokens. The token payload is readable by anyone who holds it; it is signed, not encrypted. |
+| AI ledger (`@premier/ai`) | `durableGenerate` stores the output of a model call once and books its cost against a per-execution budget. You pass the function that calls the model. Premier does not call a model itself. |
+| Deploy check | Each compiled workflow carries a replay hash. `premier inspect <new> --diff <previous>` exits 1 when the new build cannot resume what the previous one stored. At run time such an execution is set to `BLOCKED` and nothing runs. |
+| Scaffolder (`create-premier`) | `create-premier <directory>` writes a small project with a workflow, a Worker entry and a test. |
+| Vite plugin (`@premier/vite`) | Compiles `*.cell.ts` and `*.durable.ts` in server environments and replaces them with stubs in client environments. Tested with Vite 6 production builds. |
+
+### Partial
+
+| Area | What exists | What is missing |
+| --- | --- | --- |
+| Determinism and secret lints | The compiler flags `Date.now()`, `Math.random()`, `fetch()`, timers, secrets held across a wait, and steps that change outer variables. | They are lints on one file. They follow names, not values: a value passed through a function call, a reassigned `let` or another module is not tracked. |
+| SQL checks | Constant SQL passed to `.exec/.run/.get/.all` inside a `ctx.mutate` callback is parsed and limited to a fixed set of statements on your own tables. | SQL in variables, concatenations, imported helpers or class methods is not checked. There is no check at run time. |
+| Cron and rate limiting | `parseCron`, `nextCronFireUtcMs` and `evaluateGcra` are tested library functions. | Nothing schedules a workflow from a cron expression, and nothing enforces a rate limit. |
+| WebSocket channels | The cell class has `acceptChannelSocket` and `publishChannel` helper methods. | No route serves them and the client has no channel API. |
+| Language server | `premier-lsp` speaks LSP over stdio and reports the compiler's diagnostics with three quick-fixes. | No editor extension. No hover, completion or inlay hints. |
+| `types.lock` | `premier lock-verify` checks the integrity of a lock file. | Nothing generates one. Deploy checks use the replay hash instead. |
+| Jurisdiction | `premier.durable({ jurisdiction })` is accepted. | It is not applied to anything. |
+| Deploying to Cloudflare | The example has a `cloudflare.config.ts` and a Worker that pass tests in workerd. | `cf dev` and `cf deploy` have not been run by the tests. |
+| Packaging | Every package builds to `dist/` and installs from a tarball (`scripts/pack-smoke.ts`). A release workflow exists. | Nothing is published. |
+
+### Planned or design only
+
+These appear in the design documents and have no code in this repository:
+
+- A type oracle and any check that needs TypeScript types.
+- `types.lock` generation, state migrations and `premier.upgrade`.
+- `premier dev`, `premier deploy`, `premier serve`, `premier replay`, `premier doctor` and `premier.config.ts`.
+- Self-hosting outside Cloudflare.
+- Streaming RPC, and channels reachable from the client.
+- Checkpoint compression and spillover of large values to object storage.
+- Outbox and inbox tables, facets and containers.
+- Durable schedules, limiters and debounce as workflow primitives.
+- Webhooks, uploads, full-text search, authentication and access control.
+- Tracing, metering and cost attribution.
+- Point-in-time recovery and key shredding.
+- MCP integration and framework adapters.
+- Source maps, hot reload and an in-browser compiler.
+
+## Try it from a clone
+
+You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer) to build the compiler.
+
+```bash
+git clone https://github.com/itz4blitz/premier.git
+cd premier
+pnpm install
+cargo build -p premier_compiler_cli
+node scripts/pack-smoke.ts --keep
+```
+
+`pack-smoke.ts` builds the packages, packs them, installs the tarballs in a temporary directory outside the repository, runs `create-premier` from its tarball, then compiles and tests the project it wrote. It needs network access or a warm pnpm store for third-party dependencies. With `--keep` it prints a line that starts with `Kept` and names the directory it left behind; the scaffolded project is in `my-app` inside it:
+
+```bash
+cd <the directory it printed>/my-app
+pnpm run check     # premier check src/refund.cell.ts
+pnpm run compile   # writes src/generated/refund.compiled.ts
+pnpm test          # runs the workflow in Node with a simulated clock
+```
+
+Edit `src/refund.cell.ts`, run `pnpm run compile` again, then `pnpm test`.
+
+To run the repository's own checks:
+
+```bash
+pnpm test:ts         # TypeScript tests
+pnpm test:rust       # cargo build and cargo test
+pnpm test:spec-sims  # executable simulations of the design documents
+pnpm test            # all of these, plus typecheck, the fuzzer, the pack smoke test and the repository checks
+```
+
+## Documentation
+
+- Site: [premier.dev](https://premier.dev), built from [`apps/docs`](apps/docs). Start with the [quickstart](apps/docs/src/content/docs/docs/quickstart.mdx) and the [API reference](apps/docs/src/content/docs/docs/api-reference.mdx).
+- Package READMEs: [`packages/*/README.md`](packages).
+- Example: [`examples/ai-approval-agent`](examples/ai-approval-agent).
+
+### Design documents
+
+These describe where the project is meant to go. They are not a description of the code. Each starts with a status banner.
+
+- [`docs/adr`](docs/adr/README.md): 30 architecture decision records, with an index that gives the status of each.
+- [`docs/specs`](docs/specs): design specifications, including the wire format of the codec and a competitive comparison.
+- [`docs/ARCHITECTURE_OVERVIEW.md`](docs/ARCHITECTURE_OVERVIEW.md), [`docs/EXPLAINED_SIMPLY.md`](docs/EXPLAINED_SIMPLY.md), [`docs/FAQ.md`](docs/FAQ.md), [`docs/GLOSSARY.md`](docs/GLOSSARY.md): overviews of the design.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities through GitHub private vulnerability reporting, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

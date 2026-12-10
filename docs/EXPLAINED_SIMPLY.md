@@ -1,5 +1,9 @@
 # Premier, Explained Simply
 
+> **Status: design document, describes the design, not the code.** This explainer describes the full design. Most of it is not built. Checked against the source on 2026-12-10. The [README](../README.md) lists what works today.
+>
+> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`).
+
 *A plain-English tour of how Premier works - no cloud-architecture degree required. Grab a coffee; this takes about 5 minutes.*
 
 ## What is Premier, in 60 seconds?

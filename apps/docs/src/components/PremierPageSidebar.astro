@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Custom Starlight PageSidebar: Table of Contents on top, single hand-inked Fox anchored at the bottom next to main content
+// Custom Starlight PageSidebar: table of contents on top, one fox illustration anchored at the bottom
 import MobileTableOfContents from "@astrojs/starlight/components/MobileTableOfContents.astro";
 import TableOfContents from "@astrojs/starlight/components/TableOfContents.astro";
 
@@ -10,141 +10,81 @@ interface FoxSpec {
   quotes: string[];
 }
 
+// One description per image. The alt text says what the picture shows.
+const HERO = { src: "/mascot/fox-hero.png", alt: "A red fox standing, wearing a purple scarf with a hexagonal pendant" };
+const LEAP = { src: "/mascot/fox-leap.png", alt: "A red fox running with a purple ribbon bookmark in its mouth" };
+const SLEEPING = { src: "/mascot/fox-sleeping.png", alt: "A red fox curled up asleep" };
+const REWIND = { src: "/mascot/fox-rewind.png", alt: "A seated red fox with one paw on a round purple button that shows an undo arrow" };
+const VAULT = { src: "/mascot/fox-vault.png", alt: "A seated red fox with one paw on a purple padlock" };
+
 const FOX_BY_SLUG: Record<string, FoxSpec> = {
   "docs/what-is-premier": {
-    src: "/mascot/fox-hero.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "Keep Next.js and Postgres. Delete the glue.",
-      "Sleep for weeks for free, wake on the exact line.",
-    ],
+    ...HERO,
+    quotes: ["One function instead of a status column and a cron job.", "Early v0.1. Not on npm yet."],
   },
   "docs/why-premier": {
-    src: "/mascot/fox-leap.png",
-    alt: "Hand-inked Premier fox leaping with a bookmark",
-    quotes: [
-      "Jumps straight to step 50. Zero replay.",
-      "Breaking deploys caught before shipping.",
-    ],
+    ...LEAP,
+    quotes: ["A wake-up continues from the stored checkpoint.", "The deploy check is a command you run."],
   },
   "docs/where-it-runs": {
-    src: "/mascot/fox-sleeping.png",
-    alt: "Hand-inked Premier fox sleeping peacefully",
-    quotes: [
-      "Local Node tests need zero cloud account.",
-      "Call from Next.js, Express, React, or mobile.",
-    ],
+    ...SLEEPING,
+    quotes: ["Tests run in Node. No cloud account.", "Production target: Cloudflare Durable Objects."],
   },
   "docs/recipes": {
-    src: "/mascot/fox-rewind.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "14-day drip emails in 20 lines of TypeScript.",
-      "Automatic undo when step 3 fails.",
-    ],
+    ...REWIND,
+    quotes: ["Each recipe is one function.", "Compensations run in reverse order."],
   },
   "docs/calling-from-your-app": {
-    src: "/mascot/fox-leap.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "Returns immediately after the first pause.",
-      "Wake sleeping workflows from any webhook.",
-    ],
+    ...LEAP,
+    quotes: ["premier.start returns after the first turn.", "Every request to a cell is signed."],
   },
   "docs/api-reference": {
-    src: "/mascot/fox-vault.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "Every signature verified against @premier/core.",
-      "Zero decorators, zero config YAML.",
-    ],
+    ...VAULT,
+    quotes: ["Signatures on this page are copied from the source.", "If it is not in packages/*/src, it is not listed as working."],
   },
   "docs/quickstart": {
-    src: "/mascot/fox-hero.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "One TypeScript file in, durable state machine out.",
-      "Zero boilerplate, zero config YAML.",
-    ],
+    ...HERO,
+    quotes: ["Run it from a clone. Nothing is on npm yet.", "premier compile writes a TypeScript module."],
   },
   "docs/architecture": {
-    src: "/mascot/fox-leap.png",
-    alt: "Hand-inked Premier fox leaping with a bookmark",
-    quotes: [
-      "Straight to the paused line. Zero steps replayed.",
-      "Unused locals are cleared before saving.",
-    ],
+    ...LEAP,
+    quotes: ["One case per checkpoint.", "Dead variables are deleted before the frame is stored."],
   },
   "docs/workflows": {
-    src: "/mascot/fox-sleeping.png",
-    alt: "Hand-inked Premier fox sleeping peacefully",
-    quotes: [
-      "Sleeps for free while paused and waiting.",
-      "Wakes in under 1 ms when the event arrives.",
-    ],
+    ...SLEEPING,
+    quotes: ["While a workflow waits, nothing is running.", "One alarm per cell wakes every sleep."],
   },
   "docs/sagas": {
-    src: "/mascot/fox-rewind.png",
-    alt: "Hand-inked Premier fox pressing the undo button",
-    quotes: [
-      "Last done, first undone. Even across crashes.",
-      "Every undo runs with its own idempotency key.",
-    ],
+    ...REWIND,
+    quotes: ["Last done, first undone.", "A compensation gets the same idempotency key on every attempt."],
   },
   "docs/primitives": {
-    src: "/mascot/fox-hero.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "Idle WebSockets stay open for free.",
-      "Schedules handle daylight saving time automatically.",
-    ],
+    ...HERO,
+    quotes: ["parseCron and evaluateGcra are functions, not schedulers.", "You pass the function that calls the model."],
   },
   "docs/security": {
-    src: "/mascot/fox-vault.png",
-    alt: "Hand-inked Premier fox guarding a padlock",
-    quotes: [
-      "Secrets never touch disk or database.",
-      "Secret leaks fail at compile time.",
-    ],
+    ...VAULT,
+    quotes: ["Checkpoints store secret names, not values.", "A SealedRef is signed, not encrypted."],
   },
   "docs/testing": {
-    src: "/mascot/fox-rewind.png",
-    alt: "Hand-inked Premier fox rewinding the clock",
-    quotes: [
-      "Test a 7-day wait in under 20 ms.",
-      "Fuzz crashes at every pause point.",
-    ],
+    ...REWIND,
+    quotes: ["Advance the clock by seven days in one call.", "simulateEviction is a real cold start on the same storage."],
   },
   "docs/deploy": {
-    src: "/mascot/fox-leap.png",
-    alt: "Hand-inked Premier fox leaping",
-    quotes: [
-      "One command ships Workers and SQLite together.",
-      "In-flight runs keep working across deploys.",
-    ],
+    ...LEAP,
+    quotes: ["cf dev and cf deploy are not covered by the tests yet.", "Run premier inspect --diff before you deploy."],
   },
   "docs/errors": {
-    src: "/mascot/fox-vault.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "Bugs caught at build time, not 3 a.m.",
-      "Every error code tells you the exact fix.",
-    ],
+    ...VAULT,
+    quotes: ["Every code on this page is emitted by the code.", "Compiler diagnostics carry a suggested fix."],
   },
   "docs/faq": {
-    src: "/mascot/fox-sleeping.png",
-    alt: "Hand-inked Premier fox sleeping",
-    quotes: [
-      "MIT / Apache-2.0 open source.",
-      "Plain TypeScript, zero lock-in.",
-    ],
+    ...SLEEPING,
+    quotes: ["MIT or Apache-2.0.", "Early v0.1. Expect changes."],
   },
   "docs/glossary": {
-    src: "/mascot/fox-hero.png",
-    alt: "Hand-inked Premier fox",
-    quotes: [
-      "Plain English, zero jargon.",
-    ],
+    ...HERO,
+    quotes: ["Each entry says whether the thing exists yet."],
   },
 };
 
@@ -165,7 +105,7 @@ const fox = FOX_BY_SLUG[routeId] ?? FOX_BY_SLUG["docs/quickstart"];
           </div>
           <div class="pm-rail-fox not-content" data-rail-fox data-quotes={JSON.stringify(fox.quotes)}>
             <span class="pm-rail-quip" data-rail-quip aria-live="polite" />
-            <button type="button" class="pm-rail-btn" data-rail-btn aria-label="Premier fox mascot">
+            <button type="button" class="pm-rail-btn" data-rail-btn aria-label="Show a short fact about this page">
               <img src={fox.src} alt={fox.alt} width="168" height="168" loading="lazy" />
             </button>
           </div>

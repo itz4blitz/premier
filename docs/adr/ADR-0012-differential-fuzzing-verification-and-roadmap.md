@@ -1,5 +1,9 @@
 # ADR-0012: 10,000-Program Differential Fuzzing Harness, Workspace Layout & 15-Month Execution Roadmap
 
+> **Status: design document, partly implemented.** In the code: `scripts/fuzz-differential.ts` (300 generated programs per run) and the design simulations in `spec-simulations/`. The 10,000-program fuzzer and most gates listed here do not exist; the roadmap is a plan. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; `premier_native` and `napi-rs` bindings; Rolldown integration; `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the framework adapter packages; `packages/compiler-fuzz`; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v3 - Round 7E 4-Stage Public Wedge & CI Gates)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Engineering & Verification Leadership

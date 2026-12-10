@@ -4,6 +4,13 @@
 -- Target: Cloudflare Durable Objects SQLite (SQLite 3.45+ compatible DDL)
 -- =============================================================================
 --
+-- STATUS (checked against the source on 2026-12-10): design document.
+-- This is not the schema the runtime uses. The runtime sets up 13 tables,
+-- defined in packages/runtime/src/schema.ts. Nine of them share a name with
+-- a table in this file; their columns are not checked against this file.
+-- This file is executed only by spec-simulations/sim_design_schema_transactions.ts,
+-- a simulation of the design that runs no shipped code.
+--
 -- LOCKED v5 ARCHITECTURAL INVARIANTS:
 --   1. Total System Tables: 21 (13 Core Runtime + 8 Subsystem, incl. _premier_webhooks ADR-0027).
 --   2. ZERO PRAGMA user_version:

@@ -1,5 +1,9 @@
 # ADR-0019: `channel`/`stream` Wire Protocols, `premier.config.ts`, Wrangler Synthesis & Agent-First CLI Specification
 
+> **Status: design document, partly implemented.** In the code: the CLI commands `premier check`, `compile`, `inspect` and `lock-verify`, each with `--json`, and `emitCloudflareConfig` in `packages/cli`. No `premier.config.ts`, and no `channel` or `stream` protocol. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the framework adapter packages.
+
 - **Status:** Proposed (v3 - Round 7C Verified Against Dec 2026 Cloudflare Config & Hibernation APIs)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Wire, Config & CLI Architecture

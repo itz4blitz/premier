@@ -1,5 +1,9 @@
 # ADR-0023: Durable Schedules (`premier.schedule`), DST-Safe Cron, Concurrency Semaphores (`premier.limiter`), Debounce & Rate Limiting
 
+> **Status: design document, partly implemented.** In the code: `parseCron`, `nextCronFireUtcMs` and `evaluateGcra`, pure functions in `packages/runtime/src/schedulers.ts`. There is no `premier.schedule` or `premier.limiter`, no queues, debounce or throttle; `_premier_rate_limits` is created and nothing writes it. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** `celld` and `premier serve`; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v3 - Flow-Control & Scheduling Primitives)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Core Architecture Team

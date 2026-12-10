@@ -1,5 +1,9 @@
 # ADR-0017: Repository Layer, Declarative SQLite Migrations, Drizzle Interop & Static Column Extraction
 
+> **Status: design document, not implemented.** There is no repository layer, user migration system or Drizzle integration. The runtime has its own internal schema migrations (`packages/runtime/src/schema.ts`), and the compiler uses `sqlparser` 0.64.0 for one lint on SQL string literals (`PREMIER_E506`). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`).
+
 - **Status:** Proposed (v3 - Round 7A Verified Against Dec 2026 DO SQLite & `sqlparser 0.64.0`)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Data & Compiler Architecture

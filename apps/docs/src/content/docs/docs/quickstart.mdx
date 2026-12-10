@@ -1,132 +1,153 @@
 ---
 title: Quickstart
-description: Create a durable TypeScript app, test crash recovery locally in milliseconds, and deploy.
+description: Run the scaffolded Premier project from a clone of the repository. The npm packages are not published yet.
 ---
 
-import { Steps, Tabs, TabItem, FileTree } from "@astrojs/starlight/components";
+import { Steps, FileTree, Aside } from "@astrojs/starlight/components";
 
-Go from an empty folder to a working, crash-tested TypeScript workflow in about a minute.
+<Aside type="caution" title="Not on npm yet">
+The Premier packages are not published. `npx create-premier` and `npm install @premier/core` do not work today. The steps below run everything from a clone of the repository. Steps 2 to 5 were checked on Windows with Node 24 and pnpm 12.
+</Aside>
+
+You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer) to build the compiler.
 
 <Steps>
 
-1. **Create a project**
+1. **Clone and build**
 
-   <Tabs>
-     <TabItem label="pnpm">
-       ```bash title="terminal"
-       pnpm dlx create-premier my-app
-       cd my-app
-       pnpm install
-       ```
-     </TabItem>
-     <TabItem label="npm">
-       ```bash title="terminal"
-       npx create-premier my-app
-       cd my-app
-       npm install
-       ```
-     </TabItem>
-     <TabItem label="bun">
-       ```bash title="terminal"
-       bunx create-premier my-app
-       cd my-app
-       bun install
-       ```
-     </TabItem>
-   </Tabs>
+   ```bash title="terminal"
+   git clone https://github.com/itz4blitz/premier.git
+   cd premier
+   pnpm install
+   cargo build -p premier_compiler_cli
+   ```
+
+   `cargo build` produces the compiler binary, `premier-compile`. The `premier` command in `@premier/cli` is a thin wrapper around it.
+
+2. **Scaffold a project from the local packages**
+
+   ```bash title="terminal"
+   node scripts/pack-smoke.ts --keep
+   ```
+
+   This builds the packages, packs them into tarballs, installs the tarballs in a temporary directory outside the repository, and runs `create-premier my-app` there. It then compiles and tests the new project. It needs network access, or a warm pnpm store, for third-party dependencies.
+
+   Near the end it prints a line that starts with `Kept` and names the directory it left behind. The project is in `my-app` inside it:
 
    <FileTree>
    - my-app/
+     - package.json
+     - pnpm-workspace.yaml
      - cloudflare.config.ts
      - src/
-       - **refund.cell.ts**
-       - worker.ts
+       - **refund.cell.ts** the workflow
+       - lib.ts stand-ins for the payment API and the model
+       - worker.ts the Worker and the Durable Object class
      - test/
        - refund.test.ts
    </FileTree>
 
-2. **Write a normal async function**
+3. **Read the workflow**
 
-   Put your workflow in a `.cell.ts` file. Here is a refund flow that places a card hold, pauses up to 7 days for a manager to approve it, and automatically releases the hold if the manager says no:
+   `src/refund.cell.ts` holds money, waits up to seven days for a manager, and releases the hold if the manager says no:
 
    ```ts title="src/refund.cell.ts"
-   import { premier, type DurableContext } from "@premier/core";
+   import { premier } from "@premier/core";
+   import { durableGenerate } from "@premier/ai";
+   import { riskModel, stripe } from "./lib.ts";
 
-   export interface RefundInput {
+   export interface RefundRequest {
      orderId: string;
      amountCents: number;
+     reason: string;
    }
 
-   export const refund = premier.durable(
-     { name: "refund" },
-     async (ctx: DurableContext, input: RefundInput) => {
-       const stripeKey = ctx.secret("STRIPE_KEY");
-
-       const hold = await ctx.step("hold", {
-         run: ({ secret }) =>
-           chargeHold(secret(stripeKey), input.orderId, input.amountCents),
-         compensate: (h, { secret }) =>
-           releaseHold(secret(stripeKey), h.id),
-       });
-
-       // Sleeps for free while waiting up to 7 days for approval
-       const decision = await ctx.waitEvent<{ approved: boolean }>(
-         "await-approval",
-         "approval",
-         { timeout: "7d" },
-       );
-       if (!decision.approved) throw new Error("Declined");
-
-       await ctx.step("capture", ({ secret }) =>
-         captureHold(secret(stripeKey), hold.id),
-       );
-       return { ok: true, holdId: hold.id };
-     },
-   );
-   ```
-
-3. **Compile**
-
-   `@premier/vite` compiles `.cell.ts` files automatically during your build, or you can run `@premier/cli` directly:
-
-   ```ts title="scripts/build.ts"
-   import { compileFile } from "@premier/cli";
-
-   compileFile(
-     "src/refund.cell.ts",
-     "src/generated/refund.compiled.ts",
-   );
-   ```
-
-   At build time, Premier turns your `async` function into a resumable state machine and checks for common mistakes like accidentally saving an API key to disk. You can test the compiler live in the [Playground](/playground).
-
-4. **Test crashes locally in under 20 ms**
-
-   Run your workflow on local in-memory SQLite, wipe memory mid-run, and confirm it picks up right where it paused:
-
-   ```ts title="test/refund.test.ts"
-   import { createTestRuntime } from "@premier/testing";
-   import { Refund } from "../src/generated/refund.compiled.ts";
-
-   const rt = await createTestRuntime({
-     secrets: { STRIPE_KEY: "sk_test_123" },
+   export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx, req: RefundRequest) => {
+     const stripeKey = ctx.secret("STRIPE_KEY");
+     const risk = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
+       prompt: `Score a refund of ${req.amountCents} cents on ${req.orderId}: ${req.reason}`,
+       provider: riskModel,
+     });
+     const hold = await ctx.step("hold-funds", {
+       retry: { maxAttempts: 3 },
+       run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
+       compensate: async (h, { secret }) => {
+         await stripe.release(secret(stripeKey), h.holdId);
+       },
+     });
+     const decision = await ctx.waitEvent<{ approved: boolean }>("await-mgr", "manager-approval", { timeout: "7d" });
+     if (!decision.approved) throw new Error("Manager declined");
+     await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.holdId));
+     return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
    });
-
-   const handle = await rt.start(Refund, { orderId: "ord_1", amountCents: 4200 });
-   await rt.simulateEviction(handle); // Wipe server memory mid-flight
-   await rt.deliverEvent(handle, "approval", { approved: true });
-   const out = await handle.result();
-   // "hold" only ran once, even across the crash.
-   rt.close();
    ```
 
-5. **Run locally and deploy**
+   `stripe` and `riskModel` in `src/lib.ts` are stand-ins that call nothing, so the project runs with no accounts and no keys.
+
+4. **Check and compile**
 
    ```bash title="terminal"
-   npx cf dev
-   npx cf deploy
+   cd <the directory pack-smoke printed>/my-app
+   pnpm run check     # premier check src/refund.cell.ts
+   pnpm run compile   # premier compile src/refund.cell.ts -o src/generated/refund.compiled.ts
    ```
+
+   `check` prints diagnostics and exits 1 if there are any. `compile` writes a TypeScript module that holds the state machine. The [compiler examples](/playground) show what that module looks like and what the diagnostics look like.
+
+5. **Run the tests**
+
+   ```bash title="terminal"
+   pnpm test
+   ```
+
+   The tests run the compiled workflow in Node on `node:sqlite`. One of them advances the clock two days, throws away everything in memory, delivers the approval and checks that the hold was captured:
+
+   ```ts title="test/refund.test.ts"
+   import assert from "node:assert/strict";
+   import { test } from "node:test";
+   import type { CompiledWorkflow } from "@premier/runtime";
+   import { createTestRuntime } from "@premier/testing";
+   import { RefundAgent as compiled } from "../src/generated/refund.compiled.ts";
+   import { holds } from "../src/lib.ts";
+
+   const RefundAgent = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
+
+   test("an approved refund is captured, even when the cell is evicted while it waits", async () => {
+     const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+     const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" });
+     assert.equal(holds.get("h_ord_1"), "held");
+
+     await rt.clock.advance("2d");
+     await rt.simulateEviction(refund); // everything in memory is gone; the workflow continues from storage
+     await rt.deliverEvent(refund, "manager-approval", { approved: true });
+
+     assert.deepEqual(await refund.result(), { status: "refunded", holdId: "h_ord_1", riskScore: 0.1 });
+     assert.equal(holds.get("h_ord_1"), "captured");
+     rt.close();
+   });
+   ```
+
+6. **Change it**
+
+   Edit `src/refund.cell.ts`, run `pnpm run compile` again, then `pnpm test`.
 
 </Steps>
 
-Next: [Workflows](/docs/workflows), [How It Works](/docs/architecture), or [Undo & Rollback](/docs/sagas).
+## What this does not cover
+
+- **Running on Cloudflare.** The project has `dev` and `deploy` scripts that call `cf dev` and `cf deploy`. Those two commands are not exercised by any test in the repository, so they are not part of this quickstart. See [Deploy](/docs/deploy) for what is and is not verified.
+- **A Vite build.** `@premier/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build. The scaffolded project does not use it.
+
+## After the packages are published
+
+Once the packages are on npm the first two steps become one command. This does not work yet:
+
+```bash title="terminal (not available yet)"
+pnpm create premier my-app
+cd my-app
+pnpm install
+pnpm run compile
+pnpm test
+```
+
+Next: [Workflows](/docs/workflows), [How it works](/docs/architecture), or [Undo and rollback](/docs/sagas).

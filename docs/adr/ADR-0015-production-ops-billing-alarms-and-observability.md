@@ -1,5 +1,9 @@
 # ADR-0015: Production Operations, Billing Optimization, Chunked Alarm Fairness, Sharding & Observability
 
+> **Status: design document, partly implemented.** In the code: one Durable Object alarm drives all timers, and the AI spend ledger. No OTel export, circuit breakers or memory lease table. **Every cost and write-reduction figure in this ADR is modelled from list prices and the design. None is measured.** Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
+
 - **Status:** Proposed (v3 - Round 6D & Round 7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Production Reliability & Economics Architecture
@@ -7,7 +11,7 @@
 
 ---
 
-## 1. Context & Verified Dec 2026 Cloudflare Pricing Economics
+## 1. Context & Dec 2026 Cloudflare Pricing Assumptions (Not Re-Checked)
 
 Durable Objects SQLite billing went live January 7, 2026 (`$1.00 / 1M rowsWritten` after 50M included; `$0.001 / 1M rowsRead` after 25B included - **reads are 1,000× cheaper than writes!**; `$0.20 / GB-mo` storage; `$0.15 / 1M` requests; `$12.50 / 1M GB-s` duration; `setAlarm()` = 1 `rowsWritten`; every modified secondary/UNIQUE/autoindex B-tree counts as +1 `rowsWritten`; R2 Class A PUT = `$4.50 / 1M`: **4.5× more expensive than a SQLite row write**; Workers Observability live Dec 1, 2026 = `$0.25/GB` ingest over 50 GB).
 
@@ -17,7 +21,7 @@ Naive checkpointing writes ~115 `rowsWritten` per 10-step SaaS workflow and ~826
 
 ## 2. Decisions
 
-### 2.1 Six SQLite & R2 Billing Optimizations (3.2×-7.7× Write Reduction, 200× R2 PUT Reduction)
+### 2.1 Six SQLite & R2 Billing Optimizations (Modelled: 3.2×-7.7× Write Reduction, 200× R2 PUT Reduction)
 
 1. **Inline Sequential Pending-Step Slot (`journalMode: "compact"` default):** Because Premier resumes in O(1) from compiled `(pc_label, live_vars_blob)`: not event-log replay - completed step rows are NOT needed for crash recovery after Phase 3 commits. Store sequential 2-phase intent directly in `_premier_fibers.pending_step_json` (0 writes to `_premier_steps` on sequential hot path!). Use `_premier_steps` ONLY for concurrent fan-out branches (compacted on join) or opt-in `journalMode: "full"` (for v1.5 `premier replay`). Drop redundant `UNIQUE(idempotency_key)` secondary index on `_premier_steps`.
 2. **1-Phase Fast Path for Idempotent/Read Steps (`ctx.step(label, fn, { idempotent: true })`):** Skip Phase 1 `PENDING` write for retry-safe/idempotent steps (LLM calls, reads, idempotent APIs), committing in a single Phase 3 `UPDATE` (also cuts self-hosted S3/R2 WAL RTT latency by 50%). Mutating external side effects (Stripe, email) retain full 2-phase pre-IO `PENDING` commit.
@@ -32,7 +36,7 @@ Naive checkpointing writes ~115 `rowsWritten` per 10-step SaaS workflow and ~826
    - Raise ADR-0007 `SPILL_THRESHOLD_BYTES` from 64 KiB → **512 KiB (post-compression)**: cutting AI-agent R2 PUTs by **200×** while keeping inline blobs far below DO SQLite's 8 MiB cap.
    - Apply **`WITHOUT ROWID`** to small-row tables (`_premier_outbox`, `_premier_inbox`, `_premier_blob_refs`, `_premier_meta`, `_premier_revoked_sessions`) - and `DELETE` outbox rows directly on confirmed delivery rather than marking `SENT`. *(Keep default `ROWID` on `_premier_stack_frames` to avoid B-tree leaf splitting on large blobs.)*
 
-#### Verified Monthly Cost Impact (Cloudflare Workers Paid, Dec 2026 Rates)
+#### Modelled Monthly Cost Impact (Cloudflare Workers Paid, Dec 2026 Rates; Not Measured)
 | Workload | BEFORE (Gross / Net) | AFTER (Gross / Net) | Improvement |
 | :--- | :--- | :--- | :--- |
 | **1M × 10-Step SaaS Workflows / mo** | $123.76-$178.76 / $69.45-$124.45 | **$40.16 / $0.45** *(flat, zero leak)* | **3.2×-3.5× fewer writes** (`115 → 36 rowsWritten/wf`) |
@@ -92,5 +96,5 @@ export const ALARM_DEFAULTS = {
 
 ## 3. Consequences
 
-- **Positive:** Makes Premier 3×-8× cheaper than naive DO SQLite durable engines, immunizes production apps against thundering-herd alarm storms and $36k billing bugs, and delivers clean OTel waterfalls across 30-day sleeps.
+- **Positive:** Is modelled to make Premier 3×-8× cheaper than naive DO SQLite durable engines (not measured), immunizes production apps against thundering-herd alarm storms and $36k billing bugs, and delivers clean OTel waterfalls across 30-day sleeps.
 - **Negative / Risks:** Default `journalMode: "compact"` discards historical step results once the frame advances; teams wanting v1.5 `premier replay` opt into `journalMode: "full"` or `traceMode: "record"` (ADR-0011).

@@ -1,5 +1,9 @@
 # ADR-0018: Rust Compiler IR, Equi-Recursive STIR Subtyping, `napi-rs` FFI & `types.lock` v1 Formal Schema
 
+> **Status: design document, partly implemented.** In the code: the CFG IR (`crates/premier_ir`) and RFC 8785 canonical JSON in `crates/premier_lock`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; `premier_native` and `napi-rs` bindings; Rolldown integration.
+
 - **Status:** Proposed (v3 - Compiler Implementation Specification)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & Verification Architecture

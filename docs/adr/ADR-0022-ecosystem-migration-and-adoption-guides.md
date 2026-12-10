@@ -1,5 +1,9 @@
 # ADR-0022: Ecosystem Migration & Incremental Adoption Guides (Temporal, Cloudflare Workflows, Vercel WDK, Inngest, Astro, Hono, TanStack Start & Next.js/Vinext)
 
+> **Status: design document, not implemented.** No migration guide or adapter described here exists in the repository. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v3 - Ecosystem Migration & Interop Specification)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Developer Experience & Adoption Architecture

@@ -1,5 +1,7 @@
 # ADR-0014: Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Cancellation
 
+> **Status: design document, partly implemented.** In the code: `ctx.all`, `ctx.race`, `ctx.map`, cancellation and LIFO compensations. A wait inside a branch is refused at compile time (`PREMIER_E110`). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+
 - **Status:** Proposed (v2 - Round 6C Verified)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & Runtime Semantics Architecture

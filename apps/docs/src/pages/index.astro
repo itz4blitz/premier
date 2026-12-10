@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev: restrained, editorial landing page with one transparent hand-inked Fox hero mark
+// premier.dev: landing page with one transparent fox illustration as the hero mark
 import { Code } from "astro:components";
 import { ClientRouter } from "astro:transitions";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
@@ -23,13 +23,13 @@ const tabs = [
     lang: "ts" as const,
     code: `import { premier, type DurableContext } from "@premier/core";
 
-// Replaces cron jobs, Redis queues, and onboarding_step DB columns
+// One function instead of a cron job plus an onboarding_step column
 export const onboarding = premier.durable(
   { name: "onboarding" },
   async (ctx: DurableContext, user: { id: string; email: string }) => {
     await ctx.step("welcome", () => sendWelcomeEmail(user.email));
 
-    // Sleeps for free for 3 days, then picks up right here
+    // The state is saved and an alarm is set. Three days later the function continues here.
     await ctx.sleep("day-3", "3d");
 
     const active = await ctx.step("check", () => hasCreatedProject(user.id));
@@ -63,7 +63,7 @@ export const checkout = premier.durable(
       compensate: (s) => inventory.release(s.reservationId),
     });
 
-    // If shipping fails, inventory and the card hold undo automatically
+    // If shipping fails, the inventory reservation and then the card hold are released
     await ctx.step("ship", () => carrier.createLabel(order.id, stock.reservationId));
     await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.id));
   },
@@ -74,14 +74,26 @@ export const checkout = premier.durable(
     label: "app/api/signup/route.ts",
     lang: "ts" as const,
     code: `import { createPremierClient } from "@premier/client";
+import { signRpcRequest } from "@premier/runtime";
 
-// Keep Next.js, Express, or Hono and call Premier over standard HTTP
-const premier = createPremierClient({ baseUrl: process.env.PREMIER_URL! });
+// Any server that can send an HTTP POST can call a cell. Every request must be signed.
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: (req) =>
+    signRpcRequest({
+      ...req,
+      cellId: "default",
+      kid: "k1",
+      secret: process.env.PREMIER_RPC_KEY!,
+      tsMs: Date.now(),
+      nonce: crypto.randomUUID(),
+    }),
+});
 
 export async function POST(req: Request) {
   const { id, email } = await req.json();
 
-  // Returns immediately after saving the first pause (never hangs for 14 days)
+  // Returns after the first turn: the workflow has reached its first wait, not its end
   await premier.call(
     "premier.start",
     [{ executionId: \`onboard:\${id}\`, workflow: "onboarding", input: { id, email } }],
@@ -99,12 +111,12 @@ export async function POST(req: Request) {
 import { createTestRuntime } from "@premier/testing";
 import { Onboarding } from "../src/generated/onboarding.compiled.ts";
 
-// Pure Node.js + local SQLite: zero Cloudflare account, zero Docker
-test("14-day onboarding survives a crash in under 20 ms", async () => {
+// Runs in Node on node:sqlite with a simulated clock. No Cloudflare account.
+test("14-day onboarding survives a cold start", async () => {
   const rt = await createTestRuntime();
 
   const handle = await rt.start(Onboarding, { id: "u_1", email: "dev@co.io" });
-  await rt.simulateEviction(handle); // Wipe server memory mid-workflow
+  await rt.simulateEviction(handle); // cold start: everything in memory is gone
   await rt.clock.advance("3d");
   await rt.clock.advance("11d");
 
@@ -122,13 +134,13 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
     <title>premier: Durable TypeScript</title>
     <meta
       name="description"
-      content="Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically."
+      content="A compiler and runtime that turn async TypeScript functions into resumable state machines on Cloudflare Durable Objects. Early v0.1, not on npm yet."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta property="og:title" content="premier: Durable TypeScript" />
     <meta
       property="og:description"
-      content="Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically."
+      content="A compiler and runtime that turn async TypeScript functions into resumable state machines on Cloudflare Durable Objects. Early v0.1, not on npm yet."
     />
     <meta property="og:image" content="https://premier.dev/og-image.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -238,7 +250,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
       nav a { transition: color 0.15s; }
       nav a:hover { color: var(--fg); }
 
-      /* Hero: crisp split with ONE transparent hand-inked Fox drawn directly on #09090B */
+      /* Hero: split layout with one transparent fox illustration on #09090B */
       .hero {
         display: grid;
         grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.85fr);
@@ -309,9 +321,10 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
       }
       .install:hover { border-color: rgba(124, 107, 255, 0.45); }
       .install .p { color: var(--dim); user-select: none; }
-      .install .copied { font-family: var(--sans); font-size: 12px; color: var(--accent-bright); }
+      .install-note { margin-top: 14px; font-size: 13px; color: var(--dim); max-width: 440px; }
+      .install-note a { color: var(--muted); text-decoration: underline; }
 
-      /* Hero hand-inked transparent Fox: zero box, zero blend haze, drawn right on the page */
+      /* Hero fox illustration: transparent PNG, no box behind it */
       .hero-fox {
         display: flex;
         flex-direction: column;
@@ -619,7 +632,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
           <a href="/docs/what-is-premier">Docs</a>
           <a href="/docs/why-premier">Why Premier</a>
           <a href="/docs/recipes">Recipes</a>
-          <a href="/playground">Playground</a>
+          <a href="/playground">Compiler examples</a>
           <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
       </header>
@@ -630,44 +643,48 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
             <span class="eyebrow">Durable TypeScript</span>
             <h1>Async TypeScript that never loses its place.</h1>
             <p class="lead">
-              Write background jobs, multi-day drips, checkouts, and AI agents as plain
-              async functions. Sleep for weeks for free, pick up on the exact line after a
-              crash, and automatically undo failed steps. Keep your existing app and database.
+              Write multi-day jobs, checkouts and approval flows as plain async functions.
+              Premier compiles them so that a wait stores the function's state, a restart
+              continues from the last checkpoint, and a failure undoes the steps that finished.
+              Early v0.1: it runs in local tests and in workerd, and is not on npm yet.
             </p>
             <div class="cta-row">
               <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
-              <button id="copy-cmd" class="install" type="button">
+              <a class="install" href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">
                 <span class="p">$</span>
-                <span>npx create-premier</span>
-                <span id="copy-state" class="copied"></span>
-              </button>
+                <span>git clone itz4blitz/premier</span>
+              </a>
             </div>
+            <p class="install-note">
+              The npm packages are not published yet. The <a href="/docs/quickstart">quickstart</a>
+              runs from a clone of the repository.
+            </p>
           </div>
 
           <div class="hero-fox">
-            <button id="hero-fox-btn" class="hero-fox-btn" type="button" aria-label="Click mascot">
-              <img src="/mascot/fox-hero.png" alt="Hand-inked Premier fox mascot" width="290" height="290" />
+            <button id="hero-fox-btn" class="hero-fox-btn" type="button" aria-label="Show a short fact about Premier">
+              <img src="/mascot/fox-hero.png" alt="A red fox standing, wearing a purple scarf with a hexagonal pendant" width="290" height="290" />
             </button>
             <span id="hero-fox-quip" class="hero-fox-quip"></span>
           </div>
         </section>
 
-        <section class="metrics" aria-label="Key metrics">
+        <section class="metrics" aria-label="What it does">
           <div class="metric">
-            <strong>Pause for weeks</strong>
-            <span>Sleeps for free while waiting</span>
+            <strong>Wait for days</strong>
+            <span>State is stored; one alarm wakes it</span>
           </div>
           <div class="metric">
-            <strong>Exact-line resume</strong>
-            <span>Never re-runs finished steps</span>
+            <strong>Resume at the checkpoint</strong>
+            <span>Finished steps are not run again</span>
           </div>
           <div class="metric">
-            <strong>&lt; 20 ms tests</strong>
-            <span>Fast-forward 14-day flows locally</span>
+            <strong>Simulated clock in tests</strong>
+            <span>Advance days inside a Node test</span>
           </div>
           <div class="metric">
-            <strong>Keep your stack</strong>
-            <span>Call from Next.js, Node, or mobile</span>
+            <strong>Called over HTTP</strong>
+            <span>Signed JSON requests from your server</span>
           </div>
         </section>
 
@@ -686,7 +703,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
                 </button>
               ))}
             </div>
-            <a class="play-link" href="/playground">Open Playground &rarr;</a>
+            <a class="play-link" href="/playground">Compiler examples &rarr;</a>
           </div>
           {tabs.map((t, i) => (
             <div class={`panel ${i === 0 ? "active" : ""}`} data-panel={t.id}>
@@ -697,38 +714,38 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
 
         <section class="pillars" aria-label="Core capabilities">
           <div class="pillar">
-            <h2>No replay bugs. Jumps straight to the paused line.</h2>
+            <h2>Resumes from a checkpoint, without replay.</h2>
             <p>
-              Other workflow engines wake up by re-running your function from line 1,
-              which breaks when code changes mid-flight. Premier compiles your function
-              into bookmarks so it resumes directly on the exact line it stopped.
+              Replay-based engines wake a workflow by running it again from the top against
+              a recorded history. Premier compiles the function into a state machine and
+              stores its live variables at each checkpoint, so a wake-up continues from there.
             </p>
             <a href="/docs/why-premier">Why Premier? &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Automatic undo when a later step fails.</h2>
+            <h2>Undo when a later step fails.</h2>
             <p>
-              Attach a cleanup function right next to any external action. If step 3
-              throws or cancels, Premier automatically undoes steps 2 and 1 in reverse
-              order, even if the server crashed in between.
+              Put a <code>compensate</code> function next to a step. If the workflow later
+              fails or is cancelled, the compensations of the finished steps run in reverse
+              order. The rollback is stored, so it continues after a restart.
             </p>
             <a href="/docs/sagas">Undo &amp; Rollback &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Plugs into your existing app and database.</h2>
+            <h2>Called from the app you already have.</h2>
             <p>
-              Keep Next.js, React, Express, and Postgres. Call Premier over HTTP whenever
-              you need multi-day drips, payment dunning, checkout rollbacks, or AI agents
-              with hard spending caps.
+              Your server starts workflows and delivers events with signed HTTP requests
+              through <code>@premier/client</code>. Premier keeps its own state in the cell's
+              SQLite database and does not touch your application database.
             </p>
-            <a href="/docs/recipes">Real-World Recipes &rarr;</a>
+            <a href="/docs/recipes">Recipes &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Keep Next.js on Vercel or AWS.</h2>
+            <h2>Runs on Cloudflare Durable Objects.</h2>
             <p>
-              You do not have to move your frontend or database. Develop and test locally
-              in Node with zero cloud account, and deploy durable functions zero-ops to
-              Cloudflare (with self-hosted Kubernetes on the roadmap).
+              Tests run in Node on <code>node:sqlite</code>, with no cloud account. The
+              production target is a SQLite Durable Object; the example Worker is tested in
+              workerd. Self-hosting is a design document only.
             </p>
             <a href="/docs/where-it-runs">Where Does It Run? &rarr;</a>
           </div>
@@ -736,7 +753,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
       </main>
 
       <footer>
-        <span>MIT / Apache-2.0 &middot; Open Source</span>
+        <span>MIT / Apache-2.0 &middot; v0.1, not on npm yet</span>
         <div class="flinks">
           <a href="/docs/what-is-premier">What is Premier?</a>
           <a href="/docs/why-premier">Why Premier?</a>
@@ -749,21 +766,6 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
 
     <script>
       function bindHome() {
-        const copyBtn = document.getElementById('copy-cmd');
-        const copyState = document.getElementById('copy-state');
-        if (copyBtn && copyBtn.dataset.bound !== '1') {
-          copyBtn.dataset.bound = '1';
-          copyBtn.addEventListener('click', async () => {
-            try {
-              await navigator.clipboard.writeText('npx create-premier');
-              if (copyState) {
-                copyState.textContent = 'copied';
-                setTimeout(() => { copyState.textContent = ''; }, 1400);
-              }
-            } catch {}
-          });
-        }
-
         const tabBtns = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
         const panels = document.querySelectorAll<HTMLElement>('[data-panel]');
         tabBtns.forEach((btn) => {
@@ -785,10 +787,10 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
         if (foxBtn && foxBtn.dataset.bound !== '1') {
           foxBtn.dataset.bound = '1';
           const quips = [
-            'Woke in 0.4 ms \u00b7 0 steps replayed',
-            'Zero idle cost while sleeping',
-            'Automatic undo armed',
-            'Secrets locked out of storage',
+            'A wake-up continues from the stored checkpoint',
+            'One alarm per cell wakes every sleep',
+            'Compensations run in reverse order',
+            'Checkpoints store secret names, not values',
           ];
           let qIdx = 0;
           foxBtn.addEventListener('click', () => {

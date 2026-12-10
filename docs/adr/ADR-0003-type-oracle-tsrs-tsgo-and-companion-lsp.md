@@ -1,5 +1,9 @@
 # ADR-0003: Read-Only `TypeOracle` (`tsrs_api` / `tsgo` IPC) & Standalone Companion LSP (`premier lsp`)
 
+> **Status: design document, partly implemented.** In the code: `crates/premier_lsp`, a minimal language server (diagnostics, and three quick-fixes for `PREMIER_E243`). Analysis is syntactic and per file. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`).
+
 - **Status:** Proposed
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & DX Architecture

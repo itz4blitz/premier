@@ -1,15 +1,28 @@
 # Premier (premier.dev)
 
-> Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically. Compiled in Rust, zero replay, MIT / Apache-2.0.
+> A compiler (Rust) and runtime (TypeScript) that turn async TypeScript functions into resumable state machines stored in the SQLite database of a Cloudflare Durable Object. Early v0.1. Not published to npm. Not run in production. MIT OR Apache-2.0.
 
-## Shipped v0.1 Packages
-- `@premier/core`: `premier.durable`, `premier.error`, `Secret<T>`, `SecretRef`, `DurableOp`
-- `@premier/cde`: RFC 8949 section 4.2 deterministic CBOR codec (`<= 4 KiB` gzip, Tags `28/29`, `40960`, `40962`, `40964..40968`)
-- `@premier/runtime`: `PremierCellRuntime`, `createPremierCellClass`, `createPremierWorkerHandler`, `createWorkerdStorageAdapter`, `SingleAlarmMultiplexer`, `sealRef`/`verifySealedRef`, `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
-- `@premier/ai`: `durableGenerate` (exact integer `usd_nanos` 2-phase Reserve-to-Settle ledger)
-- `@premier/client`: `createPremierClient` (HTTP Batch RPC, `idempotencyKey`, `AbortSignal`, `?afterSeq=N` channels)
+## Status
+- Nothing is on npm. `npx create-premier` and `npm install @premier/*` do not work yet. Run it from a clone: see the quickstart.
+- Tested in Node on node:sqlite and in workerd through miniflare. `cf dev` and `cf deploy` are not run by the project's tests.
+- The documents under docs/adr and docs/specs in the repository are design documents. Each starts with a banner that says how much of it is implemented.
+
+## Packages in the repository (version 0.1.0, unpublished)
+- `@premier/core`: `premier.durable`, `premier.error`, `Secret`, `SecretRef`, `SealedRef`, the `DurableContext` type
+- `@premier/cde`: deterministic CBOR codec, `encode(value, profile)` and `decode(bytes, profile)`
+- `@premier/runtime`: `PremierCellRuntime`, `createPremierCellClass`, `createPremierWorkerHandler`, `sealRef`/`verifySealedRef` (signed, not encrypted), `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
+- `@premier/ai`: `durableGenerate` (stores a model call's output once and books its cost; you supply the function that calls the model)
+- `@premier/client`: `createPremierClient().call` (batched JSON RPC to `POST /_premier/rpc`, idempotency keys, Standard Schema validation). No channel or stream API.
 - `@premier/testing`: `createTestRuntime`, `verifyCrashSafety`, `createMockCloudflareDoState`
-- `@premier/cli`, `@premier/vite`, `create-premier`: compiler bridge, Vite Environment API plugin, project scaffolder
+- `@premier/cli`: the `premier` command (`check`, `compile`, `inspect`, `lock-verify`)
+- `@premier/vite`: compiles `*.cell.ts` and `*.durable.ts` in Vite server builds
+- `create-premier`: project scaffolder
+
+## Not implemented (design documents only)
+- Type oracle, `types.lock` generation, state migrations, `premier.upgrade`
+- `premier dev`, `premier deploy`, `premier serve`, self-hosting
+- Streaming RPC, WebSocket channels reachable from the client
+- Schedules and limiters as workflow primitives, webhooks, uploads, search, authentication, observability
 
 ## Docs
 - What is Premier?: https://premier.dev/docs/what-is-premier
@@ -17,16 +30,17 @@
 - Quickstart: https://premier.dev/docs/quickstart
 - Where Does It Run?: https://premier.dev/docs/where-it-runs
 - Calling From Your App: https://premier.dev/docs/calling-from-your-app
-- Real-World Recipes: https://premier.dev/docs/recipes
-- How It Works: https://premier.dev/docs/architecture
-- API Reference: https://premier.dev/docs/api-reference
+- Recipes: https://premier.dev/docs/recipes
 - Workflows: https://premier.dev/docs/workflows
-- Undo & Rollback: https://premier.dev/docs/sagas
-- WebSockets, Schedules & AI: https://premier.dev/docs/primitives
-- Secrets & Security: https://premier.dev/docs/security
+- Undo and Rollback: https://premier.dev/docs/sagas
+- Cron, Rate Limits, AI and the Codec: https://premier.dev/docs/primitives
+- Secrets and Security: https://premier.dev/docs/security
 - Testing: https://premier.dev/docs/testing
 - Deploy: https://premier.dev/docs/deploy
+- How It Works: https://premier.dev/docs/architecture
+- API Reference: https://premier.dev/docs/api-reference
 - Error Codes: https://premier.dev/docs/errors
 - FAQ: https://premier.dev/docs/faq
 - Glossary: https://premier.dev/docs/glossary
+- Compiler examples (read-only, compiled ahead of time): https://premier.dev/playground
 - Repository: https://github.com/itz4blitz/premier

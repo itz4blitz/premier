@@ -1,5 +1,9 @@
 # ADR-0005: AST → ANF-Lite → Small CFG IR → Flat `switch ($f.$pc)` Lowering, Liveness & VLQ `pcMap`
 
+> **Status: design document, partly implemented.** In the code: lowering to a `switch ($f.$pc)` state machine with liveness (`crates/premier_lower`, `crates/premier_ir`). No source maps are emitted; the compiler emits a `pcMap` only. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); Rolldown integration.
+
 - **Status:** Proposed
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler Backend Architecture

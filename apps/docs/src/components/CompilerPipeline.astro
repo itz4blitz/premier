@@ -1,14 +1,14 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Interactive build pipeline diagram for /docs/architecture (plain English)
+// Diagram of the compiler stages and of where the compiled code runs, for /docs/architecture
 ---
 
 <div class="pm-diagram not-content" data-pipeline>
   <div class="pm-flow">
     <div class="pm-node pm-src">
       <span class="pm-tag">INPUT</span>
-      <strong>Plain TypeScript</strong>
-      <small>No special syntax or YAML</small>
+      <strong>TypeScript</strong>
+      <small>A <code>premier.durable</code> function</small>
     </div>
 
     <svg class="pm-arrow" viewBox="0 0 36 16" aria-hidden="true">
@@ -16,26 +16,26 @@
     </svg>
 
     <div class="pm-rust-group">
-      <span class="pm-group-label">Premier Build Step</span>
+      <span class="pm-group-label">premier compile</span>
       <div class="pm-stages">
         <button type="button" class="pm-stage active" data-stage="parse">
           <strong>1. Parse</strong>
-          <small>Read your TS</small>
+          <small>Oxc parser</small>
         </button>
         <span class="pm-sep">&rarr;</span>
         <button type="button" class="pm-stage" data-stage="check">
-          <strong>2. Safety Checks</strong>
-          <small>Secrets &amp; SQL</small>
+          <strong>2. Lints</strong>
+          <small>Clock, secrets, SQL</small>
         </button>
         <span class="pm-sep">&rarr;</span>
         <button type="button" class="pm-stage" data-stage="bookmark">
-          <strong>3. Bookmarks</strong>
-          <small>Pause &amp; resume</small>
+          <strong>3. Lower</strong>
+          <small>State machine</small>
         </button>
         <span class="pm-sep">&rarr;</span>
         <button type="button" class="pm-stage" data-stage="lock">
-          <strong>4. Upgrade Check</strong>
-          <small>types.lock</small>
+          <strong>4. Replay hash</strong>
+          <small>Deploy check</small>
         </button>
       </div>
     </div>
@@ -45,48 +45,48 @@
     <button type="button" class="pm-tier" data-stage="client">
       <span class="pm-dot" style="background:#67e8f9"></span>
       <div>
-        <strong>Browser Client</strong>
-        <small>Tiny typed RPC</small>
+        <strong>Your server</strong>
+        <small>@premier/client</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="worker">
       <span class="pm-dot" style="background:#a5b4fc"></span>
       <div>
-        <strong>Edge Worker</strong>
-        <small>Auth &amp; routing</small>
+        <strong>Worker</strong>
+        <small>Routes to a cell</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="cell">
       <span class="pm-dot" style="background:#7c6bff"></span>
       <div>
-        <strong>Durable Cell</strong>
-        <small>Private SQLite (sleeps free)</small>
+        <strong>Cell</strong>
+        <small>Durable Object with SQLite</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="container">
       <span class="pm-dot" style="background:#6ee7b7"></span>
       <div>
-        <strong>Container</strong>
-        <small>Heavy jobs on demand</small>
+        <strong>Tests</strong>
+        <small>Node on node:sqlite</small>
       </div>
     </button>
   </div>
 
   <div class="pm-detail" data-detail>
-    <strong>1. Parse:</strong> Reads your TypeScript files in milliseconds and tracks every variable scope so nothing gets mixed up when a workflow pauses.
+    <strong>1. Parse:</strong> The Oxc parser reads the file. The compiler looks for <code>const X = premier.durable(config, handler)</code> declarations and resolves every name to its binding.
   </div>
 </div>
 
 <script>
   const DETAILS: Record<string, string> = {
-    parse: "<strong>1. Parse:</strong> Reads your TypeScript files in milliseconds and tracks every variable scope so nothing gets mixed up when a workflow pauses.",
-    check: "<strong>2. Safety Checks:</strong> Fails the build right away if a secret would be saved to disk, a SQL query looks unsafe, or an async call is missing <code>ctx.step</code>.",
-    bookmark: "<strong>3. Bookmarks:</strong> Turns every <code>await ctx.*</code> into a saved checkpoint and drops unused local variables before saving to SQLite.",
-    lock: "<strong>4. Upgrade Check:</strong> Compares your build against <code>types.lock</code> so shipping new code never breaks workflows already paused in production.",
-    client: "<strong>Browser Client:</strong> Generates a tiny (&lt; 15 kB) typed client for your frontend. Server secrets and database code can never leak into browser bundles.",
-    worker: "<strong>Edge Worker:</strong> Handles incoming HTTP requests, auth checks, and webhook verification at the edge before waking a Cell.",
-    cell: "<strong>Durable Cell:</strong> A single-threaded unit with its own SQLite database, timers, WebSockets, and automatic undo that sleeps for free when idle.",
-    container: "<strong>Container:</strong> Spins up a Linux container only when needed for heavy work like video processing, PDFs, or native binaries.",
+    parse: "<strong>1. Parse:</strong> The Oxc parser reads the file. The compiler looks for <code>const X = premier.durable(config, handler)</code> declarations and resolves every name to its binding.",
+    check: "<strong>2. Lints:</strong> Reports a raw <code>await</code> outside <code>ctx.step</code>, wall-clock and random calls, a secret value held across a wait, and constant SQL outside the allowed statements. These are lints on one file and can be bypassed through a function call.",
+    bookmark: "<strong>3. Lower:</strong> Turns the function into a <code>switch ($f.$pc)</code> state machine with one case per checkpoint. Variables that are no longer live are deleted from the frame before it is stored.",
+    lock: "<strong>4. Replay hash:</strong> Each compiled workflow carries a hash of its checkpoints. <code>premier inspect new --diff previous</code> tells you whether a new build can resume what the previous one stored. You have to run it; nothing runs it for you.",
+    client: "<strong>Your server:</strong> <code>@premier/client</code> sends signed JSON requests to <code>POST /_premier/rpc</code>. The signing key must stay on a server, so do not call a cell directly from a browser.",
+    worker: "<strong>Worker:</strong> <code>createPremierWorkerHandler</code> forwards each request to the cell named by its <code>x-premier-cell</code> header. The cell checks the signature.",
+    cell: "<strong>Cell:</strong> One Durable Object made by <code>createPremierCellClass</code>. It has its own SQLite database and one alarm, and runs the compiled workflows registered with it.",
+    container: "<strong>Tests:</strong> <code>@premier/testing</code> runs the same runtime in Node on <code>node:sqlite</code> with a clock you advance by hand.",
   };
 
   function bindPipelines() {

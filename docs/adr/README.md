@@ -1,45 +1,47 @@
 # Premier (`premier.dev`) - Architecture Decision Records (ADRs)
 
-**Status:** **v5.4 (Machine-Verified & Adversarial Zero-Regression Hardened)**: Verified across 65+ specialist & red-team subagents plus **20 automated executable gates** (`node conformance/run_all.ts`, `~3s`, pure TypeScript + Rust) in real **Node 24 `node:sqlite`** (DDL + runtime transactions + FTS5/triggers/`VACUUM` + zero-sort query plans), **Node.js V8 ICU**, **Real WebCrypto (`HKDF`/`AES-256-GCM`/`Ed25519`)**, **JSON Schema Draft 2020-12**, **Moore-STIR / RFC 8785 UTF-16 JCS**, and **RFC 8949 CBOR** bijective encode+decode. Covers all **30 ADRs**, **21 DO SQLite System Tables (13 Core + 8 Subsystem, 17 partial indexes)**, **13 Deep Engineering Specs & Machine-Verified Artifacts**, **4 Onboarding & Reference Guides** ([Explained Simply](../EXPLAINED_SIMPLY.md), [Architecture Overview](../ARCHITECTURE_OVERVIEW.md), [FAQ](../FAQ.md), [Glossary](../GLOSSARY.md)), and **zero known contradictions**.
+**Status: design documents.** These 30 ADRs describe the intended design. They are not a description of the code. Each ADR opens with a status line saying what is in the code today, and the Status column below summarises it: 19 are partly implemented and 11 are not implemented. None is implemented in full. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today. Scripts in `spec-simulations/` simulate parts of these designs; a passing simulation says the design is internally consistent, not that the feature exists. Related guides, also design-level: [Explained Simply](../EXPLAINED_SIMPLY.md), [Architecture Overview](../ARCHITECTURE_OVERVIEW.md), [FAQ](../FAQ.md), [Glossary](../GLOSSARY.md).
 
 ## Master ADR Index (30 ADRs)
 
 | ID | Title | Layer | Status |
 | :--- | :--- | :--- | :--- |
-| [ADR-0001](ADR-0001-vision-positioning-and-prior-art-boundaries.md) | Vision, Positioning, Prior-Art Proof & Explicit Non-Goals | Strategy | v5 Hardened |
-| [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md) | Compiler Frontend: Oxc `0.160.x`, Custom CFG IR, Vite 8 Env API & `napi-rs` Hook Filters | Compiler | v5 Hardened |
-| [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md) | Read-Only `TypeOracle` (`tsrs_api`/`tsgo`), 16-Variant `PremierTypeIR` & `premier lsp` | Compiler / DX | v5 Hardened |
-| [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md) | Two-Color Effect Lattice, Value Kinds (`Storable`/`Wire`/`Secret`/`SecretRef`), `E222`/`E243` & Hybrid Guard | Semantics / Safety | v5 Hardened |
-| [ADR-0005](ADR-0005-cfg-lowering-liveness-and-source-maps.md) | AST → ANF-Lite → Small CFG IR → `switch ($f.$pc)`, `CompRecord 0..5`, Retry-Safe `$f.$loop`, `$f.$rng`, Liveness | Compiler Backend | v5 Hardened |
-| [ADR-0006](ADR-0006-wire-rpc-capnweb-and-standard-schema.md) | Wire RPC (`capnweb` Native JSON), `stream` vs `channel`, Dual-Gate WS Revocation + 3m Lease Renewal & Standard Schema v1.1 | Wire / Interop | v5 Hardened |
-| [ADR-0007](ADR-0007-durable-checkpoint-codec-and-r2-spillover.md) | `Premier-CDE` (`DecodeProfile`, `40960`-`40968`), `4 MiB` Streaming Inflate & Key-Version-Isolated Monotonic R2 Spillover | Storage / Codec | v5 Hardened |
-| [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md) | `types.lock`, `labelKind` Semantic Fingerprinting, Forward Lenses & Expand-and-Contract DB Gate | Evolution / CI | v5 Hardened |
-| [ADR-0009](ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md) | Tiered DW Multiplexer, Regional Tier B LRU, Split Executors (Secret-Broker) & `0→1`/`1→0` Presence | Runtime / Versioning | v5 Hardened |
-| [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md) | Authoritative DO SQLite Schema (**13 Core + 8 Subsystem = 21 Tables**), `kv`+`sql` Atomicity, `_premier_compensations` | Runtime / State | v5 Hardened |
-| [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md) | Zero-Lock-In Self-Hosting (`premier serve` on `workerd`+`celld`), `OciContainerAdapter` & `premier replay` v1.5 | Deployment / Replay | v5 Hardened |
-| [ADR-0012](ADR-0012-differential-fuzzing-verification-and-roadmap.md) | 10,000-Program Differential Fuzzer, MIT/Apache-2.0 Workspace Layout, CI Bundle Gates & 4-Stage Roadmap | Verification / Plan | v5 Hardened |
-| [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md) | Security Threat Model, Jurisdiction-Pinned `SealedRef`, Dual-Gate WS Revocation, Per-Tenant `tenant_salt` & Ed25519 | Security | v5 Hardened |
-| [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md) | Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Two-Phase `CANCEL` | Concurrency | v5 Hardened |
-| [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md) | Production Ops, 3.2×-7.7× Billing Optimization, `instanceEpoch`-Tagged Isolate Lease Table (`8/32 MiB`), OTel & Circuit Breakers | Ops / Scale | v5 Hardened |
-| [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md) | Unified `@premier/core` API, `@premier/client` (`<=15 kB`) / `@premier/astro`/`tanstack` (`<=4 kB`), `<20 ms` Testing | DX / API | v5 Hardened |
-| [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md) | Typed Repository Layer, Synchronous `_premier:schema_watermark` KV Boot, `sqlparser 0.64.0` & Drizzle `>=0.44.7` | Storage / ORM | v5 Hardened |
-| [ADR-0018](ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md) | Rust `CfgIr`, Moore-Bisimulation STIR Subtyping (Ground-Only Memo), `DashMap` Guard-Drop FFI & RFC 8785 UTF-16 JCS | Compiler Spec | v5 Hardened |
-| [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md) | Zero-Wake Hibernatable `channel` Protocol, Credit-Based `stream`/SSE, `premier.config.ts` → `cf` 1.0 `cloudflare.config.ts` & `--json` CLI | Wire / CLI | v5.4 Hardened |
-| [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) | `premier.mcp` v2 + Untrusted Code Mode, True O(1) `continueAsNew` + Chunk Reaping, 2-Phase `@premier/ai` (`usd_nanos`) & `PRMR` | AI / Agents | v5 Hardened |
-| [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md) | Jurisdictional Residency (`eu`/`fedramp`), Smart Placement Guard, Promoted LIFO Sagas (`blob_ids_json`) & Memory Budgets | Compliance / Scale | v5 Hardened |
-| [ADR-0022](ADR-0022-ecosystem-migration-and-adoption-guides.md) | Ecosystem Migration & Incremental Adoption Guides (Temporal, CF Workflows, Vercel WDK, Inngest, Astro, Hono, TanStack, Next.js) | Adoption / Interop | v5 Hardened |
-| [ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md) | Durable V8-Verified DST/Dateline-Safe Cron (`premier.schedule`), Concurrency/Fair Queues/GCRA (`premier.limiter`), Debounce & Throttle | Scheduling / Flow | v5 Hardened |
-| [ADR-0024](ADR-0024-lsp-stateful-hmr-and-wasm-playground.md) | Developer Tooling: `premier lsp` 10 Quick-Fixes & Inlay Hints, Stateful `premier dev` HMR & `<=1.8 MiB` Browser WASM Playground | Tooling / DX | v5 Hardened |
-| [ADR-0025](ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md) | Disaster Recovery (Fail-Closed 30d PITR + 37d `DECRYPT_ONLY` & `min_active_kid`), `<60s` Fenced GDPR Shred & `<5s` Blue/Green `celld` | DR / Compliance | v5.4 Hardened |
-| [ADR-0026](ADR-0026-observability-cost-attribution-and-doctor.md) | Observability (`premier.*` OTel, Closed Metric Labels), Eviction-Safe `usd_nanos` Cost Attribution & Read-Only `premier doctor` | Observability / FinOps | v5.4 Hardened |
-| [ADR-0027](ADR-0027-webhooks-outbound-delivery-and-edge-gate.md) | Multi-Tenant Webhooks (`premier.webhook`), AEAD Per-Tenant Secrets, Atomic `HALF_OPEN` CAS & Split-Runtime `PremierOutboundGuard` | Webhooks / Events | v5.4 Hardened |
-| [ADR-0028](ADR-0028-static-assets-uploads-and-media-pipelines.md) | Edge Static Assets, Full-Stack Route Precedence, Staging-to-Immutable `CopyObject If-Match` Uploads (`premier.upload`) & Media Pipelines | Assets / Media | v5.4 Hardened |
-| [ADR-0029](ADR-0029-per-tenant-fts5-and-hybrid-rag.md) | Per-Tenant Full-Text Search (`FTS5`), Two-Tier Quantized Vector Retrieval, Hybrid RRF (`k=60`) & Co-Transactional Agent Memory | Search / RAG | v5.4 Hardened |
-| [ADR-0030](ADR-0030-composable-auth-rbac-and-sso.md) | Composable Zero-Trust Edge Auth (`premier.auth`), CSRF/CSWSH, Sharded `UserSessionCell`/`ApiKeyCell`, Scoped API Keys & `<2s` SCIM | Auth / Security | v5.4 Hardened |
+| [ADR-0001](ADR-0001-vision-positioning-and-prior-art-boundaries.md) | Vision, Positioning, Prior-Art Proof & Explicit Non-Goals | Strategy | Partly implemented |
+| [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md) | Compiler Frontend: Oxc `0.160.x`, Custom CFG IR, Vite 8 Env API & `napi-rs` Hook Filters | Compiler | Partly implemented |
+| [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md) | Read-Only `TypeOracle` (`tsrs_api`/`tsgo`), 16-Variant `PremierTypeIR` & `premier lsp` | Compiler / DX | Partly implemented |
+| [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md) | Two-Color Effect Lattice, Value Kinds (`Storable`/`Wire`/`Secret`/`SecretRef`), `E222`/`E243` & Hybrid Guard | Semantics / Safety | Partly implemented |
+| [ADR-0005](ADR-0005-cfg-lowering-liveness-and-source-maps.md) | AST → ANF-Lite → Small CFG IR → `switch ($f.$pc)`, `CompRecord 0..5`, Retry-Safe `$f.$loop`, `$f.$rng`, Liveness | Compiler Backend | Partly implemented |
+| [ADR-0006](ADR-0006-wire-rpc-capnweb-and-standard-schema.md) | Wire RPC (`capnweb` Native JSON), `stream` vs `channel`, Dual-Gate WS Revocation + 3m Lease Renewal & Standard Schema v1.1 | Wire / Interop | Partly implemented |
+| [ADR-0007](ADR-0007-durable-checkpoint-codec-and-r2-spillover.md) | `Premier-CDE` (`DecodeProfile`, `40960`-`40968`), `4 MiB` Streaming Inflate & Key-Version-Isolated Monotonic R2 Spillover | Storage / Codec | Partly implemented |
+| [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md) | `types.lock`, `labelKind` Semantic Fingerprinting, Forward Lenses & Expand-and-Contract DB Gate | Evolution / CI | Not implemented |
+| [ADR-0009](ADR-0009-bounded-dynamic-worker-multiplexer-and-versions-cli.md) | Tiered DW Multiplexer, Regional Tier B LRU, Split Executors (Secret-Broker) & `0→1`/`1→0` Presence | Runtime / Versioning | Not implemented |
+| [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md) | Authoritative DO SQLite Schema (**13 Core + 8 Subsystem = 21 Tables**), `kv`+`sql` Atomicity, `_premier_compensations` | Runtime / State | Partly implemented |
+| [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md) | Zero-Lock-In Self-Hosting (`premier serve` on `workerd`+`celld`), `OciContainerAdapter` & `premier replay` v1.5 | Deployment / Replay | Not implemented |
+| [ADR-0012](ADR-0012-differential-fuzzing-verification-and-roadmap.md) | 10,000-Program Differential Fuzzer, MIT/Apache-2.0 Workspace Layout, CI Bundle Gates & 4-Stage Roadmap | Verification / Plan | Partly implemented |
+| [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md) | Security Threat Model, Jurisdiction-Pinned `SealedRef`, Dual-Gate WS Revocation, Per-Tenant `tenant_salt` & Ed25519 | Security | Partly implemented |
+| [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md) | Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Two-Phase `CANCEL` | Concurrency | Partly implemented |
+| [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md) | Production Ops, 3.2×-7.7× Billing Optimization (modelled), `instanceEpoch`-Tagged Isolate Lease Table (`8/32 MiB`), OTel & Circuit Breakers | Ops / Scale | Partly implemented |
+| [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md) | Unified `@premier/core` API, `@premier/client` (`<=15 kB`) / `@premier/astro`/`tanstack` (`<=4 kB`), `<20 ms` Testing | DX / API | Partly implemented |
+| [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md) | Typed Repository Layer, Synchronous `_premier:schema_watermark` KV Boot, `sqlparser 0.64.0` & Drizzle `>=0.44.7` | Storage / ORM | Not implemented |
+| [ADR-0018](ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md) | Rust `CfgIr`, Moore-Bisimulation STIR Subtyping (Ground-Only Memo), `DashMap` Guard-Drop FFI & RFC 8785 UTF-16 JCS | Compiler Spec | Partly implemented |
+| [ADR-0019](ADR-0019-wire-protocols-config-and-cli.md) | Zero-Wake Hibernatable `channel` Protocol, Credit-Based `stream`/SSE, `premier.config.ts` → `cf` 1.0 `cloudflare.config.ts` & `--json` CLI | Wire / CLI | Partly implemented |
+| [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) | `premier.mcp` v2 + Untrusted Code Mode, True O(1) `continueAsNew` + Chunk Reaping, 2-Phase `@premier/ai` (`usd_nanos`) & `PRMR` | AI / Agents | Partly implemented |
+| [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md) | Jurisdictional Residency (`eu`/`fedramp`), Smart Placement Guard, Promoted LIFO Sagas (`blob_ids_json`) & Memory Budgets | Compliance / Scale | Partly implemented |
+| [ADR-0022](ADR-0022-ecosystem-migration-and-adoption-guides.md) | Ecosystem Migration & Incremental Adoption Guides (Temporal, CF Workflows, Vercel WDK, Inngest, Astro, Hono, TanStack, Next.js) | Adoption / Interop | Not implemented |
+| [ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md) | Durable V8-Verified DST/Dateline-Safe Cron (`premier.schedule`), Concurrency/Fair Queues/GCRA (`premier.limiter`), Debounce & Throttle | Scheduling / Flow | Partly implemented |
+| [ADR-0024](ADR-0024-lsp-stateful-hmr-and-wasm-playground.md) | Developer Tooling: `premier lsp` 10 Quick-Fixes & Inlay Hints, Stateful `premier dev` HMR & `<=1.8 MiB` Browser WASM Playground | Tooling / DX | Partly implemented |
+| [ADR-0025](ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md) | Disaster Recovery (Fail-Closed 30d PITR + 37d `DECRYPT_ONLY` & `min_active_kid`), `<60s` Fenced GDPR Shred & `<5s` Blue/Green `celld` | DR / Compliance | Not implemented |
+| [ADR-0026](ADR-0026-observability-cost-attribution-and-doctor.md) | Observability (`premier.*` OTel, Closed Metric Labels), Eviction-Safe `usd_nanos` Cost Attribution & Read-Only `premier doctor` | Observability / FinOps | Not implemented |
+| [ADR-0027](ADR-0027-webhooks-outbound-delivery-and-edge-gate.md) | Multi-Tenant Webhooks (`premier.webhook`), AEAD Per-Tenant Secrets, Atomic `HALF_OPEN` CAS & Split-Runtime `PremierOutboundGuard` | Webhooks / Events | Not implemented |
+| [ADR-0028](ADR-0028-static-assets-uploads-and-media-pipelines.md) | Edge Static Assets, Full-Stack Route Precedence, Staging-to-Immutable `CopyObject If-Match` Uploads (`premier.upload`) & Media Pipelines | Assets / Media | Not implemented |
+| [ADR-0029](ADR-0029-per-tenant-fts5-and-hybrid-rag.md) | Per-Tenant Full-Text Search (`FTS5`), Two-Tier Quantized Vector Retrieval, Hybrid RRF (`k=60`) & Co-Transactional Agent Memory | Search / RAG | Not implemented |
+| [ADR-0030](ADR-0030-composable-auth-rbac-and-sso.md) | Composable Zero-Trust Edge Auth (`premier.auth`), CSRF/CSWSH, Sharded `UserSessionCell`/`ApiKeyCell`, Scoped API Keys & `<2s` SCIM | Auth / Security | Not implemented |
 
 ---
 
 ## Canonical Diagnostic Code Registry (`PREMIER_E101`-`E519`, `PREMIER_W301`-`W302`)
+
+> **Design registry.** This table reserves codes for the whole design. The compiler and runtime emit only a subset of them, and the runtime also emits named codes (`PREMIER_E_...`) that are not in this table. The codes the code emits today, with their meaning, are listed in [errors.mdx](../../apps/docs/src/content/docs/docs/errors.mdx). The Tier column refers to the design's analysis tiers; the analysis in the code is syntactic.
 
 | Code | Tier | Category | Authoritative ADR |
 | :--- | :---: | :--- | :--- |
@@ -79,6 +81,8 @@
 ---
 
 ## Fifteen Non-Negotiable Architectural Invariants (Cross-ADR Contract v5)
+
+> **Design goals.** These are the rules the design sets for itself. Most of the mechanisms they name are not built, and the figures in them are targets, not measurements. See the Status column above for each ADR.
 
 1. **100% Standard TypeScript & 100% MIT/Apache-2.0:** Zero custom syntax, zero string directives, zero TS decorators, DCO-only contributions, and zero BSL/SSPL dependencies.
 2. **Explicit Boundaries & Default-Deny Auth:** Every entrypoint/schedule/limiter/webhook/upload defaults to `internal` / `private`; external calls require `ctx.auth`, Edge verification gate, or jurisdiction-pinned `kid`-tagged HMAC `SealedRef<T>` (`Tag 40964`, ADR-0013, ADR-0021, ADR-0027, ADR-0028).

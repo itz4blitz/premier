@@ -1,5 +1,9 @@
 # ADR-0009: Tiered Dynamic Worker Multiplexer, Version-Sharded Offload, Ed25519 Manifests & `premier versions` CLI
 
+> **Status: design document, not implemented.** There is no Dynamic Worker multiplexer, version pinning or versions CLI in the code. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Status:** Proposed (v3 - Round 6 & Round 7E Hardened)
 - **Date:** 2026-12-09
 - **Deciders:** Premier Runtime, Security & Versioning Architecture

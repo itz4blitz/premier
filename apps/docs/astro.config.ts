@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Astro + Starlight configuration for premier.dev (Cloudflare Workers Static Assets + Live API)
+// Astro + Starlight configuration for premier.dev (a static site)
 
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
@@ -13,7 +13,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "premier",
-      description: "Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically.",
+      description: "A compiler and runtime that turn async TypeScript functions into resumable state machines on Cloudflare Durable Objects. Early v0.1, not on npm yet.",
       favicon: "/favicon.svg",
       logo: {
         src: "./src/assets/premier-mark.svg",
@@ -70,10 +70,10 @@ export default defineConfig({
           label: "Guides",
           items: [
             { label: "Calling From Your App", slug: "docs/calling-from-your-app" },
-            { label: "Real-World Recipes", slug: "docs/recipes" },
+            { label: "Recipes", slug: "docs/recipes" },
             { label: "Workflows", slug: "docs/workflows" },
             { label: "Undo & Rollback", slug: "docs/sagas" },
-            { label: "WebSockets, Schedules & AI", slug: "docs/primitives" },
+            { label: "Cron, Limits, AI & Codec", slug: "docs/primitives" },
             { label: "Secrets & Security", slug: "docs/security" },
             { label: "Testing", slug: "docs/testing" },
             { label: "Deploy", slug: "docs/deploy" },
@@ -87,6 +87,7 @@ export default defineConfig({
             { label: "Error Codes", slug: "docs/errors" },
             { label: "FAQ", slug: "docs/faq" },
             { label: "Glossary", slug: "docs/glossary" },
+            { label: "Compiler Examples", link: "/playground" },
           ],
         },
       ],

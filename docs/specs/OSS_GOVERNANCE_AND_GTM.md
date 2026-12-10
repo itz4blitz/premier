@@ -1,5 +1,9 @@
 # Premier Open-Source Governance, RFC Process, Contributor Onboarding & Public GTM Playbook
 
+> **Status: design document, partly implemented.** In effect today: the dual license and DCO sign-off by convention. The RFC process, working groups, license gates, release policy and launch plan are intentions. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+>
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premier/cde`); `premier_native` and `napi-rs` bindings; `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); the framework adapter packages; `packages/compiler-fuzz`; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+
 - **Document Path:** `docs/specs/OSS_GOVERNANCE_AND_GTM.md`
 - **Status:** Normative (Public Specification)
 - **Applies To:** All crates, packages, CLIs, protocols, and community repositories under `premier.dev`
@@ -47,9 +51,11 @@ Premier makes three binding open-source commitments:
 ### 1.3 Zero-CLA Contributions (DCO Only)
 
 Premier does **not** require a Contributor License Agreement (CLA). Instead, Premier uses the **Developer Certificate of Origin (DCO 1.1)**:
-- Contributors retain copyright and certify their right to contribute under `MIT OR Apache-2.0` via `git commit -s` (`Signed-off-by: Name <email>`), checked automatically on every PR.
+- Contributors retain copyright and certify their right to contribute under `MIT OR Apache-2.0` via `git commit -s` (`Signed-off-by: Name <email>`). Today this is a convention that reviewers check by hand; no CI job or bot verifies the sign-off.
 
 ### 1.4 Automated License Hygiene (`cargo-deny` & JS License Gate)
+
+> **Planned.** `deny.toml` is in the repository, but no CI job runs `cargo deny` and there is no `check:licenses` script.
 
 - **Rust (`deny.toml` via `cargo deny check licenses advisories bans sources`):** Allow-list only (`MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Zlib`, `BSL-1.0`, `CC0-1.0`); `copyleft = "deny"`; explicitly forbids `GPL-*`, `AGPL-*`, `LGPL-*`, `SSPL-*`, `BUSL-*`, `Elastic-2.0`.
 - **TypeScript (`pnpm run check:licenses`):** Enforces the same permissive SPDX allow-list across every transitive runtime dependency.
@@ -110,8 +116,8 @@ Compatibility in Premier covers **four distinct contracts**:
 
 ## 4. Security Disclosure Policy (`SECURITY.md` Template)
 
-- **Private Reporting Only:** GitHub Security Advisories (`https://github.com/itz4blitz/premier/security/advisories/new`) or `security@premier.dev` (PGP key at `https://premier.dev/.well-known/pgp-key.txt`).
-- **Response & Patch SLAs:**
+- **Private Reporting Only:** GitHub private vulnerability reporting (`https://github.com/itz4blitz/premier/security/advisories/new`) is the single channel. There is no security email address and no PGP key. [SECURITY.md](../../SECURITY.md) is the policy in force.
+- **Response & Patch Targets (planned; SECURITY.md makes no response-time promise today):**
   - **Acknowledgement:** `<= 24 hours`
   - **Triage & CVSS v3.1 Classification:** `<= 72 hours`
   - **Critical Patch (CVSS 9.0-10.0):** `<= 7 days`

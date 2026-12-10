@@ -1,96 +1,134 @@
 # Contributing to Premier
 
-Thank you for your interest in contributing to **Premier (`premier.dev`)**! Premier is a 100% open-source Rust + TypeScript project dual-licensed under **MIT OR Apache-2.0** (no BSL/SSPL, no CLA).
+Premier is a Rust compiler and a set of TypeScript packages, dual-licensed under `MIT OR Apache-2.0`. There is no CLA.
 
-## Repository Layout
+The project is early. Nothing is published to npm and the API may change. Read the Status section of the [README](README.md) before you start, so you know which parts exist. The documents under `docs/` are design documents; many describe things that are not built.
 
-Premier is organized as a 9-crate Rust workspace and a TypeScript monorepo (see [V0_1_IMPLEMENTATION_BLUEPRINT.md](docs/specs/V0_1_IMPLEMENTATION_BLUEPRINT.md) and [OSS_GOVERNANCE_AND_GTM.md](docs/specs/OSS_GOVERNANCE_AND_GTM.md)):
+## Repository layout
 
-### Rust Workspace (`crates/`)
+### Rust workspace (`crates/`)
 
-| Crate | Responsibility |
+Seven crates, listed in the root `Cargo.toml`. Edition 2024, Rust 1.88 or newer. None is published to crates.io.
+
+| Crate | What it does |
 | --- | --- |
-| `premier_oxc` | Oxc `0.160.x` TypeScript/JavaScript parsing and AST extraction |
-| `premier_type_oracle` | Read-only `TypeOracle` (`tsrs_api`/`tsgo`), 16-variant `PremierTypeIR`, and diagnostics |
-| `premier_ir` | ANF-Lite, small CFG IR, and Moore-bisimulation STIR |
-| `premier_analyzer` | Two-color effect lattice (`Async`/`Durable`), value kinds (`Storable`/`Wire`/`Secret`), and `sqlparser 0.64.0` validation |
-| `premier_lower` | CFG lowering to `switch ($f.$pc)` state machines, Standard Schema v1.1 codegen, and `wrangler.jsonc` emission |
-| `premier_lock` | Deterministic RFC 8785 JCS `types.lock` generation, coinductive `is_subtype` Class A/B/C diffing |
-| `premier_cde` | Canonical Deterministic Encoding (`Premier-CDE` `PC\x01`) Rust codec and strict `DecodeProfile` |
-| `premier_native` | `napi-rs` native bindings bridging Rust compiler passes to Node.js / Vite 8 Rolldown |
-| `premier_cli` | `premier` CLI (`dev`, `build`, `check`, `deploy`, `serve`, `versions`, `restore`, `doctor`, `lsp`) |
+| `premier_oxc` | Parses TypeScript with Oxc, maps byte offsets to lines and columns, and holds most of the syntactic lints, including the SQL string check built on `sqlparser`. |
+| `premier_analyzer` | The lints that classify a binding from syntax: a raw `await` in a durable function, and a step that returns a `Secret` or a wire value. |
+| `premier_ir` | The control-flow graph IR: builds it from the Oxc AST, computes liveness and the exception table, and compares two versions of a function for replay compatibility. |
+| `premier_lower` | Emits the compiled module: a `switch ($f.$pc)` state machine per durable function, with its metadata. |
+| `premier_lock` | Checks the integrity hash of a `types.lock` file (RFC 8785 canonical JSON, SHA-256). It does not generate lock files. |
+| `premier_lsp` | The `premier-lsp` binary: a small language server that reports the compiler's diagnostics and offers quick-fixes. |
+| `premier_compiler_cli` | The `premier-compile` binary: `check`, `compile`, `inspect` and `lock-verify`. `@premier/cli` runs it. |
 
-### TypeScript Packages (`packages/`)
+### TypeScript packages (`packages/`)
 
-| Package | Responsibility |
+All are at version 0.1.0 and unpublished. Each has a README.
+
+| Package | What it does |
 | --- | --- |
-| `@premier/core` | Decorator-free public DSL (`premier.cell`, `premier.durable`, `premier.webhook`, `premier.upload`, `Secret<T>`) |
-| `@premier/client` | Lightweight typed Cap'n Web HTTP Batch, `channel` & `stream` browser client (`<= 15 kB` min+gzip) |
-| `@premier/runtime` | Cell DO runtime, Alarm Pump, `instanceEpoch` lease table, `PremierOutboundGuard`, and 21-table SQLite engine |
-| `@premier/cde` | Zero-dep, zero-`eval` TypeScript `Premier-CDE` codec (~3.5 kB), `DecodeProfile`, and `SealedRef` (`Tag 40964`) |
-| `@premier/testing` | `<20 ms` Vitest local harness, `VirtualClock`, crash simulator, and deterministic fixtures |
-| `@premier/vite` | Vite 8 Environment API plugin for compilation, stateful Class A/B/C HMR, and route precedence |
-| `@premier/astro` | Astro integration and edge/SSR adapter (`<= 4 kB` min+gzip) |
-| `@premier/ai` | Durable LLM split-plane steps (`usd_nanos` 2-phase ledger), HITL approvals, and `premier.mcp` v2 + Code Mode |
-| `@premier/react` | React hooks, Suspense/streaming helpers, and channel bindings (`<= 4 kB` min+gzip) |
+| `@premier/core` | The authoring API and types: `premier.durable`, the durable context, `Secret`. |
+| `@premier/cde` | The checkpoint codec: encodes and decodes workflow state. |
+| `@premier/runtime` | Runs compiled workflows on Cloudflare Durable Objects with SQLite storage. Also holds the cron and rate-limit functions and the signing helpers. |
+| `@premier/client` | A small RPC client for cells, with no dependencies. |
+| `@premier/ai` | `durableGenerate`: a model call that is stored as a step and charged to a cost ledger. |
+| `@premier/testing` | An in-memory test runtime: virtual clock, eviction and crash injection. |
+| `@premier/cli` | The `premier` command. It finds the compiler binary and runs it. |
+| `@premier/vite` | A Vite plugin that compiles cell files in server builds and keeps them out of client bundles. |
+| `create-premier` | Writes a starter project. |
+| `@premier/compiler-<os>-<cpu>` | Five packages under `packages/compiler-binaries/`, one per platform. Each holds only the `premier-compile` binary, which is put in place at release time and never committed. `packages/compiler-binaries/generate.ts` writes them. |
 
-## Prerequisites & Local Setup
+### Everything else
 
-- **Rust:** latest `stable` toolchain (via `rustup`) with `rustfmt` and `clippy`
-- **Node.js:** `22+` (LTS)
-- **Package manager:** `pnpm` (version pinned via `packageManager` in root `package.json`)
+| Path | What it is |
+| --- | --- |
+| `apps/docs` | The documentation site (Astro and Starlight). `apps/docs/scripts/generate-playground.ts` regenerates the compiler examples shown on the site. |
+| `examples/ai-approval-agent` | A worked example with its compiled output committed. |
+| `tests/e2e` | End-to-end tests: compiler, runtime, Cloudflare layer (including one run inside `workerd`), deploy safety, hardening. |
+| `spec-simulations` | Executable simulations of design documents. `shipped_*.ts` scripts check shipped code; `sim_*.ts` scripts model a design and run no shipped code. See its README. |
+| `scripts` | The repository checks described below. |
+| `docs` | Design documents: ADRs and specifications. Each opens with a status line that says how much of it is in the code. |
+
+## Setup
+
+You need:
+
+- Node.js 24 or newer (`engines` in the root `package.json`). The scripts are TypeScript files run directly by `node`.
+- pnpm 10 or newer. CI uses pnpm 12.
+- A stable Rust toolchain, 1.88 or newer, with `clippy`.
 
 ```bash
 git clone https://github.com/itz4blitz/premier.git
 cd premier
 pnpm install
-cargo build --workspace
+cargo build -p premier_compiler_cli
 ```
 
-## Running Tests & CI Merge Gates
+Build the compiler before running the TypeScript tests: many of them compile workflows with it.
 
-Run the core test suites locally before opening a pull request:
+## Scripts
+
+These are the scripts in the root `package.json`.
+
+| Command | What it runs |
+| --- | --- |
+| `pnpm run build` | `tsc` build of every package in `packages/` to its `dist/`. |
+| `pnpm typecheck` | `tsc -p tsconfig.json --noEmit` over the workspace. |
+| `pnpm test:rust` | `cargo build -p premier_compiler_cli`, then `cargo test --workspace`. |
+| `pnpm test:ts` | `node --test` over `tests/e2e/**/*.test.ts` and `packages/*/test/*.test.ts`. |
+| `pnpm test:fuzz` | `scripts/fuzz-differential.ts`: generates random workflows and compares plain execution with compiled execution, with and without cold starts. `--count`, `--seed` and `--print` are documented at the top of the file. |
+| `pnpm smoke:pack` | `scripts/pack-smoke.ts`: builds and packs the packages, installs the tarballs in a temporary directory, scaffolds a project with `create-premier`, then compiles and tests it. Needs network access for third-party dependencies. `--keep` leaves the directory in place. |
+| `pnpm check:sizes` | `scripts/check-bundle-sizes.ts`: bundles each package with esbuild and fails if the gzipped size is over the limit set in that file, or if a forbidden construct such as `eval` appears. |
+| `pnpm check:invariants` | `scripts/check-invariants.ts`: the repository rules listed below. |
+| `pnpm test:spec-sims` | `spec-simulations/run_all.ts`: Markdown link checks, checks of shipped code against the design documents, and simulations of designs. |
+| `pnpm time:loop` | `scripts/time-local-loop.ts`: times scaffold, check, compile and one crash test on your machine and prints the result. It has no budget and is not part of `pnpm test`. |
+| `pnpm test` | Every script above except `build` and `time:loop`. |
+
+The docs site has its own build: `pnpm --filter @premier/docs build`.
+
+## Before you open a pull request
+
+Run these. CI runs the Rust and TypeScript suites on Linux, macOS and Windows (`.github/workflows/ci.yml`).
 
 ```bash
-cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 pnpm test
-pnpm lint
+pnpm --filter @premier/docs build   # if you touched apps/docs
 ```
 
-Every pull request must pass all CI merge gates before merging:
+`scripts/check-invariants.ts` fails the build when:
 
-| Gate | Requirement |
-| --- | --- |
-| **Rust & TS Test Suites** | `cargo test --workspace` and `pnpm test` pass cleanly across all supported targets |
-| **CDE TV/AV Parity** | All 12 Test Vectors (`TV-01`-`TV-12`) and 10 Adversarial Reject Vectors (`AV-01`-`AV-10`) produce byte-identical results across `premier_cde` (Rust) and `@premier/cde` (TypeScript) |
-| **SQLite DDL & `types.lock` Verification** | Authoritative 21-table SQLite DDL (`17` partial indexes, `0` non-partial) and Draft 2020-12 `types.lock` schema validate cleanly |
-| **`+1 rowsWritten` Budget** | Runtime storage benchmarks enforce the strict `+1 rowsWritten` write-amplification blocker |
-| **Bundle Size Gates** | `@premier/client <= 15 kB` min+gzip; framework adapters (`@premier/astro`, `@premier/react`, `@premier/tanstack`) `<= 4 kB` min+gzip; Playground WASM core `<= 1.8 MiB` Brotli |
-| **60s TTFD Gate** | End-to-end `create-premier` → Vitest → live deploy smoke suite completes in `<= 60` seconds |
+- a `.mjs`, `.cjs` or `.py` file exists (the repository is Rust and TypeScript only);
+- a `.rs` or `.ts` file outside `docs/` does not start with `// SPDX-License-Identifier: MIT OR Apache-2.0`;
+- any text file contains an em dash or an en dash;
+- a file under `packages/` contains `PRAGMA user_version` (Durable Object SQLite does not allow it);
+- the crates in `crates/` are not exactly the seven Cargo workspace members.
 
-## Pull Request Process & DCO 1.1 Sign-Off
+Other things to keep true:
 
-1. Keep PRs focused, include regression tests for bug fixes, and update relevant ADRs or test vectors.
-2. **DCO 1.1 Sign-Off Required (No CLA):** Every commit must include a Developer Certificate of Origin 1.1 `Signed-off-by:` trailer certifying that you have the right to submit the work under Premier's dual **MIT OR Apache-2.0** license:
+- A bug fix comes with a test that fails without it.
+- If you change the compiler's output, run `node apps/docs/scripts/generate-playground.ts` and commit the updated `apps/docs/src/data/playground.json`. Recompile `examples/ai-approval-agent` if its output changed.
+- If a package grows past its size limit on purpose, raise the limit in `scripts/check-bundle-sizes.ts` in the same change.
+- Documentation states what the code does. If you write about something that is not built, say so, and put it in a design document under `docs/`, not in the README or the site.
+
+## Sign-off (DCO)
+
+Every commit carries a `Signed-off-by:` trailer, which certifies under the [Developer Certificate of Origin 1.1](https://developercertificate.org/) that you have the right to submit the work under the project's licenses.
 
 ```bash
-git commit -s -m "feat(cde): enforce max nesting depth in DecodeProfile"
+git commit -s -m "fix(cde): reject a truncated header"
 ```
 
-If you forgot `-s` on earlier commits, amend them with `git rebase --signoff main` before pushing.
+If you forgot `-s`, run `git rebase --signoff main` before pushing. No CI job checks the trailer today; reviewers do.
 
-## RFC Process (`docs/adr/`)
+## Design changes
 
-For breaking changes, wire/lockfile format changes (`Premier-CDE`, `types.lock`), new trust boundaries, or major architectural changes, open an RFC PR in `docs/adr/ADR-NNNN-short-title.md` before writing implementation code. Each RFC uses five required sections:
+There is no formal RFC process yet. For a change to a wire format, the checkpoint format, a trust boundary, or the public API, open an issue first and describe the change and what it breaks. If the change is accepted, add or update an ADR in `docs/adr/` and keep its status line accurate.
 
-1. **Context & Problem Statement**: Motivation, constraints, and non-goals.
-2. **Design & Architecture**: Proposed APIs, IR/wire changes, and affected crates/packages.
-3. **Security & Trust Boundary Impact**: Explicit assessment across boundaries `B1`-`B6` (see [SECURITY.md](SECURITY.md)).
-4. **Compatibility, Performance & Gate Impact**: Effect on `types.lock`, CDE TV/AV parity, `+1 rowsWritten`, bundle budgets, and 60s TTFD.
-5. **Alternatives Considered & Rollout Plan**: Tradeoffs, migration path, and test strategy.
+## Releases
 
-## Security & Community
+Pushing a version tag runs `.github/workflows/release.yml`. It builds the compiler for five platforms, sets every package to the tag's version, runs the pack-and-install smoke test, and publishes to npm only if the repository has an `NPM_TOKEN` secret. No release has been published.
 
-- Never disclose security vulnerabilities in public issues or PRs; follow [SECURITY.md](SECURITY.md).
-- Be respectful, constructive, and direct in reviews and discussions. All contributors are expected to uphold a welcoming open-source engineering environment.
+## Security and conduct
+
+- Do not report a vulnerability in a public issue or pull request. Follow [SECURITY.md](SECURITY.md).
+- Be respectful and direct in reviews and discussions.

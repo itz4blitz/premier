@@ -1,39 +1,39 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Interactive step execution & crash recovery visualizer for /docs/architecture (plain English)
+// Animated illustration of one turn and of a crash during a step, for /docs/architecture. Not a measurement.
 ---
 
 <div class="pm-turn not-content" data-turn>
   <div class="pm-turn-head">
     <div class="pm-status-pill" data-turn-status>
       <span class="pm-pulse"></span>
-      <span data-status-text>Sleeping (zero idle cost)</span>
+      <span data-status-text>Waiting (nothing running)</span>
     </div>
     <div class="pm-turn-actions">
-      <button type="button" class="pm-btn" data-action="run">Run Turn</button>
-      <button type="button" class="pm-btn pm-btn-warn" data-action="crash">Simulate Crash</button>
+      <button type="button" class="pm-btn" data-action="run">Play a turn</button>
+      <button type="button" class="pm-btn pm-btn-warn" data-action="crash">Play a crash</button>
     </div>
   </div>
 
   <div class="pm-phases">
     <div class="pm-phase" data-phase="1">
-      <span class="pm-phase-num">Step 1 &middot; Wake Up</span>
-      <strong>Load Bookmark</strong>
-      <p>Reads your saved local variables from SQLite and locks any AI budget before calling out.</p>
+      <span class="pm-phase-num">Phase 1 &middot; Wake</span>
+      <strong>Load the frame</strong>
+      <p>Reads the stored program counter and live variables from SQLite.</p>
     </div>
     <div class="pm-phase" data-phase="2">
-      <span class="pm-phase-num">Step 2 &middot; External Call</span>
-      <strong>Run API Call</strong>
-      <p>Runs your <code>ctx.step</code> (Stripe, HTTP, AI, email) without holding any database lock.</p>
+      <span class="pm-phase-num">Phase 2 &middot; Run</span>
+      <strong>Run the step</strong>
+      <p>Runs your <code>ctx.step</code> function. No database transaction is open while it runs.</p>
     </div>
     <div class="pm-phase" data-phase="3">
-      <span class="pm-phase-num">Step 3 &middot; Save &amp; Sleep</span>
-      <strong>Save Bookmark</strong>
-      <p>Saves the step result, schedules the next timer if needed, and goes back to free idle sleep.</p>
+      <span class="pm-phase-num">Phase 3 &middot; Commit</span>
+      <strong>Store the result</strong>
+      <p>Stores the step result and the new frame in one transaction, then sets the alarm for the next timer.</p>
     </div>
   </div>
 
-  <div class="pm-log" data-turn-log>Click <strong>Run Turn</strong> or <strong>Simulate Crash</strong> to see how Premier recovers without replaying finished steps.</div>
+  <div class="pm-log" data-turn-log>This is an animation of the order of events, not a live system. Press <strong>Play a turn</strong> or <strong>Play a crash</strong>.</div>
 </div>
 
 <script>
@@ -60,23 +60,23 @@
         if (busy) return;
         busy = true;
         statusPill?.classList.add("awake");
-        if (statusText) statusText.textContent = "Awake \u00b7 running step";
+        if (statusText) statusText.textContent = "Running a turn";
         highlight(1);
-        if (log) log.innerHTML = "<strong>Step 1:</strong> Woke up in under 1 ms and loaded the saved bookmark right where it paused.";
+        if (log) log.innerHTML = "<strong>Phase 1:</strong> The stored frame is loaded. The state machine continues at its program counter.";
         await sleep(750);
 
         highlight(2);
-        if (log) log.innerHTML = "<strong>Step 2:</strong> Running <code>ctx.step(\"capture\")</code> with zero database lock held.";
+        if (log) log.innerHTML = "<strong>Phase 2:</strong> <code>ctx.step(\"capture\")</code> runs, outside any transaction.";
         await sleep(850);
 
         highlight(3);
-        if (log) log.innerHTML = "<strong>Step 3:</strong> Saved the result in one atomic write and set the next wakeup timer.";
+        if (log) log.innerHTML = "<strong>Phase 3:</strong> The result and the new frame are stored in one transaction. The alarm is set.";
         await sleep(750);
 
         highlight(null);
         statusPill?.classList.remove("awake");
-        if (statusText) statusText.textContent = "Sleeping (zero idle cost)";
-        if (log) log.innerHTML = "<strong>Done:</strong> Back to free idle sleep until the next event or timer.";
+        if (statusText) statusText.textContent = "Waiting (nothing running)";
+        if (log) log.innerHTML = "<strong>Done:</strong> Nothing runs until the next event or alarm.";
         busy = false;
       });
 
@@ -84,28 +84,28 @@
         if (busy) return;
         busy = true;
         statusPill?.classList.add("awake");
-        if (statusText) statusText.textContent = "Awake \u00b7 calling external API";
+        if (statusText) statusText.textContent = "Running a step";
         highlight(2);
-        if (log) log.innerHTML = "<strong>Step 2:</strong> Running <code>ctx.step(\"hold\")</code>... simulating a sudden server crash!";
+        if (log) log.innerHTML = "<strong>Phase 2:</strong> <code>ctx.step(\"hold\")</code> is running when the process dies.";
         await sleep(700);
 
         highlight(2, true);
-        if (statusText) statusText.textContent = "Server crashed \u00b7 RAM wiped";
-        if (log) log.innerHTML = "<strong>Crashed:</strong> Memory is gone, but every earlier step is already safely saved in SQLite.";
+        if (statusText) statusText.textContent = "Process gone";
+        if (log) log.innerHTML = "<strong>Crashed:</strong> Memory is gone. The results of earlier steps are in SQLite. This step had not committed.";
         await sleep(850);
 
         highlight(1);
-        if (statusText) statusText.textContent = "Recovered in 0.4 ms";
-        if (log) log.innerHTML = "<strong>Recovered:</strong> Jumped straight to the unfinished step (<strong>0 earlier steps re-run</strong>) and retried safely.";
+        if (statusText) statusText.textContent = "Cold start";
+        if (log) log.innerHTML = "<strong>Cold start:</strong> The frame is loaded and the unfinished step runs again with the same idempotency key. Earlier steps are not run again.";
         await sleep(900);
 
         highlight(3);
-        if (log) log.innerHTML = "<strong>Step 3:</strong> Saved the new bookmark and went back to free idle sleep.";
+        if (log) log.innerHTML = "<strong>Phase 3:</strong> The result and the new frame are stored.";
         await sleep(700);
 
         highlight(null);
         statusPill?.classList.remove("awake");
-        if (statusText) statusText.textContent = "Sleeping (zero idle cost)";
+        if (statusText) statusText.textContent = "Waiting (nothing running)";
         busy = false;
       });
     });
