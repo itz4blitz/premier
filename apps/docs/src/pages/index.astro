@@ -108,14 +108,17 @@ export async function POST(req: Request) {
     label: "onboarding.test.ts",
     lang: "ts" as const,
     code: `import test from "node:test";
+import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
-import { Onboarding } from "../src/generated/onboarding.compiled.ts";
+import { onboarding as compiled } from "../src/generated/onboarding.compiled.ts";
+
+const onboarding = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
 
 // Runs in Node on node:sqlite with a simulated clock. No Cloudflare account.
 test("14-day onboarding survives a cold start", async () => {
   const rt = await createTestRuntime();
 
-  const handle = await rt.start(Onboarding, { id: "u_1", email: "dev@co.io" });
+  const handle = await rt.start(onboarding, { id: "u_1", email: "dev@co.io" });
   await rt.simulateEviction(handle); // cold start: everything in memory is gone
   await rt.clock.advance("3d");
   await rt.clock.advance("11d");

@@ -35,11 +35,11 @@ Early v0.1. Read this before anything else:
 
 | Area | What it does |
 | --- | --- |
-| Compiler | `premier check`, `compile`, `inspect` and `lock-verify`. Compiles `const X = premier.durable({ name }, async (ctx, input) => { ... })` into a TypeScript module that holds a `switch ($f.$pc)` state machine, including loops and `try`/`catch`/`finally`. A construct it cannot compile is refused with a diagnostic and no output is written. |
+| Compiler | `premier check`, `compile`, `inspect` and `lock-verify`. Compiles `const X = premier.durable({ name: "x" }, async (ctx, input) => { ... })` into a TypeScript module that holds a `switch ($f.$pc)` state machine, including loops, `try`/`catch`/`finally` and functions that capture the handler's variables. A construct it cannot compile is refused with a diagnostic and no output is written. |
 | Durable operations | `ctx.step` (with `compensate`, `retry` and `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent` (with a timeout), `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
 | Runtime (`@premier/runtime`) | Checkpoints in SQLite, written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
 | Rollback | Compensations run in reverse order when a workflow fails or is cancelled. The rollback itself is stored, so it continues after a restart. |
-| Cloudflare layer | `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. |
+| Cloudflare layer | `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. Given the same key ring, the Worker handler refuses an unsigned request before any Durable Object is reached. |
 | Client (`@premier/client`) | `createPremierClient().call(method, [input], options)` with request batching, idempotency keys and Standard Schema validation. |
 | Test harness (`@premier/testing`) | `createTestRuntime` runs compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
 | Codec (`@premier/cde`) | Deterministic CBOR `encode` and `decode` with three profiles. Used for every checkpoint. |
@@ -61,7 +61,7 @@ Early v0.1. Read this before anything else:
 | `types.lock` | `premier lock-verify` checks the integrity of a lock file. | Nothing generates one. Deploy checks use the replay hash instead. |
 | Jurisdiction | `premier.durable({ jurisdiction })` is accepted. | It is not applied to anything. |
 | Deploying to Cloudflare | The example has a `cloudflare.config.ts` and a Worker that pass tests in workerd. | `cf dev` and `cf deploy` have not been run by the tests. |
-| Packaging | Every package builds to `dist/` and installs from a tarball (`scripts/pack-smoke.ts`). A release workflow exists. | Nothing is published. |
+| Packaging | Every package builds to `dist/` and installs from a tarball (`scripts/pack-smoke.ts`). Every tarball, including the five compiler packages, contains `LICENSE-MIT` and `LICENSE-APACHE`. A release workflow exists: it builds the compiler for five platforms (Windows with the C runtime linked statically, Linux as static musl binaries) and publishes the tarballs the smoke test installed. | Nothing is published, and the release workflow has never run. Third-party licence notices do not ship with the compiler binaries. |
 
 ### Planned or design only
 

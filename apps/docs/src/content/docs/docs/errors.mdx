@@ -30,6 +30,18 @@ let items: string[] = [];
 items = await ctx.step("add", () => [...items, "a"]);
 ```
 
+```ts title="PREMIER_E112"
+// Refused: the operation is made in one place and awaited in another, or never
+const pending = ctx.step("a", () => loadA());
+ctx.step("log", () => writeLog());
+await ctx.map(items, async (item) => await ctx.step("send", () => send(item)));
+
+// Accepted: await it where it is made, or put it inline in a group
+const a = await ctx.step("a", () => loadA());
+const [b, c] = await ctx.all([ctx.step("b", () => loadB()), ctx.step("c", () => loadC())]);
+await ctx.map(items, (item) => ctx.step("send", () => send(item)));
+```
+
 The [compiler examples](/playground) show the exact output of the compiler for several of these.
 
 ## Compiler diagnostics
@@ -42,15 +54,18 @@ The [compiler examples](/playground) show the exact output of the compiler for s
 | :--- | :--- |
 | `PREMIER_E101` | A raw `await` in a workflow body that is not a `ctx` operation, or an awaited `ctx` method that does not exist (`ctx.allSettled`, `ctx.any`, ...). |
 | `PREMIER_E103` | The file has a syntax error. |
-| `PREMIER_E104` | A use of `premier.durable` that is not compiled: `export default`, a handler passed by reference, an alias, `premier.durable.fn`. Also reported when a file has no workflow at all. |
-| `PREMIER_E105` | An `await` of an operation in a position that is not supported: after `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, or an un-awaited `return ctx.step(...)` inside `try`. |
+| `PREMIER_E104` | A use of `premier.durable` that is not compiled: `export default`, a handler passed by reference, an alias, `premier.durable.fn`, or a config whose `name` is not a string literal written in the call. Also reported when a file has no workflow at all. |
+| `PREMIER_E105` | An `await` of an operation in a position that is not supported: after `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, or an un-awaited `return ctx.step(...)` inside `try`. Also an operation in a `ctx.all([...])` list that would be made before a later entry awaits another one. Fix: await the value into a `const` first. |
 | `PREMIER_E106` | A statement that is not supported in a handler: a nested function, class or enum declaration, an unusual `for..of` target, a stray `break` or `continue`. |
 | `PREMIER_E107` | The context parameter is destructured. |
 | `PREMIER_E108` | The handler is nested too deeply to compile. |
 | `PREMIER_E109` | An internal compiler error. Please report it. |
 | `PREMIER_E110` | `ctx.sleep` or `ctx.waitEvent` inside `ctx.all`, `ctx.race` or `ctx.map`. |
 | `PREMIER_E111` | A compensation that cannot be lifted out of the workflow: it uses `ctx`, or assigns to a captured variable. |
-| `PREMIER_E204` | `this` in a workflow body. |
+| `PREMIER_E112` | A durable operation that is not awaited where it is made: written as a statement with no `await` (it would never run), kept in a variable, passed to a function, or made in a callback. Also an `async` function used as a branch of `ctx.all` or `ctx.race`, or as the `ctx.map` callback. Fix: `await ctx.step(...)`. To run several at once write them inline: `await ctx.all([ctx.step(...), ctx.step(...)])` or `await ctx.map(items, (item) => ctx.step("label", () => work(item)))`. For several steps per item use a `for (const item of items)` loop. `return ctx.step(...)` from the handler is allowed. |
+| `PREMIER_E113` | A function captures a variable that is declared inside a loop and changes, in a shape the compiler cannot give each pass its own copy of. Fix: declare the variable before the loop and reset it at the top of the loop body, or copy the value into a `const` inside the loop and use that in the function. |
+| `PREMIER_E114` | A name the compiled state machine uses for itself, as a binding or a reference in a handler: `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg`, `$cctx`. Fix: rename it. Also `arguments` in the handler: use the named parameters `(ctx, input)`. |
+| `PREMIER_E204` | `this` in a workflow body, including inside an arrow function such as a step callback. A function expression or a class in between has its own `this` and is accepted. |
 | `PREMIER_E211` | `for await` in a workflow body. |
 | `PREMIER_E231` | `return`, `break` or `continue` out of a `finally` block. (The same code is used for the lint below.) |
 
@@ -60,7 +75,7 @@ These catch common mistakes. They work on one file and follow names, not values,
 
 | Code | Meaning |
 | :--- | :--- |
-| `PREMIER_E202` | The workflow captures a mutable module-level binding, mutates a module-level `const`, or suspends inside the callback of an array method such as `.map()`. |
+| `PREMIER_E202` | The workflow captures a mutable module-level binding, mutates a module-level `const`, or suspends inside the callback of an array method such as `.map()`. For the last one use `await ctx.map(items, (item) => ctx.step("label", () => work(item)))`, or a `for (const item of items)` loop. |
 | `PREMIER_E221` | A direct `fetch()`, a timer, `for..in`, or a `Promise.race`-style call in a workflow body. |
 | `PREMIER_E231` | A step assigns to, updates, deletes from or mutates a variable of the workflow. |
 | `PREMIER_E240` | `eval` or `new Function`. |
@@ -105,7 +120,7 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | :--- | :--- |
 | `PREMIER_E_SCHEMA_NEWER` | The database was written by a newer build than the one running. |
 | `PREMIER_E_SCHEMA_WATERMARK` | The stored schema version is not readable. |
-| `PREMIER_E_WS_ATTACHMENT_LIMIT` | A WebSocket attachment passed to `acceptChannelSocket` is larger than 2048 bytes. |
+| `PREMIER_E_WS_ATTACHMENT_LIMIT` | A WebSocket attachment passed to `acceptChannelSocket` is larger than 1536 bytes. |
 
 ### The RPC route
 
@@ -125,10 +140,16 @@ Other failures:
 
 | Code | Status | Meaning |
 | :--- | :--- | :--- |
+| `PREMIER_E_RPC_BODY_TOO_LARGE` | 413 | The body is larger than `maxRpcBodyBytes` (default 1 MiB). It is not read in full. |
 | `PREMIER_E_RPC_BODY` | 400 | The body is not an array of calls. |
-| `PREMIER_E_RPC_RESPONSE` | 500 | The response as a whole could not be encoded. |
+| `PREMIER_E_RPC_BATCH_TOO_LARGE` | 400 | The request carries more than 100 calls. None of them ran. |
+| `PREMIER_E_RPC_RESPONSE` | 500 | Every call ran, but the response as a whole could not be encoded. |
 | `PREMIER_E_RPC_METHOD` | per call | Unknown method. |
-| `PREMIER_E_RPC_ARGS` | per call | A required argument is missing or not a string. |
+| `PREMIER_E_RPC_ARGS` | per call | A required argument is missing or not a string, or `idempotencyKey` is not a non-empty string. |
+| `PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED` | per call | The `idempotencyKey` was already used for a different method or different arguments. The call did not run. |
+| `PREMIER_E_UNKNOWN_WORKFLOW` | per call | `premier.start` names a workflow the cell does not have. |
+| `PREMIER_E_EXECUTION_EXISTS` | per call | `premier.start` with an execution id that already exists in the cell. |
+| `PREMIER_E_EXECUTION_NOT_FOUND` | per call | `premier.deliverEvent` for an execution id the cell does not have. |
 | `PREMIER_E_RPC_RESULT` | per call | The method ran, but its result could not be sent back. |
 
 ### The client

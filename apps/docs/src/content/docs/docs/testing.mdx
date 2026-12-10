@@ -53,7 +53,7 @@ It returns:
 | `clock.now()`, `clock.advance(duration)` | Reads the clock; moves it forward and fires every alarm that comes due |
 | `deliverEvent(handle, eventName, payload, schema?)` | Delivers an event and runs the next turn. `schema` is an optional Standard Schema validator for the payload |
 | `cancel(handle)` | Requests cancellation and runs the rollback |
-| `simulateEviction(handle)` | Replaces the runtime with a new one on the same storage, as after a cold start, and continues |
+| `simulateEviction(handle)` | Replaces the runtime with a new one on the same storage, as after a cold start, and continues. The old runtime can no longer write: a `ctx.all` branch it still had in flight commits nothing |
 | `setCrashHook(point, fn)` | Runs `fn` at a crash point. Throw from it to simulate the process dying there |
 | `metrics(handle)` | `{ wakeCount, intermediateAlarmPolls, sqlQueries, kv }` |
 | `runtime`, `storage` | The `PremierCellRuntime` and the storage, for assertions on rows |
@@ -65,7 +65,7 @@ Durations are a number of milliseconds or a string such as `"500ms"`, `"30s"`, `
 
 ## Crash points
 
-`setCrashHook` takes a point and a step label, joined by a colon:
+`setCrashHook` takes a point and a label, joined by a colon:
 
 | Point | When it fires |
 | :--- | :--- |
@@ -74,10 +74,13 @@ Durations are a number of milliseconds or a string such as `"500ms"`, `"30s"`, `
 | `after-step:<label>` | After the step's result, or its final failure, is stored |
 | `after-mutate:<label>` | After a `ctx.mutate` committed |
 | `after-generate:<label>` | After a `durableGenerate` result is stored |
-| `after-comp:<label>` | After a compensation ran |
+| `after-comp:compensate:<step label>` | After a step's `compensate` ran |
+| `after-comp:onRollback:<label>` | After a `ctx.onRollback` compensation ran |
 | `after-wake:<label>` | After a sleep, a retry wait or a `waitEvent` resumed |
 
-The hook must throw an error whose `code` is `"INJECTED_CRASH"`. The harness treats that as the process dying; any other error is treated as a real failure.
+`after-comp:<label>` on its own never fires. A hook on a point that is never reached does nothing, and the test passes without a crash, so check in the test that the hook ran.
+
+The hook must throw an error whose `code` is `"INJECTED_CRASH"`. The harness treats that as the process dying; any other error is treated as a real failure. Between the hook firing and `simulateEviction`, the runtime that crashed is still the live one.
 
 ```ts
 rt.setCrashHook("after-run:hold-funds", () => {
@@ -101,13 +104,15 @@ const report = await verifyCrashSafety({
   secrets: { STRIPE_KEY: "sk_test_example" },
   onResetSideEffects: () => fakeLedger.reset(),
 });
-// report.schedulesTested === 9: three points for each of three labels
+// report.schedulesTested === 9: three points for each of three labels, when every step returns
 // report.goldenResult is the result of the run without crashes
 ```
 
 Its limits:
 
-- It starts the workflow and cold-starts it once. It does not advance the clock or deliver events, so it only reaches the steps that run before the first `ctx.sleep` or `ctx.waitEvent`. For steps after a wait, write the crash test by hand with `setCrashHook`.
+- It covers a workflow that runs to an end without waiting. It does not advance the clock or deliver events, so one that sleeps or waits for an event before it ends is refused with an error. Test that one by hand with `createTestRuntime` and `setCrashHook`.
+- A label in `stepLabels` that no step ran is refused with an error.
+- `schedulesTested` counts only the schedules whose crash was injected. A step that throws has no `after-run` point, so that schedule is not counted.
 - It compares the final status and the JSON form of the result. It does not count side effects: a step whose function ran twice still passes if the result is the same. Check that yourself with a fake that records its calls, reset in `onResetSideEffects`.
 
 Other options: `mockAi` and `handlers`, as for `createTestRuntime`.

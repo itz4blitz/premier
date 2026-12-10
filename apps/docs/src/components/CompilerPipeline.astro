@@ -84,7 +84,7 @@
     bookmark: "<strong>3. Lower:</strong> Turns the function into a <code>switch ($f.$pc)</code> state machine with one case per checkpoint. Variables that are no longer live are deleted from the frame before it is stored.",
     lock: "<strong>4. Replay hash:</strong> Each compiled workflow carries a hash of its checkpoints. <code>premier inspect new --diff previous</code> tells you whether a new build can resume what the previous one stored. You have to run it; nothing runs it for you.",
     client: "<strong>Your server:</strong> <code>@premier/client</code> sends signed JSON requests to <code>POST /_premier/rpc</code>. The signing key must stay on a server, so do not call a cell directly from a browser.",
-    worker: "<strong>Worker:</strong> <code>createPremierWorkerHandler</code> forwards each request to the cell named by its <code>x-premier-cell</code> header. The cell checks the signature.",
+    worker: "<strong>Worker:</strong> <code>createPremierWorkerHandler</code> forwards each request to the cell named by its <code>x-premier-cell</code> header. Given the key ring, it checks the signature first, so an unsigned request reaches no Durable Object. The cell checks again.",
     cell: "<strong>Cell:</strong> One Durable Object made by <code>createPremierCellClass</code>. It has its own SQLite database and one alarm, and runs the compiled workflows registered with it.",
     container: "<strong>Tests:</strong> <code>@premier/testing</code> runs the same runtime in Node on <code>node:sqlite</code> with a clock you advance by hand.",
   };

@@ -114,13 +114,15 @@ Both functions take the profile as their second argument. It is required.
 
 | Profile | Used by | Cycles and shared references | Size limit | Depth limit |
 | :--- | :--- | :--- | :--- | :--- |
-| `STORAGE_LOCAL` | Everything the runtime stores | Allowed | 4 MiB | 64 |
-| `WIRE_SANDBOX` | Nothing in the runtime yet | Refused | 4 MiB | 64 |
-| `WIRE_EXTERNAL` | RPC bodies sent as `application/premier-cde` | Refused | 256 KiB | 32 |
+| `STORAGE_LOCAL` | Everything the runtime stores | Both kept | 4 MiB | 64 |
+| `WIRE_SANDBOX` | Nothing in the runtime yet | Cycles refused; a shared reference is decoded as separate copies | 4 MiB | 64 |
+| `WIRE_EXTERNAL` | RPC bodies sent as `application/premier-cde` | Cycles refused; a shared reference is decoded as separate copies | 256 KiB | 32 |
 
 The limits are the `PROFILES` constants in `packages/cde/src/index.ts`. Decoding fails with a `CdeError` when one is exceeded.
 
-Supported values: `null`, `undefined`, booleans, numbers, `bigint`, strings, `Uint8Array`, `Date`, `RegExp`, `URL`, `Error`, `Map`, `Set`, arrays and plain objects. Class instances, `ArrayBuffer` and typed arrays other than `Uint8Array` are refused. A `Secret` is always refused.
+Supported values: `null`, `undefined`, booleans, numbers, `bigint`, strings, `Uint8Array`, `Date`, `RegExp`, `URL`, `Error`, `Map`, `Set`, arrays and plain objects. Class instances, `ArrayBuffer` and typed arrays other than `Uint8Array` are refused. A `Secret` is always refused. So is an object with a key named `__proto__`, `constructor` or `prototype` (`PREMIER_E_CDE_FORBIDDEN_KEY`).
+
+An `Error` is the one value that does not come back as itself from a plain `decode`: it returns a `Tagged` object holding the error's fields. Pass `options.resolveError` to `decode` to build an `Error` from them, which is what the runtime does. Subclasses are not kept either way: see [Errors](/docs/workflows#errors).
 
 Compression of large values and spillover to object storage, which the design documents describe, are not implemented.
 

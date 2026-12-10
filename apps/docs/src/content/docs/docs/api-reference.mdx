@@ -17,10 +17,10 @@ export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableCo
 
 | Export | What it is |
 | :--- | :--- |
-| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `jurisdiction` is accepted and not used by anything yet. |
+| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `name` must be a string literal written in the call. `jurisdiction` is accepted and not used by anything yet. |
 | `premier.error(name, code = name)` | Returns an `Error` subclass with that `code`. Stored errors with a registered code are rebuilt as instances of it. |
 | `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security). |
-| `DurableContext`, `DurableStepContext`, `DurablePromise` | Types. |
+| `DurableContext`, `DurableStepContext`, `DurablePromise`, `MutateDb` | Types. |
 | `PremierUncompiledFrameError` | Thrown, with code `PREMIER_E_UNCOMPILED_FRAME`, when a `ctx` operation is awaited in code that was not compiled. |
 
 `premier.cell`, `premier.worker`, `premier.upgrade` and `premier.durable.fn` also exist. They return inert objects that nothing reads, and the compiler refuses `premier.durable.fn`. Do not build on them.
@@ -30,8 +30,8 @@ export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableCo
 | Method | Signature | Notes |
 | :--- | :--- | :--- |
 | `step` | `step<T>(label, fn: (stepCtx) => T \| Promise<T>)` | Runs `fn`, stores the result. |
-| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey? })` | `retry` is `{ maxAttempts?, backoffMs? }`. `compensate` is `(result, { secret, idempotencyKey }) => unknown`. No timeout option. |
-| `mutate` | `mutate<T>(label, fn: (storage, args?) => T, args?)` | `fn` runs synchronously inside the checkpoint transaction. Both parameters are typed `unknown` today, so annotate them. |
+| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey? })` | `retry` is `{ maxAttempts?, backoffMs? }`. `compensate` is `(result, { secret, idempotencyKey, resultUnavailable? }) => unknown`. No timeout option. |
+| `mutate` | `mutate<T, A>(label, fn: (db: MutateDb, args: A) => T, args?: A)` | `fn` runs synchronously inside the checkpoint transaction. `MutateDb` is `{ exec, run, get, all }`. `args` in the callback has the type of the third argument. |
 | `sleep` | `sleep(label, duration: string \| number)` | Milliseconds, or `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
 | `waitEvent` | `waitEvent<T>(label, eventName, { timeout? })` | Throws `PREMIER_E_WAIT_TIMEOUT` on timeout. |
 | `now` | `now(): DurablePromise<number>` | Awaited. Recorded once. |
@@ -78,8 +78,8 @@ Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }
 
 | Export | Signature |
 | :--- | :--- |
-| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, dangerouslyAllowUnauthenticatedRpc?, secrets?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
-| `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey? })` returns `{ fetch(request, env) }`. |
+| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, maxRpcBodyBytes?, dangerouslyAllowUnauthenticatedRpc?, secrets?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
+| `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey?, rpcKeyRing?, maxRpcBodyBytes?, clock? })` returns `{ fetch(request, env) }`. With `rpcKeyRing` it refuses an unsigned RPC request before any Durable Object is reached. |
 | `createWorkerdStorageAdapter` | Wraps a Durable Object's storage as a `DoStorageAdapter`. The cell class calls it for you. |
 
 See [Deploy](/docs/deploy) for the options.
@@ -157,13 +157,16 @@ premier inspect <file> --diff <previous> # exit 1 if <file> cannot resume <previ
 premier lock-verify <file>               # check the integrity of a types.lock file
 ```
 
-- `--json` prints a JSON envelope: `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. Positions in it are zero-based.
+- `premier inspect <file>` prints, for each workflow, its replay hash, its bundle hash and one line per checkpoint: position, kind, label, where it resumes and which variables it keeps. A file the compiler refuses prints its diagnostics and no listing.
+- `<file>` can be a `.ts`, `.js`, `.mjs` or `.jsx` file. The compiled module is always TypeScript.
+- `--json` prints a JSON envelope: `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. Positions in it are zero-based. For `inspect`, the variables each checkpoint keeps are in `data.functions[].checkpoints[].live_slots`; the compiled module's own `meta.checkpoints` does not carry them.
 - Exit codes: 0 for success, 1 when there are diagnostics, 2 for a usage or file error.
 - There are no `dev`, `deploy`, `serve`, `replay` or `doctor` commands.
 
 The same from code:
 
-- `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope.
+- `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope. They throw when the compiler cannot be run, when it dies (a signal, an exit status other than 0, 1 or 2, or no result printed), or when it prints more than 64 MiB for one file. The message names the binary, its exit status and what to do.
+- `runCompiler(args, bin?)` runs the binary and returns `{ ok, exitCode, stdout, stderr }` with both streams captured. It throws in the same cases.
 - `checkDeploy(file, previous)` returns `{ compatible, changes }`.
 - `resolveCompilerBinary()` returns the path of the compiler binary. It looks at `PREMIER_COMPILE_BIN`, then the platform package `@premier/compiler-<os>-<cpu>`, then, inside a clone of the repository, cargo's build output.
 - `emitCloudflareConfig({ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? })` returns the text of a `cloudflare.config.ts`.

@@ -65,6 +65,10 @@ cargo build -p premier_compiler_cli
 
 Build the compiler before running the TypeScript tests: many of them compile workflows with it.
 
+Local test runs use the `premier-compile` found in cargo's target directory. If you share a target directory between checkouts (`CARGO_TARGET_DIR` or a `build.target-dir` setting), that file may have been built from another checkout. Set `PREMIER_COMPILE_BIN` to a binary built from this checkout before running the Node tests or the fuzzer. CI builds its own and is not affected.
+
+A `.gitattributes` checks every text file out with LF on every platform, whatever `core.autocrlf` is.
+
 ## Scripts
 
 These are the scripts in the root `package.json`.
@@ -76,7 +80,7 @@ These are the scripts in the root `package.json`.
 | `pnpm test:rust` | `cargo build -p premier_compiler_cli`, then `cargo test --workspace`. |
 | `pnpm test:ts` | `node --test` over `tests/e2e/**/*.test.ts` and `packages/*/test/*.test.ts`. |
 | `pnpm test:fuzz` | `scripts/fuzz-differential.ts`: generates random workflows and compares plain execution with compiled execution, with and without cold starts. `--count`, `--seed` and `--print` are documented at the top of the file. |
-| `pnpm smoke:pack` | `scripts/pack-smoke.ts`: builds and packs the packages, installs the tarballs in a temporary directory, scaffolds a project with `create-premier`, then compiles and tests it. Needs network access for third-party dependencies. `--keep` leaves the directory in place. |
+| `pnpm smoke:pack` | `scripts/pack-smoke.ts`: builds and packs the packages, installs the tarballs in a temporary directory, scaffolds a project with `create-premier`, then compiles and tests it. Needs network access for third-party dependencies. `--keep` leaves the directory in place. `--tarballs <dir>` copies the tested tarballs to `<dir>`; the release workflow publishes those. |
 | `pnpm check:sizes` | `scripts/check-bundle-sizes.ts`: bundles each package with esbuild and fails if the gzipped size is over the limit set in that file, or if a forbidden construct such as `eval` appears. |
 | `pnpm check:invariants` | `scripts/check-invariants.ts`: the repository rules listed below. |
 | `pnpm test:spec-sims` | `spec-simulations/run_all.ts`: Markdown link checks, checks of shipped code against the design documents, and simulations of designs. |
@@ -126,7 +130,11 @@ There is no formal RFC process yet. For a change to a wire format, the checkpoin
 
 ## Releases
 
-Pushing a version tag runs `.github/workflows/release.yml`. It builds the compiler for five platforms, sets every package to the tag's version, runs the pack-and-install smoke test, and publishes to npm only if the repository has an `NPM_TOKEN` secret. No release has been published.
+Pushing a version tag runs `.github/workflows/release.yml`. Before tagging, set `version` in the nine `packages/*/package.json` files to the tag's version and run `node packages/compiler-binaries/generate.ts`, which gives the five compiler packages the same version. The workflow checks that every package is at the tag's version and changes none; a mismatch fails the run after the compiler builds. It builds the compiler for five platforms, runs the pack-and-install smoke test, and publishes the tarballs that test built to npm only if the repository has an `NPM_TOKEN` secret. No release has been published.
+
+The workflow has three jobs: `compiler`, `package` and `publish`. Only `publish` can read the npm token or request an OIDC token, and it installs and builds nothing. The Windows compiler binary links the C runtime statically, so it needs no Visual C++ redistributable. The Linux binaries are statically linked against musl, so they need no glibc and run on Alpine. The release workflow has never run, so none of this has been exercised on a real tag.
+
+Every tarball contains `LICENSE-MIT` and `LICENSE-APACHE`. They are copied in when a package is packed and removed afterwards; the repository keeps one copy at the root. Third-party licence notices do not ship with the compiler binaries.
 
 ## Security and conduct
 

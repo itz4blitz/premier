@@ -34,9 +34,10 @@ Reports against code that exists in this repository:
 - **The runtime** (`packages/runtime`): a caller who can sign requests for one cell affecting another, corrupting stored executions, or bypassing the AI budget.
 - **The lock file check** (`crates/premier_lock`, `premier lock-verify`): accepting a tampered file.
 
-Two known limits are documented and are not vulnerabilities on their own:
+Three known limits are documented and are not vulnerabilities on their own:
 
 - A `SealedRef` token is signed, not encrypted. Anyone who holds the token can read its payload.
+- An RPC signature names the cell, not the cell class or the environment. A request signed for one is accepted by any other that shares the key and the cell name. Give each cell class and each environment its own key.
 - The compiler's determinism, secret and SQL checks are lints with stated limits (see the [security page](apps/docs/src/content/docs/docs/security.mdx)). Code that gets around a lint through a function call or another module is expected. A way around a rule that the page says is enforced is worth reporting.
 
 ## What is out of scope

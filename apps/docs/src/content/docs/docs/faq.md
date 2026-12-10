@@ -13,7 +13,7 @@ No. It is early v0.1. The runtime is tested in Node and in workerd through minif
 
 ## 3. Can I use any npm package inside a workflow?
 
-Inside a `ctx.step` callback, yes: it is ordinary code. The workflow body itself is compiled, and the compiler restricts it. It refuses a raw `await` of anything that is not a `ctx` operation, declarations of functions and classes inside the handler, and a few `await` positions. See [Workflows](/docs/workflows).
+Inside a `ctx.step` callback, yes: it is ordinary code. The workflow body itself is compiled, and the compiler restricts it. It refuses a raw `await` of anything that is not a `ctx` operation, `function` and `class` declarations inside the handler, an operation that is not awaited where it is made, and a few `await` positions. See [Workflows](/docs/workflows).
 
 ## 4. How is this different from a replay-based workflow engine?
 
@@ -41,7 +41,7 @@ No. `durableGenerate` from `@premier/ai` wraps a model call that you provide as 
 
 Each cell does. A cell is one Durable Object with one SQLite database, and it can hold many executions. Which cell a request goes to is your choice: the Worker routes by the `x-premier-cell` header, or by a function you pass. `ctx.mutate` lets a workflow read and write tables in its cell's database in the same transaction as its checkpoint.
 
-A cell processes one thing at a time and is subject to Cloudflare's limits for a Durable Object. The project has not measured throughput or cost.
+A cell runs on one thread. Each execution runs one turn at a time. Different executions can be in a turn at once, interleaving while their steps wait on I/O. A cell keeps every finished execution, so its storage grows. It is subject to Cloudflare's limits for a Durable Object. The project has not measured throughput or cost.
 
 ## 9. Can I query across cells?
 

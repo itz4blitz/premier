@@ -17,10 +17,14 @@
     ".": "./src/index.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "node ../../scripts/pack-licences.ts",
+    "postpack": "node ../../scripts/pack-licences.ts --remove"
   },
   "publishConfig": {
     "access": "public",

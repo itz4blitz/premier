@@ -36,6 +36,8 @@ A compensation receives two arguments:
 1. The result of its step, as it was stored.
 2. A context `{ secret, idempotencyKey }`. `secret(ref)` reads a secret as in a step. `idempotencyKey` is the same on every attempt of this compensation.
 
+If a step's function finished but its result could not be stored, the step fails and its compensation is still registered, because the effect happened. The compensation then gets `undefined` as its first argument and `resultUnavailable: true` in its context. Undo by `idempotencyKey` in that case.
+
 `ctx.onRollback(label, fn, args?)` registers a compensation that is not tied to a step. `fn` receives `args`.
 
 ## What a compensation can use
@@ -106,4 +108,6 @@ A cancellation requested while the workflow is waiting takes effect on its next 
 
 ## Deploys
 
-Compensations are part of the compiled workflow and of its replay hash. If you deploy a build whose compensations differ while a rollback is in progress, the execution is `BLOCKED` until a compatible build is back. See [Deploy](/docs/deploy).
+Which steps have a compensation, and which variables each one captures, is part of the workflow's replay hash. If you deploy a build that adds or removes a compensation, or changes what one captures, an execution started on the old build is `BLOCKED` until a compatible build is back.
+
+The body of a compensation is not part of the hash. If you edit only the body, an execution that is waiting or in the middle of a rollback is not blocked: it runs the new body against the results the old build stored. See [Deploy](/docs/deploy).

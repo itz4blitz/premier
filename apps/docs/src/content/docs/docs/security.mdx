@@ -40,12 +40,12 @@ What does not:
 
 ## 2. Scrubbing stored errors
 
-When a step throws, the runtime stores the error's message, code and cause. Before storing them it replaces every occurrence of a secret that was exposed in that step with `[REDACTED:Secret]`. It looks for the raw value and for its URL-encoded, JSON-escaped and Base64 forms, including Base64 where the secret sits inside a longer string such as a Basic auth header.
+When a step throws, the runtime stores the error's message, code and cause. The code is stored as text: a thrown numeric code such as `404` reaches `catch` as `"404"`. Before storing them it replaces every occurrence of a secret that was exposed in that step with `[REDACTED:Secret]`. It looks for the raw value and for its URL-encoded, JSON-escaped and Base64 forms. A secret is removed from Base64 text wherever it sits in a longer encoded string, such as a Basic auth header.
 
 Limits:
 
 - Only secrets of 8 characters or more are scrubbed.
-- It is an exact substring match. A secret that was hashed, split, truncated or encoded another way is not found.
+- Inside a longer Base64 string, at most one Base64 character that mixes a secret byte with its neighbour stays at either edge of the redaction.- It is an exact substring match. A secret that was hashed, split, truncated or encoded another way is not found.
 - It applies to stored errors, not to step results and not to anything your code logs.
 
 ## 3. Signed RPC requests
@@ -97,8 +97,11 @@ The cell checks, in this order of failure codes, all with status 401:
 What this is and is not:
 
 - It authenticates a caller that holds the key. It does not identify an end user and there are no roles or permissions. Your server decides who may call what.
+- The signature does not name the cell class or the environment. Give each cell class and each environment its own key: a request signed for one is accepted by any other that shares the key and the cell name.
+- Pass the same `rpcKeyRing` to `createPremierWorkerHandler`. The Worker then refuses an unsigned request before it reaches a Durable Object, so such a request creates none. Without it the cell still refuses the request, but the Durable Object is created to do so. See [Deploy](/docs/deploy#2-the-worker-and-the-cell).
+- A request body over `maxRpcBodyBytes` (default 1 MiB) is refused with status 413 and `PREMIER_E_RPC_BODY_TOO_LARGE` before it is read in full.
 - `dangerouslyAllowUnauthenticatedRpc: true` turns the check off. Use it only when your own Worker authenticates every request before forwarding it, or in local experiments.
-- The low-level check is exported as `verifyRpcRequest({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce })`. It resolves to `{ ok: true, kid }` or `{ ok: false, code, message }` and does not throw for a bad request.
+- The low-level check is exported as `verifyRpcRequest({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce })`. It resolves to `{ ok: true, kid }` or `{ ok: false, code, message }` and does not throw for a bad request. `body` is a string, bytes, or a function that returns the bytes; the function is called only after the headers have passed, so a request that fails them is refused unread.
 
 ## 4. `SealedRef`: a signed token, not an encrypted one
 

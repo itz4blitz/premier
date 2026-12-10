@@ -38,12 +38,13 @@ export const billingCycle = premier.durable(
 ```
 
 - The declaration must be `const Name = premier.durable(config, handler)` or `export const Name = ...`, with the handler written inline as an `async` arrow function or function expression taking `(ctx, input)`.
-- `config.name` is the name you start the workflow by.
+- `config.name` is the name you start the workflow by. It must be a string literal written in the call: `{ name: "billing-cycle" }`. A variable, a computed value or a config object passed by name is refused with `PREMIER_E104`.
 - The first parameter can have any name, but it cannot be destructured (`PREMIER_E107`).
 - `export default`, a handler passed by reference, an alias of `premier` and `premier.durable.fn` are refused with `PREMIER_E104`.
-- Functions, classes and enums cannot be declared inside the handler (`PREMIER_E106`). Declare them at module level.
+- `function`, `class` and `enum` declarations cannot be written inside the handler (`PREMIER_E106`). Declare them at module level. Arrow functions and function expressions are fine: see [Functions inside a handler](#functions-inside-a-handler).
+- The names `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg` and `$cctx`, and `arguments`, cannot be used in a handler (`PREMIER_E114`). Every other name is free, including `constructor` and `toString`.
 
-The compiler writes a complete TypeScript module: your imports and module-level helpers are carried over, and the workflow becomes a state machine object. Write it to a `.ts` file (`premier compile in.cell.ts -o out.compiled.ts`).
+The compiler writes a complete TypeScript module: your imports and module-level helpers are carried over, and the workflow becomes a state machine object. Write it to a `.ts` file (`premier compile in.cell.ts -o out.compiled.ts`). The `premier` command also compiles `.js`, `.mjs` and `.jsx` files; the output is TypeScript either way.
 
 ## Operations
 
@@ -63,6 +64,8 @@ The compiler writes a complete TypeScript module: your imports and module-level 
 
 Any other awaited `ctx.*` call, such as `ctx.allSettled` or `ctx.any`, is refused with `PREMIER_E101`. So is a raw `await` of anything that is not one of these operations: put it inside a step.
 
+**An operation must be awaited where it is made.** `ctx.step(...)` written as a statement with no `await`, kept in a variable, passed to a function or made in a callback is refused with `PREMIER_E112`. The two exceptions are the entries of a `ctx.all` or `ctx.race` list and the value a `ctx.map` callback returns, written inline as in [Fan-out](#fan-out), and `return ctx.step(...)` from the handler.
+
 ## Steps
 
 ```ts
@@ -81,7 +84,7 @@ const charge = await ctx.step("charge", {
 
 How a step ends:
 
-- **It returns.** The result is stored, in the same transaction as its compensation. The result must be a value the codec can store. If it is not, the step fails once with a `CdeError` and is not run again, because its function already ran.
+- **It returns.** The result is stored, in the same transaction as its compensation. The result must be a value the codec can store. If it is not, the step fails once with a `CdeError` and is not run again, because its function already ran. Its compensation is still registered, with no result to give it: see [Undo and rollback](/docs/sagas#writing-compensations).
 - **It throws on its last attempt.** The error is stored and the step is final: when the workflow reaches it again it gets the same error and the function does not run.
 - **The process dies while it runs.** Nothing was stored, so after the restart the function runs again with the same idempotency key. A step runs at least once, not exactly once.
 
@@ -89,7 +92,9 @@ A step must return its effect on the workflow. Assigning to, or mutating, a vari
 
 ## Errors
 
-A stored error comes back as an `Error` with the original `name`, `message` and `code`. Its `cause`, if any, is a plain object, not an `Error`. To get `instanceof` back, register the class:
+An error thrown by the handler's own code and caught in the same handler, with no `finally` block between the `throw` and the `catch`, is the object that was thrown: same class, same fields, same identity.
+
+An error from a failed step, and one that passes through a `finally` block or a checkpoint on its way to the `catch`, arrives in its stored form: an `Error` with the original `name`, `message` and `code`. The `code` is stored as text, so a thrown numeric code such as `404` arrives as `"404"`. Its `cause`, if any, is a plain object, not an `Error`. To get `instanceof` back for a stored error, register the class:
 
 ```ts
 import { premier } from "@premier/core";
@@ -137,6 +142,7 @@ const quote = await ctx.race([
 - **`ctx.all`** fails with the first failure. The other branches get an abort on their `signal`, and every branch is awaited before the group ends, so nothing keeps running unobserved.
 - **`ctx.race` waits for every branch to settle.** It does not return early. The first branch to return without throwing is the winner. Branches that also completed are losers: their compensations run right away. A race is about which result you keep, not about saving time.
 - **`ctx.map`** runs the function for each item with bounded concurrency. The first error aborts the rest.
+- **A branch is one operation, written inline.** An `async` function as a branch of `ctx.all` or `ctx.race`, or as the `ctx.map` callback, is refused with `PREMIER_E112`: an `await` inside it would have no checkpoint. For several steps per item, use a `for (const item of items)` loop.
 - **Branches cannot wait.** `ctx.sleep` and `ctx.waitEvent` inside a group are refused by the compiler (`PREMIER_E110`) and by the runtime (`PREMIER_E_WAIT_IN_BRANCH`). So is `retry.backoffMs`.
 - `ctx.mutate` inside a branch is applied exactly once, like outside.
 - If the process dies in the middle of a group, the group is entered again: branches whose steps were stored return their stored results, and the others run.
@@ -145,9 +151,17 @@ const quote = await ctx.race([
 
 Ordinary TypeScript works around the operations: `if`/`else`, `?:`, `&&`, `||`, `??`, `for`, `for..of`, `while`, `do..while`, `switch`, `break`, `continue`, labels, destructuring, and `try`/`catch`/`finally`.
 
-An `await` of an operation is refused with `PREMIER_E105` in a few positions: on the right of `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, and as an un-awaited `return ctx.step(...)` inside `try`. The fix is the same each time: await into a `const` first.
+An `await` of an operation is refused with `PREMIER_E105` in a few positions: on the right of `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, and as an un-awaited `return ctx.step(...)` inside `try`. So is an operation in a `ctx.all([...])` list that would be made before a later entry awaits another one. The fix is the same each time: await into a `const` first.
 
-Also refused: `for await` (`PREMIER_E211`), `for..in` (`PREMIER_E221`), `this` (`PREMIER_E204`), and `return`, `break` or `continue` out of a `finally` block (`PREMIER_E231`).
+Also refused: `for await` (`PREMIER_E211`), `for..in` (`PREMIER_E221`), `this` (`PREMIER_E204`, also inside an arrow function such as a step callback), and `return`, `break` or `continue` out of a `finally` block (`PREMIER_E231`).
+
+`for..of` over anything that is not an array iterates a copy taken before the loop starts. Entries added to a `Map` or `Set` during the loop are not visited, and a generator is run to its end before the first pass. To see additions, loop over an array used as a queue (`for (let i = 0; i < queue.length; i++)`).
+
+### Functions inside a handler
+
+A function made in a handler can read and assign the handler's variables until the next checkpoint. A function cannot be kept across a checkpoint. A function made in a loop sees the variables of the pass that made it, as in JavaScript.
+
+When the compiler cannot give each pass of a loop its own copy of a variable that a function captures, it refuses the function with `PREMIER_E113`. Declare the variable before the loop and reset it at the top of the loop body, or copy the value into a `const` inside the loop and use that in the function.
 
 ## Lints
 
@@ -162,6 +176,6 @@ See [Error codes](/docs/errors) for the full list.
 
 ## When a turn itself fails
 
-If running a turn throws something that is not the workflow's own error, for example storage refusing a write, the alarm tries the turn again after 1, 2, 4, 8, 16, 32 and 60 minutes. The eighth failure in a row is the last: the execution rolls back and ends `FAILED` with `PREMIER_E_TURN_FAILED`, with the last error as its `cause`.
+If running a turn throws something that is not the workflow's own error, for example storage refusing a write, the alarm tries the turn again after 1, 2, 4, 8, 16, 32 and 60 minutes. The eighth failure in a row is the last: the execution rolls back and ends `FAILED` with `PREMIER_E_TURN_FAILED`, with the last error as its `cause`. Only the alarm's scheduled attempts count: a turn that fails under an RPC call that arrives before the stored retry time gives that caller the error and is not counted.
 
 If a live variable or the return value cannot be stored by the codec, the execution rolls back and ends `FAILED` with a `PREMIER_E_CDE_*` code. The workflow's own `catch` and `finally` blocks do not run for that failure.
