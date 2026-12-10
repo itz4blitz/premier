@@ -611,16 +611,23 @@ test("14-day onboarding survives a cold start", async () => {
 
       footer {
         padding: 26px 0 56px;
-        border-top: 1px solid var(--rule);
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
         display: flex;
         justify-content: space-between;
+        align-items: center;
         flex-wrap: wrap;
         gap: 12px;
-        font-size: 13px;
-        color: var(--dim);
+        font-size: 13.5px;
+        color: var(--muted);
+        text-shadow: 0 1px 10px rgba(9, 9, 11, 0.95);
       }
-      footer a:hover { color: var(--fg); }
-      .flinks { display: flex; gap: 22px; }
+      footer a {
+        color: var(--accent-bright);
+        font-weight: 500;
+        transition: color 0.15s;
+      }
+      footer a:hover { color: #ffffff; }
+      .flinks { display: flex; flex-wrap: wrap; gap: 22px; }
 
       .hero > div,
       .ex-tile,
