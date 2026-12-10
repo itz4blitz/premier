@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Cloudflare (`exports.durableObject({ storage: "sqlite" })`): Durable Object cell class, signed HTTP batch RPC, Worker router.
 
-import { decode as cdeDecode, encode as cdeEncode } from "../../cde/src/index.ts";
+import { decode as cdeDecode, encode as cdeEncode } from "@premier/cde";
 import { verifyRpcRequest, type KeyRing } from "./crypto.ts";
 import { PremierCellRuntime, type CompiledWorkflow } from "./index.ts";
 import type { DoStorageAdapter } from "./schema.ts";

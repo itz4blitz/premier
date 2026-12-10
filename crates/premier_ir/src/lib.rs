@@ -1683,7 +1683,10 @@ impl<'a> CfgBuilder<'a> {
                     captured.sort();
                     self.compensations.push((
                         id.clone(),
-                        format!("($c, $arg, $cctx) => ({})($arg, $cctx)", site.lifted_js),
+                        format!(
+                            "($c: any, $arg: any, $cctx: any) => ({})($arg, $cctx)",
+                            site.lifted_js
+                        ),
                         captured,
                     ));
                     self.lifted.insert(site.key, id.clone());
@@ -1695,8 +1698,9 @@ impl<'a> CfgBuilder<'a> {
                 .iter()
                 .map(|(name, at_site, _)| format!("{name}: {at_site}"))
                 .collect();
+            // `as never`: the context type wants a function here, and what the runtime gets is this descriptor.
             let descriptor = format!(
-                "{}{{ $handler: {}, $captures: {{ {} }} }}",
+                "{}{{ $handler: {}, $captures: {{ {} }} }} as never",
                 if site.shorthand { "compensate: " } else { "" },
                 serde_json::to_string(&id).unwrap(),
                 captures.join(", ")
@@ -2558,7 +2562,8 @@ impl<'a> CfgBuilder<'a> {
                     label,
                     break_pc: exit_pc,
                     continue_pc: cond_pc,
-                    bump_loop_on_continue: false,
+                    // Like falling off the end of the body: the next pass is a new iteration for step keys.
+                    bump_loop_on_continue: true,
                 });
                 self.current_pc = body_pc;
                 self.current_terminated = false;

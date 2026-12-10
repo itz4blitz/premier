@@ -290,9 +290,10 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
         out,
         "  meta: {{ checkpoints: {cp_json}, pcMap: {pc_map_json}, slots: {slots_json} }},"
     );
+    // The output is TypeScript, so it is typed: a consumer's strict tsc reads it. Slots have no static type.
     let _ = writeln!(
         out,
-        "  step($f, {}, $resumeVal, $hasResume) {{",
+        "  step($f: {{ $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }}, {}: import(\"@premier/core\").DurableContext, $resumeVal: unknown, $hasResume: boolean) {{",
         f.param_ctx
     );
     let _ = writeln!(out, "    if ($hasResume && $f.$resSlot) {{");
@@ -400,7 +401,7 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                 );
                 let _ = writeln!(
                     out,
-                    "          return {{ kind: \"SUSPEND\", suspendKind: {}, label: {}, op: $op, nextPc: {resume_pc} }};",
+                    "          return {{ kind: \"SUSPEND\" as const, suspendKind: {}, label: {}, op: $op, nextPc: {resume_pc} }};",
                     serde_json::to_string(kind).unwrap(),
                     serde_json::to_string(label).unwrap()
                 );
@@ -409,7 +410,10 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                 let val = expr_js.as_deref().unwrap_or("undefined");
                 let _ = writeln!(out, "          const $ret = ({val});");
                 drop_dead(out, "          ", &[]);
-                let _ = writeln!(out, "          return {{ kind: \"RETURN\", value: $ret }};");
+                let _ = writeln!(
+                    out,
+                    "          return {{ kind: \"RETURN\" as const, value: $ret }};"
+                );
             }
             CfgTerminator::Throw { expr_js, .. } => {
                 let _ = writeln!(out, "          const $err = ({expr_js});");
@@ -419,14 +423,17 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
             CfgTerminator::ContinueAsNew { input_js, .. } => {
                 let _ = writeln!(
                     out,
-                    "          return {{ kind: \"CONTINUE_AS_NEW\", input: ({input_js}) }};"
+                    "          return {{ kind: \"CONTINUE_AS_NEW\" as const, input: ({input_js}) }};"
                 );
             }
             CfgTerminator::EndFinally { comp_slot } => {
                 // No continuation: an exception or cancellation is unwinding through here.
                 let _ = writeln!(out, "          if ($f.s.{comp_slot} === undefined) {{");
                 drop_dead(out, "            ", &[]);
-                let _ = writeln!(out, "            return {{ kind: \"END_FINALLY\" }};");
+                let _ = writeln!(
+                    out,
+                    "            return {{ kind: \"END_FINALLY\" as const }};"
+                );
                 let _ = writeln!(out, "          }}");
                 let _ = writeln!(out, "          $f.$pc = $f.s.{comp_slot};");
                 let _ = writeln!(out, "          continue;");

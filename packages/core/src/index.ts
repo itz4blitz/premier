@@ -27,8 +27,8 @@ export interface DurableContext {
     label: string,
     opts: {
       run: (stepCtx: DurableStepContext) => Promise<T> | T;
-      // Runs at least once: after a crash it runs again, with the same idempotencyKey.
-      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string>; idempotencyKey: string }) => Promise<void> | void;
+      // Runs at least once: after a crash it runs again, with the same idempotencyKey. What it returns is ignored.
+      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string>; idempotencyKey: string }) => unknown;
       /** A failed attempt is retried up to `maxAttempts` in total, each after a durable wait of `backoffMs` (default: at once). */
       retry?: { maxAttempts?: number; backoffMs?: number };
       /** Handed to `run` as `idempotencyKey` in place of the key derived from the step's position. */
@@ -36,7 +36,7 @@ export interface DurableContext {
     },
   ): DurablePromise<T>;
   mutate<T>(label: string, fn: (storage: unknown, args?: unknown) => T, args?: unknown): DurablePromise<T>;
-  onRollback(label: string, fn?: (...args: unknown[]) => Promise<void> | void, args?: unknown): void;
+  onRollback(label: string, fn?: (...args: unknown[]) => unknown, args?: unknown): void;
   sleep(label: string, duration: string | number): DurablePromise<void>;
   waitEvent<T = unknown>(label: string, eventName: string, opts?: { timeout?: string | number }): DurablePromise<T>;
   now(): DurablePromise<number>;

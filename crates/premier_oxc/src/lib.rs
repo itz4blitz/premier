@@ -315,7 +315,7 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         durable_depth: 0,
         step_depth: 0,
         finally_depth: 0,
-        loop_depth_since_finally: Vec::new(),
+        targets_since_finally: Vec::new(),
         durable_functions_found: 0,
         ctx_name: "ctx".to_owned(),
         outer_mutable_symbols: HashSet::new(),
@@ -709,6 +709,12 @@ const UNCOMPILED_HOF_METHODS: &[&str] = &[
     "findIndex",
 ];
 
+enum JumpTarget {
+    Loop,
+    Switch,
+    Label(String),
+}
+
 struct Tier1Visitor<'a> {
     source: &'a str,
     line_index: &'a LineIndex,
@@ -716,7 +722,8 @@ struct Tier1Visitor<'a> {
     durable_depth: usize,
     step_depth: usize,
     finally_depth: usize,
-    loop_depth_since_finally: Vec<usize>,
+    /// Per enclosing `finally`: the loops, switches and labels opened inside it, which a jump may land on without leaving it.
+    targets_since_finally: Vec<Vec<JumpTarget>>,
     durable_functions_found: usize,
     /// Context parameter name of the durable handler being visited.
     ctx_name: String,
@@ -740,6 +747,31 @@ impl<'a> Tier1Visitor<'a> {
 
     fn in_step_inside_durable(&self) -> bool {
         self.durable_depth > 0 && self.step_depth > 0
+    }
+
+    fn enter_target(&mut self, target: JumpTarget) {
+        if let Some(targets) = self.targets_since_finally.last_mut() {
+            targets.push(target);
+        }
+    }
+
+    fn leave_target(&mut self) {
+        if let Some(targets) = self.targets_since_finally.last_mut() {
+            targets.pop();
+        }
+    }
+
+    /// A `break` or `continue` leaves the innermost `finally` unless what it lands on was opened inside it.
+    fn leaves_finally(&self, label: Option<&str>, is_continue: bool) -> bool {
+        let Some(targets) = self.targets_since_finally.last() else {
+            return false;
+        };
+        !targets.iter().any(|t| match (label, t) {
+            (Some(l), JumpTarget::Label(name)) => l == name,
+            (None, JumpTarget::Loop) => true,
+            (None, JumpTarget::Switch) => !is_continue,
+            _ => false,
+        })
     }
 
     fn push_error(
@@ -1435,13 +1467,9 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 Some("Replace with `for (const key of Object.keys(obj).sort())`"),
             );
         }
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d += 1;
-        }
+        self.enter_target(JumpTarget::Loop);
         walk::walk_for_in_statement(self, stmt);
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d = d.saturating_sub(1);
-        }
+        self.leave_target();
     }
 
     fn visit_for_of_statement(&mut self, stmt: &ForOfStatement<'a>) {
@@ -1453,33 +1481,39 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 Some("Consume async iterables inside `ctx.step(...)` or paginate via explicit cursor loop"),
             );
         }
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d += 1;
-        }
+        self.enter_target(JumpTarget::Loop);
         walk::walk_for_of_statement(self, stmt);
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d = d.saturating_sub(1);
-        }
+        self.leave_target();
     }
 
     fn visit_for_statement(&mut self, stmt: &oxc_ast::ast::ForStatement<'a>) {
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d += 1;
-        }
+        self.enter_target(JumpTarget::Loop);
         walk::walk_for_statement(self, stmt);
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d = d.saturating_sub(1);
-        }
+        self.leave_target();
     }
 
     fn visit_while_statement(&mut self, stmt: &oxc_ast::ast::WhileStatement<'a>) {
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d += 1;
-        }
+        self.enter_target(JumpTarget::Loop);
         walk::walk_while_statement(self, stmt);
-        if let Some(d) = self.loop_depth_since_finally.last_mut() {
-            *d = d.saturating_sub(1);
-        }
+        self.leave_target();
+    }
+
+    fn visit_do_while_statement(&mut self, stmt: &oxc_ast::ast::DoWhileStatement<'a>) {
+        self.enter_target(JumpTarget::Loop);
+        walk::walk_do_while_statement(self, stmt);
+        self.leave_target();
+    }
+
+    fn visit_switch_statement(&mut self, stmt: &oxc_ast::ast::SwitchStatement<'a>) {
+        self.enter_target(JumpTarget::Switch);
+        walk::walk_switch_statement(self, stmt);
+        self.leave_target();
+    }
+
+    fn visit_labeled_statement(&mut self, stmt: &oxc_ast::ast::LabeledStatement<'a>) {
+        self.enter_target(JumpTarget::Label(stmt.label.name.to_string()));
+        walk::walk_labeled_statement(self, stmt);
+        self.leave_target();
     }
 
     fn visit_try_statement(&mut self, stmt: &TryStatement<'a>) {
@@ -1490,9 +1524,9 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         if let Some(finalizer) = &stmt.finalizer {
             if self.in_durable_orchestrator() {
                 self.finally_depth += 1;
-                self.loop_depth_since_finally.push(0);
+                self.targets_since_finally.push(Vec::new());
                 self.visit_block_statement(finalizer);
-                self.loop_depth_since_finally.pop();
+                self.targets_since_finally.pop();
                 self.finally_depth -= 1;
             } else {
                 self.visit_block_statement(finalizer);
@@ -1515,7 +1549,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     fn visit_break_statement(&mut self, stmt: &BreakStatement<'a>) {
         if self.in_durable_orchestrator()
             && self.finally_depth > 0
-            && self.loop_depth_since_finally.last().copied().unwrap_or(0) == 0
+            && self.leaves_finally(stmt.label.as_ref().map(|l| l.name.as_str()), false)
         {
             self.push_error(
                 "PREMIER_E231",
@@ -1530,7 +1564,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     fn visit_continue_statement(&mut self, stmt: &ContinueStatement<'a>) {
         if self.in_durable_orchestrator()
             && self.finally_depth > 0
-            && self.loop_depth_since_finally.last().copied().unwrap_or(0) == 0
+            && self.leaves_finally(stmt.label.as_ref().map(|l| l.name.as_str()), true)
         {
             self.push_error(
                 "PREMIER_E231",

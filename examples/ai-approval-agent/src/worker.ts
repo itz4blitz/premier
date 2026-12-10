@@ -6,7 +6,6 @@ import {
   createPremierCellClass,
   createPremierWorkerHandler,
   type CloudflareDoStateLike,
-  type CompiledWorkflow,
 } from "../../../packages/runtime/src/index.ts";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 import { demoLog } from "./lib.ts";
@@ -17,7 +16,7 @@ import { demoLog } from "./lib.ts";
  * Without that secret the cell answers every RPC call 401.
  */
 const Cell = createPremierCellClass({
-  workflows: [RefundAgent as unknown as CompiledWorkflow],
+  workflows: [RefundAgent],
   rpcKeyRing: (env) =>
     typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined,
 });
@@ -63,7 +62,7 @@ export class RefundCell {
         const reason = body.reason || "Package arrived damaged";
         demoLog.length = 0;
 
-        runtime.startExecution(executionId, RefundAgent as unknown as CompiledWorkflow, {
+        runtime.startExecution(executionId, RefundAgent, {
           orderId,
           amountCents,
           reason,

@@ -6,13 +6,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import util from "node:util";
 import {
   DurableOp,
+  type DurablePromise,
   PremierUncompiledFrameError,
   Secret,
   SecretRef,
   coerceErrorCause,
   getRegisteredError,
-} from "../../core/src/index.ts";
-import { decode as cdeDecode, encode as cdeEncode, tagOf } from "../../cde/src/index.ts";
+} from "@premier/core";
+import { decode as cdeDecode, encode as cdeEncode, tagOf } from "@premier/cde";
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 
 export { ensureRuntimeSchema, MIGRATIONS, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter, type Migration } from "./schema.ts";
@@ -81,7 +82,8 @@ export interface CompiledWorkflow {
     kind: "RETURN" | "SUSPEND" | "CONTINUE_AS_NEW" | "END_FINALLY";
     value?: unknown;
     input?: unknown;
-    op?: DurableOp;
+    /** What a `ctx` operation returned: at run time always a DurableOp, which is how compiled code sees it typed. */
+    op?: DurablePromise<unknown>;
     nextPc?: number;
   };
 }
@@ -89,7 +91,10 @@ export interface CompiledWorkflow {
 export interface ExecutionSnapshot {
   executionId: string;
   durableName: string;
-  /** RUNNING, COMPLETED, FAILED, CANCELLED, or BLOCKED: the loaded build cannot read what this execution stored (`error.code` is PREMIER_E_VERSION_MISMATCH). */
+  /**
+   * RUNNING, COMPLETED, FAILED, CANCELLED, or BLOCKED: the loaded build cannot read what this execution stored
+   * (`error.code` is PREMIER_E_VERSION_MISMATCH) or no longer has its workflow (PREMIER_E_WORKFLOW_NOT_REGISTERED).
+   */
   status: string;
   activeGeneration: number;
   wakeCount: number;
@@ -322,6 +327,14 @@ interface Unwind {
   recorded?: RecordedError;
 }
 
+/** The stored form of a failure the runtime itself ends the execution with. */
+const failedWith = (recorded: RecordedError): Uint8Array => encodeSafe({ t: 2, error: thrown(recorded), recorded } satisfies Unwind);
+
+/** How many turns in a row may throw before the execution is ended (see `#turnFailed`). */
+const MAX_TURN_ATTEMPTS = 8;
+
+const isCodecError = (err: unknown): err is Error & { code: string } => String((err as { code?: unknown } | null)?.code).startsWith("PREMIER_E_CDE_");
+
 export class PremierCellRuntime {
   readonly storage: DoStorageAdapter;
   readonly clock: { now(): number };
@@ -484,10 +497,17 @@ export class PremierCellRuntime {
   driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
     const run = () =>
       this.#driveTurn(executionId).then(
-        (state) => (this.syncAlarm(), state),
+        (state) => {
+          this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = NULL WHERE execution_id = ? AND retry_at_ms IS NOT NULL`, [executionId]);
+          this.syncAlarm();
+          return state;
+        },
         (err) => {
           // An injected crash is the process dying: nothing runs after it.
-          if ((err as { code?: string } | null)?.code !== "INJECTED_CRASH") this.syncAlarm();
+          if ((err as { code?: string } | null)?.code !== "INJECTED_CRASH") {
+            this.#turnFailed(executionId, err);
+            this.syncAlarm();
+          }
           throw err;
         },
       );
@@ -499,12 +519,17 @@ export class PremierCellRuntime {
     return next;
   }
 
-  /** Executions whose turn an eviction cut off: not parked, not ended, and no turn of this isolate is running them. */
+  /**
+   * What a cold start has to look at once, with nothing calling in: executions whose turn or rollback the eviction cut
+   * off (not parked, not ended, no turn of this isolate running them), and blocked ones, because a cold start is the
+   * one moment the loaded build can have changed. One whose turn threw is not here: it waits for its retry time.
+   */
   #interrupted(): string[] {
     return this.storage
       .all(
         `SELECT f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
-         WHERE f.fiber_id = 'root' AND e.status = 'RUNNING' AND f.status IN ('READY', 'CANCELLING', 'COMPENSATING') ORDER BY f.execution_id`,
+         WHERE f.fiber_id = 'root' AND e.retry_at_ms IS NULL
+           AND (e.status = 'BLOCKED' OR (e.status = 'RUNNING' AND f.status IN ('READY', 'CANCELLING', 'COMPENSATING'))) ORDER BY f.execution_id`,
       )
       .map((r) => String(r.id))
       .filter((id) => !this.#turnQueues.has(id));
@@ -514,47 +539,106 @@ export class PremierCellRuntime {
    * Set the cell's one alarm to the earliest pending wake of any execution, or clear it when there is none. A Durable
    * Object has a single alarm and the last `setAlarm` wins, so this is the only place that sets it: it runs after every
    * turn, at the end of `alarm()` and at a cold start. Until the first alarm of a cold start, a cut-off turn is due now.
+   * A blocked execution has no wake time: only a cold start looks at it again.
    */
-  syncAlarm(notBeforeMs = 0): void {
+  syncAlarm(): void {
     const next = this.storage.get(
       `SELECT MIN(t) AS t FROM (
-         SELECT MIN(f.wake_at_ms) AS t FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
-          WHERE f.status = 'WAITING' AND e.status = 'RUNNING'
+         SELECT MIN(COALESCE(e.retry_at_ms, f.wake_at_ms)) AS t FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
+          WHERE e.status = 'RUNNING' AND (f.status = 'WAITING' OR e.retry_at_ms IS NOT NULL)
          UNION ALL SELECT MIN(due_at_ms) FROM _premier_timers WHERE fired = 0)`,
     )?.t;
     const at = !this.#recovered && this.#interrupted().length ? this.clock.now() : next == null ? null : Number(next);
     // Optional on the adapter: without it a finished cell keeps a stale alarm that fires once for nothing.
     const storage = this.storage as DoStorageAdapter & { deleteAlarm?(): void };
     if (at === null) storage.deleteAlarm?.();
-    else storage.setAlarm(Math.max(at, notBeforeMs));
+    else storage.setAlarm(at);
   }
 
   /**
-   * What the Durable Object's `alarm()` does: drive every execution whose wake time has come, earliest first, then
-   * re-arm. Returns how many it drove. One that throws does not stop the others; it stays due and is tried again in a minute.
+   * What the Durable Object's `alarm()` does: drive every execution whose wake or retry time has come, earliest first,
+   * then re-arm. Returns how many it drove. One that throws does not stop the others; `#turnFailed` says when it is tried again.
    */
   async alarm(): Promise<number> {
     const due = this.storage
       .all(
         `SELECT f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
-         WHERE f.status = 'WAITING' AND e.status = 'RUNNING' AND f.wake_at_ms <= ? ORDER BY f.wake_at_ms, f.execution_id`,
+         WHERE e.status = 'RUNNING' AND (f.status = 'WAITING' OR e.retry_at_ms IS NOT NULL) AND COALESCE(e.retry_at_ms, f.wake_at_ms) <= ?
+         ORDER BY COALESCE(e.retry_at_ms, f.wake_at_ms), f.execution_id`,
         [this.clock.now()],
       )
       .map((r) => String(r.id));
     if (!this.#recovered) due.push(...this.#interrupted());
     this.#recovered = true;
-    let failed = false;
     for (const id of due) {
       try {
         await this.driveTurn(id);
       } catch (err) {
         if ((err as { code?: string } | null)?.code === "INJECTED_CRASH") throw err;
-        failed = true;
         console.error(`Premier alarm: execution "${id}" could not be driven`, err);
       }
     }
-    this.syncAlarm(failed ? this.clock.now() + 60_000 : 0);
+    this.syncAlarm();
     return due.length;
+  }
+
+  /**
+   * A turn threw something the runtime has no better answer to (storage refused a write, say). The alarm tries again
+   * after a minute, then two, doubling up to an hour. The eighth failure in a row is the last: the execution rolls back
+   * and ends FAILED with the error, and one whose rollback is what keeps failing ends FAILED as it stands.
+   */
+  #turnFailed(executionId: string, err: unknown): void {
+    const now = this.clock.now();
+    this.storage.transactionSync(() => {
+      const row = this.storage.get(
+        `SELECT e.status, e.drive_failures AS n, f.status AS fiber FROM _premier_executions e JOIN _premier_fibers f ON f.execution_id = e.execution_id AND f.fiber_id = 'root' WHERE e.execution_id = ?`,
+        [executionId],
+      );
+      if (row?.status !== "RUNNING") return;
+      const n = Number(row.n) + 1;
+      if (n < MAX_TURN_ATTEMPTS) {
+        this.storage.run(`UPDATE _premier_executions SET drive_failures = ?, retry_at_ms = ? WHERE execution_id = ?`, [
+          n,
+          now + Math.min(60_000 * 2 ** (n - 1), 3_600_000),
+          executionId,
+        ]);
+        return;
+      }
+      const cause = recordableError(err, (s) => s);
+      const recorded: RecordedError = {
+        name: "TurnError",
+        code: "PREMIER_E_TURN_FAILED",
+        message: `PREMIER_E_TURN_FAILED: execution "${executionId}" could not be driven after ${n} attempts: ${cause.message}`,
+        cause,
+      };
+      if (row.fiber === "COMPENSATING") {
+        this.storage.run(`UPDATE _premier_executions SET status = 'FAILED', error_cde = ?, drive_failures = 0, retry_at_ms = NULL, updated_at_ms = ? WHERE execution_id = ?`, [
+          encodeSafe(recorded),
+          now,
+          executionId,
+        ]);
+        this.storage.run(`UPDATE _premier_fibers SET status = 'FAILED', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+        return;
+      }
+      this.#startRollback(executionId, failedWith(recorded));
+      // The rollback gets its own count, and its first turn is due now.
+      this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = ? WHERE execution_id = ?`, [now, executionId]);
+    });
+  }
+
+  /** From here on the execution only rolls back and then ends: nothing in the workflow gets to handle what `unwindBlob` holds. */
+  #startRollback(executionId: string, unwindBlob: Uint8Array): void {
+    this.storage.run(
+      `UPDATE _premier_fibers SET status = 'COMPENSATING', res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, pending_comp = NULL, unwind_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+      [unwindBlob, executionId],
+    );
+  }
+
+  #block(executionId: string, name: string, code: string, message: string): void {
+    this.storage.run(`UPDATE _premier_executions SET status = 'BLOCKED', error_cde = ? WHERE execution_id = ?`, [
+      encodeSafe({ name, message: `${code}: ${message}`, code } satisfies RecordedError),
+      executionId,
+    ]);
   }
 
   /**
@@ -574,13 +658,12 @@ export class PremierCellRuntime {
       }
       return true;
     }
-    const message = `PREMIER_E_VERSION_MISMATCH: execution "${executionId}" of workflow "${wf.name}" was stored by a build with replay hash ${String(stored)}, and the build now loaded has ${loaded}. Nothing was run or changed; it continues when a build with the stored hash is loaded again.`;
-    this.storage.transactionSync(() => {
-      this.storage.run(`UPDATE _premier_executions SET status = 'BLOCKED', error_cde = ? WHERE execution_id = ?`, [
-        encodeSafe({ name: "VersionMismatchError", message, code: "PREMIER_E_VERSION_MISMATCH" } satisfies RecordedError),
-        executionId,
-      ]);
-    });
+    this.#block(
+      executionId,
+      "VersionMismatchError",
+      "PREMIER_E_VERSION_MISMATCH",
+      `execution "${executionId}" of workflow "${wf.name}" was stored by a build with replay hash ${String(stored)}, and the build now loaded has ${loaded}. Nothing was run or changed; it continues when a build with the stored hash is loaded again.`,
+    );
     return false;
   }
 
@@ -596,7 +679,29 @@ export class PremierCellRuntime {
     );
   }
 
+  /**
+   * A turn. State or a return value that no checkpoint can hold would fail every later turn the same way, so it ends
+   * the execution instead: whatever the failed write was part of is rolled back with it, and the rollback runs.
+   */
   async #driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
+    while (true) {
+      try {
+        return await this.#turn(executionId);
+      } catch (err) {
+        if (!isCodecError(err)) throw err;
+        const fib = this.storage.get(
+          `SELECT f.status FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id WHERE f.execution_id = ? AND f.fiber_id = 'root' AND e.status = 'RUNNING'`,
+          [executionId],
+        );
+        // A rollback that cannot read what it stored is not started over: `#turnFailed` bounds it.
+        if (!fib || fib.status === "COMPENSATING") throw err;
+        const message = `${err.code}: execution "${executionId}" holds state or returns a value that cannot be checkpointed: ${err.message}`;
+        this.#startRollback(executionId, failedWith({ name: "CdeError", code: err.code, message }));
+      }
+    }
+  }
+
+  async #turn(executionId: string): Promise<ExecutionSnapshot | null> {
     this.storage.transactionSync(() => {
       this.storage.run(
         `UPDATE _premier_executions SET wake_count = wake_count + 1, updated_at_ms = ? WHERE execution_id = ?`,
@@ -615,7 +720,16 @@ export class PremierCellRuntime {
         return this.getExecutionState(executionId);
       }
       const wf = this.workflows.get(String(exec.durable_name));
-      if (!wf) throw new Error(`Workflow not registered: ${String(exec.durable_name)}`);
+      if (!wf) {
+        // Like a build that cannot read the frame: nothing runs, and a build that has the workflow again carries on.
+        this.#block(
+          executionId,
+          "WorkflowNotRegisteredError",
+          "PREMIER_E_WORKFLOW_NOT_REGISTERED",
+          `execution "${executionId}" belongs to workflow "${String(exec.durable_name)}", which the build now loaded does not have. Nothing was run or changed; it continues when a build with that workflow is loaded again.`,
+        );
+        return this.getExecutionState(executionId);
+      }
       if (!this.#frameLayoutMatches(executionId, exec, wf)) return this.getExecutionState(executionId);
 
       const slots = decodeSafe(fib.slots_cde as ArrayLike<number>) as Record<string, unknown>;
@@ -849,16 +963,6 @@ export class PremierCellRuntime {
   ): Promise<OpResult> {
     const kind = op.kind;
     const payload = op.payload as Record<string, unknown>;
-    // The root fiber commits such an effect together with its frame checkpoint; a branch has no checkpoint of its own.
-    const effect = (inTx: () => unknown): OpResult => {
-      if (fiberId === "root") return { parked: false, inTx };
-      try {
-        return { parked: false, value: this.storage.transactionSync(inTx) };
-      } catch (err) {
-        return { parked: false, threw: true, error: err };
-      }
-    };
-
     if (kind === "now") return { parked: false, value: this.clock.now() };
 
     // Parking writes the root fiber; a branch has no fiber of its own to park.
@@ -882,7 +986,7 @@ export class PremierCellRuntime {
     if (kind === "waitEvent") {
       const eventName = String(payload.eventName);
       if (this.#nextEvent(executionId, eventName, activeGen)) {
-        return effect(() => this.#takeEvent(executionId, eventName, activeGen)?.payload);
+        return { parked: false, inTx: () => this.#takeEvent(executionId, eventName, activeGen)?.payload };
       }
       const wakeAt = payload.timeout ? this.clock.now() + parseDurationMs(payload.timeout as string | number) : null;
       const compJson = frame.$comp ? JSON.stringify(frame.$comp) : null;
@@ -896,7 +1000,28 @@ export class PremierCellRuntime {
     }
 
     if (kind === "mutate") {
-      return effect(() => (payload.fn as (s: DoStorageAdapter, a: unknown) => unknown)(this.storage, payload.args));
+      const apply = (): unknown => (payload.fn as (s: DoStorageAdapter, a: unknown) => unknown)(this.storage, payload.args);
+      // The root fiber commits the effect together with its frame checkpoint.
+      if (fiberId === "root") return { parked: false, inTx: apply };
+      // A branch has no checkpoint until the whole group settles, so its effect commits with a row that says it
+      // happened and what it returned: entering the group again after a crash reads the row and applies nothing.
+      const stepKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, String(payload.label));
+      const where = [executionId, fiberId, stepKey];
+      try {
+        const value = this.storage.transactionSync(() => {
+          const done = this.storage.get(`SELECT result_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
+          if (done) return decodeSafe(done.result_cde as ArrayLike<number>);
+          const res = apply();
+          this.storage.run(
+            `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde) VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?)`,
+            [...where, `idem:${stepKey}`, encodeSafe(res)],
+          );
+          return res;
+        });
+        return { parked: false, value };
+      } catch (err) {
+        return { parked: false, threw: true, error: err };
+      }
     }
 
     if (kind === "durableGenerate") {
@@ -1090,11 +1215,9 @@ export class PremierCellRuntime {
           // A sibling may have aborted the group meanwhile; this step still happened, so it is stored like any other.
           encodedRes = encodeSafe(res);
         } catch (err) {
-          const code = (err as { code?: unknown } | null)?.code;
-          failure =
-            typeof code === "string" && code.startsWith("PREMIER_E_CDE_")
-              ? Object.assign(new Error(`step "${label}" returned a value that cannot be checkpointed: ${(err as Error).message}`), { name: "CdeError", code })
-              : err;
+          failure = isCodecError(err)
+            ? Object.assign(new Error(`step "${label}" returned a value that cannot be checkpointed: ${err.message}`), { name: "CdeError", code: err.code })
+            : err;
         }
         break;
       }
@@ -1406,13 +1529,8 @@ export class PremierCellRuntime {
       }
     }
 
-    // Nothing in the workflow handles it: from here on the execution only rolls back.
-    this.storage.transactionSync(() => {
-      this.storage.run(
-        `UPDATE _premier_fibers SET status = 'COMPENSATING', res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, pending_comp = NULL, unwind_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-        [encodeUnwind(), executionId],
-      );
-    });
+    // Nothing in the workflow handles it.
+    this.#startRollback(executionId, encodeUnwind());
   }
 
   /** The durable rollback: run what is left of the execution's compensations, then end it. Entered again after a crash, it carries on. */

@@ -111,8 +111,12 @@ test("alarm: an execution that cannot be driven does not stop the others, and is
   const first = new (createPremierCellClass({ ...opts, workflows: [mod.Sleeper, mod.Charge] }))(state, {});
   await call(first, "premier.start", { executionId: "a", workflow: "cf-sleeper", input: { id: "a", ms: HOUR } });
   await call(first, "premier.start", { executionId: "b", workflow: "cf-sleeper", input: { id: "b", ms: HOUR } });
-  // "a" belongs to a workflow the next deploy no longer registers under that name.
-  state.storage.sql.exec(`UPDATE _premier_executions SET durable_name = 'gone' WHERE execution_id = 'a'`);
+  // Storage refuses the write that starts a's next step, so a's turn throws.
+  const exec = state.storage.sql.exec;
+  state.storage.sql.exec = (query: string, ...bindings: unknown[]) => {
+    if (bindings[0] === "a" && /INSERT OR IGNORE INTO _premier_steps/.test(query)) throw new Error("disk I/O error");
+    return exec(query, ...bindings);
+  };
 
   const errors: unknown[] = [];
   const realError = console.error;
@@ -123,7 +127,7 @@ test("alarm: an execution that cannot be driven does not stop the others, and is
     assert.deepEqual(woke, ["b"], "b woke although a, due at the same time, threw");
     assert.deepEqual(fired, [t0 + HOUR]);
     assert.equal(errors.length, 1, "the failure is reported");
-    assert.ok(state.alarmAtMs !== null && state.alarmAtMs > clock.nowMs, "a is retried later, not in a tight loop");
+    assert.equal(state.alarmAtMs, t0 + HOUR + 60_000, "a is retried later, not in a tight loop");
   } finally {
     console.error = realError;
   }

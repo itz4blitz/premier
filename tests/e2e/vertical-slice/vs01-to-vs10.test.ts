@@ -13,7 +13,6 @@ import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { durableGenerate } from "../../../packages/ai/src/index.ts";
 import { createPremierClient, PremierRpcError, type StandardSchemaV1 } from "../../../packages/client/src/index.ts";
 import { scaffoldProject } from "../../../packages/create-premier/src/index.ts";
-import { premierVitePlugin } from "../../../packages/vite/src/index.ts";
 import { SCHEMA_VERSION, type CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -423,7 +422,7 @@ test("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + evicti
   rt.close();
 });
 
-test("Client HTTP Batch RPC, Vite 8 4-tier plugin, cf 1.0 cloudflare.config.ts guardrails, and create-premier scaffolder", async () => {
+test("Client HTTP Batch RPC, cf 1.0 cloudflare.config.ts guardrails, and create-premier scaffolder", async () => {
   let batchRequests = 0;
   const client = createPremierClient({
     baseUrl: "https://api.premier.dev",
@@ -449,15 +448,7 @@ test("Client HTTP Batch RPC, Vite 8 4-tier plugin, cf 1.0 cloudflare.config.ts g
   assert.equal(a.echoed, "refund.start");
   assert.equal(b.echoed, "refund.status");
 
-  // Vite 8 4-tier plugin splits cell state machine vs browser RPC stub cleanly!
-  const plugin = premierVitePlugin({ rpcBaseUrl: "https://api.premier.dev" });
-  assert.equal(plugin.sharedDuringBuild, true);
-  const heroPath = path.join(REPO_ROOT, "examples", "ai-approval-agent", "src", "refund.cell.ts");
-  const cellOut = plugin.transform("", heroPath, "cell");
-  const browserOut = plugin.transform("", heroPath, "client");
-  assert.ok(cellOut?.code.includes("switch ($f.$pc)"));
-  assert.ok(browserOut?.code.includes("createPremierClient"));
-  assert.ok(!browserOut?.code.includes("STRIPE_KEY"), "Browser stub MUST strip all server code/secrets!");
+  // The Vite plugin is tested inside real Vite builds: packages/vite/test/build.test.ts.
 
   // cf 1.0 GA cloudflare.config.ts emitter: uses cf/config, exports.durableObject({ storage: "sqlite" }), nodejs_als, placement.mode="off" for multi-jurisdiction
   const cfConfigTs = emitCloudflareConfig({

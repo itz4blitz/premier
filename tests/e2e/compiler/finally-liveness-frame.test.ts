@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertRefused, assertSameAsNative, compileSource, runCompiled, runNative } from "./harness.ts";
+import { assertRefused, assertSameAsNative, compileSource } from "./harness.ts";
 
 const handler = (body: string, pre = "") => `${pre}\nexport const W = premier.durable({ name: "w" }, async (ctx, req) => {\n${body}\n});\n`;
 
@@ -115,16 +115,24 @@ test("finally: the returned value survives a checkpoint taken inside the finally
 });
 
 test("finally: an exception still runs every finally, and one thrown by a finally replaces a pending return", async () => {
-  // Not run with evictions: the runtime persists "after the finally" while it is still unwinding,
-  // so an eviction between the two finally blocks resumes as if nothing had been thrown.
-  const both = handler(`
+  const both = await assertSameAsNative(
+    handler(`
       try { try { await ctx.step("a", () => { throw new Error("boom"); }); } finally { await ctx.step("fin1", () => 1); } }
       finally { await ctx.step("fin2", () => 1); }
-      return "end";`);
-  const { mod } = await compileSource(both);
-  const native = await runNative(both, {});
-  assert.deepEqual(native, { ok: false, error: "boom", steps: ["a", "fin1", "fin2"] });
-  assert.deepEqual(await runCompiled(mod!.W, {}), native);
+      return "end";`),
+    {},
+  );
+  assert.deepEqual(both, { ok: false, error: "boom", steps: ["a", "fin1", "fin2"] });
+
+  // The throw is still pending while a finally block sleeps, and an eviction there does not lose it.
+  const parked = await assertSameAsNative(
+    handler(`
+      try { await ctx.step("a", () => { throw new Error("boom"); }); }
+      finally { await ctx.sleep("nap", "1s"); await ctx.step("fin", () => 1); }
+      return "end";`),
+    {},
+  );
+  assert.deepEqual(parked, { ok: false, error: "boom", steps: ["a", "fin"] });
 
   const replaced = await assertSameAsNative(
     handler(`

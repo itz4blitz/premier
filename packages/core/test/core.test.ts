@@ -49,8 +49,8 @@ test("SecretRef and SealedRef carry the codec brand as a symbol-keyed method tha
   // What survives JSON has the same fields but no brand, and the brand does not depend on the class name.
   for (const v of [ref, sealed]) {
     const copy = JSON.parse(JSON.stringify(v));
-    assert.deepEqual(copy, { ...v });
     assert.equal(copy[PREMIER_CDE_TAG], undefined);
+    assert.deepEqual(copy, { ...v });
     assert.equal(Object.keys(v).includes("constructor"), false);
   }
   assert.throws(() => {

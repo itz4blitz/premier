@@ -20,8 +20,8 @@ let seq = 0;
 (globalThis as Record<string, unknown>).premier ??= { durable: (_cfg: unknown, handler: unknown) => handler };
 
 export interface RunOpts {
-  /** Compiled run only: rebuild the runtime from storage after every checkpoint. */
-  evict?: boolean;
+  /** Compiled run only: rebuild the runtime from storage after every checkpoint, or after those the function picks. */
+  evict?: boolean | (() => boolean);
   /** Payloads for `ctx.waitEvent`, by event name. */
   events?: Record<string, unknown>;
   /** Sibling modules the source imports, by file name. */
@@ -60,8 +60,8 @@ export async function compileSource(tsSource: string, files: Record<string, stri
 /** Run a compiled workflow to completion on `createTestRuntime`, logging each step callback that really runs. */
 export async function runCompiled(workflow: CompiledWorkflow, input: unknown, opts: RunOpts = {}): Promise<Outcome> {
   const steps: string[] = [];
-  const failed = new Set<string>();
   const events = opts.events ?? {};
+  const evictNow = () => (typeof opts.evict === "function" ? opts.evict() : !!opts.evict);
   const rt = await createTestRuntime();
   const crash = () => {
     throw Object.assign(new Error("harness eviction"), { code: "INJECTED_CRASH" });
@@ -76,19 +76,13 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
           ...(ctx as Ctx),
           step(label: string, fnOrOpts: unknown) {
             const o = typeof fnOrOpts === "function" ? { run: fnOrOpts } : { ...(fnOrOpts as { run: unknown }) };
-            const run = o.run as (s: { idempotencyKey: string }) => unknown;
-            o.run = async (s: { idempotencyKey: string }) => {
-              // The runtime runs a FAILED step again when it recovers from an eviction that hit
-              // before the next frame checkpoint; that re-run is the same step, so log it once.
-              if (!failed.has(s.idempotencyKey)) steps.push(label);
-              try {
-                return await run(s);
-              } catch (e) {
-                failed.add(s.idempotencyKey);
-                throw e;
-              }
+            const run = o.run as (s: unknown) => unknown;
+            // Every run of a body is logged: a step that ran twice, failed or not, shows up as a difference from native.
+            o.run = (s: unknown) => {
+              steps.push(label);
+              return run(s);
             };
-            if (opts.evict) rt.setCrashHook(`after-step:${label}`, crash);
+            if (evictNow()) rt.setCrashHook(`after-step:${label}`, crash);
             return (ctx as Ctx).step(label, o);
           },
         },
@@ -107,7 +101,7 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
         await rt.simulateEviction(h); // resumes a turn cut short by an injected eviction
         continue;
       }
-      if (opts.evict) await rt.simulateEviction(h);
+      if (evictNow()) await rt.simulateEviction(h);
       const name = String(fib.wait_event);
       try {
         if (fib.wait_kind === "WaitEvent" && name in events) await rt.deliverEvent(h, name, events[name]);
@@ -137,11 +131,18 @@ export async function runNative(tsSource: string, input: unknown, opts: RunOpts 
   const events = opts.events ?? {};
   let nowMs = Date.UTC(2026, 11, 9, 12, 0, 0); // createTestRuntime's default clock start
   let ids = 0;
+  // What a saga does without a compiler: undo the steps that finished, newest first, when the workflow fails.
+  const undo: Array<() => unknown> = [];
+  const secret = (ref: unknown) => ref;
+  type Undo = (arg: unknown, c: unknown) => unknown;
   const ctx = {
     async step(label: string, fnOrOpts: unknown) {
       steps.push(label);
-      const run = (typeof fnOrOpts === "function" ? fnOrOpts : (fnOrOpts as { run: unknown }).run) as (c: unknown) => unknown;
-      return await run({ idempotencyKey: `idem:${label}`, attempt: 1, signal: new AbortController().signal, secret: (ref: unknown) => ref });
+      const o = (typeof fnOrOpts === "function" ? { run: fnOrOpts } : fnOrOpts) as { run: (c: unknown) => unknown; compensate?: unknown };
+      const idempotencyKey = `idem:${label}`;
+      const result = await o.run({ idempotencyKey, attempt: 1, signal: new AbortController().signal, secret });
+      if (typeof o.compensate === "function") undo.push(() => (o.compensate as Undo)(result, { secret, idempotencyKey }));
+      return result;
     },
     mutate: async (_label: string, fn: (storage: unknown, args: unknown) => unknown, args: unknown) => fn(undefined, args),
     sleep: async (_label: string, duration: string | number) => void (nowMs += parseDurationMs(duration)),
@@ -153,7 +154,9 @@ export async function runNative(tsSource: string, input: unknown, opts: RunOpts 
     uuid: () => `uuid-${++ids}`,
     random: () => 0.5,
     secret: (keyName: string) => keyName,
-    onRollback() {},
+    onRollback(label: string, fn: unknown, arg: unknown) {
+      if (typeof fn === "function") undo.push(() => (fn as Undo)(arg, { secret, idempotencyKey: `idem:${label}` }));
+    },
     all: (ops: unknown[]) => Promise.all(ops),
     race: (ops: unknown[]) => Promise.race(ops),
     map: (items: unknown[], fn: (item: unknown, i: number) => unknown) => Promise.all(items.map(fn)),
@@ -161,6 +164,7 @@ export async function runNative(tsSource: string, input: unknown, opts: RunOpts 
   try {
     return { ok: true, value: await (handler as (c: unknown, i: unknown) => unknown)(ctx, structuredClone(input)), steps };
   } catch (err) {
+    for (const fn of undo.reverse()) await fn();
     return { ok: false, error: (err as { message?: string })?.message ?? String(err), steps };
   }
 }

@@ -5,11 +5,18 @@ import { premier } from "@premier/core";
 import { durableGenerate } from "@premier/ai";
 import { refundRepo, riskModel, stripe } from "./lib.ts";
 
+export interface RefundRequest {
+  orderId: string;
+  amountCents: number;
+  reason: string;
+  coolingOffMs?: number;
+}
+
 export const RefundAgent = premier.durable(
   {
     name: "refund-agent",
   },
-  async (ctx, req) => {
+  async (ctx, req: RefundRequest) => {
     const txId = ctx.uuid();
     const stripeKey = ctx.secret("STRIPE_KEY");
     const risk = await durableGenerate(ctx, "assess-risk", {
@@ -28,7 +35,7 @@ export const RefundAgent = premier.durable(
       status: "rolled_back",
       reason: risk.summary,
     });
-    const decision = await ctx.waitEvent("await-mgr", "manager-approval", { timeout: "7d" });
+    const decision = await ctx.waitEvent<{ approved: boolean }>("await-mgr", "manager-approval", { timeout: "7d" });
     if (!decision.approved) throw new Error("Manager declined");
     // Optional pause between approval and capture: the cell sleeps, and its alarm wakes it.
     if (req.coolingOffMs) await ctx.sleep("cooling-off", req.coolingOffMs);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premier/ai - Split-plane durable LLM steps with exact integer usd_nanos 2-phase Reserve->Settle (ADR-0020)
 
-import { DurableOp, type DurableContext, type DurablePromise } from "../../core/src/index.ts";
+import { DurableOp, type DurableContext, type DurablePromise } from "@premier/core";
 
 export interface DurableGenerateOptions<T = unknown> {
   model?: string;

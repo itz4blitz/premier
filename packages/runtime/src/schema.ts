@@ -167,6 +167,12 @@ ALTER TABLE _premier_fibers ADD COLUMN unwind_cde BLOB;
 `),
   // Deploy safety: the replay hash of the build whose frame layout the execution's rows were written with. NULL on rows older than this step.
   (s) => s.exec(`ALTER TABLE _premier_executions ADD COLUMN replay_plan_hash TEXT;`),
+  // A turn that threw: how many in a row, and when the alarm tries the next one (NULL while none is owed).
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_executions ADD COLUMN drive_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN retry_at_ms INTEGER;
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 

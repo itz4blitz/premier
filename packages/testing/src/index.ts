@@ -8,8 +8,8 @@ import {
   type CompiledWorkflow,
   type DoStorageAdapter,
   type ExecutionSnapshot,
-} from "../../runtime/src/index.ts";
-import { validateStandardSchema, type StandardSchemaV1 } from "../../client/src/index.ts";
+} from "@premier/runtime";
+import { validateStandardSchema, type StandardSchemaV1 } from "@premier/client";
 
 class InMemoryDoStorage implements DoStorageAdapter {
   readonly db = new DatabaseSync(":memory:");

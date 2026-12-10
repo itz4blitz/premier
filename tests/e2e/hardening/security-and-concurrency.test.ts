@@ -262,7 +262,7 @@ test("Security: Detached queueMicrotask Turn-1 -> Turn-2 smuggling is blocked by
   let smuggledErr: unknown = null;
   let escapedCtx: { uuid(): string } | null = null;
 
-  const smuggleWf: CompiledWorkflow = Object.freeze({
+  const smuggleWf = Object.freeze<CompiledWorkflow>({
     $kind: "premier.compiled",
     name: "smuggle-wf",
     bundleHash: "sha256:smuggle",
@@ -437,7 +437,7 @@ test("Purity Guard (PREMIER_E231 static + PREMIER_E221 runtime): Mutating outer 
       ),
     /PREMIER_E231/,
   );
-  const rt = await createTestRuntime({ strictPurity: true });
+  const rt = await createTestRuntime();
   try {
     const h = await rt.start(impureWf, {});
     assert.equal(h.status()?.status, "FAILED");
