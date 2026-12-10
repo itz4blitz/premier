@@ -1,6 +1,7 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // premier.dev/playground: minimal compiler output inspector
+import { ClientRouter } from "astro:transitions";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
 ---
 <!doctype html>
@@ -10,6 +11,34 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Playground | premier</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <ClientRouter />
+    <script is:inline>
+      (function () {
+        if (window.__premierBooted) return;
+        window.__premierBooted = true;
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        document.documentElement.classList.add("pm-loading");
+        var dismissed = false;
+        function dismiss() {
+          if (dismissed) return;
+          dismissed = true;
+          requestAnimationFrame(function () {
+            setTimeout(function () {
+              var s = document.getElementById("pm-play-splash");
+              if (s) s.classList.add("done");
+              document.documentElement.classList.remove("pm-loading");
+              setTimeout(function () { if (s) s.remove(); }, 340);
+            }, 180);
+          });
+        }
+        if (document.readyState === "loading") {
+          window.addEventListener("DOMContentLoaded", dismiss, { once: true });
+        } else {
+          dismiss();
+        }
+        setTimeout(dismiss, 900);
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -58,9 +87,55 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
       .tok-fn  { color: #67e8f9; }
       .tok-num { color: #fde68a; }
       .tok-err { color: #f87171; font-weight: 600; }
+
+      .pm-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bg);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-splash { opacity: 1; pointer-events: auto; }
+      html.pm-loading .wrap { opacity: 0; }
+      .pm-splash.done { opacity: 0; pointer-events: none; }
+      .pm-splash-mark {
+        width: 56px;
+        height: 56px;
+        transform: scale(0.92);
+        transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-splash-mark { transform: scale(1); }
+      .pm-splash.done .pm-splash-mark { transform: scale(1.04); }
+      .pm-splash-mark svg { width: 100%; height: 100%; }
+
+      @keyframes pm-play-in {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .wrap {
+        animation: pm-play-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      ::view-transition-old(root) { animation: 140ms ease-out both pm-vt-out; }
+      ::view-transition-new(root) { animation: 220ms cubic-bezier(0.16, 1, 0.3, 1) both pm-vt-in; }
+      @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
+      @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .pm-splash, .wrap, ::view-transition-old(root), ::view-transition-new(root) {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
     </style>
   </head>
   <body>
+    <div id="pm-play-splash" class="pm-splash" aria-hidden="true">
+      <div class="pm-splash-mark" set:html={premierMarkSvg} />
+    </div>
     <div class="wrap">
       <header>
         <a class="brand" href="/"><span class="mark" aria-hidden="true" set:html={premierMarkSvg} /><span>premier</span></a>
@@ -108,23 +183,11 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
         },
       };
 
-      const srcEl = document.getElementById('src');
-      const outEl = document.getElementById('out');
-      const statusEl = document.getElementById('status');
-      let currentPreset = 'refund';
-
-      function loadPreset(name) {
-        currentPreset = name;
-        if (srcEl) srcEl.value = PRESETS[name].code;
-        document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-preset') === name));
-        void runCompile();
-      }
-
-      function escapeHtml(s) {
+      function escapeHtml(s: string) {
         return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
       }
 
-      function highlightOutput(text) {
+      function highlightOutput(text: string) {
         const re = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\bPREMIER_E\d+\b|\b(?:export|import|from|const|let|var|async|await|return|if|else|switch|case|default|break|continue|while|for|try|catch|finally|throw|new|delete|typeof|true|false|null|undefined)\b|\b\d+(?:_\d+)*n?\b|\b([a-zA-Z_$][\w$]*)(?=\s*\())/g;
         let out = '';
         let last = 0;
@@ -146,31 +209,55 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
         return out;
       }
 
-      async function runCompile() {
-        const code = srcEl ? srcEl.value : '';
-        if (statusEl) statusEl.textContent = 'compiling...';
-        try {
-          const res = await fetch('/api/compile', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ source: code }),
-          });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const data = await res.json();
-          if (statusEl) statusEl.textContent = data.ok ? `${data.ms} ms (rust)` : `${data.diagnostics?.length ?? 1} error(s)`;
-          const rendered = data.ok ? data.js : (data.diagnostics || []).map((d) => `${d.code}: ${d.message}`).join('\n');
-          if (outEl) outEl.innerHTML = highlightOutput(rendered);
-        } catch {
-          if (statusEl) statusEl.textContent = 'static preview';
-          if (outEl) outEl.innerHTML = highlightOutput(PRESETS[currentPreset]?.fallback || '');
+      function bindPlayground() {
+        const srcEl = document.getElementById('src') as HTMLTextAreaElement | null;
+        const outEl = document.getElementById('out');
+        const statusEl = document.getElementById('status');
+        const runBtn = document.getElementById('run-compile');
+        if (!srcEl || srcEl.dataset.bound === '1') return;
+        srcEl.dataset.bound = '1';
+
+        let currentPreset: keyof typeof PRESETS = 'refund';
+
+        async function runCompile() {
+          const code = srcEl ? srcEl.value : '';
+          if (statusEl) statusEl.textContent = 'compiling...';
+          try {
+            const res = await fetch('/api/compile', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ source: code }),
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+            if (statusEl) statusEl.textContent = data.ok ? `${data.ms} ms (rust)` : `${data.diagnostics?.length ?? 1} error(s)`;
+            const rendered = data.ok ? data.js : (data.diagnostics || []).map((d: { code: string; message: string }) => `${d.code}: ${d.message}`).join('\n');
+            if (outEl) outEl.innerHTML = highlightOutput(rendered);
+          } catch {
+            if (statusEl) statusEl.textContent = 'static preview';
+            if (outEl) outEl.innerHTML = highlightOutput(PRESETS[currentPreset]?.fallback || '');
+          }
         }
+
+        function loadPreset(name: keyof typeof PRESETS) {
+          currentPreset = name;
+          if (srcEl) srcEl.value = PRESETS[name].code;
+          document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-preset') === name));
+          void runCompile();
+        }
+
+        document.querySelectorAll('[data-preset]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const key = btn.getAttribute('data-preset') as keyof typeof PRESETS | null;
+            if (key && key in PRESETS) loadPreset(key);
+          });
+        });
+        runBtn?.addEventListener('click', () => void runCompile());
+        loadPreset('refund');
       }
 
-      document.querySelectorAll('[data-preset]').forEach((btn) => {
-        btn.addEventListener('click', () => loadPreset(btn.getAttribute('data-preset')));
-      });
-      document.getElementById('run-compile')?.addEventListener('click', runCompile);
-      loadPreset('refund');
+      bindPlayground();
+      document.addEventListener('astro:page-load', bindPlayground);
     </script>
   </body>
 </html>

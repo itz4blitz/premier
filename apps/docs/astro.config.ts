@@ -20,6 +20,7 @@ export default defineConfig({
         alt: "premier",
       },
       components: {
+        Head: "./src/components/PremierHead.astro",
         Footer: "./src/components/PremierFooter.astro",
       },
       expressiveCode: {

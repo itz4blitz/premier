@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // premier.dev: restrained, editorial landing page with one transparent hand-inked Fox hero mark
 import { Code } from "astro:components";
+import { ClientRouter } from "astro:transitions";
 import premierMarkSvg from "../assets/premier-mark.svg?raw";
 import { premierDarkTheme } from "../styles/premier-theme";
 
@@ -135,6 +136,34 @@ export default defineConfig({
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
+    <ClientRouter />
+    <script is:inline>
+      (function () {
+        if (window.__premierBooted) return;
+        window.__premierBooted = true;
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        document.documentElement.classList.add("pm-loading");
+        var dismissed = false;
+        function dismiss() {
+          if (dismissed) return;
+          dismissed = true;
+          requestAnimationFrame(function () {
+            setTimeout(function () {
+              var s = document.getElementById("pm-home-splash");
+              if (s) s.classList.add("done");
+              document.documentElement.classList.remove("pm-loading");
+              setTimeout(function () { if (s) s.remove(); }, 340);
+            }, 180);
+          });
+        }
+        if (document.readyState === "loading") {
+          window.addEventListener("DOMContentLoaded", dismiss, { once: true });
+        } else {
+          dismiss();
+        }
+        setTimeout(dismiss, 900);
+      })();
+    </script>
     <style>
       *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
       :root {
@@ -434,9 +463,54 @@ export default defineConfig({
         .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .hero-fox-btn img { width: 220px; }
       }
+
+      /* Clean hard-load logo curtain + smooth page entrance */
+      .pm-home-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #09090b;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-home-splash { opacity: 1; pointer-events: auto; }
+      html.pm-loading .wrap { opacity: 0; }
+      .pm-home-splash.done { opacity: 0; pointer-events: none; }
+      .pm-home-splash-mark {
+        width: 58px;
+        height: 58px;
+        transform: scale(0.92);
+        transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-home-splash-mark { transform: scale(1); }
+      .pm-home-splash.done .pm-home-splash-mark { transform: scale(1.04); }
+      .pm-home-splash-mark svg { width: 100%; height: 100%; }
+
+      @keyframes homeFadeIn {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      main { animation: homeFadeIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
+      ::view-transition-old(root) { animation: 140ms ease-out both pm-vt-out; }
+      ::view-transition-new(root) { animation: 220ms cubic-bezier(0.16, 1, 0.3, 1) both pm-vt-in; }
+      @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
+      @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .pm-home-splash, main, ::view-transition-old(root), ::view-transition-new(root) {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
     </style>
   </head>
   <body>
+    <div id="pm-home-splash" class="pm-home-splash" aria-hidden="true">
+      <div class="pm-home-splash-mark" set:html={premierMarkSvg} />
+    </div>
     <div class="edge-line" aria-hidden="true"></div>
 
     <div class="wrap">
@@ -574,48 +648,60 @@ export default defineConfig({
       </footer>
     </div>
 
-    <script is:inline>
-      const copyBtn = document.getElementById('copy-cmd');
-      const copyState = document.getElementById('copy-state');
-      copyBtn?.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText('npx create-premier');
-          if (copyState) {
-            copyState.textContent = 'copied';
-            setTimeout(() => { copyState.textContent = ''; }, 1400);
-          }
-        } catch {}
-      });
-
-      const tabBtns = document.querySelectorAll('[data-tab]');
-      const panels = document.querySelectorAll('[data-panel]');
-      tabBtns.forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.getAttribute('data-tab');
-          tabBtns.forEach((b) => {
-            const on = b.getAttribute('data-tab') === id;
-            b.classList.toggle('active', on);
-            b.setAttribute('aria-selected', on ? 'true' : 'false');
+    <script>
+      function bindHome() {
+        const copyBtn = document.getElementById('copy-cmd');
+        const copyState = document.getElementById('copy-state');
+        if (copyBtn && copyBtn.dataset.bound !== '1') {
+          copyBtn.dataset.bound = '1';
+          copyBtn.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText('npx create-premier');
+              if (copyState) {
+                copyState.textContent = 'copied';
+                setTimeout(() => { copyState.textContent = ''; }, 1400);
+              }
+            } catch {}
           });
-          panels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-panel') === id));
-        });
-      });
+        }
 
-      const foxBtn = document.getElementById('hero-fox-btn');
-      const foxQuip = document.getElementById('hero-fox-quip');
-      const quips = [
-        'Woke in 0.4 ms \u00b7 0 steps replayed',
-        '$0.000000 billed while idle',
-        'Sagas armed \u00b7 LIFO rollback ready',
-        'PREMIER_E301 watching your secrets',
-      ];
-      let qIdx = 0;
-      foxBtn?.addEventListener('click', () => {
-        if (!foxQuip) return;
-        foxQuip.textContent = quips[qIdx % quips.length];
-        foxQuip.classList.add('active');
-        qIdx++;
-      });
+        const tabBtns = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
+        const panels = document.querySelectorAll<HTMLElement>('[data-panel]');
+        tabBtns.forEach((btn) => {
+          if (btn.dataset.bound === '1') return;
+          btn.dataset.bound = '1';
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-tab');
+            tabBtns.forEach((b) => {
+              const on = b.getAttribute('data-tab') === id;
+              b.classList.toggle('active', on);
+              b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            panels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-panel') === id));
+          });
+        });
+
+        const foxBtn = document.getElementById('hero-fox-btn');
+        const foxQuip = document.getElementById('hero-fox-quip');
+        if (foxBtn && foxBtn.dataset.bound !== '1') {
+          foxBtn.dataset.bound = '1';
+          const quips = [
+            'Woke in 0.4 ms \u00b7 0 steps replayed',
+            '$0.000000 billed while idle',
+            'Automatic undo armed',
+            'Secrets locked out of storage',
+          ];
+          let qIdx = 0;
+          foxBtn.addEventListener('click', () => {
+            if (!foxQuip) return;
+            foxQuip.textContent = quips[qIdx % quips.length];
+            foxQuip.classList.add('active');
+            qIdx++;
+          });
+        }
+      }
+      bindHome();
+      document.addEventListener('astro:page-load', bindHome);
     </script>
   </body>
 </html>

@@ -89,17 +89,23 @@
     container: "<strong>container tier:</strong> Heavy Linux OCI / Cloudflare Containers invoked on demand for video encoding, PDF rendering, or native ML.",
   };
 
-  document.querySelectorAll("[data-pipeline]").forEach((root) => {
-    const detail = root.querySelector("[data-detail]");
-    const btns = root.querySelectorAll<HTMLButtonElement>("[data-stage]");
-    btns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.stage || "oxc";
-        btns.forEach((b) => b.classList.toggle("active", b === btn));
-        if (detail && DETAILS[key]) detail.innerHTML = DETAILS[key];
+  function bindPipelines() {
+    document.querySelectorAll<HTMLElement>("[data-pipeline]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const detail = root.querySelector("[data-detail]");
+      const btns = root.querySelectorAll<HTMLButtonElement>("[data-stage]");
+      btns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.stage || "oxc";
+          btns.forEach((b) => b.classList.toggle("active", b === btn));
+          if (detail && DETAILS[key]) detail.innerHTML = DETAILS[key];
+        });
       });
     });
-  });
+  }
+  bindPipelines();
+  document.addEventListener("astro:page-load", bindPipelines);
 </script>
 
 <style>

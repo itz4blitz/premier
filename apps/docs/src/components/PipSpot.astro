@@ -125,28 +125,34 @@ const quoteList = quotes && quotes.length > 0 ? quotes : asset.defaultQuotes;
 </aside>
 
 <script>
-  document.querySelectorAll<HTMLElement>("[data-fox-margin]").forEach((root) => {
-    const btn = root.querySelector<HTMLButtonElement>(".fox-figure");
-    const speech = root.querySelector<HTMLElement>("[data-fox-speech]");
-    let quotes: string[] = [];
-    try {
-      quotes = JSON.parse(root.dataset.quotes || "[]");
-    } catch {}
-    let idx = 0;
-    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  function bindFoxMargins() {
+    document.querySelectorAll<HTMLElement>("[data-fox-margin]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const btn = root.querySelector<HTMLButtonElement>(".fox-figure");
+      const speech = root.querySelector<HTMLElement>("[data-fox-speech]");
+      let quotes: string[] = [];
+      try {
+        quotes = JSON.parse(root.dataset.quotes || "[]");
+      } catch {}
+      let idx = 0;
+      let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-    btn?.addEventListener("click", () => {
-      if (!speech || quotes.length === 0) return;
-      speech.textContent = quotes[idx % quotes.length];
-      speech.classList.add("visible");
-      idx++;
-      btn.classList.remove("hop");
-      void btn.offsetWidth;
-      btn.classList.add("hop");
-      if (hideTimer) clearTimeout(hideTimer);
-      hideTimer = setTimeout(() => speech.classList.remove("visible"), 4200);
+      btn?.addEventListener("click", () => {
+        if (!speech || quotes.length === 0) return;
+        speech.textContent = quotes[idx % quotes.length];
+        speech.classList.add("visible");
+        idx++;
+        btn.classList.remove("hop");
+        void btn.offsetWidth;
+        btn.classList.add("hop");
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => speech.classList.remove("visible"), 4200);
+      });
     });
-  });
+  }
+  bindFoxMargins();
+  document.addEventListener("astro:page-load", bindFoxMargins);
 </script>
 
 <style>

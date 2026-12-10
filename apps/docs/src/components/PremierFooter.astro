@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Custom Starlight Footer override adding a subtle global "evict" Easter egg
 import Default from "@astrojs/starlight/components/Footer.astro";
+import premierMarkSvg from "../assets/premier-mark.svg?raw";
 ---
+
+<div id="pm-splash" class="pm-splash" aria-hidden="true">
+  <div class="pm-splash-mark" set:html={premierMarkSvg} />
+</div>
 
 <Default {...Astro.props}><slot /></Default>
 
@@ -22,36 +27,47 @@ import Default from "@astrojs/starlight/components/Footer.astro";
 </div>
 
 <script>
-  const toast = document.getElementById("pip-toast");
-  const trigger = document.getElementById("pip-evict-trigger");
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let buffer = "";
+  function bindEvictEgg() {
+    const toast = document.getElementById("pip-toast");
+    const trigger = document.getElementById("pip-evict-trigger");
+    if (!trigger || trigger.dataset.bound === "1") return;
+    trigger.dataset.bound = "1";
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-  function fireEvictEgg() {
-    if (!toast) return;
-    toast.hidden = false;
-    toast.classList.add("show");
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      toast.classList.remove("show");
-      setTimeout(() => {
-        toast.hidden = true;
-      }, 220);
-    }, 3600);
+    const fire = () => {
+      if (!toast) return;
+      toast.hidden = false;
+      toast.classList.add("show");
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        toast.classList.remove("show");
+        setTimeout(() => {
+          toast.hidden = true;
+        }, 220);
+      }, 3600);
+    };
+
+    trigger.addEventListener("click", fire);
+    (window as unknown as { __fireEvictEgg?: () => void }).__fireEvictEgg = fire;
   }
 
-  trigger?.addEventListener("click", fireEvictEgg);
+  if (!(window as unknown as { __evictKeyBound?: boolean }).__evictKeyBound) {
+    (window as unknown as { __evictKeyBound?: boolean }).__evictKeyBound = true;
+    let buffer = "";
+    window.addEventListener("keydown", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (ev.key.length !== 1) return;
+      buffer = (buffer + ev.key.toLowerCase()).slice(-5);
+      if (buffer === "evict") {
+        buffer = "";
+        (window as unknown as { __fireEvictEgg?: () => void }).__fireEvictEgg?.();
+      }
+    });
+  }
 
-  window.addEventListener("keydown", (ev) => {
-    const target = ev.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
-    if (ev.key.length !== 1) return;
-    buffer = (buffer + ev.key.toLowerCase()).slice(-5);
-    if (buffer === "evict") {
-      buffer = "";
-      fireEvictEgg();
-    }
-  });
+  bindEvictEgg();
+  document.addEventListener("astro:page-load", bindEvictEgg);
 </script>
 
 <style>

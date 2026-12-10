@@ -37,75 +37,81 @@
 </div>
 
 <script>
-  document.querySelectorAll("[data-turn]").forEach((root) => {
-    const phases = Array.from(root.querySelectorAll<HTMLElement>("[data-phase]"));
-    const statusText = root.querySelector("[data-status-text]");
-    const statusPill = root.querySelector("[data-turn-status]");
-    const log = root.querySelector("[data-turn-log]");
-    let busy = false;
+  function bindTurns() {
+    document.querySelectorAll<HTMLElement>("[data-turn]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const phases = Array.from(root.querySelectorAll<HTMLElement>("[data-phase]"));
+      const statusText = root.querySelector("[data-status-text]");
+      const statusPill = root.querySelector("[data-turn-status]");
+      const log = root.querySelector("[data-turn-log]");
+      let busy = false;
 
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    const highlight = (n: number | null, err = false) => {
-      phases.forEach((p) => {
-        const match = Number(p.dataset.phase) === n;
-        p.classList.toggle("active", match && !err);
-        p.classList.toggle("crashed", match && err);
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const highlight = (n: number | null, err = false) => {
+        phases.forEach((p) => {
+          const match = Number(p.dataset.phase) === n;
+          p.classList.toggle("active", match && !err);
+          p.classList.toggle("crashed", match && err);
+        });
+      };
+
+      root.querySelector('[data-action="run"]')?.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        statusPill?.classList.add("awake");
+        if (statusText) statusText.textContent = "Awake \u00b7 executing turn";
+        highlight(1);
+        if (log) log.innerHTML = "<strong>Phase 1:</strong> Cold-boot watermark OK (0.1 ms). Hydrated <code>$pc = 1</code>, reserved <code>usd_nanos</code>.";
+        await sleep(750);
+
+        highlight(2);
+        if (log) log.innerHTML = "<strong>Phase 2:</strong> Running <code>ctx.step(\"capture\")</code> outside SQLite transaction (no lock held).";
+        await sleep(850);
+
+        highlight(3);
+        if (log) log.innerHTML = "<strong>Phase 3:</strong> Committed <code>$pc = 2</code> + settled cost in one <code>transactionSync()</code>, armed next alarm.";
+        await sleep(750);
+
+        highlight(null);
+        statusPill?.classList.remove("awake");
+        if (statusText) statusText.textContent = "Cell hibernating ($0 idle)";
+        if (log) log.innerHTML = "<strong>Done:</strong> Cell yielded back to <code>$0</code> idle hibernation.";
+        busy = false;
       });
-    };
 
-    root.querySelector('[data-action="run"]')?.addEventListener("click", async () => {
-      if (busy) return;
-      busy = true;
-      statusPill?.classList.add("awake");
-      if (statusText) statusText.textContent = "Awake · executing turn";
-      highlight(1);
-      if (log) log.innerHTML = "<strong>Phase 1:</strong> Cold-boot watermark OK (0.1 ms). Hydrated <code>$pc = 1</code>, reserved <code>usd_nanos</code>.";
-      await sleep(750);
+      root.querySelector('[data-action="crash"]')?.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        statusPill?.classList.add("awake");
+        if (statusText) statusText.textContent = "Awake \u00b7 Phase 2 I/O";
+        highlight(2);
+        if (log) log.innerHTML = "<strong>Phase 2:</strong> Executing <code>ctx.step(\"hold\")</code>... injecting hard Durable Object eviction!";
+        await sleep(700);
 
-      highlight(2);
-      if (log) log.innerHTML = "<strong>Phase 2:</strong> Running <code>ctx.step(\"capture\")</code> outside SQLite transaction (no lock held).";
-      await sleep(850);
+        highlight(2, true);
+        if (statusText) statusText.textContent = "Isolate evicted \u00b7 RAM wiped";
+        if (log) log.innerHTML = "<strong>Evicted:</strong> Isolate RAM destroyed. Prior committed steps stay safely persisted in DO SQLite.";
+        await sleep(850);
 
-      highlight(3);
-      if (log) log.innerHTML = "<strong>Phase 3:</strong> Committed <code>$pc = 2</code> + settled cost in one <code>transactionSync()</code>, armed next alarm.";
-      await sleep(750);
+        highlight(1);
+        if (statusText) statusText.textContent = "Woke in 0.4 ms \u00b7 O(1) resume";
+        if (log) log.innerHTML = "<strong>Resumed:</strong> Jumped straight to saved <code>$pc</code> (<strong>0 steps replayed</strong>). Retrying with identical idempotency key.";
+        await sleep(900);
 
-      highlight(null);
-      statusPill?.classList.remove("awake");
-      if (statusText) statusText.textContent = "Cell hibernating ($0 idle)";
-      if (log) log.innerHTML = "<strong>Done:</strong> Cell yielded back to <code>$0</code> idle hibernation.";
-      busy = false;
+        highlight(3);
+        if (log) log.innerHTML = "<strong>Phase 3:</strong> Committed checkpoint atomically and returned to <code>$0</code> idle.";
+        await sleep(700);
+
+        highlight(null);
+        statusPill?.classList.remove("awake");
+        if (statusText) statusText.textContent = "Cell hibernating ($0 idle)";
+        busy = false;
+      });
     });
-
-    root.querySelector('[data-action="crash"]')?.addEventListener("click", async () => {
-      if (busy) return;
-      busy = true;
-      statusPill?.classList.add("awake");
-      if (statusText) statusText.textContent = "Awake · Phase 2 I/O";
-      highlight(2);
-      if (log) log.innerHTML = "<strong>Phase 2:</strong> Executing <code>ctx.step(\"hold\")</code>... injecting hard Durable Object eviction!";
-      await sleep(700);
-
-      highlight(2, true);
-      if (statusText) statusText.textContent = "Isolate evicted · RAM wiped";
-      if (log) log.innerHTML = "<strong>Evicted:</strong> Isolate RAM destroyed. Prior committed steps stay safely persisted in DO SQLite.";
-      await sleep(850);
-
-      highlight(1);
-      if (statusText) statusText.textContent = "Woke in 0.4 ms · O(1) resume";
-      if (log) log.innerHTML = "<strong>Resumed:</strong> Jumped straight to saved <code>$pc</code> (<strong>0 steps replayed</strong>). Retrying with identical idempotency key.";
-      await sleep(900);
-
-      highlight(3);
-      if (log) log.innerHTML = "<strong>Phase 3:</strong> Committed checkpoint atomically and returned to <code>$0</code> idle.";
-      await sleep(700);
-
-      highlight(null);
-      statusPill?.classList.remove("awake");
-      if (statusText) statusText.textContent = "Cell hibernating ($0 idle)";
-      busy = false;
-    });
-  });
+  }
+  bindTurns();
+  document.addEventListener("astro:page-load", bindTurns);
 </script>
 
 <style>
