@@ -3,6 +3,8 @@
 
 export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
 export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
+/** Same symbol as `CDE_TAG` in @premier/cde: the codec writes a CBOR tag only for objects with a method under it, which data cannot carry. */
+export const PREMIER_CDE_TAG: unique symbol = Symbol.for("premier.cde.tag") as never;
 declare const __durable: unique symbol;
 declare const __durableOnly: unique symbol;
 const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
@@ -10,12 +12,6 @@ const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
 export interface DurablePromise<T> {
   readonly [__durable]: T;
   then(onfulfilled: (value: T) => unknown, __guard: typeof __durableOnly): never;
-}
-
-export interface SealedRef<T = unknown> {
-  readonly $tag: 40964;
-  readonly token: string;
-  readonly __phantom?: T;
 }
 
 export interface DurableStepContext {
@@ -107,8 +103,27 @@ export class SecretRef {
     this.keyName = keyName;
     Object.freeze(this);
   }
+  [PREMIER_CDE_TAG](): [number, unknown] {
+    return [40965, { keyName: this.keyName }];
+  }
 }
 Object.freeze(SecretRef.prototype);
+
+export class SealedRef<T = unknown> {
+  declare readonly __phantom?: T;
+  readonly token: string;
+  constructor(token: string) {
+    if (typeof token !== "string" || token.length === 0) {
+      throw new TypeError("SealedRef requires a non-empty token");
+    }
+    this.token = token;
+    Object.freeze(this);
+  }
+  [PREMIER_CDE_TAG](): [number, unknown] {
+    return [40964, { token: this.token }];
+  }
+}
+Object.freeze(SealedRef.prototype);
 
 export class DurableOp<T = unknown> implements DurablePromise<T> {
   readonly [PREMIER_DURABLE_OP] = true as const;

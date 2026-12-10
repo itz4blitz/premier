@@ -17,7 +17,7 @@ interface BundleGate {
 
 const GATES: BundleGate[] = [
   { name: "@premier/core", entry: "packages/core/src/index.ts", maxGzipBytes: 4096, forbid: ["eval(", "new Function"] },
-  { name: "@premier/cde", entry: "packages/cde/src/index.ts", maxGzipBytes: 4096, forbid: ["eval(", "new Function", "node:"] },
+  { name: "@premier/cde", entry: "packages/cde/src/index.ts", maxGzipBytes: 5120, forbid: ["eval(", "new Function", "node:"] },
   {
     name: "@premier/client",
     entry: "packages/client/src/index.ts",

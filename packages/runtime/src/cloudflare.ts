@@ -50,7 +50,7 @@ export class SingleAlarmMultiplexer {
   }
 
   schedule(timerId: string, executionId: string, kind: string, dueAtMs: number, payload: unknown = null): void {
-    const blob = payload !== null ? cdeEncode(payload) : null;
+    const blob = payload !== null ? cdeEncode(payload, "STORAGE_LOCAL") : null;
     this.storage.transactionSync(() => {
       this.storage.run(
         `INSERT INTO _premier_timers (timer_id, execution_id, kind, due_at_ms, payload_cde, fired)
@@ -195,7 +195,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     /** Publish a durable sequenced message to a channel (persisted in SQLite + fanned out to hibernated sockets). */
     publishChannel(channelName: string, payload: unknown): number {
       const now = this.runtime.clock.now();
-      const blob = cdeEncode(payload);
+      const blob = cdeEncode(payload, "STORAGE_LOCAL");
       let seq = 0;
       this.state.storage.transactionSync(() => {
         this.state.storage.run(
@@ -295,7 +295,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
                 this.state.storage.run(
                   `INSERT OR REPLACE INTO _premier_idempotency (idempotency_key, method, result_cde, created_at_ms, expires_at_ms)
                    VALUES (?, ?, ?, ?, ?)`,
-                  [item.idempotencyKey, item.method, cdeEncode(value), now, now + 86_400_000],
+                  [item.idempotencyKey, item.method, cdeEncode(value, "STORAGE_LOCAL"), now, now + 86_400_000],
                 );
               });
             }
@@ -307,7 +307,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         }
 
         if (isCde) {
-          const cdeOut = cdeEncode(results);
+          const cdeOut = cdeEncode(results, "WIRE_EXTERNAL");
           const outBuf = new Uint8Array(new ArrayBuffer(cdeOut.byteLength));
           outBuf.set(cdeOut);
           return new Response(outBuf, {

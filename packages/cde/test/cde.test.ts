@@ -6,8 +6,8 @@ import path from "node:path";
 import util from "node:util";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { CdeError, decode, encode } from "../src/index.ts";
-import { Secret, coerceErrorCause, createRegisteredError, getRegisteredError } from "../../core/src/index.ts";
+import { CdeError, Tagged, decode, encode } from "../src/index.ts";
+import { Secret, SecretRef, coerceErrorCause, createRegisteredError, getRegisteredError } from "../../core/src/index.ts";
 
 const SPEC_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -31,7 +31,7 @@ function inflateRawBounded(buf: Uint8Array, maxBytes: number): Uint8Array {
   return new Uint8Array(res.buffer, res.byteOffset, res.byteLength);
 }
 
-test("decodes all 12 normative TV-01..TV-12 vectors and re-encodes TV-01..TV-11 byte-for-byte", () => {
+test("decodes all 12 normative TV-01..TV-12 vectors and re-encodes them byte-for-byte", () => {
   const specText = fs.readFileSync(SPEC_PATH, "utf8");
   const tvRegex = /### (TV-\d+):[^\r\n]*\r?\n[\s\S]*?\*\*Byte Length:\*\* `(\d+)` bytes[\s\S]*?```text\r?\n([\s\S]*?)\r?\n[ \t]*```/g;
   let m: RegExpExecArray | null;
@@ -43,10 +43,11 @@ test("decodes all 12 normative TV-01..TV-12 vectors and re-encodes TV-01..TV-11 
     const decoded = decode(raw, "STORAGE_LOCAL", { inflateRaw: inflateRawBounded });
     count++;
 
-    const flags = raw[3];
-    if ((flags & 0x05) === 0) {
-      const re = encode(decoded, { spillover: (flags & 0x02) !== 0 });
-      assert.deepEqual(re, raw, `${id} byte-for-byte re-encode mismatch`);
+    // Every uncompressed vector re-encodes byte-for-byte: storage keeps the decoded order, and the vectors are canonical.
+    if ((raw[3] & 0x01) === 0) {
+      assert.deepEqual(encode(decoded, "STORAGE_LOCAL"), raw, `${id} byte-for-byte re-encode mismatch`);
+      const wireOk = (raw[3] & 0x04) === 0 && !["TV-10", "TV-12"].includes(id);
+      if (wireOk) assert.deepEqual(encode(decode(raw, "WIRE_EXTERNAL"), "WIRE_EXTERNAL"), raw, `${id} wire re-encode mismatch`);
     }
   }
   assert.equal(count, 12);
@@ -56,9 +57,9 @@ test("rejects prototype keys, internal tags on WIRE_EXTERNAL, and non-canonical 
   const protoBytes = hexToBytes("50430100a1695f5f70726f746f5f5f01");
   assert.throws(() => decode(protoBytes, "STORAGE_LOCAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_FORBIDDEN_KEY");
 
-  const secretRef = encode({ $tag: 40965, payload: "OPENAI_API_KEY" });
+  const secretRef = encode(new SecretRef("OPENAI_API_KEY"), "STORAGE_LOCAL");
   assert.throws(() => decode(secretRef, "WIRE_EXTERNAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_FORBIDDEN_TAG");
-  assert.deepEqual(decode(secretRef, "STORAGE_LOCAL"), { $tag: 40965, payload: "OPENAI_API_KEY" });
+  assert.deepEqual(decode(secretRef, "STORAGE_LOCAL"), new Tagged(40965, { keyName: "OPENAI_API_KEY" }));
 
   const unsorted = hexToBytes("50430100a2616201616102");
   assert.throws(() => decode(unsorted, "WIRE_EXTERNAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_NON_CANONICAL_MAP_ORDER");
@@ -70,16 +71,16 @@ test("roundtrips cyclic graphs (Tag 28/29), canonical Set (40960), URL (40968), 
   cyc.self = cyc;
   const shared = { id: 7 };
   cyc.pair = [shared, shared];
-  const bytes = encode(cyc);
+  const bytes = encode(cyc, "STORAGE_LOCAL");
   assert.throws(() => decode(bytes, "WIRE_EXTERNAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_CYCLES_FORBIDDEN");
   const out = decode(bytes, "STORAGE_LOCAL") as Record<string, unknown>;
   assert.equal(out.self, out);
   const pair = out.pair as unknown[];
   assert.equal(pair[0], pair[1]);
 
-  // Canonical Set permutation invariance
-  const s1 = encode(new Set(["b", "a", "aa"]));
-  const s2 = encode(new Set(["aa", "a", "b"]));
+  // Canonical Set permutation invariance (wire profiles)
+  const s1 = encode(new Set(["b", "a", "aa"]), "WIRE_EXTERNAL");
+  const s2 = encode(new Set(["aa", "a", "b"]), "WIRE_EXTERNAL");
   assert.deepEqual(s1, s2);
   const sOut = decode(s1, "WIRE_EXTERNAL") as Set<string>;
   assert.ok(sOut instanceof Set && sOut.size === 3 && sOut.has("aa"));
@@ -87,7 +88,7 @@ test("roundtrips cyclic graphs (Tag 28/29), canonical Set (40960), URL (40968), 
   // R29B #1 regression: Set/Map canonical sort MUST NOT swap Tag 28/29 ref indices!
   const objA = { z: 1 };
   const objB = { a: 1 };
-  const setRefBytes = encode({ s: new Set([objA, objB]), refA: objA, refB: objB });
+  const setRefBytes = encode({ s: new Set([objA, objB]), refA: objA, refB: objB }, "STORAGE_LOCAL");
   const setRefOut = decode(setRefBytes, "STORAGE_LOCAL") as { s: Set<Record<string, number>>; refA: Record<string, number>; refB: Record<string, number> };
   assert.equal(setRefOut.refA.z, 1, "refA must NOT silently swap to objB");
   assert.equal(setRefOut.refB.a, 1, "refB must NOT silently swap to objA");
@@ -95,17 +96,17 @@ test("roundtrips cyclic graphs (Tag 28/29), canonical Set (40960), URL (40968), 
 
   const xObj = { z: 1 };
   const yObj = { a: xObj };
-  const forwardSafe = decode(encode(new Set([xObj, yObj])), "STORAGE_LOCAL") as Set<Record<string, unknown>>;
+  const forwardSafe = decode(encode(new Set([xObj, yObj]), "STORAGE_LOCAL"), "STORAGE_LOCAL") as Set<Record<string, unknown>>;
   assert.equal(forwardSafe.size, 2);
 
   // URL roundtrip
-  const uBytes = encode(new URL("https://premier.dev/docs?a=1"));
+  const uBytes = encode(new URL("https://premier.dev/docs?a=1"), "WIRE_EXTERNAL");
   const uOut = decode(uBytes, "WIRE_EXTERNAL");
   assert.ok(uOut instanceof URL && uOut.href === "https://premier.dev/docs?a=1");
 
   // RegisteredError restores true instanceof
   const PaymentDeclined = createRegisteredError("PaymentDeclined", "PAYMENT_DECLINED");
-  const errBytes = encode(new PaymentDeclined("insufficient funds"));
+  const errBytes = encode(new PaymentDeclined("insufficient funds"), "STORAGE_LOCAL");
   const decodedErr = decode(errBytes, "STORAGE_LOCAL", {
     resolveError: (code, _name, msg, cause) => {
       const Ctor = getRegisteredError(code);
@@ -118,18 +119,18 @@ test("roundtrips cyclic graphs (Tag 28/29), canonical Set (40960), URL (40968), 
 
 test("hard-rejects Secret instances, getter accessors, and Proxy traps in encode()", () => {
   const sec = new Secret("sk_live_supersecret_999");
-  assert.throws(() => encode({ key: sec }), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_SECRET_FORBIDDEN");
+  assert.throws(() => encode({ key: sec }, "STORAGE_LOCAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_SECRET_FORBIDDEN");
 
   const withGetter = Object.defineProperty({}, "evil", {
     enumerable: true,
     get() { return "side-effect"; },
   });
-  assert.throws(() => encode(withGetter), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_ACCESSOR_FORBIDDEN");
+  assert.throws(() => encode(withGetter, "STORAGE_LOCAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_ACCESSOR_FORBIDDEN");
 
   let trapFired = false;
   const prox = new Proxy({}, { get() { trapFired = true; return 1; } });
   assert.throws(
-    () => encode(prox, { isProxy: util.types.isProxy }),
+    () => encode(prox, "STORAGE_LOCAL", { isProxy: util.types.isProxy }),
     (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_PROXY_FORBIDDEN",
   );
   assert.equal(trapFired, false);

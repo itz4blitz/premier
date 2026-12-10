@@ -10,7 +10,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
 
-import { PremierUncompiledFrameError } from "../../../packages/core/src/index.ts";
+import { Tagged, decode as cdeDecode, encode as cdeEncode } from "../../../packages/cde/src/index.ts";
+import { PremierUncompiledFrameError, SealedRef } from "../../../packages/core/src/index.ts";
 import {
   createPremierCellClass,
   createPremierWorkerHandler,
@@ -37,12 +38,11 @@ let modSeq = 0;
 async function compileTs(source: string, exportName: string, preamble = ""): Promise<CompiledWorkflow> {
   const id = ++modSeq;
   const srcPath = path.join(TMP_DIR, `h_${id}.ts`);
-  const outPath = path.join(TMP_DIR, `h_${id}.js`);
-  fs.writeFileSync(srcPath, source, "utf8");
+  const outPath = path.join(TMP_DIR, `h_${id}.compiled.ts`);
+  // Module-level statements are carried through by the compiler, so setup code belongs to the
+  // source (placed last, keeping line numbers) and the output is loaded exactly as emitted.
+  fs.writeFileSync(srcPath, `${source}\n${preamble}\n`, "utf8");
   execFileSync(COMPILER_BIN, ["compile", srcPath, "--out", outPath], { cwd: ROOT, stdio: "pipe" });
-  if (preamble) {
-    fs.writeFileSync(outPath, `${preamble}\n${fs.readFileSync(outPath, "utf8")}`, "utf8");
-  }
   const mod = (await import(pathToFileURL(outPath).href)) as Record<string, CompiledWorkflow>;
   return mod[exportName];
 }
@@ -342,6 +342,43 @@ test("Security: Active-secret scrubbing strips raw, URL-encoded, and Base64 secr
   }
 });
 
+test("Security: secret() resolves a SecretRef before and after a checkpoint, and refuses data shaped like one", async () => {
+  const wf = await compileTs(
+    `
+    export const ForgeRef = premier.durable({ name: "forge-ref" }, async (ctx, input) => {
+      const real = ctx.secret("API_KEY");
+      const live = await ctx.step("live", ({ secret }) => secret(real).expose("len").length);
+      const restored = await ctx.step("restored", ({ secret }) => secret(real).expose("len").length);
+      const forged = await ctx.step("forged", ({ secret }) => secret(input.ref).expose("len").length);
+      return { live, restored, forged };
+    });
+    `,
+    "ForgeRef",
+  );
+  for (const ref of [{ $tag: 40965, payload: "API_KEY" }, { $tag: 40965, payload: { keyName: "API_KEY" } }, { keyName: "API_KEY" }]) {
+    const rt = await createTestRuntime({ secrets: { API_KEY: "sk_live_premier_forge_ref_0001" } });
+    try {
+      const h = await rt.start(wf, { ref });
+      assert.equal(h.status()?.status, "FAILED", JSON.stringify(h.status()));
+      assert.match(String(h.status()?.error?.message), /secret\(\) requires a SecretRef/);
+      const steps = rt.storage.all(`SELECT status FROM _premier_steps ORDER BY rowid`, []).map((r) => r.status);
+      assert.deepEqual(steps, ["COMPLETED", "COMPLETED", "FAILED"]);
+    } finally {
+      rt.close();
+    }
+  }
+
+  // A SecretRef checkpointed by an earlier build (bare key name under Tag 40965) still resolves.
+  const rt = await createTestRuntime({ secrets: { API_KEY: "sk_live_premier_forge_ref_0001" } });
+  try {
+    const h = await rt.start(wf, { ref: new Tagged(40965, "API_KEY") });
+    assert.equal(h.status()?.status, "COMPLETED", JSON.stringify(h.status()));
+    assert.deepEqual(h.status()?.result, { live: 30, restored: 30, forged: 30 });
+  } finally {
+    rt.close();
+  }
+});
+
 test("Purity Guard (PREMIER_E231 static + PREMIER_E221 runtime): Mutating outer durable array inside ctx.step fails immediately", async () => {
   // 1. Direct `items.push(999)` is caught statically at compile time with PREMIER_E231!
   await assert.rejects(
@@ -426,7 +463,7 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
     aad,
     expiresAtMs: 1_800_000_000_000,
   });
-  assert.equal(sealed.$tag, 40964);
+  assert.ok(sealed instanceof SealedRef);
 
   // Dual-kid zero-downtime verification under rotated keyring succeeds!
   const verified = await verifySealedRef<{ holdId: string; amount: number }>(sealed, {
@@ -447,6 +484,39 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
     () => verifySealedRef(sealed, { keyRing: keyRingV2, expectedAad: aad, nowMs: 1_800_000_001_000 }),
     /PREMIER_E_SEALED_REF_EXPIRED/,
   );
+
+  // A SealedRef restored from a checkpoint still verifies; a plain object shaped like one is not a SealedRef.
+  const verifyOpts = { keyRing: keyRingV2, expectedAad: aad, nowMs: 1_799_999_000_000 };
+  const restored = cdeDecode(cdeEncode({ sealed }, "STORAGE_LOCAL"), "STORAGE_LOCAL") as { sealed: SealedRef };
+  assert.deepEqual(await verifySealedRef(restored.sealed, verifyOpts), { holdId: "ch_99", amount: 5000 });
+  for (const forged of [{ $tag: 40964, token: sealed.token }, { $tag: 40964, payload: { token: sealed.token } }]) {
+    await assert.rejects(() => verifySealedRef(forged as never, verifyOpts), /PREMIER_E_SEALED_REF_INVALID/);
+  }
+
+  // The HMAC is checked before the body is decoded: a body that would not even decode is reported as tampered.
+  const [bodyB64, sigB64] = sealed.token.split(".");
+  const bodyBytes = Buffer.from(bodyB64, "base64url");
+  const withBody = (bytes: Uint8Array) => new SealedRef(`${Buffer.from(bytes).toString("base64url")}.${sigB64}`);
+  const undecodable = [
+    bodyBytes.subarray(0, bodyBytes.length - 1),
+    Buffer.concat([bodyBytes, Buffer.from([0xff])]),
+    Buffer.concat([bodyBytes.subarray(0, bodyBytes.length - 1), Buffer.from([0xc2, 0x59, 0xff, 0xff]), Buffer.alloc(65535, 0xff)]),
+  ];
+  for (const body of undecodable) {
+    assert.throws(() => cdeDecode(body, "WIRE_EXTERNAL"), /PREMIER_E_CDE_/);
+    await assert.rejects(() => verifySealedRef(withBody(body), verifyOpts), /PREMIER_E_SEALED_REF_TAMPERED/);
+  }
+  await assert.rejects(() => verifySealedRef(withBody(bodyBytes.subarray(4)), verifyOpts), /PREMIER_E_SEALED_REF_ENVELOPE/);
+  await assert.rejects(
+    () => verifySealedRef(sealed, { ...verifyOpts, keyRing: { activeKid: "k9", keys: { k9: "another-hmac-key-32bytes-long!!!!" } } }),
+    /PREMIER_E_SEALED_REF_UNKNOWN_KID/,
+  );
+  await assert.rejects(() => sealRef({}, { keyRing: keyRingV1, aad, expiresAtMs: Infinity }), /PREMIER_E_SEALED_REF_EXPIRY/);
+
+  // A payload that mentions one object twice seals and verifies (the wire profile writes it twice, not as a shared ref).
+  const line = { sku: "A1" };
+  const twice = await sealRef({ first: line, second: line }, { keyRing: keyRingV1, aad, expiresAtMs: 1_800_000_000_000 });
+  assert.deepEqual(await verifySealedRef(twice, verifyOpts), { first: { sku: "A1" }, second: { sku: "A1" } });
 
   // Cloudflare DO Adapter: Signed RPC + Nonce Replay + Idempotency + Worker Router
   const doState = createMockCloudflareDoState();

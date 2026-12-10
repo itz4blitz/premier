@@ -12,7 +12,7 @@ import {
   coerceErrorCause,
   getRegisteredError,
 } from "../../core/src/index.ts";
-import { decode as cdeDecode, encode as cdeEncode } from "../../cde/src/index.ts";
+import { decode as cdeDecode, encode as cdeEncode, tagOf } from "../../cde/src/index.ts";
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 
 export { ensureRuntimeSchema, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter } from "./schema.ts";
@@ -108,7 +108,7 @@ const turnTokenALS = new AsyncLocalStorage<TurnToken>();
 const stepBarrierALS = new AsyncLocalStorage<StepBarrierState>();
 const COMPILED_REGISTRY = new WeakSet<CompiledWorkflow>();
 
-const encodeSafe = (v: unknown): Uint8Array => cdeEncode(v, { isProxy: util.types.isProxy });
+const encodeSafe = (v: unknown): Uint8Array => cdeEncode(v, "STORAGE_LOCAL", { isProxy: util.types.isProxy });
 
 const decodeSafe = (blob: ArrayLike<number>): unknown =>
   cdeDecode(new Uint8Array(blob), "STORAGE_LOCAL", {
@@ -633,13 +633,12 @@ export class PremierCellRuntime {
 
   #makeSecretResolver(activeSecrets?: Set<string>): (ref: unknown) => Secret<string> {
     return (ref: unknown): Secret<string> => {
-      const keyName =
-        ref instanceof SecretRef
-          ? ref.keyName
-          : ref && typeof ref === "object" && (ref as { $tag?: number; payload?: unknown }).$tag === 40965 && typeof (ref as { payload?: unknown }).payload === "string"
-            ? String((ref as { payload: string }).payload)
-            : null;
-      if (!keyName) throw new TypeError("secret() requires a SecretRef from ctx.secret()");
+      // A live SecretRef or one restored from a checkpoint: both carry the codec brand, which data cannot forge.
+      const t = tagOf(ref);
+      const p = t?.[0] === 40965 ? t[1] : null;
+      // a bare key name is the payload earlier builds checkpointed
+      const keyName = typeof p === "string" ? p : (p as { keyName?: unknown } | null)?.keyName;
+      if (typeof keyName !== "string" || !keyName) throw new TypeError("secret() requires a SecretRef from ctx.secret()");
       const val = this.secrets[keyName];
       if (val === undefined) throw new Error(`Missing secret: ${keyName}`);
       recordActiveSecret(activeSecrets, val);
