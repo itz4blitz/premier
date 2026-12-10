@@ -229,14 +229,14 @@ test("14-day onboarding survives a cold start", async () => {
       .hero-stage {
         position: relative;
         width: 100%;
-        min-height: min(670px, 78vh);
+        min-height: min(760px, 88vh);
         overflow: hidden;
         background: #09090b;
       }
       .hero-stage-art {
         position: absolute;
         inset: -2% -1% 0 -1%;
-        background: url('/bg/premier-hero-forest.jpg') right 42% / cover no-repeat;
+        background: url('/bg/premier-hero-forest.jpg') right bottom / cover no-repeat;
         will-change: transform;
         animation: worldDrift 30s ease-in-out infinite alternate;
       }
@@ -246,7 +246,7 @@ test("14-day onboarding survives a cold start", async () => {
         pointer-events: none;
         background:
           radial-gradient(ellipse 46% 36% at 78% 18%, rgba(124, 107, 255, 0.22) 0%, rgba(52, 211, 153, 0.1) 48%, transparent 75%),
-          radial-gradient(circle 160px at 69% 73%, rgba(251, 191, 36, 0.14) 0%, transparent 72%);
+          radial-gradient(circle 180px at 69% 76%, rgba(251, 191, 36, 0.2) 0%, transparent 72%);
         mix-blend-mode: screen;
         animation: auroraPulse 9s ease-in-out infinite alternate;
       }
@@ -262,8 +262,8 @@ test("14-day onboarding survives a cold start", async () => {
         inset: 0;
         pointer-events: none;
         background:
-          linear-gradient(90deg, rgba(9, 9, 11, 0.88) 0%, rgba(9, 9, 11, 0.56) 36%, rgba(9, 9, 11, 0.08) 62%, transparent 100%),
-          linear-gradient(180deg, rgba(9, 9, 11, 0.42) 0%, rgba(9, 9, 11, 0) 18%, rgba(9, 9, 11, 0) 68%, rgba(9, 9, 11, 0.82) 90%, #09090b 100%);
+          linear-gradient(90deg, rgba(9, 9, 11, 0.88) 0%, rgba(9, 9, 11, 0.52) 34%, rgba(9, 9, 11, 0.06) 58%, transparent 100%),
+          linear-gradient(180deg, rgba(9, 9, 11, 0.36) 0%, rgba(9, 9, 11, 0) 16%, rgba(9, 9, 11, 0) 82%, rgba(9, 9, 11, 0.72) 93%, #09090b 100%);
       }
       @keyframes worldDrift {
         0% { transform: scale(1.01) translate3d(0px, 0px, 0); }
@@ -286,7 +286,7 @@ test("14-day onboarding survives a cold start", async () => {
         position: relative;
         z-index: 2;
         max-width: 960px;
-        margin: -34px auto 0;
+        margin: 12px auto 0;
         padding: 0 28px;
       }
 
