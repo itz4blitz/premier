@@ -161,7 +161,7 @@ jobs:
               echo "$id is already published"
             else
               case "${id##*@}" in *-*) tag=next ;; *) tag=latest ;; esac
-              npm publish "./$1" --registry https://registry.npmjs.org --access public --provenance --tag "$tag"
+              npm publish "./$1" --access public --provenance --tag "$tag" --registry https://registry.npmjs.org
             fi
           }
           # The compiler packages first, so @premierdev/cli never points at one that is not there yet.
