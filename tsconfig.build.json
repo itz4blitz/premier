@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    // A build with errors writes nothing: otherwise a file outside rootDir is emitted next to its source.
+    "noEmitOnError": true,
+    "rewriteRelativeImportExtensions": true,
+    "types": ["node"],
+    // A sibling package is read as its built declarations, so each package emits only its own src (build order matters).
+    "paths": {
+      "@premier/*": ["./packages/*/dist/index.d.ts"]
+    }
+  }
+}

@@ -3,6 +3,7 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,26 +19,50 @@ export interface CompilerEnvelope<T = Record<string, unknown>> {
   diagnostics: Array<{ code: string; message: string }>;
 }
 
+/**
+ * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premier/compiler-<os>-<cpu>`
+ * package installed next to this one, then (inside a clone of the Premier repo only) cargo's build output.
+ */
+// cargo metadata costs about 70 ms; its answer cannot change while this process lives.
+let cargoTargetDir: string | null | undefined;
+
 export function resolveCompilerBinary(): string {
   const exe = process.platform === "win32" ? "premier-compile.exe" : "premier-compile";
-  const inTargetDir = (dir: string) => [path.join(dir, "debug", exe), path.join(dir, "release", exe)];
-  const found = [
-    process.env.PREMIER_COMPILE_BIN,
-    ...(process.env.CARGO_TARGET_DIR ? inTargetDir(process.env.CARGO_TARGET_DIR) : []),
-    ...inTargetDir(path.join(REPO_ROOT, "target")),
-  ].find((p) => p && fs.existsSync(p));
-  if (found) return found;
-  // A target-dir set in a cargo config file (not the environment) is only known to cargo itself.
+  const platformPackage = `@premier/compiler-${process.platform}-${process.arch}`;
+  const candidates: Array<string | undefined> = [process.env.PREMIER_COMPILE_BIN];
   try {
-    const meta = JSON.parse(
-      execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
-    ) as { target_directory: string };
-    const viaCargo = inTargetDir(meta.target_directory).find((p) => fs.existsSync(p));
-    if (viaCargo) return viaCargo;
+    candidates.push(path.join(path.dirname(createRequire(import.meta.url).resolve(`${platformPackage}/package.json`)), exe));
   } catch {
-    // cargo not installed: fall through to the error below
+    // not installed: no package exists for this platform, or optional dependencies were skipped
   }
-  throw new Error("Native `premier-compile` binary not found. Set PREMIER_COMPILE_BIN or run `cargo build -p premier_compiler_cli`.");
+  const inRepo = fs.existsSync(path.join(REPO_ROOT, "Cargo.toml"));
+  const inTargetDir = (dir: string) => [path.join(dir, "debug", exe), path.join(dir, "release", exe)];
+  if (inRepo) {
+    if (process.env.CARGO_TARGET_DIR) candidates.push(...inTargetDir(process.env.CARGO_TARGET_DIR));
+    candidates.push(...inTargetDir(path.join(REPO_ROOT, "target")));
+  }
+  const found = candidates.find((p) => p && fs.existsSync(p));
+  if (found) return found;
+  if (inRepo) {
+    // A target-dir set in a cargo config file (not the environment) is only known to cargo itself.
+    if (cargoTargetDir === undefined) {
+      try {
+        const meta = JSON.parse(
+          execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+        ) as { target_directory: string };
+        cargoTargetDir = meta.target_directory;
+      } catch {
+        cargoTargetDir = null; // cargo not installed: fall through to the error below
+      }
+    }
+    const viaCargo = cargoTargetDir ? inTargetDir(cargoTargetDir).find((p) => fs.existsSync(p)) : undefined;
+    if (viaCargo) return viaCargo;
+  }
+  throw new Error(
+    `The Premier compiler binary was not found. It ships in ${platformPackage}, an optional dependency of @premier/cli: ` +
+      `reinstall without omitting optional dependencies, or set PREMIER_COMPILE_BIN to a premier-compile binary` +
+      (inRepo ? " (in this repo: cargo build -p premier_compiler_cli)." : "."),
+  );
 }
 
 export function runCompiler(args: string[]): { ok: boolean; exitCode: number; stdout: string; stderr?: string } {
@@ -46,7 +71,9 @@ export function runCompiler(args: string[]): { ok: boolean; exitCode: number; st
     const stdout = execFileSync(bin, args, { encoding: "utf8" });
     return { ok: true, exitCode: 0, stdout };
   } catch (err) {
-    const e = err as { status?: number; stdout?: unknown; stderr?: unknown };
+    const e = err as { status?: number | null; stdout?: unknown; stderr?: unknown; code?: unknown; message?: string };
+    // No exit status means the binary never ran (missing, not executable, wrong platform).
+    if (typeof e.status !== "number") throw new Error(`Could not run the Premier compiler at ${bin}: ${e.message ?? String(e.code)}`);
     return {
       ok: false,
       exitCode: e.status ?? 1,

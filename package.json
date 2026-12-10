@@ -9,17 +9,23 @@
     "pnpm": ">=10.0.0"
   },
   "scripts": {
+    "build": "pnpm --filter \"./packages/*\" run build",
+    "smoke:pack": "node scripts/pack-smoke.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:rust": "cargo build -p premier_compiler_cli && cargo test --workspace",
-    "test:ts": "node --test packages/core/test/core.test.ts packages/cde/test/cde.test.ts tests/e2e/vertical-slice/vs01-to-vs10.test.ts",
+    "test:ts": "node --test \"tests/e2e/**/*.test.ts\" \"packages/*/test/*.test.ts\"",
     "test:fuzz": "node scripts/fuzz-differential.ts",
-    "bench:ttfd": "node scripts/bench-ttfd.ts",
+    "time:loop": "node scripts/time-local-loop.ts",
     "check:sizes": "node scripts/check-bundle-sizes.ts",
     "check:invariants": "node scripts/check-invariants.ts",
-    "test:conformance": "node conformance/run_all.ts",
-    "test": "pnpm test:rust && pnpm test:ts && pnpm test:fuzz && pnpm bench:ttfd && pnpm check:sizes && pnpm check:invariants && pnpm test:conformance"
+    "test:spec-sims": "node spec-simulations/run_all.ts",
+    "test": "pnpm test:rust && pnpm typecheck && pnpm test:ts && pnpm test:fuzz && pnpm smoke:pack && pnpm check:sizes && pnpm check:invariants && pnpm test:spec-sims"
   },
+  "packageManager": "pnpm@12.18.0",
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
-    "miniflare": "5.20261207.1"
+    "miniflare": "5.20261207.1",
+    "typescript": "catalog:"
   }
 }

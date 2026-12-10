@@ -1,12 +1,36 @@
 {
   "name": "@premier/cde",
   "version": "0.1.0",
+  "description": "The Premier checkpoint codec: encodes and decodes durable workflow state.",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itz4blitz/premier.git",
+    "directory": "packages/cde"
+  },
+  "homepage": "https://premier.dev",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
   "files": [
-    "src"
-  ]
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  }
 }

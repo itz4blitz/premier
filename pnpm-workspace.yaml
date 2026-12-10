@@ -1,6 +1,7 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "packages/compiler-binaries/*"
   - "examples/*"
   - "tests/e2e/*"
 

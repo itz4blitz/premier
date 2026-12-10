@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Writes the per-platform compiler packages (`@premier/compiler-<os>-<cpu>`) next to this file. Each one holds only
+// the native `premier-compile` binary, which the release workflow (or scripts/pack-smoke.ts) puts in place before
+// packing; the binary itself is never committed. `@premier/cli` lists them all as optionalDependencies, so an install
+// brings the one whose `os` and `cpu` match.
+// Run it after changing TARGETS or the version: node packages/compiler-binaries/generate.ts
+
+import fs from "node:fs";
+import path from "node:path";
+
+const HERE = import.meta.dirname;
+
+export const TARGETS = ["win32-x64", "linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+
+export function binaryName(os: string): string {
+  return os === "win32" ? "premier-compile.exe" : "premier-compile";
+}
+
+/** Every generated file, keyed by its path relative to this directory. */
+export function platformPackageFiles(): Record<string, string> {
+  const { version } = JSON.parse(fs.readFileSync(path.join(HERE, "..", "cli", "package.json"), "utf8")) as { version: string };
+  const files: Record<string, string> = {};
+  for (const target of TARGETS) {
+    const [os, cpu] = target.split("-");
+    const name = `@premier/compiler-${target}`;
+    const description = `The Premier compiler binary for ${os} ${cpu}. Installed by @premier/cli.`;
+    const manifest = {
+      name,
+      version,
+      description,
+      license: "MIT OR Apache-2.0",
+      repository: { type: "git", url: "git+https://github.com/itz4blitz/premier.git", directory: `packages/compiler-binaries/${target}` },
+      homepage: "https://premier.dev",
+      os: [os],
+      cpu: [cpu],
+      // shortcut: the Linux binaries are built against glibc only, add musl packages when Alpine support is needed
+      ...(os === "linux" ? { libc: ["glibc"] } : {}),
+      files: [binaryName(os)],
+      publishConfig: { access: "public" },
+    };
+    files[`${target}/package.json`] = JSON.stringify(manifest, null, 2) + "\n";
+    files[`${target}/README.md`] =
+      `# ${name}\n\n${description}\n\nDo not depend on this package directly: install \`@premier/cli\`, which picks the package for your platform.\n\n` +
+      `Part of [Premier](https://github.com/itz4blitz/premier). Licensed under MIT OR Apache-2.0.\n`;
+  }
+  return files;
+}
+
+if (import.meta.main) {
+  for (const [rel, content] of Object.entries(platformPackageFiles())) {
+    fs.mkdirSync(path.dirname(path.join(HERE, rel)), { recursive: true });
+    fs.writeFileSync(path.join(HERE, rel), content);
+  }
+  console.log(`Wrote ${TARGETS.length} platform packages under ${HERE}`);
+}
