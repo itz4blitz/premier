@@ -13,7 +13,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "premier",
-      description: "Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically.",
+      description: "Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically.",
       favicon: "/favicon.svg",
       logo: {
         src: "./src/assets/premier-mark.svg",

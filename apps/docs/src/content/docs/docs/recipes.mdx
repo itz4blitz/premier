@@ -7,7 +7,7 @@ See how everyday multi-step features that normally take cron jobs, Redis queues,
 
 ## 1. 14-Day SaaS Onboarding & Trial Drip
 
-Replace cron jobs and `onboarding_step` database columns with one readable function that sleeps at `$0` between emails:
+Replace cron jobs and `onboarding_step` database columns with one readable function that sleeps for free between emails:
 
 ```ts title="src/onboarding.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
@@ -21,7 +21,7 @@ export const onboarding = premier.durable(
       sendEmail(secret(resendKey), user.email, "welcome"),
     );
 
-    // Sleeps for 3 days at $0 compute
+    // Sleeps for free for 3 days
     await ctx.sleep("wait-day-3", "3d");
 
     const hasProject = await ctx.step("check-activated", () =>
@@ -142,7 +142,7 @@ export const refundAgent = premier.durable(
       compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.holdId),
     });
 
-    // Sleeps at $0 until a human approves or declines (up to 7 days)
+    // Sleeps for free until a human approves or declines (up to 7 days)
     const decision = await ctx.waitEvent<{ approved: boolean }>(
       "await-manager",
       "manager-approval",

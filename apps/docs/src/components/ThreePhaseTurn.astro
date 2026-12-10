@@ -7,7 +7,7 @@
   <div class="pm-turn-head">
     <div class="pm-status-pill" data-turn-status>
       <span class="pm-pulse"></span>
-      <span data-status-text>Sleeping ($0 idle)</span>
+      <span data-status-text>Sleeping (zero idle cost)</span>
     </div>
     <div class="pm-turn-actions">
       <button type="button" class="pm-btn" data-action="run">Run Turn</button>
@@ -29,7 +29,7 @@
     <div class="pm-phase" data-phase="3">
       <span class="pm-phase-num">Step 3 &middot; Save &amp; Sleep</span>
       <strong>Save Bookmark</strong>
-      <p>Saves the step result, schedules the next timer if needed, and goes back to <code>$0</code> sleep.</p>
+      <p>Saves the step result, schedules the next timer if needed, and goes back to free idle sleep.</p>
     </div>
   </div>
 
@@ -75,8 +75,8 @@
 
         highlight(null);
         statusPill?.classList.remove("awake");
-        if (statusText) statusText.textContent = "Sleeping ($0 idle)";
-        if (log) log.innerHTML = "<strong>Done:</strong> Back to <code>$0</code> sleep until the next event or timer.";
+        if (statusText) statusText.textContent = "Sleeping (zero idle cost)";
+        if (log) log.innerHTML = "<strong>Done:</strong> Back to free idle sleep until the next event or timer.";
         busy = false;
       });
 
@@ -100,12 +100,12 @@
         await sleep(900);
 
         highlight(3);
-        if (log) log.innerHTML = "<strong>Step 3:</strong> Saved the new bookmark and went back to <code>$0</code> sleep.";
+        if (log) log.innerHTML = "<strong>Step 3:</strong> Saved the new bookmark and went back to free idle sleep.";
         await sleep(700);
 
         highlight(null);
         statusPill?.classList.remove("awake");
-        if (statusText) statusText.textContent = "Sleeping ($0 idle)";
+        if (statusText) statusText.textContent = "Sleeping (zero idle cost)";
         busy = false;
       });
     });

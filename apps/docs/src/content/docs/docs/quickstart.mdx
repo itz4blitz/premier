@@ -69,7 +69,7 @@ Go from an empty folder to a working, crash-tested TypeScript workflow in about 
            releaseHold(secret(stripeKey), h.id),
        });
 
-       // Pauses at $0 while waiting up to 7 days for approval
+       // Sleeps for free while waiting up to 7 days for approval
        const decision = await ctx.waitEvent<{ approved: boolean }>(
          "await-approval",
          "approval",

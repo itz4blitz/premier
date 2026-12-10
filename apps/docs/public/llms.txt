@@ -1,6 +1,6 @@
 # Premier (premier.dev)
 
-> Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically. Compiled in Rust, zero replay, MIT / Apache-2.0.
+> Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically. Compiled in Rust, zero replay, MIT / Apache-2.0.
 
 ## Shipped v0.1 Packages
 - `@premier/core`: `premier.durable`, `premier.error`, `Secret<T>`, `SecretRef`, `DurableOp`

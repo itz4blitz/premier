@@ -3,7 +3,7 @@ title: Where Does It Run?
 description: "Can you only use Premier with Cloudflare? An honest breakdown of local Node, production hosting, calling from any stack, and self-hosting."
 ---
 
-**Short answer: No, you do not have to move your whole app to Cloudflare, and local development needs zero Cloudflare account. For managed production today (`v0.1`), Premier deploys to Cloudflare Durable Objects because it is the only platform that gives every workflow its own zero-ops SQLite database and `$0` idle sleep.**
+**Short answer: No, you do not have to move your whole app to Cloudflare, and local development needs zero Cloudflare account. For managed production today (`v0.1`), Premier deploys to Cloudflare Durable Objects because it is the only platform that gives every workflow its own zero-ops SQLite database and free idle sleep.**
 
 Here is the honest breakdown of how Premier runs in development, in production today, and with your existing stack.
 
@@ -54,9 +54,9 @@ When you deploy Premier itself (`npx cf deploy`), `v0.1` runs each Cell on a Clo
 Why Cloudflare first?
 
 - **Zero cluster ops:** No Kubernetes, no Postgres connection pools, no Redis failover to manage.
-- **True `$0` idle sleep:** A workflow paused for 30 days costs nothing while waiting.
+- **Sleeps for free while waiting:** A workflow paused for 30 days incurs zero idle compute cost.
 - **Single-writer SQLite built in:** Cloudflare guarantees only one instance of `order:42` runs at a time, eliminating distributed locking bugs automatically.
-- **Free edge WebSockets:** Open WebSockets hibernate at `$0` compute while answering `ping`/`pong` heartbeats at the edge.
+- **Free idle WebSockets:** Open WebSockets hibernate with zero idle compute cost while answering `ping`/`pong` heartbeats at the edge.
 
 ## 4. Portability & Self-Hosting Roadmap (No Proprietary Lock-In)
 
@@ -65,7 +65,7 @@ Your workflow code never imports Cloudflare-specific workflow SDKs. The compiler
 We want to be completely transparent about self-hosting:
 
 - **Today (`v0.1`):** Local testing and dev run on pure Node + `node:sqlite` (and open-source `workerd`). Production managed hosting targets Cloudflare Workers + Durable Objects.
-- **Post-`v0.1` roadmap:** A self-hosted Kubernetes runner (`celld`) that brings single-writer Cell routing and object-storage SQLite replication to your own AWS, GCP, or bare-metal cluster. (Note that `$0` hibernating WebSockets on self-hosted Kubernetes require running a small edge gateway rather than coming free from Cloudflare's network.)
+- **Post-`v0.1` roadmap:** A self-hosted Kubernetes runner (`celld`) that brings single-writer Cell routing and object-storage SQLite replication to your own AWS, GCP, or bare-metal cluster. (Note that free hibernating WebSockets on self-hosted Kubernetes require running a small edge gateway rather than coming built in on Cloudflare's network.)
 
 | Environment | Status | What You Need |
 | :--- | :--- | :--- |

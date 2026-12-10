@@ -60,7 +60,7 @@
       <span class="pm-dot" style="background:#7c6bff"></span>
       <div>
         <strong>Durable Cell</strong>
-        <small>Private SQLite ($0 idle)</small>
+        <small>Private SQLite (sleeps free)</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="container">
@@ -85,7 +85,7 @@
     lock: "<strong>4. Upgrade Check:</strong> Compares your build against <code>types.lock</code> so shipping new code never breaks workflows already paused in production.",
     client: "<strong>Browser Client:</strong> Generates a tiny (&lt; 15 kB) typed client for your frontend. Server secrets and database code can never leak into browser bundles.",
     worker: "<strong>Edge Worker:</strong> Handles incoming HTTP requests, auth checks, and webhook verification at the edge before waking a Cell.",
-    cell: "<strong>Durable Cell:</strong> A single-threaded unit with its own SQLite database, timers, WebSockets, and automatic undo that sleeps at <code>$0</code> when idle.",
+    cell: "<strong>Durable Cell:</strong> A single-threaded unit with its own SQLite database, timers, WebSockets, and automatic undo that sleeps for free when idle.",
     container: "<strong>Container:</strong> Spins up a Linux container only when needed for heavy work like video processing, PDFs, or native binaries.",
   };
 

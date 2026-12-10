@@ -29,7 +29,7 @@ export const onboarding = premier.durable(
   async (ctx: DurableContext, user: { id: string; email: string }) => {
     await ctx.step("welcome", () => sendWelcomeEmail(user.email));
 
-    // Pauses for 3 days at $0 compute, then picks up right here
+    // Sleeps for free for 3 days, then picks up right here
     await ctx.sleep("day-3", "3d");
 
     const active = await ctx.step("check", () => hasCreatedProject(user.id));
@@ -122,13 +122,13 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
     <title>premier: Durable TypeScript</title>
     <meta
       name="description"
-      content="Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically."
+      content="Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta property="og:title" content="premier: Durable TypeScript" />
     <meta
       property="og:description"
-      content="Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically."
+      content="Write normal async TypeScript that survives crashes, sleeps for free while waiting, and rolls back failed steps automatically."
     />
     <meta property="og:image" content="https://premier.dev/og-image.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -631,7 +631,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
             <h1>Async TypeScript that never loses its place.</h1>
             <p class="lead">
               Write background jobs, multi-day drips, checkouts, and AI agents as plain
-              async functions. Pause for weeks at $0, pick up on the exact line after a
+              async functions. Sleep for weeks for free, pick up on the exact line after a
               crash, and automatically undo failed steps. Keep your existing app and database.
             </p>
             <div class="cta-row">
@@ -655,7 +655,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
         <section class="metrics" aria-label="Key metrics">
           <div class="metric">
             <strong>Pause for weeks</strong>
-            <span>Sleeps at $0 while waiting</span>
+            <span>Sleeps for free while waiting</span>
           </div>
           <div class="metric">
             <strong>Exact-line resume</strong>
@@ -786,7 +786,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
           foxBtn.dataset.bound = '1';
           const quips = [
             'Woke in 0.4 ms \u00b7 0 steps replayed',
-            '$0.000000 billed while idle',
+            'Zero idle cost while sleeping',
             'Automatic undo armed',
             'Secrets locked out of storage',
           ];

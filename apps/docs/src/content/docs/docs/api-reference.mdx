@@ -26,8 +26,8 @@ export const MyFlow = premier.durable(
 | :--- | :--- | :--- |
 | `ctx.step` | `ctx.step(label, (stepCtx) => Promise<T> \| T)` | Runs an external call once and saves the result. |
 | `ctx.step` (options) | `ctx.step(label, { run, compensate?, retry?, timeoutMs?, idempotencyKey? })` | Runs with retries (`{ maxAttempts, backoffMs }`) and automatic undo (`compensate`). |
-| `ctx.sleep` | `ctx.sleep(label, duration)` | Pauses at `$0` (`"30s"`, `"15m"`, `"7d"`, or milliseconds). |
-| `ctx.waitEvent` | `ctx.waitEvent<T>(label, eventName, { timeout? })` | Pauses at `$0` until `premier.deliverEvent` arrives or times out. |
+| `ctx.sleep` | `ctx.sleep(label, duration)` | Sleeps for free (`"30s"`, `"15m"`, `"7d"`, or milliseconds). |
+| `ctx.waitEvent` | `ctx.waitEvent<T>(label, eventName, { timeout? })` | Sleeps for free until `premier.deliverEvent` arrives or times out. |
 | `ctx.mutate` | `ctx.mutate(label, (sql, args) => T, args?)` | Runs an atomic SQLite read/write inside the workflow's Cell. |
 | `ctx.onRollback` | `ctx.onRollback(label, fn, args?)` | Registers an extra cleanup handler if the workflow later fails or cancels. |
 | `ctx.secret` | `ctx.secret(keyName)` | Returns a safe `SecretRef`. Read raw values inside `ctx.step` via `secret(ref).expose()`. |

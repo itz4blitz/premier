@@ -29,7 +29,7 @@ export const billingCycle = premier.durable(
       { id: invoiceId, at: chargedAt },
     );
 
-    // Sleeps at $0 for 30 days, then starts next month's cycle cleanly
+    // Sleeps for free for 30 days, then starts next month's cycle cleanly
     await ctx.sleep("next-month", "30d");
     return ctx.continueAsNew(sub);
   },

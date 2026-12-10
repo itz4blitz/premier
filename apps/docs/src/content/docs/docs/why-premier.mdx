@@ -27,7 +27,7 @@ Premier compiles your `async` function into a flat state machine at build time. 
 1. **Zero-replay bookmarks + private SQLite in one unit:** Your workflow state and your entity's SQLite tables commit together atomically inside one Cell. No keeping Postgres, Redis, and a workflow cluster in sync.
 2. **Build-time guards for deploys and secrets:** `types.lock` catches breaking workflow changes before they hit production, and secret tracking stops API keys from ever landing in saved checkpoints or error logs.
 3. **Automatic reverse-order undo + sub-20 ms crash fuzzing:** Attach `compensate` right next to any step, and run `verifyCrashSafety` in CI to automatically crash your workflow before and after every step in under 20 ms.
-4. **Batteries included for stateful apps:** Built-in `$0` idle WebSockets, timezone-safe schedules, rate limiting, and hard AI spending caps live in the same runtime instead of across four glued services.
+4. **Batteries included for stateful apps:** Built-in zero-idle WebSockets, timezone-safe schedules, rate limiting, and hard AI spending caps live in the same runtime instead of across four glued services.
 
 ## Honest Side-by-Side Comparison
 
@@ -39,7 +39,7 @@ Premier compiles your `async` function into a flat state machine at build time. 
 | **Safe deploys** | Manual | Requires manual version flags (`patched()`) to avoid replay crashes | Build-time `types.lock` checks before deploy |
 | **Secret protection** | Manual discipline | Manual discipline or custom encryption codecs | Build-time secret boundary + automatic error scrubbing |
 | **Local crash testing** | Requires Redis + manual mocks | Slow emulators or cloud dev servers | Under 20 ms in-memory SQLite + automatic crash fuzzer |
-| **Built-in extras** | Basic retries & rate limits | Timers & retries (WebSockets, Sagas, AI caps are DIY) | Reverse-order Sagas, `$0` WebSockets, cron, rate limits, AI budget caps |
+| **Built-in extras** | Basic retries & rate limits | Timers & retries (WebSockets, Sagas, AI caps are DIY) | Reverse-order Sagas, zero-idle WebSockets, cron, rate limits, AI budget caps |
 
 ## When You Should NOT Use Premier
 

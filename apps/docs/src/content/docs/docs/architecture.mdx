@@ -1,6 +1,6 @@
 ---
 title: How It Works
-description: How Premier turns everyday async TypeScript into crash-proof code that sleeps at $0 while waiting.
+description: How Premier turns everyday async TypeScript into crash-proof code that sleeps for free while waiting.
 ---
 
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
@@ -8,7 +8,7 @@ import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
 
 Most backends glue together five or six separate tools: an API server, a database, Redis, a job queue, a workflow engine, and cron jobs. Bugs happen in the gaps between them whenever a server restarts halfway through a request.
 
-Premier replaces that glue with plain TypeScript. When you build your app, Premier compiles your `async` functions so every pause point saves a bookmark to a tiny private SQLite database. While a workflow waits for a user, a webhook, or a timer, it goes to sleep at `$0`. When it wakes up, it jumps straight to the exact line where it paused.
+Premier replaces that glue with plain TypeScript. When you build your app, Premier compiles your `async` functions so every pause point saves a bookmark to a tiny private SQLite database. While a workflow waits for a user, a webhook, or a timer, it sleeps for free. When it wakes up, it jumps straight to the exact line where it paused.
 
 ## 1. What Happens When You Build
 
