@@ -259,7 +259,7 @@ test("14-day onboarding survives a cold start", async () => {
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
         flex-shrink: 0;
       }
-      .wordmark-icon svg { height: 21px; width: auto; display: block; }
+      .wordmark-icon :global(svg) { height: 21px; width: auto; max-width: 100%; display: block; }
       nav {
         display: flex;
         gap: 28px;
@@ -615,7 +615,7 @@ test("14-day onboarding survives a cold start", async () => {
       }
       html.pm-loading .pm-home-splash-mark { transform: scale(1); }
       .pm-home-splash.done .pm-home-splash-mark { transform: scale(1.04); }
-      .pm-home-splash-mark svg { width: 100%; height: 100%; }
+      .pm-home-splash-mark :global(svg) { width: 100%; height: 100%; }
 
       @keyframes homeFadeIn {
         from { opacity: 0; transform: translateY(6px); }

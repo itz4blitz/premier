@@ -41,6 +41,7 @@
 }
 
 .site-title img {
+  box-sizing: border-box;
   width: 32px;
   height: 32px;
   padding: 5px;
