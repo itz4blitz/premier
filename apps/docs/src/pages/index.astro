@@ -242,30 +242,14 @@ test("14-day onboarding survives a cold start", async () => {
       .page-bg-art {
         position: absolute;
         inset: 0;
-        background-color: transparent;
-        background-image: url('/bg/premier-hero-forest.webp?v=2');
+        background-color: #09090b;
+        background-image: url('/bg/premier-hero-forest.webp?v=3');
         background-repeat: no-repeat;
-        background-position: 82% bottom;
-        background-size: cover;
+        background-position: right bottom;
+        background-size: auto 100%;
         transform-origin: right bottom;
         will-change: transform;
         animation: worldDrift 32s ease-in-out infinite alternate;
-      }
-      /* On wide & ultrawide screens, fit full image height anchored right (16-bit dithered fade to #09090b is baked into the WebP) */
-      @media (min-aspect-ratio: 16/9) {
-        .page-bg-art {
-          background-position: right bottom;
-          background-size: auto 100%;
-        }
-        /* Covers the 1px GPU bilinear texture-clamp edge inside the WebP's solid #09090b margin on any wide/ultrawide aspect ratio */
-        .page-bg-art::before {
-          content: "";
-          position: absolute;
-          inset: 0 auto 0 0;
-          width: max(0px, calc(100vw - 100dvh * 1.72));
-          background: #09090b;
-          pointer-events: none;
-        }
       }
       .page-bg-aurora {
         position: absolute;
