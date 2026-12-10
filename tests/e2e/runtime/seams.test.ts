@@ -179,8 +179,9 @@ test("alarm: a turn that keeps failing is retried with a growing, capped delay, 
       if (variant === "rollback fails too") broken = /INSERT OR IGNORE INTO _premier_steps|FROM _premier_compensations/;
       const fired = await fireAlarms(state, cell, clock, wake + 30 * 24 * HOUR);
       const gaps = [wake + 7 * MINUTE, ...fired].map((t, i, all) => (i ? (t - all[i - 1]) / MINUTE : 0)).slice(1);
-      // Doubling up to an hour, eight tries in all; then the rollback, driven at once and given eight tries of its own.
-      assert.deepEqual(gaps, variant === "rollback runs" ? [8, 16, 32, 60, 0] : [8, 16, 32, 60, 0, 1, 2, 4, 8, 16, 32, 60]);
+      // Doubling up to an hour, eight tries in all; then the rollback, driven at once (by the alarm that saw the eighth
+      // failure, which picks up what comes due while it is open) and given eight tries of its own.
+      assert.deepEqual(gaps, variant === "rollback runs" ? [8, 16, 32, 60] : [8, 16, 32, 60, 1, 2, 4, 8, 16, 32, 60]);
       const st = (await call(cell, "premier.status", { executionId: "e" })).result;
       assert.equal(st.status, "FAILED");
       assert.equal(st.error.code, "PREMIER_E_TURN_FAILED");

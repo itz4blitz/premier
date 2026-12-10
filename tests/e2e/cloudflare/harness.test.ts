@@ -84,3 +84,52 @@ test("F15: a crash point exists before a step, between its effect and its commit
   assert.equal(goldenResult, 10);
   assert.equal(schedulesTested, 6);
 });
+
+test("runtime R7: verifyCrashSafety refuses to report a schedule in which no crash was injected or the workflow never ended", async () => {
+  let runs = 0;
+  const mod = await load(
+    `export const Parks = premier.durable({ name: "harness-parks" }, async (ctx) => {
+      await ctx.sleep("nap", "1h");
+      return await ctx.step("charge", () => hit());
+    });
+    export const One = premier.durable({ name: "harness-one" }, async (ctx) => await ctx.step("charge", () => hit()));
+    export const Fails = premier.durable({ name: "harness-fails" }, async (ctx) => {
+      await ctx.step("ok", () => hit());
+      await ctx.step("declined", () => { hit(); throw new Error("card declined"); });
+    });`,
+    { hit: () => ++runs },
+  );
+  // The workflow parks before its step: comparing RUNNING with RUNNING would prove nothing.
+  await assert.rejects(verifyCrashSafety({ workflow: mod.Parks, input: {}, stepLabels: ["charge"] }), /did not run to an end.*RUNNING/s);
+  assert.equal(runs, 0);
+  // A label no step has: no crash would ever be injected.
+  await assert.rejects(verifyCrashSafety({ workflow: mod.One, input: {}, stepLabels: ["chrage"] }), /before-step:chrage.*never reached/s);
+  // A step that throws has no after-run point: that schedule is not counted, the other five are.
+  const failing = await verifyCrashSafety({ workflow: mod.Fails, input: {}, stepLabels: ["ok", "declined"], onResetSideEffects: () => (runs = 0) });
+  assert.equal(failing.schedulesTested, 5);
+  assert.equal((failing.goldenResult as { message: string }).message, "card declined");
+});
+
+test("runtime R8: after a simulated eviction nothing of the old runtime writes to storage", async () => {
+  let runs = 0;
+  const mod = await load(
+    `export const Fan = premier.durable({ name: "harness-zombie" }, async (ctx) => {
+      return await ctx.all([
+        ctx.step("slow", { run: async () => { const n = began(); await pause(n === 1 ? 60 : 1); return "s" + n; }, compensate: () => {} }),
+        ctx.step("fast", () => "f"),
+      ]);
+    });`,
+    { began: () => ++runs, pause: (ms: number) => new Promise((r) => setTimeout(r, ms)) },
+  );
+  const rt = await createTestRuntime();
+  rt.setCrashHook("after-step:fast", crash);
+  const h = await rt.start(mod.Fan, {});
+  await rt.simulateEviction(h); // the new isolate runs the cut-off branch again and finishes while the old one's is still out
+  assert.deepEqual(await h.result(), ["s2", "f"]);
+  assert.equal(runs, 2);
+  const rows = () => [rt.storage.all(`SELECT * FROM _premier_steps ORDER BY step_key`), rt.storage.all(`SELECT * FROM _premier_compensations ORDER BY 1, 2`)];
+  const settled = rows();
+  await new Promise((r) => setTimeout(r, 120)); // the dead isolate's slow branch has returned by now
+  assert.deepEqual(rows(), settled, "the dead isolate committed nothing");
+  rt.close();
+});

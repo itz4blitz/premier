@@ -142,3 +142,10 @@ test("F3: the client has no method without a server route", () => {
   const client = createPremierClient({ baseUrl: "https://app.example" });
   assert.deepEqual(Object.keys(client), ["call"]);
 });
+
+test("security R8: more calls in one tick than a cell accepts in a request go out as several requests, and every call is answered", async () => {
+  const { fetchFn, sign, requests } = await setup();
+  const client = createPremierClient({ baseUrl: "https://app.example", fetch: fetchFn, headers: sign("default") });
+  const answers = await Promise.all(Array.from({ length: 250 }, (_, i) => client.call("premier.status", [{ executionId: `none-${i}` }])));
+  assert.deepEqual([answers.length, answers.every((a) => a === null), requests()], [250, true, 3]);
+});

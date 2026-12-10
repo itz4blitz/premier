@@ -72,9 +72,10 @@ export function createPremierClient({
   let scheduled = false;
 
   async function flushBatch(): Promise<void> {
-    const batch = queue;
-    queue = [];
-    scheduled = false;
+    // A cell refuses a request with more calls than this (PREMIER_E_RPC_BATCH_TOO_LARGE), so a longer queue goes out in several.
+    const batch = queue.splice(0, 100);
+    scheduled = queue.length > 0;
+    if (scheduled) queueMicrotask(() => void flushBatch());
 
     // Each call is serialised on its own, so one that cannot be sent fails alone.
     const sent: BatchItem[] = [];

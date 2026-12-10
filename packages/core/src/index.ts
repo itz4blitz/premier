@@ -21,6 +21,14 @@ export interface DurableStepContext {
   readonly secret: (ref: SecretRef) => Secret<string>;
 }
 
+/** The cell's SQLite database as a `ctx.mutate` callback gets it. */
+export interface MutateDb {
+  exec(sql: string): void;
+  run(sql: string, params?: unknown[]): unknown;
+  get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
+  all(sql: string, params?: unknown[]): Record<string, unknown>[];
+}
+
 export interface DurableContext {
   step<T>(label: string, fn: (stepCtx: DurableStepContext) => Promise<T> | T): DurablePromise<T>;
   step<T>(
@@ -28,14 +36,15 @@ export interface DurableContext {
     opts: {
       run: (stepCtx: DurableStepContext) => Promise<T> | T;
       // Runs at least once: after a crash it runs again, with the same idempotencyKey. What it returns is ignored.
-      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string>; idempotencyKey: string }) => unknown;
+      // `resultUnavailable` is true when `run` finished but its result could not be stored: `result` is then undefined.
+      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string>; idempotencyKey: string; resultUnavailable?: true }) => unknown;
       /** A failed attempt is retried up to `maxAttempts` in total, each after a durable wait of `backoffMs` (default: at once). */
       retry?: { maxAttempts?: number; backoffMs?: number };
       /** Handed to `run` as `idempotencyKey` in place of the key derived from the step's position. */
       idempotencyKey?: string;
     },
   ): DurablePromise<T>;
-  mutate<T>(label: string, fn: (storage: unknown, args?: unknown) => T, args?: unknown): DurablePromise<T>;
+  mutate<T, A = undefined>(label: string, fn: (db: MutateDb, args: A) => T, args?: A): DurablePromise<T>;
   onRollback(label: string, fn?: (...args: unknown[]) => unknown, args?: unknown): void;
   sleep(label: string, duration: string | number): DurablePromise<void>;
   waitEvent<T = unknown>(label: string, eventName: string, opts?: { timeout?: string | number }): DurablePromise<T>;
@@ -193,24 +202,29 @@ export function coerceErrorCause(
       if (seen.has(x)) return { name: "CircularError", message: "[Circular]" };
       seen.add(x);
     }
-    const e = x as Record<string, unknown>;
-    const out: CoercedCause = {
-      name: typeof e.name === "string" ? e.name : "Error",
-      message: scrub(typeof e.message === "string" ? e.message : String(x)),
-    };
-    if (typeof e.code === "string") out.code = scrub(e.code);
-    if (typeof e.status === "number") out.status = e.status;
-    if (d + 1 < 5 && e.cause !== undefined) {
-      const c = go(e.cause, d + 1);
-      if (c) out.cause = c;
+    // A thrown value can be anything: a getter or toString that throws must not take the recording down with it.
+    try {
+      const e = x as Record<string, unknown>;
+      const out: CoercedCause = {
+        name: typeof e.name === "string" ? e.name : "Error",
+        message: scrub(typeof e.message === "string" ? e.message : String(x)),
+      };
+      if (typeof e.code === "string") out.code = scrub(e.code);
+      if (typeof e.status === "number") out.status = e.status;
+      if (d + 1 < 5 && e.cause !== undefined) {
+        const c = go(e.cause, d + 1);
+        if (c) out.cause = c;
+      }
+      if (d + 1 < 5 && Array.isArray(e.errors)) {
+        out.errors = e.errors
+          .slice(0, 8)
+          .map((sub) => go(sub, d + 1))
+          .filter((v): v is CoercedCause => v !== undefined);
+      }
+      return out;
+    } catch {
+      return { name: "Error", message: "[unprintable]" };
     }
-    if (d + 1 < 5 && Array.isArray(e.errors)) {
-      out.errors = e.errors
-        .slice(0, 8)
-        .map((sub) => go(sub, d + 1))
-        .filter((v): v is CoercedCause => v !== undefined);
-    }
-    return out;
   };
   return go(err, depth);
 }

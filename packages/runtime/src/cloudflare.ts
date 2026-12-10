@@ -2,13 +2,105 @@
 // Cloudflare (`exports.durableObject({ storage: "sqlite" })`): Durable Object cell class, signed HTTP batch RPC, Worker router.
 
 import { decode as cdeDecode, encode as cdeEncode } from "@premier/cde";
-import { verifyRpcRequest, type KeyRing } from "./crypto.ts";
+import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
 import { PremierCellRuntime, type CompiledWorkflow } from "./index.ts";
-import type { DoStorageAdapter } from "./schema.ts";
+import { SCHEMA_WATERMARK_KEY, type DoStorageAdapter } from "./schema.ts";
 import { createWorkerdStorageAdapter, type WorkerdDoStorageLike } from "./workerd-storage.ts";
 
 /** Conservative UTF-8 byte ceiling leaving headroom for V8 structured-clone binary framing inside Cloudflare's 2,048 B cap. */
 export const MAX_WS_ATTACHMENT_BYTES = 1536;
+
+/** Most calls one `/_premier/rpc` request may carry; a longer batch is refused before any of it runs. */
+export const MAX_RPC_BATCH_CALLS = 100;
+
+/** Largest `/_premier/rpc` body that is read, unless `maxRpcBodyBytes` says otherwise. */
+const DEFAULT_MAX_RPC_BODY_BYTES = 1024 * 1024;
+
+const RPC_PATH = "/_premier/rpc";
+
+type KeyRingOption = KeyRing | ((env: Record<string, unknown>) => KeyRing | undefined);
+
+const refuse = (status: number, code: string, message: string): Response =>
+  new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
+
+const rpcError = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+
+/** The request body, or null once it turns out longer than `max`: the rest is not read. */
+async function readCapped(request: Request, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (Number(request.headers.get("content-length") ?? 0) > max) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = request.body?.getReader();
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(new ArrayBuffer(size));
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Take in a `/_premier/rpc` request, cheapest check first and storage last: the auth headers, then the body (never more
+ * than `maxBytes` of it), then the signature for `auth.cellId`, then `checkAndRecordNonce`. `auth` null skips the
+ * signature. Returns the body, or the response that refuses the request.
+ */
+async function readRpcBody(
+  request: Request,
+  auth: { keyRing: KeyRing | undefined; cellId: string | undefined; nowMs: number; checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean } | null,
+  maxBytes: number,
+): Promise<Uint8Array<ArrayBuffer> | Response> {
+  const tooLarge = (): Response => refuse(413, "PREMIER_E_RPC_BODY_TOO_LARGE", `The RPC request body is larger than ${maxBytes} bytes`);
+  if (!auth) return (await readCapped(request, maxBytes)) ?? tooLarge();
+  if (!auth.keyRing || !auth.cellId) {
+    return refuse(401, "PREMIER_E_RPC_AUTH_REQUIRED", "This cell has no RPC key ring, so it accepts no RPC calls (see rpcKeyRing)");
+  }
+  let body: Uint8Array<ArrayBuffer> | null | undefined;
+  let verdict: Awaited<ReturnType<typeof verifyRpcRequest>>;
+  try {
+    verdict = await verifyRpcRequest({
+      headers: request.headers,
+      method: request.method,
+      pathname: RPC_PATH,
+      // Read only once the headers passed. A body over the cap is answered 413 below, whatever its signature.
+      body: async () => (body = await readCapped(request, maxBytes)) ?? new Uint8Array(),
+      keyRing: auth.keyRing,
+      cellId: auth.cellId,
+      nowMs: auth.nowMs,
+      checkAndRecordNonce: auth.checkAndRecordNonce,
+    });
+  } catch {
+    verdict = { ok: false, code: "PREMIER_E_RPC_AUTH", message: "The RPC request could not be verified" };
+  }
+  if (body === null) return tooLarge();
+  if (!verdict.ok) return refuse(401, verdict.code, verdict.message);
+  return body ?? new Uint8Array();
+}
+
+/** Built-in methods refuse with these before they change anything, so such a failure is not remembered under an idempotency key. */
+const REFUSED_BEFORE_ANY_EFFECT = new Set(["PREMIER_E_RPC_ARGS", "PREMIER_E_RPC_METHOD", "PREMIER_E_UNKNOWN_WORKFLOW", "PREMIER_E_EXECUTION_EXISTS", "PREMIER_E_EXECUTION_NOT_FOUND"]);
+
+type RpcOutcome = Omit<RpcBatchResult, "id">;
+
+/** What a method threw, as the caller is told it. A thrown value can be anything, so reading it must not throw. */
+function failureOf(err: unknown): RpcOutcome {
+  try {
+    const e = err as { code?: unknown; message?: unknown } | null | undefined;
+    return { ok: false, error: { code: e?.code == null ? undefined : String(e.code), message: String(e?.message ?? err) } };
+  } catch {
+    return { ok: false, error: { message: "The method threw a value that cannot be reported" } };
+  }
+}
 
 export interface CloudflareWebSocketLike {
   send(data: string | ArrayBuffer | Uint8Array): void;
@@ -101,7 +193,9 @@ export interface PremierCellClassOptions {
    * Keys that callers of `POST /_premier/rpc` must sign with (`signRpcRequest`), or a function that reads them from the
    * Durable Object's `env`. Without a key ring every RPC call is answered 401.
    */
-  rpcKeyRing?: KeyRing | ((env: Record<string, unknown>) => KeyRing | undefined);
+  rpcKeyRing?: KeyRingOption;
+  /** Largest RPC request body the cell reads, in bytes (default 1 MiB). A larger one is answered 413 PREMIER_E_RPC_BODY_TOO_LARGE. */
+  maxRpcBodyBytes?: number;
   /**
    * Unsafe: serve `/_premier/rpc` to anyone who can reach the Worker, with no signature check. Only for local
    * development, or when your own Worker authenticates every request before it forwards it to the cell.
@@ -113,41 +207,35 @@ export interface PremierCellClassOptions {
 
 /**
  * Create a Durable Object class (`exports.durableObject({ storage: "sqlite" })`) that runs the given workflows:
- * - wraps the Durable Object's own `ctx.storage`; the schema is brought up to date in the constructor, synchronously
+ * - wraps the Durable Object's own `ctx.storage`; the schema is created by the first request that passed authentication
+ *   or the first alarm, and brought up to date synchronously in the constructor from then on
  * - `alarm()`: one alarm for every sleeping or waiting execution in the cell
  * - `POST /_premier/rpc`: batch RPC (`premier.start`, `premier.deliverEvent`, `premier.status`, plus `methods`),
- *   signed for this cell unless `dangerouslyAllowUnauthenticatedRpc` is set, with `_premier_idempotency` dedup
+ *   signed for this cell unless `dangerouslyAllowUnauthenticatedRpc` is set. A call with an `idempotencyKey` runs
+ *   once: a repeat, also one that arrives while the first is still running, gets the first call's outcome
  * - `acceptChannelSocket` / `publishChannel` for a subclass that adds its own WebSocket route (none is served here)
  */
 export function createPremierCellClass(opts: PremierCellClassOptions) {
   return class PremierDurableCell {
     readonly state: CloudflareDoStateLike;
     readonly env: Record<string, unknown>;
-    readonly runtime: PremierCellRuntime;
-    readonly alarms: SingleAlarmMultiplexer;
     readonly storage: DoStorageAdapter;
     readonly #rpcKeyRing: KeyRing | undefined;
+    readonly #clock: { now(): number };
+    #runtime: PremierCellRuntime | undefined;
+    #alarms: SingleAlarmMultiplexer | undefined;
+    /** Keyed calls that are still running, so a repeat that overlaps the first call waits for it instead of running too. */
+    readonly #inFlight = new Map<string, { fingerprint: string; outcome: Promise<RpcOutcome> }>();
 
     constructor(state: CloudflareDoStateLike, env: Record<string, unknown> = {}) {
       this.state = state;
       this.env = env;
       this.storage = "sql" in state.storage ? createWorkerdStorageAdapter(state.storage) : state.storage;
       this.#rpcKeyRing = typeof opts.rpcKeyRing === "function" ? opts.rpcKeyRing(env) : opts.rpcKeyRing;
-      const clock = opts.clock ?? { now: () => Date.now() };
-      const secrets: Record<string, string> = { ...(opts.secrets ?? {}) };
-      for (const [k, v] of Object.entries(env)) {
-        if (typeof v === "string" && !(k in secrets)) secrets[k] = v;
-      }
-      this.runtime = new PremierCellRuntime({
-        storage: this.storage,
-        clock,
-        secrets,
-        maxBudgetNanos: opts.maxBudgetNanos,
-      });
-      for (const wf of opts.workflows) this.runtime.register(wf);
-      this.alarms = new SingleAlarmMultiplexer(this.storage, () => this.runtime.syncAlarm());
-      // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.
-      this.runtime.syncAlarm();
+      this.#clock = opts.clock ?? { now: () => Date.now() };
+      // A Durable Object that has stored nothing gets no schema for merely being addressed: an unauthenticated caller
+      // must not be able to make one. One that has a schema is a cold start, and its alarm is synced from storage now.
+      if (this.storage.kv.get(SCHEMA_WATERMARK_KEY) !== undefined) void this.runtime;
 
       // Configure Hibernatable WebSocket auto-response so ping/pong keepalives NEVER wake the DO ($0 CPU)!
       if (typeof state.setWebSocketAutoResponse === "function") {
@@ -156,7 +244,26 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       }
     }
 
-    /** Attach a hibernatable WebSocket with strict upfront 2,048-byte attachment check and `?afterSeq=N` replay. */
+    /** The cell's runtime. The first use creates it: the schema is brought up to date and the alarm set from what storage says is pending. */
+    get runtime(): PremierCellRuntime {
+      if (!this.#runtime) {
+        const secrets: Record<string, string> = { ...(opts.secrets ?? {}) };
+        for (const [k, v] of Object.entries(this.env)) {
+          if (typeof v === "string" && !(k in secrets)) secrets[k] = v;
+        }
+        this.#runtime = new PremierCellRuntime({ storage: this.storage, clock: this.#clock, secrets, maxBudgetNanos: opts.maxBudgetNanos });
+        for (const wf of opts.workflows) this.#runtime.register(wf);
+        // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.
+        this.#runtime.syncAlarm();
+      }
+      return this.#runtime;
+    }
+
+    get alarms(): SingleAlarmMultiplexer {
+      return (this.#alarms ??= new SingleAlarmMultiplexer(this.runtime.storage, () => this.runtime.syncAlarm()));
+    }
+
+    /** Attach a hibernatable WebSocket, checking the attachment against `MAX_WS_ATTACHMENT_BYTES` first, with `?afterSeq=N` replay. */
     acceptChannelSocket(
       ws: CloudflareWebSocketLike,
       channelName: string,
@@ -167,7 +274,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       const encodedLen = new TextEncoder().encode(JSON.stringify(meta)).byteLength;
       if (encodedLen > MAX_WS_ATTACHMENT_BYTES) {
         throw Object.assign(
-          new Error(`PREMIER_E_WS_ATTACHMENT_LIMIT: WebSocket attachment ${encodedLen} B exceeds Cloudflare 2048 B limit`),
+          new Error(`PREMIER_E_WS_ATTACHMENT_LIMIT: WebSocket attachment ${encodedLen} B exceeds the ${MAX_WS_ATTACHMENT_BYTES} B limit`),
           { code: "PREMIER_E_WS_ATTACHMENT_LIMIT" },
         );
       }
@@ -175,7 +282,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       ws.serializeAttachment(meta);
 
       if (typeof afterSeq === "number" && Number.isFinite(afterSeq)) {
-        const missed = this.storage.all(
+        const missed = this.runtime.storage.all(
           `SELECT seq, payload_cde FROM _premier_channel_log WHERE channel_name = ? AND seq > ? ORDER BY seq ASC`,
           [channelName, afterSeq],
         );
@@ -191,12 +298,13 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       const now = this.runtime.clock.now();
       const blob = cdeEncode(payload, "STORAGE_LOCAL");
       let seq = 0;
-      this.storage.transactionSync(() => {
-        this.storage.run(
+      const storage = this.runtime.storage;
+      storage.transactionSync(() => {
+        storage.run(
           `INSERT INTO _premier_channel_log (channel_name, payload_cde, created_at_ms) VALUES (?, ?, ?)`,
           [channelName, blob, now],
         );
-        const row = this.storage.get(`SELECT MAX(seq) AS seq FROM _premier_channel_log WHERE channel_name = ?`, [channelName]);
+        const row = storage.get(`SELECT MAX(seq) AS seq FROM _premier_channel_log WHERE channel_name = ?`, [channelName]);
         seq = Number(row?.seq ?? 0);
       });
       const frame = JSON.stringify({ seq, channel: channelName, payload });
@@ -214,45 +322,31 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 
     async fetch(request: Request): Promise<Response> {
       const url = new URL(request.url);
-      if (url.pathname !== "/_premier/rpc" || request.method !== "POST") return new Response("Not Found", { status: 404 });
-      const refuse = (status: number, code: string, message: string): Response =>
-        new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
+      if (url.pathname !== RPC_PATH || request.method !== "POST") return new Response("Not Found", { status: 404 });
 
-      const rawBody = new Uint8Array(await request.arrayBuffer());
-      if (!opts.dangerouslyAllowUnauthenticatedRpc) {
-        // The signature must name this Durable Object itself, never a header the caller chose.
-        const cellId = this.state.id?.name ?? this.state.id?.toString();
-        if (!this.#rpcKeyRing || !cellId) {
-          return refuse(401, "PREMIER_E_RPC_AUTH_REQUIRED", "This cell has no RPC key ring, so it accepts no RPC calls (see rpcKeyRing)");
-        }
-        let auth: Awaited<ReturnType<typeof verifyRpcRequest>>;
-        try {
-          auth = await verifyRpcRequest({
-            headers: request.headers,
-            method: request.method,
-            pathname: url.pathname,
-            body: rawBody,
-            keyRing: this.#rpcKeyRing,
-            cellId,
-            nowMs: this.runtime.clock.now(),
-            checkAndRecordNonce: (nonce, expiresAtMs) => {
-              let inserted = false;
-              this.storage.transactionSync(() => {
-                this.storage.run(`DELETE FROM _premier_rpc_nonces WHERE expires_at_ms < ?`, [this.runtime.clock.now()]);
-                const exists = this.storage.get(`SELECT 1 AS ok FROM _premier_rpc_nonces WHERE nonce = ?`, [nonce]);
-                if (!exists) {
-                  this.storage.run(`INSERT INTO _premier_rpc_nonces (nonce, expires_at_ms) VALUES (?, ?)`, [nonce, expiresAtMs]);
-                  inserted = true;
-                }
-              });
-              return inserted;
+      const rawBody = await readRpcBody(
+        request,
+        opts.dangerouslyAllowUnauthenticatedRpc
+          ? null
+          : {
+              keyRing: this.#rpcKeyRing,
+              // The signature must name this Durable Object itself, never a header the caller chose.
+              cellId: this.state.id?.name ?? this.state.id?.toString(),
+              nowMs: this.#clock.now(),
+              // Reached only with a valid signature, so this is where an authenticated request first touches storage.
+              checkAndRecordNonce: (nonce, expiresAtMs) => {
+                const storage = this.runtime.storage;
+                return storage.transactionSync(() => {
+                  storage.run(`DELETE FROM _premier_rpc_nonces WHERE expires_at_ms < ?`, [this.#clock.now()]);
+                  if (storage.get(`SELECT 1 AS ok FROM _premier_rpc_nonces WHERE nonce = ?`, [nonce])) return false;
+                  storage.run(`INSERT INTO _premier_rpc_nonces (nonce, expires_at_ms) VALUES (?, ?)`, [nonce, expiresAtMs]);
+                  return true;
+                });
+              },
             },
-          });
-        } catch {
-          auth = { ok: false, code: "PREMIER_E_RPC_AUTH", message: "The RPC request could not be verified" };
-        }
-        if (!auth.ok) return refuse(401, auth.code, auth.message);
-      }
+        opts.maxRpcBodyBytes ?? DEFAULT_MAX_RPC_BODY_BYTES,
+      );
+      if (rawBody instanceof Response) return rawBody;
 
       const isCde = (request.headers.get("content-type") ?? "").includes("application/premier-cde");
       let batch: RpcBatchItem[];
@@ -265,6 +359,9 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       } catch (err) {
         return refuse(400, "PREMIER_E_RPC_BODY", `Malformed RPC batch: ${(err as Error).message}`);
       }
+      if (batch.length > MAX_RPC_BATCH_CALLS) {
+        return refuse(400, "PREMIER_E_RPC_BATCH_TOO_LARGE", `An RPC request carries at most ${MAX_RPC_BATCH_CALLS} calls, this one has ${batch.length}; none of them ran`);
+      }
 
       const encodeResponse = (v: unknown): Uint8Array<ArrayBuffer> => {
         const bytes = isCde ? cdeEncode(v, "WIRE_EXTERNAL") : new TextEncoder().encode(JSON.stringify(v));
@@ -274,43 +371,11 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       };
       const results: RpcBatchResult[] = [];
       for (const item of batch) {
-        let outcome: Omit<RpcBatchResult, "id">;
+        let outcome: RpcOutcome;
         try {
-          const cached = item.idempotencyKey
-            ? this.storage.get(`SELECT result_cde FROM _premier_idempotency WHERE idempotency_key = ? AND expires_at_ms > ?`, [
-                item.idempotencyKey,
-                this.runtime.clock.now(),
-              ])
-            : undefined;
-          if (cached) {
-            outcome = cdeDecode(new Uint8Array(cached.result_cde as ArrayLike<number>), "STORAGE_LOCAL") as Omit<RpcBatchResult, "id">;
-          } else {
-            const value = await this.#dispatchRpcMethod(item.method, item.args);
-            // The method ran. Its outcome is recorded under the key even when the result cannot be encoded, so a retry never runs it again.
-            let record: Uint8Array | undefined;
-            try {
-              outcome = { ok: true, result: value };
-              encodeResponse(value);
-              if (item.idempotencyKey) record = cdeEncode(outcome, "STORAGE_LOCAL");
-            } catch (err) {
-              const message = `"${item.method}" ran, but its result cannot be sent back: ${(err as Error).message}`;
-              outcome = { ok: false, error: { code: "PREMIER_E_RPC_RESULT", message } };
-              if (item.idempotencyKey) record = cdeEncode(outcome, "STORAGE_LOCAL");
-            }
-            if (record) {
-              const now = this.runtime.clock.now();
-              this.storage.transactionSync(() => {
-                this.storage.run(
-                  `INSERT OR REPLACE INTO _premier_idempotency (idempotency_key, method, result_cde, created_at_ms, expires_at_ms)
-                   VALUES (?, ?, ?, ?, ?)`,
-                  [item.idempotencyKey, item.method, record, now, now + 86_400_000],
-                );
-              });
-            }
-          }
+          outcome = await this.#callOnce(item, encodeResponse);
         } catch (err) {
-          const e = err as { code?: string; message?: string };
-          outcome = { ok: false, error: { code: e?.code, message: e?.message ?? String(err) } };
+          outcome = failureOf(err);
         }
         results.push({ id: item.id, ...outcome });
       }
@@ -322,7 +387,69 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         });
       } catch (err) {
         // Each result fits on its own but the batch does not (the wire profile caps its size); every keyed call is already recorded.
-        return refuse(500, "PREMIER_E_RPC_RESPONSE", `The RPC response could not be encoded: ${(err as Error).message}`);
+        return refuse(500, "PREMIER_E_RPC_RESPONSE", `Every call in the batch ran, but the response could not be encoded: ${(err as Error).message}`);
+      }
+    }
+
+    /** Run one call. With an `idempotencyKey` it runs once: a repeat gets the first call's outcome, also while that call is still running. */
+    async #callOnce(item: RpcBatchItem, canSend: (v: unknown) => unknown): Promise<RpcOutcome> {
+      const key: unknown = item.idempotencyKey;
+      if (key == null) return (await this.#run(item, canSend)).outcome;
+      if (typeof key !== "string" || !key) throw rpcError("PREMIER_E_RPC_ARGS", `The idempotencyKey of "${item.method}" must be a non-empty string`);
+      // What the key stands for: the method and its arguments, in the codec's canonical bytes.
+      const fingerprint = await sha256Hex(cdeEncode([item.method, item.args ?? null], "STORAGE_LOCAL"));
+      const reused = (): Error =>
+        rpcError("PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED", `idempotencyKey "${key}" was already used for a different method or different arguments; "${item.method}" did not run`);
+
+      // Nothing awaits between these look-ups and the Map entry below, so two requests cannot both find the key unused.
+      const running = this.#inFlight.get(key);
+      if (running) {
+        if (running.fingerprint !== fingerprint) throw reused();
+        return running.outcome;
+      }
+      const storage = this.runtime.storage;
+      const done = storage.get(`SELECT method, args_hash, result_cde FROM _premier_idempotency WHERE idempotency_key = ? AND expires_at_ms > ?`, [key, this.#clock.now()]);
+      if (done) {
+        // A row written before the arguments were recorded has only its method to compare.
+        if (done.method !== item.method || (done.args_hash != null && done.args_hash !== fingerprint)) throw reused();
+        return cdeDecode(new Uint8Array(done.result_cde as ArrayLike<number>), "STORAGE_LOCAL") as RpcOutcome;
+      }
+      const outcome = this.#run(item, canSend)
+        .then(({ outcome, record }) => {
+          if (record) {
+            const now = this.#clock.now();
+            storage.run(
+              `INSERT OR REPLACE INTO _premier_idempotency (idempotency_key, method, args_hash, result_cde, created_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+              [key, item.method, fingerprint, cdeEncode(outcome, "STORAGE_LOCAL"), now, now + 86_400_000],
+            );
+          }
+          return outcome;
+        })
+        .finally(() => this.#inFlight.delete(key));
+      this.#inFlight.set(key, { fingerprint, outcome });
+      return outcome;
+    }
+
+    /** Dispatch one call. `record` is false only when it was refused before it could have had any effect. */
+    async #run(item: RpcBatchItem, canSend: (v: unknown) => unknown): Promise<{ outcome: RpcOutcome; record: boolean }> {
+      let value: unknown;
+      try {
+        value = await this.#dispatchRpcMethod(item.method, item.args);
+      } catch (err) {
+        const outcome = failureOf(err);
+        const builtIn = !(opts.methods && Object.hasOwn(opts.methods, item.method));
+        // A method that threw may have had its effect first: the failure is the outcome, and a repeat does not run it again.
+        return { outcome, record: !(builtIn && REFUSED_BEFORE_ANY_EFFECT.has(String(outcome.error?.code))) };
+      }
+      // The method ran. Its outcome is recorded even when the result cannot be sent or stored, so a repeat never runs it again.
+      try {
+        const outcome: RpcOutcome = { ok: true, result: value };
+        canSend(value);
+        cdeEncode(outcome, "STORAGE_LOCAL");
+        return { outcome, record: true };
+      } catch (err) {
+        const message = `"${item.method}" ran, but its result cannot be sent back: ${(err as Error).message}`;
+        return { outcome: { ok: false, error: { code: "PREMIER_E_RPC_RESULT", message } }, record: true };
       }
     }
 
@@ -332,13 +459,13 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       const a = (args ?? {}) as Record<string, unknown>;
       const str = (key: string): string => {
         const v = a[key];
-        if (typeof v !== "string" || !v) throw Object.assign(new Error(`${method} needs a string "${key}"`), { code: "PREMIER_E_RPC_ARGS" });
+        if (typeof v !== "string" || !v) throw rpcError("PREMIER_E_RPC_ARGS", `${method} needs a string "${key}"`);
         return v;
       };
       if (method === "premier.start") {
         const execId = str("executionId");
         const wf = this.runtime.workflows.get(str("workflow"));
-        if (!wf) throw new Error(`Unknown workflow: ${String(a.workflow)}`);
+        if (!wf) throw rpcError("PREMIER_E_UNKNOWN_WORKFLOW", `Unknown workflow: ${String(a.workflow)}`);
         this.runtime.startExecution(execId, wf, a.input);
         return await this.runtime.driveTurn(execId);
       }
@@ -350,18 +477,27 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       if (method === "premier.status") {
         return this.runtime.getExecutionState(str("executionId"));
       }
-      throw Object.assign(new Error(`Unknown Premier RPC method: ${method}`), { code: "PREMIER_E_RPC_METHOD" });
+      throw rpcError("PREMIER_E_RPC_METHOD", `Unknown Premier RPC method: ${method}`);
     }
   };
 }
 
 /**
  * Create a Worker `fetch` handler that forwards the request to the cell (Durable Object) named by `resolveCellKey`,
- * or by the `x-premier-cell` header, or "default". The cell checks that the request was signed for the cell it reached.
+ * or by the `x-premier-cell` header, or "default".
+ *
+ * Pass the cell class's `rpcKeyRing`. An RPC request is then checked here, before any Durable Object is reached: its
+ * auth headers, its size, and its signature for the cell it names. A request that fails is answered here and creates
+ * nothing. (The cell checks again, and it alone can refuse a replayed nonce.) Without `rpcKeyRing` every request
+ * reaches a Durable Object, which then refuses it.
  */
 export function createPremierWorkerHandler(opts: {
   cellBindingName: string;
   resolveCellKey?: (req: Request) => string;
+  rpcKeyRing?: KeyRingOption;
+  /** As on the cell class: the largest RPC body read, in bytes (default 1 MiB). */
+  maxRpcBodyBytes?: number;
+  clock?: { now(): number };
 }) {
   return {
     async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
@@ -372,9 +508,25 @@ export function createPremierWorkerHandler(opts: {
       if (!ns) {
         return new Response(`Missing DO binding "${opts.cellBindingName}"`, { status: 500 });
       }
-      const key = opts.resolveCellKey ? opts.resolveCellKey(request) : (request.headers.get("x-premier-cell") ?? "default");
-      const stub = ns.get(ns.idFromName(key));
-      return stub.fetch(request);
+      const checked = opts.rpcKeyRing !== undefined;
+      const isRpc = new URL(request.url).pathname === RPC_PATH && request.method === "POST";
+      // With a key ring, only a request that goes on to prove it holds the key picks its cell by header.
+      const key = opts.resolveCellKey ? opts.resolveCellKey(request) : (((isRpc || !checked) && request.headers.get("x-premier-cell")) || "default");
+      if (!checked || !isRpc) return ns.get(ns.idFromName(key)).fetch(request);
+
+      const body = await readRpcBody(
+        request,
+        {
+          keyRing: typeof opts.rpcKeyRing === "function" ? opts.rpcKeyRing(env) : opts.rpcKeyRing,
+          cellId: key,
+          nowMs: (opts.clock ?? Date).now(),
+          // Replays are the cell's to refuse: it has the storage that remembers nonces.
+          checkAndRecordNonce: () => true,
+        },
+        opts.maxRpcBodyBytes ?? DEFAULT_MAX_RPC_BODY_BYTES,
+      );
+      if (body instanceof Response) return body;
+      return ns.get(ns.idFromName(key)).fetch(new Request(request.url, { method: "POST", headers: request.headers, body }));
     },
   };
 }

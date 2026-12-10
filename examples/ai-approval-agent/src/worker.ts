@@ -6,20 +6,20 @@ import {
   createPremierCellClass,
   createPremierWorkerHandler,
   type CloudflareDoStateLike,
+  type KeyRing,
 } from "../../../packages/runtime/src/index.ts";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 import { demoLog } from "./lib.ts";
 
+/** The key RPC callers sign with (`cf secret put PREMIER_RPC_KEY`). Without it every RPC call is answered 401. */
+const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
+  typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined;
+
 /**
  * The cell: runs `RefundAgent` on the Durable Object's SQLite storage, wakes every sleep and timeout from the one
- * alarm, and serves `POST /_premier/rpc` to callers that sign with `PREMIER_RPC_KEY` (`cf secret put PREMIER_RPC_KEY`).
- * Without that secret the cell answers every RPC call 401.
+ * alarm, and serves `POST /_premier/rpc` to callers that sign with `PREMIER_RPC_KEY`.
  */
-const Cell = createPremierCellClass({
-  workflows: [RefundAgent],
-  rpcKeyRing: (env) =>
-    typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined,
-});
+const Cell = createPremierCellClass({ workflows: [RefundAgent], rpcKeyRing });
 
 /** The Durable Object class (`exports.durableObject({ storage: "sqlite" })`): the cell, plus the `/api/refund/*` routes of the demo page. */
 export class RefundCell {
@@ -130,9 +130,13 @@ export class RefundCell {
   }
 }
 
+// With the key ring the handler checks an RPC request's signature and size itself, so a caller without the key never
+// reaches (and so never creates) a Durable Object. Only a signed RPC request names its cell; the open demo routes all
+// share the one "demo" cell.
 const cells = createPremierWorkerHandler({
   cellBindingName: "REFUND_CELL",
-  resolveCellKey: (request) => request.headers.get("x-premier-cell") ?? "demo",
+  rpcKeyRing,
+  resolveCellKey: (request) => (new URL(request.url).pathname === "/_premier/rpc" && request.headers.get("x-premier-cell")) || "demo",
 });
 
 export default {

@@ -77,6 +77,41 @@ class InMemoryDoStorage implements DoStorageAdapter {
   }
 }
 
+const isCrash = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === "INJECTED_CRASH";
+
+/**
+ * The storage as one runtime (one isolate) sees it. After `simulateEviction` a write through the old runtime's view
+ * throws the injected-crash error: a branch it still has in flight commits nothing, as when a real process is gone.
+ * Between a crash hook firing and `simulateEviction` the runtime is still the live one and its branches still commit.
+ */
+function isolateView(storage: InMemoryDoStorage) {
+  let dead = false;
+  const alive = (): void => {
+    if (dead) throw Object.assign(new Error("injected crash: this isolate is gone"), { code: "INJECTED_CRASH" });
+  };
+  // Each call goes to `storage` by name at call time, so a test that replaces a method on it still sees every call.
+  const view: DoStorageAdapter & { deleteAlarm(): void } = {
+    kv: {
+      get: (k) => storage.kv.get(k),
+      put: (k, v) => (alive(), storage.kv.put(k, v)),
+      delete: (k) => (alive(), storage.kv.delete(k)),
+    },
+    exec: (sql) => (alive(), storage.exec(sql)),
+    run: (sql, params) => (alive(), storage.run(sql, params)),
+    get: (sql, params) => storage.get(sql, params),
+    all: (sql, params) => storage.all(sql, params),
+    setAlarm: (t) => (alive(), storage.setAlarm(t)),
+    deleteAlarm: () => (alive(), storage.deleteAlarm()),
+    transactionSync: (fn) => (alive(), storage.transactionSync(fn)),
+  };
+  return {
+    view,
+    kill: (): void => {
+      dead = true;
+    },
+  };
+}
+
 export interface WorkflowHandle {
   readonly executionId: string;
   result<T = unknown>(): Promise<T>;
@@ -121,7 +156,8 @@ export async function createTestRuntime({
     },
   };
 
-  let cellRuntime = new PremierCellRuntime({ storage, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
+  let isolate = isolateView(storage);
+  let cellRuntime = new PremierCellRuntime({ storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
 
   function makeHandle(executionId: string): WorkflowHandle {
     return {
@@ -160,10 +196,7 @@ export async function createTestRuntime({
       try {
         await cellRuntime.driveTurn(id);
       } catch (err) {
-        if (err && typeof err === "object" && (err as { code?: string }).code === "INJECTED_CRASH") {
-          return makeHandle(id);
-        }
-        throw err;
+        if (!isCrash(err)) throw err;
       }
       return makeHandle(id);
     },
@@ -171,7 +204,9 @@ export async function createTestRuntime({
       // A cold start has the compiled modules and what was passed at construction, nothing the old runtime held in memory.
       const savedWorkflows = new Map(cellRuntime.workflows);
       const armed = cellRuntime.crashHooks;
-      cellRuntime = new PremierCellRuntime({ storage, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
+      isolate.kill();
+      isolate = isolateView(storage);
+      cellRuntime = new PremierCellRuntime({ storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
       for (const wf of savedWorkflows.values()) cellRuntime.register(wf);
       // A crash point the test armed and that has not fired yet belongs to the test, so the next process can die there too.
       for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
@@ -185,7 +220,7 @@ export async function createTestRuntime({
           try {
             await cellRuntime.driveTurn(handle.executionId);
           } catch (err) {
-            if (!err || typeof err !== "object" || (err as { code?: string }).code !== "INJECTED_CRASH") throw err;
+            if (!isCrash(err)) throw err;
           }
         }
       }
@@ -197,7 +232,7 @@ export async function createTestRuntime({
         try {
           await cellRuntime.driveTurn(handle.executionId);
         } catch (err) {
-          if (!err || typeof err !== "object" || (err as { code?: string }).code !== "INJECTED_CRASH") throw err;
+          if (!isCrash(err)) throw err;
         }
       }
       return woke;
@@ -207,7 +242,7 @@ export async function createTestRuntime({
       try {
         await cellRuntime.driveTurn(handle.executionId);
       } catch (err) {
-        if (!err || typeof err !== "object" || (err as { code?: string }).code !== "INJECTED_CRASH") throw err;
+        if (!isCrash(err)) throw err;
       }
     },
     metrics(handle: WorkflowHandle) {
@@ -232,7 +267,8 @@ export async function createTestRuntime({
 /**
  * Strict Cloudflare Durable Object contract simulator for unit/E2E testing:
  * - Single-slot `setAlarm` (a later call overwrites the slot, as on Cloudflare) and an `id` with the cell's name
- * - Hibernatable WebSocket `acceptWebSocket` / `getWebSockets` / `serializeAttachment` (2,048 B limit)
+ * - Hibernatable WebSocket `acceptWebSocket` / `getWebSockets` / `serializeAttachment` (no size check here: the cell
+ *   class enforces `MAX_WS_ATTACHMENT_BYTES`)
  * - `setWebSocketAutoResponse` tracking `wakeCount === 0` for auto-responded `"ping"` frames
  */
 export function createMockCloudflareDoState(name = "default") {
@@ -314,6 +350,10 @@ export function createMockCloudflareDoState(name = "default") {
  * `before-step:<label>`, `after-run:<label>` (effect done, nothing committed) and `after-step:<label>`
  * boundary, verifying the same final status & output across every crash schedule. It does not count side
  * effects: a crash at `after-run` runs that step's body a second time, with the same idempotency key.
+ *
+ * It covers a workflow that runs to an end without waiting: one that parks (a sleep, an event) before it ends is
+ * refused, and so is a label no step of the run has. `schedulesTested` counts the schedules whose crash was really
+ * injected (a step that throws has no `after-run` point, for one).
  */
 export async function verifyCrashSafety(opts: {
   workflow: CompiledWorkflow;
@@ -334,6 +374,11 @@ export async function verifyCrashSafety(opts: {
   const goldenStatus = baseHandle.status();
   const goldenResult = goldenStatus?.status === "COMPLETED" ? await baseHandle.result() : goldenStatus?.error;
   baseRt.close();
+  if (goldenStatus?.status !== "COMPLETED" && goldenStatus?.status !== "FAILED") {
+    throw new Error(
+      `verifyCrashSafety: the workflow did not run to an end (it is ${goldenStatus?.status}, waiting on ${goldenStatus?.waitKind ?? "nothing"}), so there is no final result to compare. Test a workflow that parks with createTestRuntime, its clock and deliverEvent.`,
+    );
+  }
 
   let schedulesTested = 0;
   for (const label of opts.stepLabels) {
@@ -344,12 +389,20 @@ export async function verifyCrashSafety(opts: {
         mockAi: opts.mockAi,
         handlers: opts.handlers,
       });
+      let injected = false;
       rt.setCrashHook(`${phase}:${label}`, () => {
+        injected = true;
         throw Object.assign(new Error(`Injected crash at ${phase}:${label}`), { code: "INJECTED_CRASH" });
       });
       const handle = await rt.start(opts.workflow, opts.input);
       await rt.simulateEviction(handle);
       const finalSt = handle.status();
+      if (!injected) {
+        rt.close();
+        // A step always passes its before-step point, so this label names no step the workflow ran.
+        if (phase === "before-step") throw new Error(`verifyCrashSafety: crash point before-step:${label} was never reached: no step labelled "${label}" ran. Check stepLabels.`);
+        continue; // this point does not exist for this step (it threw, so it has no after-run)
+      }
       if (finalSt?.status !== goldenStatus?.status) {
         rt.close();
         throw new Error(

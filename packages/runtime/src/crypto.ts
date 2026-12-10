@@ -141,7 +141,7 @@ export async function verifySealedRef<T>(
   return (cdeDecode(bodyBytes, "WIRE_EXTERNAL") as { payload: T }).payload;
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const buf = new Uint8Array(new ArrayBuffer(bytes.byteLength));
   buf.set(bytes);
   const digest = await crypto.subtle.digest("SHA-256", buf);
@@ -184,12 +184,13 @@ export async function signRpcRequest(opts: {
 /**
  * Verify a signed batch RPC request: timestamp window (60 s by default), kid lookup, constant-time HMAC, then the nonce.
  * `cellId` must be the receiver's own identity, never a value taken from the request. Never throws for a bad request.
+ * A `body` function is called only once the headers have passed, so a request that fails them is refused unread.
  */
 export async function verifyRpcRequest(opts: {
   headers: Headers | Record<string, string | undefined>;
   method: string;
   pathname: string;
-  body: Uint8Array | string;
+  body: Uint8Array | string | (() => Promise<Uint8Array>);
   cellId: string;
   keyRing: KeyRing;
   nowMs: number;
@@ -219,7 +220,7 @@ export async function verifyRpcRequest(opts: {
 
   let valid = false;
   try {
-    const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
+    const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : typeof opts.body === "function" ? await opts.body() : opts.body;
     const canonical = rpcCanonicalBytes(kid, opts.method, opts.pathname, opts.cellId, tsMs, nonce, await sha256Hex(bodyBytes));
     valid = await crypto.subtle.verify("HMAC", await importHmacKey(secret), fromBase64Url(sig), canonical);
   } catch {

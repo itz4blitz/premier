@@ -173,6 +173,16 @@ ALTER TABLE _premier_fibers ADD COLUMN unwind_cde BLOB;
 ALTER TABLE _premier_executions ADD COLUMN drive_failures INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE _premier_executions ADD COLUMN retry_at_ms INTEGER;
 `),
+  // What is due or cut off is found through an index, not by reading every execution the cell ever ran; an RPC
+  // idempotency key remembers the call it was used for; a compensation knows when its step's result could not be kept.
+  (s) =>
+    s.exec(`
+CREATE INDEX IF NOT EXISTS idx_fibers_status ON _premier_fibers (status, wake_at_ms);
+CREATE INDEX IF NOT EXISTS idx_exec_retry ON _premier_executions (retry_at_ms) WHERE retry_at_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_exec_blocked ON _premier_executions (status) WHERE status = 'BLOCKED';
+ALTER TABLE _premier_idempotency ADD COLUMN args_hash TEXT;
+ALTER TABLE _premier_compensations ADD COLUMN no_result INTEGER NOT NULL DEFAULT 0;
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
