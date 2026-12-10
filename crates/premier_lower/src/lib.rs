@@ -546,11 +546,11 @@ await top();
             "file:///C:/app/src/lib.ts"
         );
         // Windows does not tell `c:\App` from `C:\app`; elsewhere they are two directories.
-        let other_case = rebase_specifier("./lib.ts", &src, &parts("c:/App/dist"));
+        let other_case = rebase_specifier("./lib.ts", &parts("/app/src"), &parts("/App/dist"));
         if cfg!(windows) {
             assert_eq!(other_case, "../src/lib.ts");
         } else {
-            assert_eq!(other_case, "../../../C:/app/src/lib.ts");
+            assert_eq!(other_case, "../../app/src/lib.ts");
         }
     }
     use premier_ir::build_cfg_module;
