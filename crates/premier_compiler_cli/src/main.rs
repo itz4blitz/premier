@@ -47,7 +47,7 @@ fn emit(
         };
         println!("{}", serde_json::to_string_pretty(&env).unwrap());
     } else if ok {
-        println!(
+        eprintln!(
             "[premier-compile {cmd}] OK ({} ms)",
             start.elapsed().as_millis()
         );
@@ -92,6 +92,60 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+struct ParsedOpts {
+    as_json: bool,
+    out_path: Option<String>,
+    diff_path: Option<String>,
+}
+
+fn parse_opts(args: &[String], allow_out: bool, allow_diff: bool) -> Result<ParsedOpts, String> {
+    let mut opts = ParsedOpts::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => opts.as_json = true,
+            opt @ ("-o" | "--out") if allow_out => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err(format!("{opt} needs an output file"));
+                };
+                if val.is_empty() || val.starts_with('-') {
+                    return Err(format!("{opt} needs an output file"));
+                }
+                opts.out_path = Some(val.clone());
+            }
+            "--diff" if allow_diff => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("--diff needs the previous file".to_owned());
+                };
+                if val.starts_with('-') {
+                    return Err("--diff needs the previous file".to_owned());
+                }
+                opts.diff_path = Some(val.clone());
+            }
+            other => return Err(format!("Unexpected argument: {other}")),
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+fn validate_ts_out_path(p: &str) -> Result<(), String> {
+    let ext = std::path::Path::new(p)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("ts" | "mts" | "tsx")) {
+        Ok(())
+    } else {
+        Err(format!(
+            "The compiled module is TypeScript, so `-o` must end in `.ts`, `.mts` or `.tsx` (got `{p}`)"
+        ))
+    }
+}
+
 fn run() -> ExitCode {
     let start = Instant::now();
     let args: Vec<String> = env::args().collect();
@@ -103,9 +157,21 @@ fn run() -> ExitCode {
     let cmd = args[1].as_str();
     let target = &args[2];
     let as_json = args.iter().any(|a| a == "--json");
+    let rest = &args[3..];
 
     match cmd {
         "check" => {
+            if let Err(msg) = parse_opts(rest, false, false) {
+                return emit(
+                    cmd,
+                    false,
+                    2,
+                    start,
+                    json!(null),
+                    json!([{"code": "CLI", "message": msg}]),
+                    as_json,
+                );
+            }
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
                 Err(e) => {
@@ -134,6 +200,33 @@ fn run() -> ExitCode {
             )
         }
         "compile" => {
+            let parsed_opts = match parse_opts(rest, true, false) {
+                Ok(o) => o,
+                Err(msg) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "CLI", "message": msg}]),
+                        as_json,
+                    );
+                }
+            };
+            if let Some(ref p) = parsed_opts.out_path
+                && let Err(msg) = validate_ts_out_path(p)
+            {
+                return emit(
+                    cmd,
+                    false,
+                    2,
+                    start,
+                    json!(null),
+                    json!([{"code": "CLI", "message": msg}]),
+                    as_json,
+                );
+            }
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
                 Err(e) => {
@@ -160,10 +253,7 @@ fn run() -> ExitCode {
                     as_json,
                 );
             }
-            let out_path = args
-                .windows(2)
-                .find(|w| w[0] == "-o" || w[0] == "--out")
-                .map(|w| w[1].clone());
+            let out_path = parsed_opts.out_path;
             let lowered = lower_cfg_module(&cfg, out_path.as_deref());
             if !lowered.diagnostics.is_empty() {
                 return emit(
@@ -210,6 +300,20 @@ fn run() -> ExitCode {
             )
         }
         "inspect" => {
+            let parsed_opts = match parse_opts(rest, false, true) {
+                Ok(o) => o,
+                Err(msg) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "CLI", "message": msg}]),
+                        as_json,
+                    );
+                }
+            };
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
                 Err(e) => {
@@ -226,10 +330,7 @@ fn run() -> ExitCode {
             };
             let cfg = build_cfg_module(target, &source);
             let mut diagnostics = serde_json::to_value(&cfg.diagnostics).unwrap();
-            let diff_target = args
-                .windows(2)
-                .find(|w| w[0] == "--diff")
-                .map(|w| w[1].clone());
+            let diff_target = parsed_opts.diff_path;
 
             let diff_val = if let Some(ref other_path) = diff_target {
                 let other_src = match fs::read_to_string(other_path) {
@@ -409,5 +510,51 @@ fn run() -> ExitCode {
             json!([{"code": "CLI", "message": format!("Unknown command: {other}")}]),
             as_json,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn rejects_missing_diff_or_out_values_and_unknown_options() {
+        assert!(parse_opts(&v(&["--diff"]), false, true).is_err());
+        assert!(parse_opts(&v(&["--diff", "--json"]), false, true).is_err());
+        assert!(parse_opts(&v(&["--diff=prev.ts"]), false, true).is_err());
+        assert!(parse_opts(&v(&["--dif", "prev.ts"]), false, true).is_err());
+        assert!(parse_opts(&v(&["-o"]), true, false).is_err());
+        assert!(parse_opts(&v(&["-o", ""]), true, false).is_err());
+        assert!(parse_opts(&v(&["--out", "--json"]), true, false).is_err());
+        assert_eq!(
+            parse_opts(&v(&["--json", "--diff", "prev.ts"]), false, true).unwrap(),
+            ParsedOpts {
+                as_json: true,
+                out_path: None,
+                diff_path: Some("prev.ts".to_owned()),
+            }
+        );
+        // Empty string after --diff is passed through so inspect fails closed on IO.
+        assert_eq!(
+            parse_opts(&v(&["--diff", ""]), false, true)
+                .unwrap()
+                .diff_path
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn enforces_typescript_extension_for_compile_output() {
+        for ok in ["out.ts", "dir/out.mts", "dir/out.tsx", "OUT.TS"] {
+            assert!(validate_ts_out_path(ok).is_ok(), "{ok}");
+        }
+        for bad in ["out.js", "out.mjs", "out.jsx", "out"] {
+            assert!(validate_ts_out_path(bad).is_err(), "{bad}");
+        }
     }
 }

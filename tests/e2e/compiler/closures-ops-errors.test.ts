@@ -159,34 +159,101 @@ test("closures: a `return` in a function made inside a `finally` block is that f
   assert.deepEqual(native, { ok: true, value: 3, steps: ["a"] });
 });
 
-test("closures: one that captures a reassigned loop variable is refused, and the suggested rewrite runs", async () => {
-  const d = await refused(
-    "loop variable assigned to in the body",
+test("closures: reassigned loop bindings and recursive arrows run like JavaScript, while forward references in a loop body are refused", async () => {
+  // C7: forward references to a later binding in a loop body are refused with a clear "declared later" message.
+  for (const [what, body] of [
+    ["forward ref to function const", `const out: number[] = [];\n for (const x of input.orders) {\n   const run = () => twice(x) + 1;\n   const twice = (n: number) => n * 2;\n   out.push(run());\n }\n return out;`],
+    ["forward ref to value const", `const out: number[] = [];\n for (const x of input.orders) {\n   const get = () => k + x;\n   const k = x * 10;\n   out.push(get());\n }\n return out;`],
+  ] as const) {
+    const d = await refused(what, W(body), "PREMIER_E113");
+    assert.match(d.message, /declared later/, `${what}: ${d.message}`);
+    assert.doesNotMatch(d.message, /changes/, `${what}: ${d.message}`);
+    assert.match(d.suggested_fix ?? "", /Declare .* above|before the loop/, `${what}: ${d.suggested_fix}`);
+  }
+
+  // C2: reassigned for..of, for counter, destructured let, catch param, and recursive arrow all run identically to JS.
+  const forOfKept = await assertSameAsNative(
     W(`
       const fns: Array<() => number> = [];
       for (let order of input.orders) {
         order = order * 2;
         fns.push(() => order);
       }
-      return fns.length;`),
-    "PREMIER_E113",
+      return fns.map((f) => f());`),
+    { orders: [1, 2, 3] },
   );
-  assert.match(d.message, /order/);
-  assert.equal(d.start.line, 6, "points at the closure");
-  assert.match(d.suggested_fix ?? "", /before the loop/);
-  const copied = await assertSameAsNative(
+  assert.deepEqual(forOfKept.ok && forOfKept.value, [2, 4, 6]);
+
+  const forOfInline = await assertSameAsNative(
+    W(`
+      const out: number[] = [];
+      for (let name of input.names) {
+        name = name.trim();
+        out.push(input.names.filter((n: string) => n.trim() === name).length);
+      }
+      return out;`),
+    { names: [" a ", "b", "a"] },
+  );
+  assert.deepEqual(forOfInline.ok && forOfInline.value, [2, 1, 2]);
+
+  const forCounter = await assertSameAsNative(
     W(`
       const fns: Array<() => number> = [];
-      for (const order of input.orders) {
-        const doubled = order * 2;
-        fns.push(() => doubled);
+      const out: number[] = [];
+      for (let i = 0; i < input.xs.length; i++) {
+        fns.push(() => i);
+        if (input.xs[i] === 0) i++;
+        out.push(input.xs.filter((v: number) => v > i).length);
       }
-      return fns.map((f) => f());`),
-    { orders: [1, 2] },
+      return [fns.map((f) => f()), out];`),
+    { xs: [0, 5, 2, 1] },
   );
-  assert.deepEqual(copied.ok && copied.value, [2, 4]);
-  await refused("loop counter changed in the body", W(`const f: any[] = [];\n for (let i = 0; i < 4; i++) { f.push(() => i); if (input.skip) i++; }\n return f.length;`), "PREMIER_E113");
-  await refused("closure that calls itself", W(`let n = 0;\n for (const x of input.items) { const fact = (k: number): number => (k <= 1 ? 1 : k * fact(k - 1)); n += fact(x); }\n return n;`), "PREMIER_E113");
+  assert.deepEqual(forCounter.ok && forCounter.value, [[1, 2, 3], [2, 1, 1]]);
+
+  const destructured = await assertSameAsNative(
+    W(`
+      let idx = 0;
+      const out: number[] = [];
+      while (idx < input.rows.length) {
+        let { id, qty } = input.rows[idx];
+        qty *= 2;
+        out.push(...[1, 2].map((m) => id + qty * m));
+        idx++;
+      }
+      return out;`),
+    { rows: [{ id: 10, qty: 3 }, { id: 20, qty: 5 }] },
+  );
+  assert.deepEqual(destructured.ok && destructured.value, [16, 22, 30, 40]);
+
+  const recursive = await assertSameAsNative(
+    W(`
+      let n = 0;
+      const saved: Array<() => number> = [];
+      for (const x of input.items) {
+        const fact = (k: number): number => (k <= 1 ? 1 : k * fact(k - 1));
+        n += fact(x);
+        saved.push(() => fact(x));
+      }
+      return [n, saved.map((f) => f())];`),
+    { items: [3, 4] },
+  );
+  assert.deepEqual(recursive.ok && recursive.value, [30, [6, 24]]);
+
+  const catchReassigned = await assertSameAsNative(
+    W(`
+      const out: string[] = [];
+      for (const x of input.items) {
+        try {
+          throw new Error("e" + x);
+        } catch (e: any) {
+          e = e.message + "!";
+          out.push(...[1].map(() => e));
+        }
+      }
+      return out;`),
+    { items: [1, 2] },
+  );
+  assert.deepEqual(catchReassigned.ok && catchReassigned.value, ["e1!", "e2!"]);
 
   const native = await assertSameAsNative(
     W(`
@@ -225,6 +292,19 @@ test("operations: one that is created and not awaited is refused", async () => {
     "async function with no operation as a ctx.all branch": `return await ctx.all([(async () => 5)()]);`,
     "step awaited inside a step callback": `return await ctx.step("outer", async () => { const v = await ctx.step("inner", () => 1); return v + 1; });`,
     "step discarded inside a ctx.map callback": `return await ctx.map([1, 2], (n: number) => { ctx.step("lost", () => n); return ctx.step("kept", () => n); });`,
+    "extra local op inside ctx.map callback": `return await ctx.map([1, 2], (n: number) => { const audit = ctx.step("audit" + n, () => n); return ctx.step("kept" + n, () => n); });`,
+    "extra op passed to helper inside ctx.map callback": `return await ctx.map([1, 2], (n: number) => { keep(ctx.step("audit" + n, () => n)); return ctx.step("kept" + n, () => n); });`,
+    "extra op inside IIFE branch of ctx.all": `return await ctx.all([(() => { const x = ctx.step("lost", () => 1); return ctx.step("a", () => 1); })(), ctx.step("b", () => 2)]);`,
+    "ctx.map returning array of ops": `return await ctx.map([1, 2], (n: number) => [ctx.step("a" + n, () => n), ctx.step("b" + n, () => n)] as any);`,
+    "ctx.all nested array": `return await ctx.all([[ctx.step("a", () => 1)], ctx.step("b", () => 2)] as any);`,
+    "ctx.all wrapped in helper": `return await ctx.all([ctx.step("a", () => 1), keep(ctx.step("b", () => 2))]);`,
+    "ctx.all given object of ops": `return await ctx.all({ a: ctx.step("a", () => 1) } as any);`,
+    "ctx.all built with reduce": `return await ctx.all([1, 2].reduce((acc: any[], id) => { acc.push(ctx.step("s" + id, () => id)); return acc; }, []));`,
+    "floating (ctx as any).step": `(ctx as any).step("a", () => 1); return 1;`,
+    "floating ctx!.step": `ctx!.step("a", () => 1); return 1;`,
+    "floating (ctx satisfies any).step": `(ctx satisfies any).step("a", () => 1); return 1;`,
+    "floating (ctx.step)()": `(ctx.step)("a", () => 1); return 1;`,
+    "floating ctx['step']()": `ctx["step"]("a", () => 1); return 1;`,
   };
   for (const [what, body] of Object.entries(cases)) {
     const d = await refused(what, W(body), "PREMIER_E112");
@@ -363,7 +443,19 @@ test("config: a name that is not a string literal is refused, never replaced by 
     const d = await refused(what, W(body, pre, config), "PREMIER_E104");
     assert.match(d.message, /name/, what);
   }
-  const good = ['{ name: "orders" }', '{ "name": "orders" }', "{ name: `orders` }", '{ ...BASE, name: "orders" }', '{ name: "old", name: "orders" }'];
+  const good = [
+    '{ name: "orders" }',
+    '{ "name": "orders" }',
+    "{ name: `orders` }",
+    '{ ...BASE, name: "orders" }',
+    '{ name: "old", name: "orders" }',
+    '{ name: "orders" as const }',
+    '{ name: ("orders") }',
+    '{ name: "orders" } as any',
+    '{ name: "orders" } satisfies { name: string }',
+    '{ name: "orders" }!',
+    '{ name: <string>"orders" }',
+  ];
   for (const config of good) {
     const { envelope, mod } = await compileSource(W(body, `const BASE = { retries: 1 };`, config));
     assert.equal(envelope.ok, true, `${config}: ${JSON.stringify(envelope.diagnostics)}`);
@@ -392,6 +484,18 @@ test("JavaScript input compiles to the same TypeScript module", async () => {
     const mod = (await import(pathToFileURL(out).href)) as { W: CompiledWorkflow };
     assert.deepEqual(await runCompiled(mod.W, { n: 1 }, { evict: true }), { ok: true, value: 2, steps: ["s"] }, ext);
   }
+  // C8: -o must end in a TypeScript extension, and JS `<...>(...)` comparisons parsed as TS type arguments are refused with PREMIER_E115.
+  for (const badExt of ["out.js", "out.mjs"]) {
+    const res = compileAt(path.join(dir, "cell.js"), js, path.join(dir, badExt));
+    assert.equal(res.exitCode, 2, badExt);
+  }
+  const ambigJs = `export const W = premier.durable({ name: "W" }, async (ctx, input) => {\n  const x = input.a < input.b > (input.c);\n  return x;\n});\n`;
+  const ambigRes = compileAt(path.join(dir, "ambig.js"), ambigJs, path.join(dir, "ambig.compiled.ts"));
+  assert.equal(ambigRes.ok, false);
+  assert.ok(ambigRes.diagnostics.some((d) => d.code === "PREMIER_E115"), JSON.stringify(ambigRes.diagnostics));
+  const parenJs = `export const W = premier.durable({ name: "W" }, async (ctx, input) => {\n  const x = (input.a < input.b) > (input.c);\n  return x;\n});\n`;
+  const parenOut = path.join(dir, "paren.compiled.ts");
+  assert.equal(compileAt(path.join(dir, "paren.js"), parenJs, parenOut).ok, true);
 });
 
 test("import rebasing: template-literal and type-level import() are rebased, and path case does not matter on Windows", async (t) => {
@@ -403,7 +507,9 @@ test("import rebasing: template-literal and type-level import() are rebased, and
 type Lazy = typeof import("./lib/helper.ts");
 export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
   const lazy: Lazy = await ctx.step("tpl", async () => { const m = await import(\`./lib/helper.ts\`); return { named: m.named }; });
-  return named + lazy.named;
+  const dyn1 = await ctx.step("dyn1", async () => { const f = "helper"; const m = await import(\`./lib/\${f}.ts\`); return m.named; });
+  const dyn2 = await ctx.step("dyn2", async () => { const f = "helper"; const m = await import("./lib/" + f + ".ts"); return m.named; });
+  return named + lazy.named + dyn1 + dyn2;
 });
 `;
   const file = path.join(dir, "src", "cell.ts");
@@ -413,8 +519,10 @@ export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
   const text = fs.readFileSync(out, "utf8");
   assert.match(text, /typeof import\("\.\.\/lib\/helper\.ts"\)/);
   assert.match(text, /await import\("\.\.\/lib\/helper\.ts"\)/);
+  assert.match(text, /await import\(`\.\.\/lib\/\$\{f\}\.ts`\)/);
+  assert.match(text, /await import\("\.\.\/lib\/" \+ f \+ "\.ts"\)/);
   const mod = (await import(pathToFileURL(out).href)) as { W: CompiledWorkflow };
-  assert.deepEqual(await runCompiled(mod.W, {}), { ok: true, value: 10, steps: ["tpl"] });
+  assert.deepEqual(await runCompiled(mod.W, {}), { ok: true, value: 20, steps: ["tpl", "dyn1", "dyn2"] });
 
   if (process.platform !== "win32") return t.diagnostic("path case: Windows only");
   const flip = (p: string) => (p[0] === p[0].toLowerCase() ? p[0].toUpperCase() : p[0].toLowerCase()) + p.slice(1);
@@ -450,11 +558,19 @@ test("names: an identifier the state machine uses for itself is refused, as are 
     "context parameter named $f": `export const W = premier.durable({ name: "w" }, async ($f, input: any) => { return await $f.step("a", () => 1); });`,
     "callback parameter named $f": W(`const k = 2;\n return [1, 2].map(($f) => $f * k);`),
     "arguments in a function handler": `export const W = premier.durable({ name: "w" }, async function (ctx, input: any) { return arguments.length; });`,
+    "compensation parameter named $c": W(`const tag = 1;\n await ctx.step("a", { run: () => 1, compensate: ($c: any) => tag + $c });\n return 1;`),
+    "compensation local named $c": W(`const tag = 1;\n await ctx.step("a", { run: () => 1, compensate: (r: any) => { const $c = 7; return tag + r + $c; } });\n return 1;`),
   };
   for (const [what, src] of Object.entries(reserved)) {
     const d = await refused(what, src, "PREMIER_E114");
     assert.match(d.suggested_fix ?? "", /[Rr]ename|parameter/, what);
   }
+  // C6: private reserved-looking names in ordinary nested callbacks (except $f and compensation $c) work.
+  const nestedPrivate = await assertSameAsNative(
+    W(`const a = await ctx.step("a", () => { const $c = 2; const $arg = 3; return $c + $arg; });\n return [a, ...input.xs.map(($c: number) => $c * 2)];`),
+    { xs: [4, 5] },
+  );
+  assert.deepEqual(nestedPrivate.ok && nestedPrivate.value, [5, 8, 10]);
   const d = await refused("this in a step callback", W(`return await ctx.step("a", () => typeof this);`), "PREMIER_E204");
   assert.equal(d.start.line, 2);
   // A function expression has its own `this` and `arguments`.
@@ -490,4 +606,49 @@ test("output size grows with the number of checkpoints, not with its square", as
 
   const native = await assertSameAsNative(program(40), {});
   assert.deepEqual(native.ok && native.value, Array.from({ length: 40 }, (_, i) => i));
+});
+
+test("C1: toggling a loop variable between plain and cell changes replayPlanHash and fails inspect --diff", async () => {
+  const { srcPath } = await compileSource(W(`return 1;`));
+  const dir = path.dirname(srcPath);
+  const v1Path = path.join(dir, "c1-v1.cell.ts");
+  const v2Path = path.join(dir, "c1-v2.cell.ts");
+  const v1 = W(`
+    for (const item of input.items) {
+      let attempts = 0;
+      await ctx.sleep("nap", "1m");
+      attempts += 1;
+      await ctx.step("charge", () => item);
+      if (attempts > 99) return attempts;
+    }
+    return 0;`);
+  const v2 = W(`
+    for (const item of input.items) {
+      let attempts = 0;
+      await ctx.sleep("nap", "1m");
+      attempts += 1;
+      await ctx.step("charge", () => item + attempts);
+      if (attempts > 99) return attempts;
+    }
+    return 0;`);
+  fs.writeFileSync(v1Path, v1);
+  fs.writeFileSync(v2Path, v2);
+  const i1 = JSON.parse(runCompiler(["inspect", v1Path, "--json"]).stdout);
+  const i2 = JSON.parse(runCompiler(["inspect", v2Path, "--json"]).stdout);
+  assert.notEqual(i1.data.functions[0].replayPlanHash, i2.data.functions[0].replayPlanHash);
+  const diff = runCompiler(["inspect", v2Path, "--diff", v1Path, "--json"]);
+  assert.equal(diff.exitCode, 1);
+  const env = JSON.parse(diff.stdout) as { ok: boolean; diagnostics: Diagnostic[] };
+  assert.equal(env.ok, false);
+  assert.ok(env.diagnostics.some((d) => d.code === "PREMIER_E_VERSION_MISMATCH" && d.message.includes("attempts")), JSON.stringify(env.diagnostics));
+});
+
+test("CLI-1 & CLI-2 (binary): trailing --diff exits 2 and plain compile prints status to stderr", async () => {
+  const { srcPath } = await compileSource(W(`const a = await ctx.step("a", () => 1); return a;`));
+  const badDiff = runCompiler(["inspect", srcPath, "--diff"]);
+  assert.equal(badDiff.exitCode, 2);
+  const compiled = runCompiler(["compile", srcPath]);
+  assert.equal(compiled.exitCode, 0);
+  assert.doesNotMatch(compiled.stdout, /\[premier-compile/);
+  assert.match(compiled.stderr, /\[premier-compile compile\] OK/);
 });

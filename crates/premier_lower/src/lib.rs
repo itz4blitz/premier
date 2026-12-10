@@ -14,6 +14,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
+use oxc_ast::ast::{BinaryOperator, Expression};
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::{SourceType, Span};
@@ -84,7 +85,19 @@ pub fn lower_cfg_module(module: &CfgModule, out_path: Option<&str>) -> LoweredMo
     if diagnostics.is_empty() {
         match check_and_rebase(&module.filename, out_path, &js) {
             Ok(rebased) => js = rebased,
-            Err(problem) => diagnostics.push(PremierDiagnostic {
+            Err(CheckError::JsTypeArgs(line)) => diagnostics.push(PremierDiagnostic {
+                code: "PREMIER_E115".into(),
+                severity: DiagnosticSeverity::Error,
+                message: format!(
+                    "Generated line {line}: this JavaScript expression parses as TypeScript type arguments in the compiled TypeScript output"
+                ),
+                start: LineCol { line: 0, col_utf16: 0 },
+                end: LineCol { line: 0, col_utf16: 0 },
+                suggested_fix: Some(
+                    "Parenthesise the comparison so TypeScript parses it as comparisons, e.g. `(a < b) > (c)`".into(),
+                ),
+            }),
+            Err(CheckError::Internal(problem)) => diagnostics.push(PremierDiagnostic {
                 code: "PREMIER_E109".into(),
                 severity: DiagnosticSeverity::Error,
                 message: format!("Internal compiler error: the generated module is invalid ({problem})"),
@@ -105,20 +118,99 @@ pub fn lower_cfg_module(module: &CfgModule, out_path: Option<&str>) -> LoweredMo
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CheckError {
+    Internal(String),
+    JsTypeArgs(usize),
+}
+
+enum RebaseEdit {
+    /// Whole string or plain template specifier literal, replaced with a JSON string literal.
+    Literal(Span, String),
+    /// First quasi of a template literal with substitutions (`import(\`./lib/\${x}\`)`), replaced in-place.
+    TemplatePrefix(Span, String),
+    /// Leftmost string literal of a `+` chain (`import("./lib/" + x)`), replaced with a JSON string literal.
+    StringPrefix(Span, String),
+}
+
+impl RebaseEdit {
+    fn span(&self) -> Span {
+        match self {
+            Self::Literal(s, _) | Self::TemplatePrefix(s, _) | Self::StringPrefix(s, _) => *s,
+        }
+    }
+}
+
 /// What a walk over the emitted module collects.
 #[derive(Default)]
 struct EmittedScan {
     is_async: Vec<bool>,
     stray_await: Option<u32>,
-    /// Module specifier string literals (static and dynamic imports, re-exports).
-    specifiers: Vec<(Span, String)>,
+    check_js_type_args: bool,
+    js_type_arg: Option<u32>,
+    /// Module specifier edits (static and dynamic imports, re-exports).
+    edits: Vec<RebaseEdit>,
 }
 
 impl EmittedScan {
     fn specifier(&mut self, source: &oxc_ast::ast::StringLiteral<'_>) {
         // A specifier that is not valid UTF-16 text cannot name a relative file; leave it.
         if let Some(value) = source.value.as_str() {
-            self.specifiers.push((source.span, value.to_owned()));
+            self.edits
+                .push(RebaseEdit::Literal(source.span, value.to_owned()));
+        }
+    }
+
+    fn dynamic_import(&mut self, expr: &Expression<'_>) {
+        match expr.get_inner_expression() {
+            Expression::StringLiteral(source) => self.specifier(source),
+            // `import(`./x.ts`)`: a template with nothing substituted is a plain string.
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                if let Some(text) = t.quasis.first().and_then(|q| q.value.cooked?.as_str()) {
+                    self.edits
+                        .push(RebaseEdit::Literal(t.span, text.to_owned()));
+                }
+            }
+            // `import(`./lib/${lang}.ts`)`: rebase the leading relative prefix of the first quasi.
+            Expression::TemplateLiteral(t) => {
+                if let Some(q) = t.quasis.first()
+                    && let Some(text) = q.value.cooked.and_then(|c| c.as_str())
+                    && (text.starts_with("./") || text.starts_with("../"))
+                {
+                    self.edits
+                        .push(RebaseEdit::TemplatePrefix(q.span, text.to_owned()));
+                }
+            }
+            // `import("./lib/" + lang + ".ts")`: walk left down the `+` chain to the leading prefix.
+            Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+                let mut left = b.left.get_inner_expression();
+                while let Expression::BinaryExpression(inner) = left
+                    && inner.operator == BinaryOperator::Addition
+                {
+                    left = inner.left.get_inner_expression();
+                }
+                match left {
+                    Expression::StringLiteral(s) => {
+                        if let Some(text) = s.value.as_str()
+                            && (text.starts_with("./") || text.starts_with("../"))
+                        {
+                            self.edits
+                                .push(RebaseEdit::StringPrefix(s.span, text.to_owned()));
+                        }
+                    }
+                    Expression::TemplateLiteral(t) => {
+                        if let Some(q) = t.quasis.first()
+                            && let Some(text) = q.value.cooked.and_then(|c| c.as_str())
+                            && (text.starts_with("./") || text.starts_with("../"))
+                        {
+                            self.edits
+                                .push(RebaseEdit::TemplatePrefix(q.span, text.to_owned()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -131,20 +223,22 @@ impl<'a> Visit<'a> for EmittedScan {
             AstKind::AwaitExpression(aw) if self.is_async.last() == Some(&false) => {
                 self.stray_await.get_or_insert(aw.span.start);
             }
+            AstKind::CallExpression(c) if self.check_js_type_args && c.type_arguments.is_some() => {
+                self.js_type_arg.get_or_insert(c.span.start);
+            }
+            AstKind::NewExpression(n) if self.check_js_type_args && n.type_arguments.is_some() => {
+                self.js_type_arg.get_or_insert(n.span.start);
+            }
+            AstKind::TaggedTemplateExpression(t)
+                if self.check_js_type_args && t.type_arguments.is_some() =>
+            {
+                self.js_type_arg.get_or_insert(t.span.start);
+            }
             AstKind::ImportDeclaration(d) => self.specifier(&d.source),
             AstKind::ExportAllDeclaration(d) => self.specifier(&d.source),
             AstKind::ExportFromDeclaration(d) => self.specifier(&d.source),
             AstKind::TSImportType(t) => self.specifier(&t.source),
-            AstKind::ImportExpression(e) => match &e.source {
-                oxc_ast::ast::Expression::StringLiteral(source) => self.specifier(source),
-                // `import(`./x.ts`)`: a template with nothing substituted is a plain string.
-                oxc_ast::ast::Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
-                    if let Some(text) = t.quasis.first().and_then(|q| q.value.cooked?.as_str()) {
-                        self.specifiers.push((t.span, text.to_owned()));
-                    }
-                }
-                _ => {}
-            },
+            AstKind::ImportExpression(e) => self.dynamic_import(&e.source),
             _ => {}
         }
     }
@@ -159,13 +253,50 @@ impl<'a> Visit<'a> for EmittedScan {
     }
 }
 
+fn rebase_prefix(prefix: &str, from: &[String], to: &[String]) -> String {
+    let mut rebased = rebase_specifier(prefix, from, to);
+    if prefix.ends_with('/') && !rebased.ends_with('/') {
+        rebased.push('/');
+    }
+    rebased
+}
+
+fn escape_template_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => out.push_str("\\\\"),
+            b'`' => out.push_str("\\`"),
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                out.push_str("\\${");
+                i += 1;
+            }
+            _ => {
+                let ch = s[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Last line of defence, and the import fix-up. The emitted module must parse, and no `await`
 /// may be left inside a state machine's (synchronous) `step`: either would be wrong output, so
 /// it fails the compile. Then relative specifiers are rebased from the source's directory to the
 /// output's.
-fn check_and_rebase(filename: &str, out_path: Option<&str>, code: &str) -> Result<String, String> {
+fn check_and_rebase(
+    filename: &str,
+    out_path: Option<&str>,
+    code: &str,
+) -> Result<String, CheckError> {
     let line_of = |offset: u32| code[..offset as usize].matches('\n').count() + 1;
     let allocator = Allocator::default();
+    let input_is_ts = SourceType::from_path(filename).map_or(true, |st| st.is_typescript());
     // The output is TypeScript whatever the input was (`.js` gives `.ts`, `.jsx` gives `.tsx`).
     let source_type = SourceType::from_path(filename)
         .unwrap_or_else(|_| SourceType::ts())
@@ -176,15 +307,24 @@ fn check_and_rebase(filename: &str, out_path: Option<&str>, code: &str) -> Resul
             .labels
             .first()
             .map_or(0, |label| line_of(label.span().start));
-        return Err(format!("generated line {line}: {}", error.message));
+        return Err(CheckError::Internal(format!(
+            "generated line {line}: {}",
+            error.message
+        )));
     }
-    let mut scan = EmittedScan::default();
+    let mut scan = EmittedScan {
+        check_js_type_args: !input_is_ts,
+        ..EmittedScan::default()
+    };
     scan.visit_program(&parsed.program);
     if let Some(offset) = scan.stray_await {
-        return Err(format!(
+        return Err(CheckError::Internal(format!(
             "generated line {}: `await` left in a state machine",
             line_of(offset)
-        ));
+        )));
+    }
+    if let Some(offset) = scan.js_type_arg {
+        return Err(CheckError::JsTypeArgs(line_of(offset)));
     }
 
     let dir_of = |file: &str| lexical_parts(Path::new(file).parent().unwrap_or(Path::new("")));
@@ -193,15 +333,30 @@ fn check_and_rebase(filename: &str, out_path: Option<&str>, code: &str) -> Resul
     if from.len() == to.len() && from.iter().zip(&to).all(|(a, b)| same_part(a, b)) {
         return Ok(code.to_owned());
     }
+    scan.edits.sort_by_key(|e| e.span().start);
     let mut out = String::with_capacity(code.len() + 64);
     let mut cursor = 0usize;
-    for (span, spec) in scan.specifiers {
-        if !(spec.starts_with("./") || spec.starts_with("../")) {
-            continue;
+    for edit in scan.edits {
+        match edit {
+            RebaseEdit::Literal(span, spec) => {
+                if !(spec.starts_with("./") || spec.starts_with("../")) {
+                    continue;
+                }
+                out.push_str(&code[cursor..span.start as usize]);
+                out.push_str(&serde_json::to_string(&rebase_specifier(&spec, &from, &to)).unwrap());
+                cursor = span.end as usize;
+            }
+            RebaseEdit::StringPrefix(span, prefix) => {
+                out.push_str(&code[cursor..span.start as usize]);
+                out.push_str(&serde_json::to_string(&rebase_prefix(&prefix, &from, &to)).unwrap());
+                cursor = span.end as usize;
+            }
+            RebaseEdit::TemplatePrefix(span, prefix) => {
+                out.push_str(&code[cursor..span.start as usize]);
+                out.push_str(&escape_template_text(&rebase_prefix(&prefix, &from, &to)));
+                cursor = span.end as usize;
+            }
         }
-        out.push_str(&code[cursor..span.start as usize]);
-        out.push_str(&serde_json::to_string(&rebase_specifier(&spec, &from, &to)).unwrap());
-        cursor = span.end as usize;
     }
     out.push_str(&code[cursor..]);
     Ok(out)
@@ -521,9 +676,61 @@ await top();
 } };
 ";
         let problem = check_and_rebase("w.ts", None, stray).unwrap_err();
-        assert!(problem.contains("generated line 2"), "{problem}");
+        assert!(
+            matches!(&problem, CheckError::Internal(msg) if msg.contains("generated line 2")),
+            "{problem:?}"
+        );
         assert!(
             check_and_rebase("w.ts", None, "export const W = { step($f) { return ; ] };").is_err()
+        );
+        // C8: JS comparison parsed as TS type arguments is caught as JsTypeArgs, while TS input and parenthesised JS pass.
+        assert!(matches!(
+            check_and_rebase("cell.js", None, "export const x = a < b > (c);"),
+            Err(CheckError::JsTypeArgs(1))
+        ));
+        assert!(matches!(
+            check_and_rebase(
+                "cell.js",
+                None,
+                "export const x = Math.max(a < b, c > (0));"
+            ),
+            Err(CheckError::JsTypeArgs(1))
+        ));
+        assert!(check_and_rebase("cell.js", None, "export const x = (a < b) > (c);").is_ok());
+        assert!(check_and_rebase("cell.ts", None, "export const x = fn<T>(c);").is_ok());
+    }
+
+    #[test]
+    fn rebases_template_and_concat_dynamic_imports() {
+        let code = r#"
+const a = import(`./lib/${lang}.ts`);
+const b = import(`./${dir}/x.ts`);
+const c = import("./lib/" + lang + ".ts");
+const d = import("../shared/" + x);
+"#;
+        let to_gen = check_and_rebase(
+            "/app/src/cell.ts",
+            Some("/app/src/generated/cell.compiled.ts"),
+            code,
+        )
+        .unwrap();
+        assert!(to_gen.contains("import(`../lib/${lang}.ts`)"), "{to_gen}");
+        assert!(to_gen.contains("import(`../${dir}/x.ts`)"), "{to_gen}");
+        assert!(
+            to_gen.contains("import(\"../lib/\" + lang + \".ts\")"),
+            "{to_gen}"
+        );
+        assert!(to_gen.contains("import(\"../../shared/\" + x)"), "{to_gen}");
+
+        let to_dist =
+            check_and_rebase("/app/src/cell.ts", Some("/app/dist/cell.compiled.ts"), code).unwrap();
+        assert!(
+            to_dist.contains("import(`../src/lib/${lang}.ts`)"),
+            "{to_dist}"
+        );
+        assert!(
+            to_dist.contains("import(\"../src/lib/\" + lang + \".ts\")"),
+            "{to_dist}"
         );
     }
 
