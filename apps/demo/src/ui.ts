@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Full-viewport (100dvh, zero-scroll) realistic app + live Cloudflare DO X-Ray workbench for demo.premier.dev.
 
+import { CORE_DTS, TEMPLATES } from "./generated/playground.ts";
+
 const PREMIER_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 11 68 106" fill="none" role="img" aria-label="Premier">
   <defs>
     <linearGradient id="p-plat-bevel" x1="32" y1="14" x2="94" y2="114" gradientUnits="userSpaceOnUse">
@@ -46,6 +48,13 @@ const PREMIER_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 11
   </g>
   <path d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z" stroke="url(#p-prism-rim)" stroke-width="1.15" stroke-linejoin="miter" />
 </svg>`;
+
+const MONACO_VS = "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs";
+
+/** JSON for an inline <script>: `<` is escaped so no string can close the tag. */
+function inlineJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
 
 export function renderDemoHtml(): string {
   return `<!DOCTYPE html>
@@ -185,7 +194,7 @@ export function renderDemoHtml(): string {
     /* Main Split Shell */
     .split {
       display: grid;
-      grid-template-columns: minmax(430px, 46%) minmax(0, 1fr);
+      grid-template-columns: minmax(480px, var(--left-w, 46%)) 5px minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
     }
@@ -606,7 +615,7 @@ export function renderDemoHtml(): string {
     /* RIGHT: Live Premier Engine X-Ray */
     .xray-pane {
       display: grid;
-      grid-template-rows: 42px auto minmax(0, 1fr);
+      grid-template-rows: 42px var(--code-h, 44%) 5px minmax(0, 1fr);
       grid-template-columns: minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
@@ -653,7 +662,6 @@ export function renderDemoHtml(): string {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      max-height: 48vh;
       border-bottom: 1px solid var(--border);
       overflow: hidden;
     }
@@ -909,6 +917,29 @@ export function renderDemoHtml(): string {
     .log-ts { color: var(--text-3); }
     .log-msg { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .log-ms { color: var(--ok); display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+    [hidden] { display: none !important; }
+    .gutter-v, .gutter-h { background: transparent; transition: background 0.12s; z-index: 2; }
+    .gutter-v { cursor: col-resize; margin: 0 -2px; }
+    .gutter-h { cursor: row-resize; margin: -2px 0; }
+    .gutter-v:hover, .gutter-h:hover, .gutter-v.drag, .gutter-h.drag { background: rgba(124, 107, 255, 0.55); }
+    body.resizing { user-select: none; }
+    body.resizing .gutter-v.drag ~ * , body.resizing iframe { pointer-events: none; }
+    .monaco-host { flex: 1 1 auto; min-height: 0; }
+    .subbar-right { display: inline-flex; align-items: center; gap: 10px; }
+    .dirty { color: #fcd34d; }
+    .pm-line-done { background: rgba(52, 211, 153, 0.07); }
+    .pm-line-parked { background: rgba(124, 107, 255, 0.16); }
+    .pm-line-unwound { background: rgba(251, 113, 133, 0.08); }
+    .pm-glyph-done::before, .pm-glyph-parked::before, .pm-glyph-unwound::before {
+      display: block; text-align: center; font-size: 12px; line-height: inherit;
+    }
+    .pm-glyph-done::before { content: "✓"; color: #34d399; }
+    .pm-glyph-parked::before { content: "▶"; color: #a78bfa; }
+    .pm-glyph-unwound::before { content: "↩"; color: #fb7185; }
+    .pm-after::after { font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.03em; border-radius: 3px; padding: 1px 6px; margin-left: 12px; }
+    .pm-after-done::after { color: #6ee7b7; background: rgba(52, 211, 153, 0.14); }
+    .pm-after-parked::after { color: #ddd6fe; background: rgba(124, 107, 255, 0.3); }
+    .pm-after-unwound::after { color: #fda4af; background: rgba(251, 113, 133, 0.16); }
     .log-bar { display: inline-block; height: 6px; border-radius: 3px; background: rgba(52, 211, 153, 0.45); }
     .api-list { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; }
     .api-head { display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 10.5px; color: var(--text-3); margin-bottom: 4px; }
@@ -958,7 +989,8 @@ export function renderDemoHtml(): string {
       .shell { height: auto; min-height: 100dvh; grid-template-rows: auto auto 28px; overflow: visible; }
       .split { grid-template-columns: 1fr; }
       .app-pane { border-right: 0; border-bottom: 1px solid var(--border); }
-      .xray-pane { grid-template-rows: auto 280px 260px; }
+      .xray-pane { grid-template-rows: auto 380px 300px; }
+      .gutter-v, .gutter-h { display: none; }
       .top-right a { display: none; }
       .pane-bar { flex-wrap: wrap; height: auto; padding: 6px 12px; }
       .app-pane { grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -1013,6 +1045,8 @@ export function renderDemoHtml(): string {
         </div>
       </section>
 
+      <div class="gutter-v" id="dragV" role="separator" aria-orientation="vertical" aria-label="Resize panes" title="Drag to resize · double-click to reset"></div>
+
       <!-- RIGHT: Live Engine X-Ray -->
       <section class="xray-pane">
         <div class="telemetry">
@@ -1028,10 +1062,18 @@ export function renderDemoHtml(): string {
         <div class="code-pane">
           <div class="subbar">
             <span id="codeTitle">src/approval.cell.ts — compiled to switch($f.$pc)</span>
-            <span id="execIdLabel" style="color:var(--text-3);">connecting to DO…</span>
+            <span class="subbar-right">
+              <span class="dirty" id="dirtyBadge" hidden title="Edits stay in this browser. Runs still execute the deployed, compiled template until the in-browser compiler lands.">● modified · runs use the deployed template</span>
+              <button class="status-btn" id="btnReset" type="button" hidden>Reset</button>
+              <span id="execIdLabel" style="color:var(--text-3);">connecting to DO…</span>
+            </span>
           </div>
           <div class="code-scroll" id="codeView"></div>
+          <div class="monaco-host" id="monacoHost" hidden></div>
+          <style id="pmTagCss"></style>
         </div>
+
+        <div class="gutter-h" id="dragH" role="separator" aria-orientation="horizontal" aria-label="Resize editor" title="Drag to resize · double-click to reset"></div>
 
         <div class="sql-pane">
           <div class="tabs" id="sqlTabs">
@@ -1067,90 +1109,10 @@ export function renderDemoHtml(): string {
       185000: { id: "ORD-8425", customer: "Apex Robotics", reason: "Enterprise seat downgrade prorate", amount: "$1,850.00" },
     };
 
-    const SOURCES = {
-      approval: {
-        file: "src/approval.cell.ts — compiled to switch($f.$pc)",
-        lines: [
-          { t: 'export const approvalDemo = premier.durable({ name: "approval-demo" }, async (ctx, input) => {' },
-          { t: '  const paymentKey = ctx.secret("DEMO_PAYMENT_KEY");' },
-          { t: '  const hold = await ctx.step("hold-funds", {', cp: "hold-funds" },
-          { t: '    run: ({ secret }) => stripe.hold(secret(paymentKey), input.orderId, input.amountCents),' },
-          { t: '    compensate: (h, { secret }) => stripe.release(secret(paymentKey), h.holdId),', comp: "hold-funds" },
-          { t: '  });' },
-          { t: '  const risk = await ctx.step("risk-check", {', cp: "risk-check" },
-          { t: '    run: () => riskEngine.score(input.orderId, input.amountCents),' },
-          { t: '    compensate: (r) => riskEngine.voidLock(r.checkId),', comp: "risk-check" },
-          { t: '  });' },
-          { t: '  const decision = await ctx.waitEvent("manager-approval", "manager-approval", { timeout: "1h" });', cp: "manager-approval", wait: true },
-          { t: '  if (!decision.approved) throw new Error("Manager declined approval");' },
-          { t: '  const capture = await ctx.step("capture-funds", ({ secret }) => stripe.capture(secret(paymentKey), hold.holdId));', cp: "capture-funds" },
-          { t: '  return { status: "captured", holdId: hold.holdId, captureId: capture.captureId };', ret: true },
-          { t: '});' },
-        ],
-      },
-      sleep: {
-        file: "src/alarm.cell.ts — real Cloudflare DO alarm()",
-        lines: [
-          { t: 'export const sleepDemo = premier.durable({ name: "sleep-demo" }, async (ctx, input) => {' },
-          { t: '  const started = await ctx.step("prepare-alarm-job", () => ({', cp: "prepare-alarm-job" },
-          { t: '    jobId: \`job_\${ctx.uuid().slice(0, 8)}\`, preparedAtMs: Date.now(),' },
-          { t: '  }));' },
-          { t: '  // Zero idle compute: frame written to SQLite, real Cloudflare DO alarm set for +3s' },
-          { t: '  await ctx.sleep("edge-alarm", "3s");', cp: "edge-alarm", wait: true },
-          { t: '  const finished = await ctx.step("finalize-alarm-job", () => ({', cp: "finalize-alarm-job" },
-          { t: '    jobId: started.jobId, elapsedMs: Date.now() - started.preparedAtMs,' },
-          { t: '  }));' },
-          { t: '  return { status: "completed", jobId: started.jobId, elapsedMs: finished.elapsedMs };', ret: true },
-          { t: '});' },
-        ],
-      },
-      retry: {
-        file: "src/retry.cell.ts — durable retry backoff",
-        lines: [
-          { t: 'export const retryDemo = premier.durable({ name: "retry-demo" }, async (ctx, input) => {' },
-          { t: '  const labelId = \`lbl_\${ctx.uuid().slice(0, 8)}\`;' },
-          { t: '  const label = await ctx.step("reserve-label", () => ({ labelId, reservedAtMs: Date.now() }));', cp: "reserve-label" },
-          { t: '  const booking = await ctx.step("call-carrier-api", {', cp: "call-carrier-api", wait: true },
-          { t: '    retry: { maxAttempts: 4, backoffMs: 1500 }, // each backoff parks the frame + sets a DO alarm' },
-          { t: '    run: ({ attempt }) => {' },
-          { t: '      if (attempt <= input.failTimes) throw new Error(\`carrier 503 on attempt \${attempt}\`);' },
-          { t: '      return carrier.book(label.labelId, attempt);' },
-          { t: '    },' },
-          { t: '  });' },
-          { t: '  const sent = await ctx.step("notify-customer", () => mailer.send(booking.trackingNo));', cp: "notify-customer" },
-          { t: '  return { status: "shipped", trackingNo: booking.trackingNo, attempts: booking.attempt };', ret: true },
-          { t: '});' },
-        ],
-      },
-      fanout: {
-        file: "src/quotes.cell.ts — ctx.all() parallel branches",
-        lines: [
-          { t: 'export const fanoutDemo = premier.durable({ name: "fanout-demo" }, async (ctx, input) => {' },
-          { t: '  const quotes = await ctx.all([ // one fiber per branch, each checkpointed on its own' },
-          { t: '    ctx.step("quote-ups", () => ups.quote(input.weightKg)),', cp: "quote-ups" },
-          { t: '    ctx.step("quote-fedex", () => fedex.quote(input.weightKg)),', cp: "quote-fedex" },
-          { t: '    ctx.step("quote-dhl", () => dhl.quote(input.weightKg)),', cp: "quote-dhl" },
-          { t: '  ]);' },
-          { t: '  const best = await ctx.step("pick-cheapest", () => quotes.reduce((a, b) => (b.cents < a.cents ? b : a)));', cp: "pick-cheapest" },
-          { t: '  return { status: "quoted", quotes, best };', ret: true },
-          { t: '});' },
-        ],
-      },
-      batch: {
-        file: "src/batch.cell.ts — loop state survives eviction",
-        lines: [
-          { t: 'export const batchDemo = premier.durable({ name: "batch-demo" }, async (ctx, input) => {' },
-          { t: '  let settledCents = 0;' },
-          { t: '  for (let i = 0; i < input.count; i++) { // i lives in the frame as $loop' },
-          { t: '    const invoice = await ctx.step("settle-invoice", () => billing.settle(\`INV-\${1040 + i}\`));', cp: "settle-invoice" },
-          { t: '    settledCents += invoice.cents;' },
-          { t: '    if (i < input.count - 1) await ctx.sleep("throttle", "1s");', cp: "throttle", wait: true },
-          { t: '  }' },
-          { t: '  return { status: "settled", count: input.count, settledCents };', ret: true },
-          { t: '});' },
-        ],
-      },
-    };
+    const TEMPLATES = ${inlineJson(TEMPLATES)};
+    const CORE_DTS = ${inlineJson(CORE_DTS)};
+    const MONACO_VS = ${inlineJson(MONACO_VS)};
+    const FILES = { approval: "approval.cell.ts", sleep: "alarm.cell.ts", retry: "retry.cell.ts", fanout: "quotes.cell.ts", batch: "batch.cell.ts" };
 
     const MODES = {
       approval: { label: "Refund Approval", wf: "approval-demo" },
@@ -1194,6 +1156,10 @@ export function renderDemoHtml(): string {
       weightKg: 12,
       count: 5,
       polling: false,
+      editor: null,
+      models: {},
+      decos: null,
+      revealKey: "",
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1700,45 +1666,249 @@ export function renderDemoHtml(): string {
       if (btnAgain) btnAgain.addEventListener("click", startCurrentMode);
     }
 
-    function renderCode() {
-      const spec = SOURCES[state.mode];
-      const snap = state.snapshot;
-      const ins = state.inspect;
-      const stepMap = new Map((ins?.tables?.steps || []).map((r) => [stepLabelOf(r), r.status]));
-      const compMap = new Map((ins?.tables?.compensations || []).map((r) => [compLabelOf(r), r.status]));
+    function loadStored(key) {
+      try { return localStorage.getItem(key); } catch { return null; }
+    }
 
-      $("codeTitle").textContent = spec.file;
-      $("codeView").innerHTML = spec.lines.map((line, i) => {
-        let cls = "code-line";
-        let gutter = "";
-        let tag = "";
+    function store(key, value) {
+      try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {}
+    }
 
-        if (snap && ins) {
-          if (line.wait && snap.status === "RUNNING" && ins.frame.waitLabel === line.cp) {
-            cls += " st-parked";
-            gutter = "▶";
-            tag = '<span class="line-tag parked">PARKED · $pc=' + ins.frame.$pc + ' · ' + ins.frame.frameCdeBytes + ' B SQLite</span>';
-          } else if (line.comp && compMap.get(line.comp) === "EXECUTED") {
-            cls += " st-unwound";
-            gutter = "↩";
-            tag = '<span class="line-tag unwound">LIFO EXECUTED</span>';
-          } else if (line.cp && stepMap.get(line.cp) === "COMPLETED") {
-            cls += " st-done";
-            gutter = "✓";
-            tag = '<span class="line-tag done">COMMITTED</span>';
-          } else if (line.ret && snap.status === "COMPLETED") {
-            cls += " st-done";
-            gutter = "✓";
-            tag = '<span class="line-tag done">RETURNED</span>';
+    function sourceOf(mode) {
+      if (state.models[mode]) return state.models[mode].getValue();
+      return loadStored("pm_edit_" + mode) ?? TEMPLATES[mode];
+    }
+
+    // Which checkpoint each line belongs to, found by label so markers follow the code while it is edited.
+    function analyze(text) {
+      const out = text.split("\\n").map((t) => ({ t }));
+      let lastCp = null;
+      let ret = -1;
+      out.forEach((line, i) => {
+        for (const k of ["ctx.step", "ctx.sleep", "ctx.waitEvent"]) {
+          const at = line.t.indexOf(k);
+          const next = line.t.charAt(at + k.length);
+          const open = at >= 0 && (next === "(" || next === "<") ? line.t.indexOf('("', at) : -1;
+          if (open >= 0) {
+            line.cp = line.t.slice(open + 2, line.t.indexOf('"', open + 2));
+            lastCp = line.cp;
           }
         }
+        if (lastCp && line.t.indexOf("compensate:") >= 0) line.comp = lastCp;
+        if (line.t.startsWith("    return ")) ret = i;
+      });
+      if (ret >= 0) out[ret].ret = true;
+      return out;
+    }
 
-        return '<div class="' + cls + '">' +
-          '<span class="gutter">' + gutter + '</span>' +
+    function lineState(line, snap, ins, steps, comps) {
+      if (!snap || !ins) return null;
+      if (line.cp && snap.status === "RUNNING" && ins.frame.waitLabel === line.cp) {
+        return { cls: "parked", tag: "PARKED · $pc=" + ins.frame.$pc };
+      }
+      if (line.comp && comps.get(line.comp) === "EXECUTED") return { cls: "unwound", tag: "LIFO EXECUTED" };
+      const done = line.cp ? steps.filter((r) => stepLabelOf(r) === line.cp && r.status === "COMPLETED") : [];
+      if (done.length) {
+        const attempts = Number(done[done.length - 1].attempts || 1);
+        return { cls: "done", tag: "COMMITTED" + (done.length > 1 ? " ×" + done.length : "") + (attempts > 1 ? " · attempt " + attempts : "") };
+      }
+      if (line.ret && snap.status === "COMPLETED") return { cls: "done", tag: "RETURNED" };
+      return null;
+    }
+
+    function renderCode() {
+      const snap = state.snapshot;
+      const ins = state.inspect;
+      const steps = ins?.tables?.steps || [];
+      const comps = new Map((ins?.tables?.compensations || []).map((r) => [compLabelOf(r), r.status]));
+      const text = sourceOf(state.mode);
+      const lines = analyze(text);
+      const dirty = text !== TEMPLATES[state.mode];
+      $("codeTitle").textContent = "src/" + FILES[state.mode] + " — compiled to switch($f.$pc)";
+      $("dirtyBadge").hidden = !dirty;
+      $("btnReset").hidden = !dirty;
+
+      if (state.editor) {
+        const model = state.models[state.mode];
+        if (state.editor.getModel() !== model) state.editor.setModel(model);
+        const decos = [];
+        const tagCss = [];
+        let parkedLine = 0;
+        lines.forEach((line, i) => {
+          const st = lineState(line, snap, ins, steps, comps);
+          if (!st) return;
+          if (st.cls === "parked") parkedLine = i + 1;
+          const end = model.getLineMaxColumn(i + 1);
+          // Standalone Monaco does not draw injected "after" text, so each tag is a generated ::after rule.
+          tagCss.push(".pm-a" + i + "::after{content:" + JSON.stringify(st.tag) + "}");
+          decos.push({
+            range: new monaco.Range(i + 1, 1, i + 1, end),
+            options: {
+              isWholeLine: true,
+              className: "pm-line-" + st.cls,
+              glyphMarginClassName: "pm-glyph-" + st.cls,
+              glyphMarginHoverMessage: { value: st.tag },
+              afterContentClassName: "pm-after pm-after-" + st.cls + " pm-a" + i,
+            },
+          });
+        });
+        state.decos.set(decos);
+        $("pmTagCss").textContent = tagCss.join("");
+        // Open each run at the workflow (not its input types), then follow it to wherever it parks.
+        const run = state.mode + ":" + (snap?.executionId || "");
+        const key = run + ":" + parkedLine;
+        if (key !== state.revealKey) {
+          if (parkedLine) state.editor.revealLineInCenter(parkedLine);
+          else if (!state.revealKey.startsWith(run + ":")) state.editor.revealLineNearTop(lines.findIndex((l) => l.t.startsWith("export const")) + 1);
+        }
+        state.revealKey = key;
+        return;
+      }
+
+      $("codeView").innerHTML = lines.map((line, i) => {
+        const st = lineState(line, snap, ins, steps, comps);
+        const glyph = st ? { done: "✓", parked: "▶", unwound: "↩" }[st.cls] : "";
+        return '<div class="code-line' + (st ? ' st-' + st.cls : '') + '">' +
+          '<span class="gutter">' + glyph + '</span>' +
           '<span class="ln">' + (i + 1) + '</span>' +
-          '<span class="src"><span>' + highlight(line.t) + '</span>' + tag + '</span>' +
+          '<span class="src"><span>' + highlight(line.t) + '</span>' + (st ? '<span class="line-tag ' + st.cls + '">' + esc(st.tag) + '</span>' : '') + '</span>' +
           '</div>';
       }).join("");
+    }
+
+    function initEditor() {
+      const tsx = monaco.languages.typescript;
+      tsx.typescriptDefaults.setCompilerOptions({
+        target: tsx.ScriptTarget.ESNext,
+        module: tsx.ModuleKind.ESNext,
+        moduleResolution: tsx.ModuleResolutionKind.NodeJs,
+        strict: true,
+        noEmit: true,
+        allowNonTsExtensions: true,
+      });
+      tsx.typescriptDefaults.setInlayHintsOptions({
+        includeInlayVariableTypeHints: true,
+        includeInlayFunctionLikeReturnTypeHints: true,
+        includeInlayParameterNameHints: "literals",
+      });
+      tsx.typescriptDefaults.addExtraLib(CORE_DTS, "file:///node_modules/@premierdev/core/index.d.ts");
+      monaco.editor.defineTheme("premier", {
+        base: "vs-dark",
+        inherit: true,
+        rules: [
+          { token: "keyword", foreground: "c4b5fd" },
+          { token: "string", foreground: "86efac" },
+          { token: "comment", foreground: "63636e", fontStyle: "italic" },
+          { token: "number", foreground: "fcd34d" },
+        ],
+        colors: {
+          "editor.background": "#08080c",
+          "editorGutter.background": "#08080c",
+          "minimap.background": "#0a0a0f",
+          "editor.lineHighlightBackground": "#ffffff07",
+          "editor.lineHighlightBorder": "#00000000",
+          "editorLineNumber.foreground": "#3f3f48",
+          "editorLineNumber.activeForeground": "#a1a1aa",
+          "editorInlayHint.foreground": "#7c7c8a",
+          "editorInlayHint.background": "#ffffff08",
+          "editorWidget.background": "#121218",
+          "editorSuggestWidget.background": "#121218",
+          "editorHoverWidget.background": "#121218",
+        },
+      });
+      for (const mode of Object.keys(TEMPLATES)) {
+        const model = monaco.editor.createModel(sourceOf(mode), "typescript", monaco.Uri.parse("file:///src/" + FILES[mode]));
+        model.onDidChangeContent(() => {
+          const v = model.getValue();
+          store("pm_edit_" + mode, v === TEMPLATES[mode] ? null : v);
+          if (mode === state.mode) renderCode();
+        });
+        state.models[mode] = model;
+      }
+      state.editor = monaco.editor.create($("monacoHost"), {
+        model: state.models[state.mode],
+        theme: "premier",
+        automaticLayout: true,
+        fontFamily: getComputedStyle(document.body).getPropertyValue("--mono") || "monospace",
+        fontSize: 12.5,
+        lineHeight: 20,
+        glyphMargin: true,
+        minimap: { enabled: true, renderCharacters: false, scale: 1 },
+        scrollBeyondLastLine: false,
+        bracketPairColorization: { enabled: true },
+        guides: { bracketPairs: true, indentation: true },
+        stickyScroll: { enabled: true },
+        inlayHints: { enabled: "offUnlessPressed" },
+        smoothScrolling: true,
+        cursorSmoothCaretAnimation: "on",
+        fixedOverflowWidgets: true,
+        padding: { top: 8, bottom: 8 },
+        tabSize: 2,
+        renderLineHighlight: "all",
+        quickSuggestions: { other: true, comments: false, strings: false },
+      });
+      state.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => addLog("Edits are saved in this browser automatically"));
+      state.decos = state.editor.createDecorationsCollection();
+      $("codeView").hidden = true;
+      $("monacoHost").hidden = false;
+      renderCode();
+    }
+
+    // Monaco comes from a pinned CDN build; if it is blocked the static highlighted view stays.
+    function loadEditor() {
+      const script = document.createElement("script");
+      script.src = MONACO_VS + "/loader.js";
+      script.onload = () => {
+        window.MonacoEnvironment = {
+          getWorkerUrl: () => "data:text/javascript;charset=utf-8," + encodeURIComponent(
+            "self.MonacoEnvironment={baseUrl:'" + MONACO_VS.replace(/vs$/, "") + "'};importScripts('" + MONACO_VS + "/base/worker/workerMain.js');",
+          ),
+        };
+        window.require.config({ paths: { vs: MONACO_VS } });
+        window.require(["vs/editor/editor.main"], initEditor, () => addLog("Editor CDN unavailable, showing the static view"));
+      };
+      script.onerror = () => addLog("Editor CDN unavailable, showing the static view");
+      document.head.appendChild(script);
+    }
+
+    function initResize() {
+      const root = document.documentElement;
+      for (const [prop, key] of [["--left-w", "pm_left_w"], ["--code-h", "pm_code_h"]]) {
+        const v = loadStored(key);
+        if (v) root.style.setProperty(prop, v);
+      }
+      const drag = (el, prop, key, value) => {
+        el.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          el.setPointerCapture(e.pointerId);
+          el.classList.add("drag");
+          document.body.classList.add("resizing");
+          const move = (ev) => root.style.setProperty(prop, value(ev));
+          const up = () => {
+            el.removeEventListener("pointermove", move);
+            el.removeEventListener("pointerup", up);
+            el.classList.remove("drag");
+            document.body.classList.remove("resizing");
+            store(key, root.style.getPropertyValue(prop));
+          };
+          el.addEventListener("pointermove", move);
+          el.addEventListener("pointerup", up);
+        });
+        el.addEventListener("dblclick", () => {
+          root.style.removeProperty(prop);
+          store(key, null);
+        });
+      };
+      drag($("dragV"), "--left-w", "pm_left_w", (ev) => {
+        const r = document.querySelector(".split").getBoundingClientRect();
+        const px = Math.min(Math.max(ev.clientX - r.left, 480), r.width - 420);
+        return ((px / r.width) * 100).toFixed(2) + "%";
+      });
+      drag($("dragH"), "--code-h", "pm_code_h", (ev) => {
+        const r = document.querySelector(".xray-pane").getBoundingClientRect();
+        const px = Math.min(Math.max(ev.clientY - r.top - 42, 120), r.height - 42 - 140);
+        return Math.round(px) + "px";
+      });
     }
 
     function renderSql() {
@@ -2011,6 +2181,11 @@ export function renderDemoHtml(): string {
       setTimeout(() => { $("btnShare").textContent = "Share"; }, 1600);
     });
     $("btnHistory").addEventListener("click", loadHistory);
+    $("btnReset").addEventListener("click", () => {
+      if (state.models[state.mode]) state.models[state.mode].setValue(TEMPLATES[state.mode]);
+      store("pm_edit_" + state.mode, null);
+      renderCode();
+    });
     $("historyList").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-run]");
       if (btn && !state.busy) openRun(btn.dataset.run).catch((err) => addLog("Open: " + err.message));
@@ -2048,6 +2223,8 @@ export function renderDemoHtml(): string {
       startCurrentMode();
     }
     loadHistory();
+    initResize();
+    loadEditor();
   </script>
 </body>
 </html>`;

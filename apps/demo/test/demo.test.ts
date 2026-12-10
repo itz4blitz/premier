@@ -83,6 +83,11 @@ test("workerd: GET /, approvalDemo approve + decline LIFO rollback + cancel, and
     assert.ok(html.includes("#7c6bff"));
     assert.ok(html.includes("Start Approval Workflow"));
     assert.ok(html.includes("Start 3s Real Alarm Workflow"));
+    // Playground editor: pinned Monaco build, real workflow source as templates, @premierdev/core types for IntelliSense.
+    assert.ok(html.includes("monaco-editor@0.52.2/min/vs"));
+    assert.ok(html.includes("export const retryDemo = premier.durable("));
+    assert.ok(html.includes("interface DurableContext"));
+    assert.ok(!html.includes("</script>\",") && html.split("</script>").length === 2, "inline JSON must not close the script tag");
 
     // 2. approvalDemo: start -> parks at waitEvent -> inspect SQLite rows + frame bytes -> approve -> COMPLETED
     const approveSession = "test_approve_1";
