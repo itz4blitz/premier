@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// End-to-end real `workerd` (Miniflare) + `@cloudflare/config` validation tests for apps/demo (demo.premier.dev).
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+
+const DEMO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+async function createDemoMiniflare(): Promise<Miniflare> {
+  const bundle = await build({
+    entryPoints: [path.join(DEMO_DIR, "src", "worker.ts")],
+    bundle: true,
+    format: "esm",
+    target: "esnext",
+    platform: "neutral",
+    external: ["node:*", "cloudflare:*"],
+    write: false,
+    logLevel: "silent",
+  });
+  return new Miniflare(
+    convertV4MiniflareOptions({
+      modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
+      compatibilityDate: "2026-12-08",
+      compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
+      durableObjects: { DEMO_CELL: { className: "DemoCell", useSQLite: true } },
+      bindings: { DEMO_PAYMENT_KEY: "sk_test_demo_workerd_99" },
+    }),
+  );
+}
+
+test("apps/demo/cloudflare.config.ts validates against @cloudflare/config (cf 1.0)", async () => {
+  const cfPkgDir = fs.realpathSync(path.join(DEMO_DIR, "node_modules", "cf"));
+  const configEntry = pathToFileURL(path.join(cfPkgDir, "..", "@cloudflare", "config", "dist", "index.mjs")).href;
+  const { loadAndParseConfig } = (await import(configEntry)) as {
+    loadAndParseConfig(file: string, ctx: { mode: string }): Promise<{ config: { worker: Record<string, any> } }>;
+  };
+
+  const { worker } = (await loadAndParseConfig(path.join(DEMO_DIR, "cloudflare.config.ts"), { mode: "production" })).config;
+
+  assert.equal(worker.name, "premier-demo");
+  assert.deepEqual(worker.domains, ["demo.premier.dev"]);
+  assert.equal(worker.compatibilityDate, "2026-12-08");
+  assert.ok(worker.compatibilityFlags.includes("nodejs_compat"));
+  assert.ok(worker.compatibilityFlags.includes("webcrypto_modern_algorithms"));
+  assert.equal(path.resolve(worker.entrypoint), path.join(DEMO_DIR, "src", "worker.ts"));
+  assert.equal(worker.exports.DemoCell.storage, "sqlite");
+  assert.equal(worker.env.DEMO_CELL.worker, "premier-demo");
+  assert.equal(worker.env.DEMO_CELL.exportName, "DemoCell");
+  assert.equal(worker.observability.enabled, true);
+});
+
+test("workerd: GET /, approvalDemo approve + decline LIFO rollback + cancel, and 3s real DO alarm sleepDemo", { timeout: 120_000 }, async () => {
+  const mf = await createDemoMiniflare();
+
+  const postJson = async (pathname: string, body: unknown) => {
+    const res = await mf.dispatchFetch(`https://demo.premier.dev${pathname}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json()) as Record<string, any>;
+    return { status: res.status, data };
+  };
+
+  const getJson = async (pathname: string) => {
+    const res = await mf.dispatchFetch(`https://demo.premier.dev${pathname}`);
+    const data = (await res.json()) as Record<string, any>;
+    return { status: res.status, data };
+  };
+
+  try {
+    // 1. GET / returns 200 HTML matching premier.dev styling
+    const homeRes = await mf.dispatchFetch("https://demo.premier.dev/");
+    assert.equal(homeRes.status, 200);
+    assert.match(homeRes.headers.get("content-type") ?? "", /text\/html/i);
+    const html = await homeRes.text();
+    assert.ok(html.includes("#09090b"));
+    assert.ok(html.includes("#7c6bff"));
+    assert.ok(html.includes("Start Approval Workflow"));
+    assert.ok(html.includes("Start 3s Real Alarm Workflow"));
+
+    // 2. approvalDemo: start -> parks at waitEvent -> inspect SQLite rows + frame bytes -> approve -> COMPLETED
+    const approveSession = "test_approve_1";
+    const started = await postJson("/api/start", {
+      kind: "approval",
+      sessionId: approveSession,
+      amountCents: 49000,
+    });
+    assert.equal(started.status, 200);
+    assert.equal(typeof started.data.executionId, "string");
+    assert.equal(typeof started.data.turnMs, "number");
+    assert.ok(started.data.turnMs >= 0);
+    assert.equal(started.data.snapshot.status, "RUNNING");
+    assert.equal(started.data.snapshot.waitKind, "WaitEvent");
+    assert.equal(started.data.inspect.frame.$pc, 3);
+    assert.equal(started.data.inspect.frame.$loop, 0);
+    assert.ok(started.data.inspect.frame.frameCdeBytes > 0, "frame_cde BLOB must be non-empty");
+    assert.ok(started.data.inspect.frame.liveSlotKeys.includes("hold"));
+    assert.ok(started.data.inspect.frame.liveSlotKeys.includes("risk"));
+    assert.equal(started.data.inspect.tables.steps.length, 2, "hold-funds + risk-check committed");
+    assert.equal(started.data.inspect.tables.compensations.length, 2, "2 pending saga compensations registered");
+    assert.equal(started.data.inspect.tables.compensations[0].status, "PENDING");
+
+    // Direct GET /api/inspect verifies warm DO inspect latency & real SQLite rows
+    const inspected = await getJson(
+      `/api/inspect?sessionId=${encodeURIComponent(approveSession)}&executionId=${encodeURIComponent(started.data.executionId)}`,
+    );
+    assert.equal(inspected.status, 200);
+    assert.equal(typeof inspected.data.inspect.inspectMs, "number");
+    assert.equal(inspected.data.inspect.isolate.warm, true);
+    assert.equal(inspected.data.inspect.tables.executions.length, 1);
+    assert.equal(inspected.data.inspect.tables.fibers.length, 1);
+    assert.equal(inspected.data.inspect.tables.steps.length, 2);
+    assert.equal(inspected.data.inspect.tables.compensations.length, 2);
+    assert.ok(Array.isArray(inspected.data.inspect.tables.timers));
+
+    // Deliver approval -> capture-funds -> COMPLETED
+    const approved = await postJson("/api/event", {
+      sessionId: approveSession,
+      executionId: started.data.executionId,
+      approved: true,
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(typeof approved.data.resumeMs, "number");
+    assert.ok(approved.data.resumeMs >= 0);
+    assert.equal(approved.data.snapshot.status, "COMPLETED");
+    assert.equal(approved.data.snapshot.wakeCount, 2);
+    assert.equal(approved.data.snapshot.result.status, "captured");
+    assert.equal(approved.data.snapshot.result.amountCents, 49000);
+    assert.equal(approved.data.inspect.tables.steps.length, 3, "hold-funds + risk-check + capture-funds");
+
+    // 3. Second approvalDemo run: decline -> LIFO saga compensation!
+    const declineSession = "test_decline_1";
+    const started2 = await postJson("/api/start", {
+      kind: "approval",
+      sessionId: declineSession,
+      amountCents: 125000,
+    });
+    assert.equal(started2.status, 200);
+    assert.equal(started2.data.snapshot.waitKind, "WaitEvent");
+
+    const declined = await postJson("/api/event", {
+      sessionId: declineSession,
+      executionId: started2.data.executionId,
+      approved: false,
+    });
+    assert.equal(declined.status, 200);
+    assert.equal(typeof declined.data.resumeMs, "number");
+    assert.equal(declined.data.snapshot.status, "FAILED");
+    assert.match(declined.data.snapshot.error?.message ?? "", /Manager declined/i);
+    const comps = declined.data.inspect.tables.compensations as Array<{ comp_seq: number; label: string; status: string }>;
+    assert.equal(comps.length, 2);
+    // Ordered DESC by comp_seq (LIFO): risk-check unwound first, then hold-funds
+    assert.ok(comps[0].comp_seq > comps[1].comp_seq, "compensations inspected in LIFO comp_seq DESC order");
+    assert.equal(comps[0].label, "compensate:risk-check");
+    assert.equal(comps[1].label, "compensate:hold-funds");
+    assert.ok(comps.every((c) => c.status === "EXECUTED"), "every registered saga compensation must be EXECUTED");
+
+    // 4. Third approvalDemo run: cancel -> CANCELLED + LIFO saga unwind
+    const cancelSession = "test_cancel_1";
+    const started3 = await postJson("/api/start", {
+      kind: "approval",
+      sessionId: cancelSession,
+      amountCents: 14900,
+    });
+    assert.equal(started3.status, 200);
+    const cancelled = await postJson("/api/cancel", {
+      sessionId: cancelSession,
+      executionId: started3.data.executionId,
+    });
+    assert.equal(cancelled.status, 200);
+    assert.equal(typeof cancelled.data.resumeMs, "number");
+    assert.equal(cancelled.data.snapshot.status, "CANCELLED");
+    assert.ok(
+      (cancelled.data.inspect.tables.compensations as Array<{ status: string }>).every((c) => c.status === "EXECUTED"),
+      "cancel must unwind all pending compensations",
+    );
+
+    // 5. sleepDemo: schedules real 3s Cloudflare DO alarm -> wakes on alarm -> COMPLETED
+    const sleepSession = "test_sleep_1";
+    const sleepStartedAt = Date.now();
+    const sleepStarted = await postJson("/api/start", {
+      kind: "sleep",
+      sessionId: sleepSession,
+    });
+    assert.equal(sleepStarted.status, 200);
+    assert.equal(sleepStarted.data.snapshot.status, "RUNNING");
+    assert.equal(sleepStarted.data.snapshot.waitKind, "Sleep");
+    assert.ok(sleepStarted.data.snapshot.wakeAtMs >= sleepStartedAt + 2500, "3s alarm must be scheduled ahead");
+    assert.equal(sleepStarted.data.inspect.tables.steps.length, 1);
+
+    // Poll /api/inspect only (read-only!) — ONLY the real Cloudflare DO alarm can wake and complete sleepDemo!
+    let latest = sleepStarted.data;
+    const deadline = Date.now() + 20_000;
+    while (latest.snapshot.status === "RUNNING" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 250));
+      const poll = await getJson(
+        `/api/inspect?sessionId=${encodeURIComponent(sleepSession)}&executionId=${encodeURIComponent(sleepStarted.data.executionId)}`,
+      );
+      assert.equal(poll.status, 200);
+      latest = poll.data;
+    }
+
+    assert.equal(latest.snapshot.status, "COMPLETED");
+    assert.equal(latest.snapshot.wakeCount, 2, "2 turns: start + real DO alarm wake");
+    assert.equal(latest.snapshot.result.status, "completed");
+    assert.ok(latest.snapshot.result.elapsedMs >= 2500, `expected >=2500ms sleep elapsed, got ${latest.snapshot.result.elapsedMs}`);
+    assert.equal(latest.inspect.tables.steps.length, 2, "prepare-alarm-job + finalize-alarm-job committed");
+    assert.equal(typeof latest.inspect.alarmMetrics.lastAlarmResumeMs, "number");
+  } finally {
+    await mf.dispose();
+  }
+});
