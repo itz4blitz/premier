@@ -1,11 +1,11 @@
 ---
-title: Testing (<20 ms)
-description: Fast-forward multi-week sleeps, inject isolate evictions, fuzz crash boundaries, and simulate Cloudflare DO contracts in milliseconds.
+title: Testing
+description: Fast-forward 7-day sleeps, simulate server crashes, and test every recovery path locally in under 20 ms.
 ---
 
 import PipSpot from "../../../components/PipSpot.astro";
 
-`@premier/testing` runs compiled workflows locally on in-memory `node:sqlite` with a virtual clock and eviction-boundary fuzzing in under 20 ms.
+You should not wait 7 days or boot Docker Compose to test a workflow. `@premier/testing` runs your compiled workflows locally on in-memory SQLite, lets you jump forward days in a single line, and injects crashes at every step to prove recovery works.
 
 <PipSpot
   variant="timetravel"

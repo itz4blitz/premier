@@ -1,11 +1,11 @@
 ---
 title: Secrets & Security
-description: Compile-time secret boundaries, active-secret scrubbing, ALS fencing, WebCrypto SealedRef tokens, and SQLite AST guards.
+description: Keep API keys out of workflow checkpoints, browser bundles, and error logs automatically at build time and runtime.
 ---
 
 import PipSpot from "../../../components/PipSpot.astro";
 
-Premier enforces security invariants at compile time (`premier_oxc` + `premier_analyzer`) and runtime (`@premier/cde` + `@premier/runtime`).
+When a workflow saves its state to SQLite, an accidental API key in a local variable would normally be written straight to disk. Premier catches secret leaks at build time and scrubs them from errors at runtime.
 
 <PipSpot
   variant="vault"

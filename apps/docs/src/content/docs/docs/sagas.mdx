@@ -1,11 +1,11 @@
 ---
-title: Sagas & Rollback
-description: Automatic promoted LIFO compensations, un-swallowable cancellation, and crash-safe rollbacks across parallel branches.
+title: Undo & Rollback
+description: Automatic reverse-order cleanup when multi-step workflows fail or cancel, even after a server crash.
 ---
 
 import PipSpot from "../../../components/PipSpot.astro";
 
-Attach a `compensate` handler to any side-effecting `ctx.step`. If a later step throws or the workflow is canceled, Premier automatically rolls back completed steps in reverse order (LIFO), even across isolate crashes.
+Multi-step flows fail halfway through: a card gets held, inventory gets reserved, and then shipping fails. Attach a `compensate` handler right next to any `ctx.step`, and Premier automatically undoes every completed step in reverse order (last done, first undone), even if the server crashed in between.
 
 <PipSpot
   variant="saga"

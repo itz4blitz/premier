@@ -1,6 +1,6 @@
 # Premier (premier.dev)
 
-> Rust compiler (Oxc + sqlparser) and replay-free durable actor runtime for Cloudflare Workers and SQLite Durable Objects. MIT / Apache-2.0.
+> Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically. Compiled in Rust, zero replay, MIT / Apache-2.0.
 
 ## Shipped v0.1 Packages
 - `@premier/core`: `premier.durable`, `premier.error`, `Secret<T>`, `SecretRef`, `DurableOp`
@@ -13,14 +13,13 @@
 
 ## Docs
 - Quickstart: https://premier.dev/docs/quickstart
-- Explained Simply: https://premier.dev/docs/explained-simply
-- Architecture: https://premier.dev/docs/architecture
-- Durable Workflows: https://premier.dev/docs/workflows
-- Sagas & Rollback: https://premier.dev/docs/sagas
-- Channels, Cron & AI: https://premier.dev/docs/primitives
+- How It Works: https://premier.dev/docs/architecture
+- Workflows: https://premier.dev/docs/workflows
+- Undo & Rollback: https://premier.dev/docs/sagas
+- WebSockets, Cron & AI: https://premier.dev/docs/primitives
 - Secrets & Security: https://premier.dev/docs/security
-- Testing (<20 ms): https://premier.dev/docs/testing
-- Deploy with cf 1.0: https://premier.dev/docs/deploy
+- Testing: https://premier.dev/docs/testing
+- Deploy: https://premier.dev/docs/deploy
 - Error Codes: https://premier.dev/docs/errors
 - FAQ: https://premier.dev/docs/faq
 - Glossary: https://premier.dev/docs/glossary

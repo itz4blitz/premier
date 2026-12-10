@@ -13,7 +13,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "premier",
-      description: "Durable TypeScript compiler & replay-free actor runtime for Cloudflare Workers and Durable Objects.",
+      description: "Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically.",
       favicon: "/favicon.svg",
       logo: {
         src: "./src/assets/premier-mark.svg",
@@ -67,18 +67,17 @@ export default defineConfig({
           label: "Start Here",
           items: [
             { label: "Quickstart", slug: "docs/quickstart" },
-            { label: "Explained Simply", slug: "docs/explained-simply" },
-            { label: "Architecture", slug: "docs/architecture" },
+            { label: "How It Works", slug: "docs/architecture" },
           ],
         },
         {
           label: "Core Concepts",
           items: [
-            { label: "Durable Workflows", slug: "docs/workflows" },
-            { label: "Sagas & Rollback", slug: "docs/sagas" },
-            { label: "Channels, Cron & AI", slug: "docs/primitives" },
+            { label: "Workflows", slug: "docs/workflows" },
+            { label: "Undo & Rollback", slug: "docs/sagas" },
+            { label: "WebSockets, Cron & AI", slug: "docs/primitives" },
             { label: "Secrets & Security", slug: "docs/security" },
-            { label: "Testing (<20 ms)", slug: "docs/testing" },
+            { label: "Testing", slug: "docs/testing" },
             { label: "Deploy", slug: "docs/deploy" },
           ],
         },

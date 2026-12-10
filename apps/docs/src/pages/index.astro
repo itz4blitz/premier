@@ -118,13 +118,13 @@ export default defineConfig({
     <title>premier: Durable TypeScript</title>
     <meta
       name="description"
-      content="A Rust compiler and replay-free durable actor runtime for TypeScript."
+      content="Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta property="og:title" content="premier: Durable TypeScript" />
     <meta
       property="og:description"
-      content="A Rust compiler and replay-free durable actor runtime for TypeScript."
+      content="Write normal async TypeScript that survives crashes, pauses for weeks at $0, and rolls back failed steps automatically."
     />
     <meta property="og:image" content="https://premier.dev/og-image.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -447,7 +447,7 @@ export default defineConfig({
         </a>
         <nav>
           <a href="/docs/quickstart">Docs</a>
-          <a href="/docs/architecture">Architecture</a>
+          <a href="/docs/architecture">How It Works</a>
           <a href="/playground">Playground</a>
           <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
@@ -458,9 +458,9 @@ export default defineConfig({
           <div>
             <h1>Durable TypeScript.</h1>
             <p class="lead">
-              A Rust compiler and replay-free actor runtime for TypeScript. Write plain
-              async functions that survive crashes, roll back failed steps, and hibernate
-              for weeks at zero idle cost.
+              Write normal async TypeScript that survives server crashes, pauses for
+              weeks at $0, and rolls back failed steps automatically. No job queues,
+              no Redis, and no separate workflow server to run.
             </p>
             <div class="cta-row">
               <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
@@ -482,20 +482,20 @@ export default defineConfig({
 
         <section class="metrics" aria-label="Key metrics">
           <div class="metric">
-            <strong>O(1)</strong>
-            <span>Crash resume without replay</span>
+            <strong>0 replays</strong>
+            <span>Picks up on the exact paused line</span>
           </div>
           <div class="metric">
             <strong>$0 idle</strong>
-            <span>Automatic actor hibernation</span>
+            <span>Sleeps automatically while waiting</span>
           </div>
           <div class="metric">
             <strong>&lt; 20 ms</strong>
-            <span>Local 7-day virtual clock tests</span>
+            <span>Test 7-day flows locally</span>
           </div>
           <div class="metric">
-            <strong>&lt;= 4 KiB</strong>
-            <span>Deterministic CBOR codec</span>
+            <strong>1 codebase</strong>
+            <span>No queues or workflow servers</span>
           </div>
         </section>
 
@@ -525,37 +525,39 @@ export default defineConfig({
 
         <section class="pillars" aria-label="Core capabilities">
           <div class="pillar">
-            <h2>Compiled, not replayed.</h2>
+            <h2>Picks up right where it paused.</h2>
             <p>
-              Lowers async TypeScript with Oxc into a flat <code>switch ($f.$pc)</code>
-              state machine with dead-slot collection, resuming after crashes in O(1).
+              If a server restarts mid-function or a job waits a week for human approval,
+              Premier saves a bookmark of your local variables and jumps straight back to
+              that line instead of re-running from the top.
             </p>
-            <a href="/docs/architecture">Architecture &rarr;</a>
+            <a href="/docs/architecture">How it works &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Promoted LIFO sagas.</h2>
+            <h2>Automatic undo when steps fail.</h2>
             <p>
-              Attach <code>compensate</code> handlers to any step. Failures and
-              un-swallowable cancellations unwind completed work in strict reverse order.
+              Attach a cleanup function right next to any external action. If a later step
+              throws or cancels, Premier automatically undoes everything before it in
+              reverse order, even after a crash.
             </p>
-            <a href="/docs/sagas">Sagas &amp; Rollback &rarr;</a>
+            <a href="/docs/sagas">Undo &amp; Rollback &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Compile-time secret boundaries.</h2>
+            <h2>Secrets never leak to storage.</h2>
             <p>
-              Hold opaque <code>SecretRef</code> handles across sleeps and reveal strictly
-              inside <code>ctx.step</code>. Accidental leaks fail build with
-              <code>PREMIER_E301</code>.
+              Hold safe secret references across long sleeps and reveal API keys only
+              inside the step that needs them. Accidental leaks fail the build before your
+              code ever deploys.
             </p>
             <a href="/docs/security">Secrets &amp; Security &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Millisecond crash fuzzing.</h2>
+            <h2>Test 7-day flows in milliseconds.</h2>
             <p>
-              Fast-forward 7-day sleeps on in-memory <code>node:sqlite</code> and call
-              <code>verifyCrashSafety</code> to prove bit-identical recovery at every step.
+              Fast-forward multi-week timers, simulate crashes at every step, and verify
+              exact recovery locally in under 20 ms with zero Docker containers.
             </p>
-            <a href="/docs/testing">Testing (&lt;20 ms) &rarr;</a>
+            <a href="/docs/testing">Testing &rarr;</a>
           </div>
         </section>
       </main>
@@ -563,8 +565,8 @@ export default defineConfig({
       <footer>
         <span>MIT / Apache-2.0 &middot; Open Source</span>
         <div class="flinks">
-          <a href="/docs/explained-simply">Explained Simply</a>
-          <a href="/docs/primitives">Channels &amp; AI</a>
+          <a href="/docs/quickstart">Quickstart</a>
+          <a href="/docs/primitives">WebSockets &amp; AI</a>
           <a href="/docs/faq">FAQ</a>
           <a href="/llms.txt">llms.txt</a>
           <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>

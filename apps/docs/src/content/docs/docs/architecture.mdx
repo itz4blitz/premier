@@ -1,13 +1,15 @@
 ---
-title: Architecture
-description: Interactive tour of Premier's 4-tier Rust compiler, 3-phase Durable Object SQLite turn, and types.lock deploy evolution.
+title: How It Works
+description: How Premier turns normal async TypeScript into crash-proof state machines that sleep at $0 idle and survive deploys.
 ---
 
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
 import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
 import PipSpot from "../../../components/PipSpot.astro";
 
-Premier compiles one standard TypeScript codebase (zero directives, zero decorators) across four execution tiers using a Rust toolchain (`Oxc 0.160`, `sqlparser 0.64`, `Rolldown`) and a replay-free TypeScript actor runtime backed by Cloudflare Durable Object SQLite.
+Most web apps wire together 6 or 7 separate services (API server, database, cache, job queue, workflow engine, webhooks) and lose data at the seams between them.
+
+Premier replaces that glue with one TypeScript codebase. At build time, a fast Rust compiler turns your `async` functions into bookmarkable state machines, splits browser code from server code automatically, and runs each customer or workflow inside its own private **Cell** (a tiny SQLite-backed actor that sleeps at `$0` when idle and wakes on the exact line it paused).
 
 <PipSpot
   variant="sleeping"
