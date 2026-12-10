@@ -58,18 +58,25 @@ Why Cloudflare first?
 - **Single-writer SQLite built in:** Cloudflare guarantees only one instance of `order:42` runs at a time, eliminating distributed locking bugs automatically.
 - **Free idle WebSockets:** Open WebSockets hibernate with zero idle compute cost while answering `ping`/`pong` heartbeats at the edge.
 
-## 4. Portability & Self-Hosting Roadmap (No Proprietary Lock-In)
+## 4. Storage & Runtime Adapters (AWS Lambda, Vercel, Postgres, Kubernetes)
 
-Your workflow code never imports Cloudflare-specific workflow SDKs. The compiler outputs standard JavaScript targeting standard Fetch + SQLite, which also runs on Cloudflare's open-source `workerd` runtime.
+Your workflow code never imports Cloudflare-specific workflow SDKs. The compiler outputs standard JavaScript that talks to a tiny 3-part host adapter:
 
-We want to be completely transparent about self-hosting:
+1. **Bookmark storage:** Somewhere to save your workflow state (SQLite, Postgres, Turso, or DynamoDB).
+2. **Single-writer lock:** Ensures two servers never resume the same workflow at the exact same millisecond.
+3. **Wakeup timer:** Triggers the workflow again when a `sleep("7d")` or retry timer expires.
 
-- **Today (`v0.1`):** Local testing and dev run on pure Node + `node:sqlite` (and open-source `workerd`). Production managed hosting targets Cloudflare Workers + Durable Objects.
-- **Post-`v0.1` roadmap:** A self-hosted Kubernetes runner (`celld`) that brings single-writer Cell routing and object-storage SQLite replication to your own AWS, GCP, or bare-metal cluster. (Note that free hibernating WebSockets on self-hosted Kubernetes require running a small edge gateway rather than coming built in on Cloudflare's network.)
+That means Premier is portable by design and can run on any serverless or container platform without changing a single line of workflow code. The practical difference comes down to how much plumbing your host gives you out of the box:
 
-| Environment | Status | What You Need |
-| :--- | :--- | :--- |
-| **Local dev & CI tests** | Ready now (`v0.1`) | Node.js only (`node:sqlite`, zero cloud account) |
-| **Calling from Next.js / Express / React / Mobile** | Ready now (`v0.1`) | `@premier/client` over standard HTTP / WebSockets |
-| **Zero-ops production hosting** | Ready now (`v0.1`) | Cloudflare Workers + SQLite Durable Objects (`cf deploy`) |
-| **Self-hosted Kubernetes (`celld`)** | On roadmap (post-`v0.1`) | Kubernetes + S3-compatible object storage |
+- **Cloudflare Durable Objects (ready now in `v0.1`):** All three primitives (private SQLite + single-writer routing + built-in alarms + free idle WebSockets) come built into one zero-ops unit.
+- **Classic serverless (AWS Lambda, Vercel Functions, Cloud Run):** Stateless functions can run the exact same compiled workflows through an adapter backed by Postgres/DynamoDB (storage + row locks) plus a scheduler (like AWS EventBridge Scheduler or QStash) for wakeups.
+- **Self-hosted Node / Kubernetes (`celld`, post-`v0.1` roadmap):** Runs single-writer Cells on your own AWS, GCP, or bare-metal cluster with object-storage SQLite replication. (Free hibernating WebSockets on self-hosted clusters require running a small edge gateway rather than coming built in on Cloudflare's network.)
+
+| Host / Adapter | Status | Storage | Single-Writer Lock | Wakeup Timer |
+| :--- | :--- | :--- | :--- | :--- |
+| **Local Node.js (`@premier/testing`)** | Ready now (`v0.1`) | In-memory `node:sqlite` | Single process | Virtual clock |
+| **Cloudflare Durable Objects** | Ready now (`v0.1`) | Built-in DO SQLite | Built-in per-object routing | Built-in DO alarm |
+| **AWS Lambda / Vercel / Node + Postgres** | Adapter-ready (post-`v0.1`) | Postgres, Turso, or DynamoDB | DB row lock / advisory lock | EventBridge, QStash, or poller |
+| **Self-hosted Kubernetes (`celld`)** | On roadmap (post-`v0.1`) | Local SQLite + S3 replication | Consistent-hash lease | Built-in timer wheel |
+
+In short: you are never locked into Cloudflare's APIs or ecosystem, and you can call Premier from any stack today. Cloudflare is simply the zero-ops home where all three building blocks already exist in one place.
