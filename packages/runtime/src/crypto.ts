@@ -5,6 +5,9 @@ import { SealedRef } from "@premierdev/core";
 import { type Tagged, decode as cdeDecode, encode as cdeEncode, tagOf } from "@premierdev/cde";
 
 const TE = new TextEncoder();
+const MAX_NONCE_CHARS = 256;
+/** Checked before decoding; well above what the 256 KiB wire profile can produce. */
+const MAX_BASE64URL_CHARS = 512 * 1024;
 
 export interface SealedRefAad {
   tenantId: string;
@@ -117,6 +120,7 @@ export async function verifySealedRef<T>(
   const t = tagOf(ref);
   const token = t?.[0] === 40964 ? (t[1] as { token?: unknown } | null)?.token : null;
   if (typeof token !== "string") throw new Error("PREMIER_E_SEALED_REF_INVALID: expected Tag 40964");
+  if (token.length > MAX_BASE64URL_CHARS) throw new Error("PREMIER_E_SEALED_REF_MALFORMED");
   const dot = token.indexOf(".");
   if (dot <= 0 || dot === token.length - 1) throw new Error("PREMIER_E_SEALED_REF_MALFORMED");
 
@@ -206,6 +210,9 @@ export async function verifyRpcRequest(opts: {
   const sig = getH("x-premier-sig");
   if (!kid || !tsRaw || !nonce || !sig) {
     return { ok: false, code: "PREMIER_E_RPC_AUTH_MISSING", message: "Missing required x-premier-* auth headers" };
+  }
+  if (nonce.length > MAX_NONCE_CHARS) {
+    return { ok: false, code: "PREMIER_E_RPC_AUTH_NONCE", message: `x-premier-nonce is longer than ${MAX_NONCE_CHARS} characters` };
   }
   const tsMs = Number(tsRaw);
   const windowMs = opts.windowMs ?? 60_000;
@@ -349,6 +356,10 @@ export async function verifyManifest<T>(
   }
   if (typeof signed.payloadBytesB64u !== "string" || typeof signed.sigB64u !== "string" || !signed.payloadBytesB64u || !signed.sigB64u) {
     throw manifestErr("PREMIER_E_MANIFEST_MALFORMED", "Missing manifest payload or signature bytes");
+  }
+
+  if (signed.payloadBytesB64u.length > MAX_BASE64URL_CHARS || signed.sigB64u.length > MAX_BASE64URL_CHARS) {
+    throw manifestErr("PREMIER_E_MANIFEST_MALFORMED", "Signed manifest is too large");
   }
 
   let bodyBytes: Uint8Array<ArrayBuffer>;

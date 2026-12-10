@@ -100,6 +100,11 @@ jobs:
               exit 1
             fi
           done
+          crate=$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "v$crate" != "$GITHUB_REF_NAME" ]; then
+            echo "Cargo.toml is at '$crate' but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
       # The lockfile decides every version, and only the install scripts allowed in pnpm-workspace.yaml run.
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -114,6 +119,14 @@ jobs:
             chmod +x "$dir"premier-compile*
             test -s "$dir"premier-compile*
           done
+      # A tag can point at a commit CI never passed, so nothing is packed until the tests pass on it. The TypeScript
+      # tests run the release binary put in place above.
+      - name: Rust tests, type check and TypeScript tests
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo test --workspace --locked
+          pnpm typecheck
+          node --test "tests/e2e/**/*.test.ts" "packages/*/test/*.test.ts"
       # The smoke test builds the packages, packs all of them and installs from those tarballs. --tarballs keeps them.
       - name: Pack, install from the tarballs, scaffold, compile and test
         run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"
@@ -166,9 +179,5 @@ jobs:
           }
           # The compiler packages first, so @premierdev/cli never points at one that is not there yet.
           for tarball in tarballs/compiler-*.tgz; do publish "$tarball"; done
-          for tarball in tarballs/*.tgz; do
-            case "$tarball" in
-              tarballs/compiler-*) ;;
-              *) publish "$tarball" ;;
-            esac
-          done
+          # Then each package after the ones it depends on, so a publish that stops half way leaves nothing dangling.
+          for name in cde core client ai runtime testing cli vite create-premier; do publish "tarballs/$name.tgz"; done

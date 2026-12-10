@@ -78,7 +78,7 @@ test("security R1: whatever a step that used a secret throws, it runs maxAttempt
   }
 });
 
-test("security R1: a compensation that used a secret and throws an odd value is recorded FAILED once and the rollback ends", async () => {
+test("security R1: a compensation that used a secret and throws an odd value retries up to maxCompensationAttempts, records FAILED, and scrubs the error", async () => {
   let runs = 0;
   let shape = "";
   const mod = await load(
@@ -94,7 +94,7 @@ test("security R1: a compensation that used a secret and throws an odd value is 
     const rt = await createTestRuntime({ secrets: { API_KEY: SECRET } });
     const h = await rt.start(mod.Pay, {});
     assert.deepEqual([h.status()?.status, h.status()?.error?.code], ["FAILED", "PREMIER_E_COMPENSATION_FAILED"], shape);
-    assert.equal(runs, 1, shape);
+    assert.equal(runs, 3, shape);
     assert.equal(rt.storage.get(`SELECT status FROM _premier_compensations`)?.status, "FAILED", shape);
     assert.ok(!JSON.stringify(h.status()?.error).includes(SECRET), `${shape}: the secret is not in the execution's error`);
     rt.close();

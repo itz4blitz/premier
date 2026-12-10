@@ -114,7 +114,34 @@ export function splitSqlStatements(sql: string): string[] {
  * Wrap a live Cloudflare Durable Object `ctx.storage` (SQLite-backed, `exports.durableObject({ storage: "sqlite" })`)
  * as a Premier `DoStorageAdapter` with zero `PRAGMA` calls and synchronous KV schema watermarking.
  */
-export function createWorkerdStorageAdapter(storage: WorkerdDoStorageLike): DoStorageAdapter & { deleteAlarm(): void } {
+export function createWorkerdStorageAdapter(
+  storage: WorkerdDoStorageLike,
+): DoStorageAdapter & { deleteAlarm(): void; flushAlarms(): Promise<void> } {
+  // The alarm is one slot where the last write wins, so writes must land in call order. With nothing in flight a call
+  // goes straight through (a synchronous storage stays synchronous); otherwise it queues behind the one in flight.
+  let alarmChain: Promise<void> = Promise.resolve();
+  let alarmPending = 0;
+  const logFailure = (name: string) => (err: unknown) => console.error(`Premier workerd storage: ${name} failed`, err);
+  const enqueue = (name: string, work: () => unknown): void => {
+    alarmPending++;
+    alarmChain = alarmChain
+      .then(async () => {
+        await work();
+      })
+      .then(undefined, logFailure(name))
+      .finally(() => void alarmPending--);
+  };
+  const schedule = (name: string, call: () => Promise<void> | void): void => {
+    if (alarmPending > 0) return enqueue(name, call);
+    let res: Promise<void> | void;
+    try {
+      res = call();
+    } catch (err) {
+      // A synchronous throw is reported like an asynchronous one: the caller never sees an alarm failure either way.
+      return logFailure(name)(err);
+    }
+    if (res && typeof (res as Promise<void>).then === "function") enqueue(name, () => res);
+  };
   const fallbackKv = new Map<string, unknown>();
   const isMissingTable = (err: unknown): boolean => err instanceof Error && /no such table/i.test(err.message);
   const kv = storage.kv ?? {
@@ -181,19 +208,16 @@ export function createWorkerdStorageAdapter(storage: WorkerdDoStorageLike): DoSt
       return storage.sql.exec(sql, ...params).toArray();
     },
     setAlarm(tsMs: number): void {
-      const res = storage.setAlarm(tsMs);
-      if (res && typeof (res as Promise<void>).catch === "function") {
-        (res as Promise<void>).catch((err) => {
-          console.error("Premier workerd storage: setAlarm failed", err);
-        });
-      }
+      schedule("setAlarm", () => storage.setAlarm(tsMs));
     },
     deleteAlarm(): void {
-      const res = storage.deleteAlarm?.();
-      if (res && typeof (res as Promise<void>).catch === "function") {
-        (res as Promise<void>).catch((err) => {
-          console.error("Premier workerd storage: deleteAlarm failed", err);
-        });
+      schedule("deleteAlarm", () => storage.deleteAlarm?.());
+    },
+    async flushAlarms(): Promise<void> {
+      // A call made while waiting chains on behind; wait until the chain stops growing.
+      for (let c = alarmChain; ; c = alarmChain) {
+        await c;
+        if (c === alarmChain) return;
       }
     },
     transactionSync<T>(fn: () => T): T {

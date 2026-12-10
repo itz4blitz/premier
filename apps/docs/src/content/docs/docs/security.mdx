@@ -170,6 +170,6 @@ Premier avoids classical public-key signature schemes (RSA, ECDSA, and Ed25519),
 - **Symmetric primitives (`HMAC-SHA256`, `HKDF-SHA256`, `AES-256-GCM`):** Used for RPC request authentication, `SealedRef` tokens, and designed blob encryption, retaining 128-bit post-quantum security against Grover's algorithm.
 - **Asymmetric signatures (`ML-DSA-65`, NIST FIPS 204):** Used for post-quantum manifest signing (`generateSigningKeyPair`, `signManifest`, `verifyManifest`) and designed asymmetric artifacts (bundle manifests, erasure certificates, and Premier-native signed webhooks) with algorithm-agile envelopes (`alg: "ML-DSA-65"`, JWK `kty: "AKP"`).
 
-## What is not implemented
+## Reporting a vulnerability
 
 See [SECURITY.md](https://github.com/itz4blitz/premier/blob/main/SECURITY.md) for security reporting.

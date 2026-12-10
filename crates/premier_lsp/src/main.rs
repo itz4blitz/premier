@@ -14,6 +14,8 @@ const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
 struct CachedDoc {
     diagnostics: Vec<PremierDiagnostic>,
     ctx_ranges: Vec<(LineCol, LineCol, String)>,
+    /// Every function: (start, end, is_async).
+    fn_ranges: Vec<(LineCol, LineCol, bool)>,
 }
 
 #[derive(Default)]
@@ -37,12 +39,14 @@ impl LspState {
     fn update_doc(&mut self, uri: String, text: &str) -> Value {
         let diags = diagnostics(&uri, text);
         let ctx_ranges = premier_oxc::durable_handler_ctx_ranges(&uri, text);
+        let fn_ranges = premier_oxc::function_ranges(&uri, text);
         let lsp_diags: Vec<Value> = diags.iter().map(to_lsp_diagnostic).collect();
         self.docs.insert(
             uri.clone(),
             CachedDoc {
                 diagnostics: diags,
                 ctx_ranges,
+                fn_ranges,
             },
         );
         json!({
@@ -69,7 +73,7 @@ impl LspState {
                         "textDocumentSync": 1,
                         "codeActionProvider": { "codeActionKinds": ["quickfix"] }
                     },
-                    "serverInfo": { "name": "premier-lsp", "version": "0.1.0" }
+                    "serverInfo": { "name": "premier-lsp", "version": env!("CARGO_PKG_VERSION") }
                 }
             })],
             "textDocument/didOpen" => {
@@ -115,7 +119,13 @@ impl LspState {
                     .docs
                     .get(uri)
                     .map(|doc| {
-                        build_quick_fixes(uri, &doc.diagnostics, &doc.ctx_ranges, &params["range"])
+                        build_quick_fixes(
+                            uri,
+                            &doc.diagnostics,
+                            &doc.ctx_ranges,
+                            &doc.fn_ranges,
+                            &params["range"],
+                        )
                     })
                     .unwrap_or_default();
                 vec![json!({ "jsonrpc": "2.0", "id": id, "result": actions })]
@@ -167,6 +177,28 @@ fn position(v: &Value) -> (u64, u64) {
     )
 }
 
+/// Whether `await ctx.now()` may replace code at `pos`: the innermost function body around it is
+/// a durable handler's own body (an `async` one). A nested closure, even an `async` one, runs
+/// outside the handler's checkpoints, and a parameter default is not in any body.
+fn can_await_at(
+    fn_ranges: &[(LineCol, LineCol, bool)],
+    ctx_ranges: &[(LineCol, LineCol, String)],
+    pos: LineCol,
+) -> bool {
+    let p = (pos.line, pos.col_utf16);
+    let key = |l: &LineCol| (l.line, l.col_utf16);
+    fn_ranges
+        .iter()
+        .filter(|(s, e, _)| key(s) <= p && p <= key(e))
+        .max_by_key(|(s, _, _)| key(s))
+        .is_some_and(|(s, e, is_async)| {
+            *is_async
+                && ctx_ranges
+                    .iter()
+                    .any(|(cs, ce, _)| key(cs) == key(s) && key(ce) == key(e))
+        })
+}
+
 fn ctx_name_at(ctx_ranges: &[(LineCol, LineCol, String)], pos: LineCol) -> &str {
     let p = (pos.line, pos.col_utf16);
     ctx_ranges
@@ -183,6 +215,7 @@ fn build_quick_fixes(
     uri: &str,
     diags: &[PremierDiagnostic],
     ctx_ranges: &[(LineCol, LineCol, String)],
+    fn_ranges: &[(LineCol, LineCol, bool)],
     range: &Value,
 ) -> Vec<Value> {
     let wanted = range
@@ -196,7 +229,10 @@ fn build_quick_fixes(
             continue;
         }
         let ctx = ctx_name_at(ctx_ranges, d.start);
-        let replacement = if d.code == "PREMIER_E243" && d.message.contains("Date.now") {
+        let replacement = if d.code == "PREMIER_E243"
+            && d.message.contains("Date.now")
+            && can_await_at(fn_ranges, ctx_ranges, d.start)
+        {
             Some((
                 format!("Replace Date.now() with await {ctx}.now()"),
                 format!("await {ctx}.now()"),
@@ -558,5 +594,63 @@ mod tests {
             suggested_fix: None,
         };
         assert_eq!(to_lsp_diagnostic(&warn_diag)["severity"], 2);
+    }
+
+    #[test]
+    fn date_now_fix_is_not_offered_where_await_is_not_allowed() {
+        let src = "export const W = premier.durable({ name: \"w\" }, async (ctx, input: any) => {\n  const f = () => Date.now();\n  return f();\n});";
+        let diags = diagnostics("file:///w.ts", src);
+        assert!(
+            diags.iter().any(|d| d.message.contains("Date.now")),
+            "{diags:?}"
+        );
+        let fixes = build_quick_fixes(
+            "file:///w.ts",
+            &diags,
+            &premier_oxc::durable_handler_ctx_ranges("file:///w.ts", src),
+            &premier_oxc::function_ranges("file:///w.ts", src),
+            &Value::Null,
+        );
+        assert!(
+            fixes
+                .iter()
+                .all(|f| !f["title"].as_str().unwrap().contains("await")),
+            "{fixes:?}"
+        );
+    }
+
+    fn await_fix_offered(src: &str) -> bool {
+        let diags = diagnostics("file:///w.ts", src);
+        assert!(
+            diags.iter().any(|d| d.message.contains("Date.now")),
+            "{diags:?}"
+        );
+        build_quick_fixes(
+            "file:///w.ts",
+            &diags,
+            &premier_oxc::durable_handler_ctx_ranges("file:///w.ts", src),
+            &premier_oxc::function_ranges("file:///w.ts", src),
+            &Value::Null,
+        )
+        .iter()
+        .any(|f| f["title"].as_str().unwrap().contains("await"))
+    }
+
+    #[test]
+    fn date_now_fix_is_offered_only_in_the_handler_body_itself() {
+        assert!(await_fix_offered(
+            "export const W = premier.durable({ name: \"w\" }, async (ctx, input: any) => {\n  const t = Date.now();\n  return t;\n});"
+        ));
+        // A nested async closure has no checkpoints of the handler.
+        assert!(!await_fix_offered(
+            "export const W = premier.durable({ name: \"w\" }, async (ctx, input: any) => {\n  const f = async () => Date.now();\n  return f;\n});"
+        ));
+        // A parameter default is outside the handler body, and nested function parameter defaults cannot use await either.
+        assert!(!await_fix_offered(
+            "export const W = premier.durable({ name: \"w\" }, async (ctx, input: any, t = Date.now()) => {\n  return t;\n});"
+        ));
+        assert!(!await_fix_offered(
+            "export const W = premier.durable({ name: \"w\" }, async (ctx) => {\n  const f = (t = Date.now()) => t;\n  return f();\n});"
+        ));
     }
 }

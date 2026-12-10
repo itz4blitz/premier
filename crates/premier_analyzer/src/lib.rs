@@ -10,14 +10,14 @@ use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression,
     AssignmentExpression, AssignmentPattern, AssignmentTarget, AwaitExpression, BindingPattern,
     CallExpression, Expression, FormalParameters, Function, FunctionBody, IdentifierReference,
-    ObjectPropertyKind, PropertyKey, ReturnStatement, VariableDeclarator,
+    ObjectPropertyKind, PropertyKey, ReturnStatement, SimpleAssignmentTarget, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType};
 use premier_oxc::{
-    DiagnosticSeverity, LineIndex, PremierDiagnostic, check_typescript_source, durable_ctx_name,
+    DiagnosticSeverity, LineIndex, OpCtx, PremierDiagnostic, check_typescript_source, durable_ctx,
     durable_op_name, is_premier_durable_call,
 };
 use rustc_hash::FxHashMap;
@@ -92,9 +92,9 @@ pub fn non_storable_bindings(
     line_index: &LineIndex,
     scoping: &Scoping,
     body: &FunctionBody<'_>,
-    ctx_name: &str,
+    ctx: OpCtx<'_>,
 ) -> FxHashMap<SymbolId, String> {
-    non_storable_bindings_with_params(source, line_index, scoping, None, Ok(body), ctx_name)
+    non_storable_bindings_with_params(source, line_index, scoping, None, Ok(body), ctx)
 }
 
 /// Like [`non_storable_bindings`], also inspecting handler parameter default initializers and
@@ -105,7 +105,7 @@ pub fn non_storable_bindings_with_params(
     scoping: &Scoping,
     params: Option<&FormalParameters<'_>>,
     body: Result<&FunctionBody<'_>, &Expression<'_>>,
-    ctx_name: &str,
+    ctx: OpCtx<'_>,
 ) -> FxHashMap<SymbolId, String> {
     let mut unused = Vec::new();
     let mut collector = BodyCollector {
@@ -115,7 +115,9 @@ pub fn non_storable_bindings_with_params(
         kinds: FxHashMap::default(),
         diagnostics: &mut unused,
         in_step: false,
-        ctx_name,
+        ctx,
+        reveal: vec!["secret".into()],
+        reveal_objs: Vec::new(),
     };
     if let Some(params) = params {
         collector.visit_formal_parameters(params);
@@ -143,7 +145,7 @@ impl<'a> DurableBodyFinder<'a> {
         &mut self,
         params: &FormalParameters<'_>,
         body: Result<&FunctionBody<'_>, &Expression<'_>>,
-        ctx_name: &str,
+        ctx: OpCtx<'_>,
     ) {
         let mut collector = BodyCollector {
             source: self.source,
@@ -152,7 +154,9 @@ impl<'a> DurableBodyFinder<'a> {
             kinds: FxHashMap::default(),
             diagnostics: self.diagnostics,
             in_step: false,
-            ctx_name,
+            ctx,
+            reveal: vec!["secret".into()],
+            reveal_objs: Vec::new(),
         };
         collector.visit_formal_parameters(params);
         match body {
@@ -164,27 +168,27 @@ impl<'a> DurableBodyFinder<'a> {
 
 impl<'a> Visit<'a> for DurableBodyFinder<'a> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if is_premier_durable_call(call) {
+        if is_premier_durable_call(call, Some(self.scoping)) {
             // A destructured context parameter is refused by Tier 1 (E107); without a name there
             // is nothing to tell a durable await from a raw one.
-            let Ok(ctx_name) = durable_ctx_name(call) else {
+            let Ok(ctx) = durable_ctx(call, Some(self.scoping)) else {
                 return;
             };
             for arg in &call.arguments {
                 match arg {
                     Argument::ArrowFunctionExpression(arrow) => match &arrow.body {
                         ArrowFunctionBody::FunctionBody(body) => {
-                            self.analyze_durable_handler(&arrow.params, Ok(body), ctx_name);
+                            self.analyze_durable_handler(&arrow.params, Ok(body), ctx);
                         }
                         other => {
                             if let Some(expr) = other.as_expression() {
-                                self.analyze_durable_handler(&arrow.params, Err(expr), ctx_name);
+                                self.analyze_durable_handler(&arrow.params, Err(expr), ctx);
                             }
                         }
                     },
                     Argument::FunctionExpression(func) => {
                         if let Some(ref body) = func.body {
-                            self.analyze_durable_handler(&func.params, Ok(body), ctx_name);
+                            self.analyze_durable_handler(&func.params, Ok(body), ctx);
                         }
                     }
                     _ => {}
@@ -198,15 +202,23 @@ impl<'a> Visit<'a> for DurableBodyFinder<'a> {
 
 /// Finds a `.expose()` or `secret(...)` call whose result the surrounding expression can carry.
 /// A nested function only makes the value when it runs, so it is not entered.
-struct ExposureFinder {
+struct ExposureFinder<'r> {
     found: bool,
+    /// Names the step callback's reveal function goes by (`secret`, or `({ secret: s })`'s `s`).
+    reveal: &'r [String],
+    /// Names of a step callback's whole context parameter (`(c) => c.secret(ref)`).
+    reveal_objs: &'r [String],
 }
 
-impl<'a> Visit<'a> for ExposureFinder {
+impl<'a> Visit<'a> for ExposureFinder<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         self.found |= match &call.callee {
-            Expression::StaticMemberExpression(m) => m.property.name == "expose",
-            Expression::Identifier(id) => id.name == "secret",
+            Expression::StaticMemberExpression(m) => {
+                m.property.name == "expose"
+                    || (m.property.name == "secret"
+                        && matches!(&m.object, Expression::Identifier(o) if self.reveal_objs.iter().any(|n| o.name == n.as_str())))
+            }
+            Expression::Identifier(id) => self.reveal.iter().any(|n| id.name == n.as_str()),
             _ => false,
         };
         // A call returns its own value: only its receiver (`s.expose().trim()`) can still be
@@ -214,7 +226,12 @@ impl<'a> Visit<'a> for ExposureFinder {
         self.visit_expression(&call.callee);
     }
 
-    fn visit_new_expression(&mut self, _expr: &oxc_ast::ast::NewExpression<'a>) {}
+    // A constructed object keeps what it is given (`new Wrapper(s.expose())`).
+    fn visit_new_expression(&mut self, expr: &oxc_ast::ast::NewExpression<'a>) {
+        for arg in &expr.arguments {
+            self.visit_argument(arg);
+        }
+    }
 
     // The length of a secret is not the secret.
     fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'a>) {
@@ -239,7 +256,9 @@ struct BodyCollector<'a> {
     kinds: FxHashMap<SymbolId, ValueKind>,
     diagnostics: &'a mut Vec<PremierDiagnostic>,
     in_step: bool,
-    ctx_name: &'a str,
+    ctx: OpCtx<'a>,
+    reveal: Vec<String>,
+    reveal_objs: Vec<String>,
 }
 
 impl<'a> BodyCollector<'a> {
@@ -314,15 +333,25 @@ impl<'a> BodyCollector<'a> {
                     ValueKind::Wire {
                         type_name: name.into(),
                     }
-                } else {
+                } else if name == "Promise" {
+                    // `ctx.step` awaits a returned Promise; its executor callback is not checkpointed.
                     ValueKind::Storable
+                } else {
+                    // `new Wrapper(secret)` holds what it is given.
+                    self.first_non_storable(
+                        ne.arguments.iter().map(|arg| match arg {
+                            Argument::SpreadElement(s) => &s.argument,
+                            other => other.to_expression(),
+                        }),
+                        local_kinds,
+                    )
                 }
             }
             Expression::CallExpression(call) => {
                 // ctx.secret("KEY") -> Storable SecretRef!
                 if let Expression::StaticMemberExpression(m) = &call.callee
                     && m.property.name == "secret"
-                    && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
+                    && self.ctx.is_ctx_expr(&m.object)
                 {
                     return ValueKind::SecretRef;
                 }
@@ -391,7 +420,11 @@ impl<'a> BodyCollector<'a> {
         }
         // `"" + s.expose()`, `` `Bearer ${s.expose()}` ``, `s.expose().trim()`: an operator or
         // method wrapped around an exposed secret still carries it.
-        let mut exposure = ExposureFinder { found: false };
+        let mut exposure = ExposureFinder {
+            found: false,
+            reveal: &self.reveal,
+            reveal_objs: &self.reveal_objs,
+        };
         exposure.visit_expression(expr);
         if exposure.found {
             return ValueKind::Secret {
@@ -399,6 +432,63 @@ impl<'a> BodyCollector<'a> {
             };
         }
         ValueKind::Storable
+    }
+
+    /// Upgrade `sym` to the first non-Storable kind among `values` (a store into an object it holds).
+    fn record_store(&mut self, sym: SymbolId, values: &[&Expression<'_>]) {
+        let kind = self.first_non_storable(values.iter().copied(), None);
+        if kind.non_storable_reason().is_some() {
+            self.kinds.insert(sym, kind);
+        }
+    }
+
+    /// What a step callback reveals secrets through, besides `secret`: `({ secret: s })` binds
+    /// `s`, and a whole parameter `(c)` reads `c.secret`.
+    fn reveal_names(call: &CallExpression<'_>) -> (Vec<String>, Vec<String>) {
+        let (mut names, mut objs) = (vec!["secret".to_owned()], Vec::new());
+        let mut take =
+            |params: &FormalParameters<'_>| match params.items.first().map(|p| &p.pattern) {
+                Some(BindingPattern::BindingIdentifier(id)) => objs.push(id.name.to_string()),
+                Some(BindingPattern::ObjectPattern(o)) => {
+                    for prop in &o.properties {
+                        if prop.key.static_name().is_some_and(|k| k == "secret") {
+                            let bound = match &prop.value {
+                                BindingPattern::AssignmentPattern(ap) => &ap.left,
+                                other => other,
+                            };
+                            if let BindingPattern::BindingIdentifier(id) = bound {
+                                names.push(id.name.to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            };
+        for arg in &call.arguments {
+            match arg {
+                Argument::ArrowFunctionExpression(a) => take(&a.params),
+                Argument::FunctionExpression(f) => take(&f.params),
+                Argument::ObjectExpression(obj) => {
+                    for prop in &obj.properties {
+                        match prop {
+                            ObjectPropertyKind::ObjectProperty(p) if Self::is_run_key(&p.key) => {
+                                match &p.value {
+                                    Expression::ArrowFunctionExpression(a) => take(&a.params),
+                                    Expression::FunctionExpression(f) => take(&f.params),
+                                    _ => {}
+                                }
+                            }
+                            ObjectPropertyKind::MethodProperty(m) if Self::is_run_key(&m.key) => {
+                                take(&m.value.params)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (names, objs)
     }
 
     fn is_run_key(key: &PropertyKey<'_>) -> bool {
@@ -511,6 +601,108 @@ impl<'a> BodyCollector<'a> {
 /// Walks a single `ctx.step` callback body (descending into `if`/`try`/blocks/loops, but NOT into
 /// nested functions) to catch any returned `Secret<T>` or non-Storable `Wire` value, including
 /// local aliases and wrapped `{ s }` / `[s]` returns.
+/// Every binding a destructuring pattern declares.
+fn pattern_symbols(pat: &BindingPattern<'_>) -> Vec<SymbolId> {
+    struct Ids(Vec<SymbolId>);
+    impl<'a> Visit<'a> for Ids {
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.0.extend(id.symbol_id.get());
+        }
+    }
+    let mut ids = Ids(Vec::new());
+    ids.visit_binding_pattern(pat);
+    ids.0
+}
+
+/// The plain bindings a destructuring assignment (`[s] = ..`, `({ s, t: u } = ..)`) writes.
+/// `None` for a target that is not a destructuring pattern.
+fn destructured_symbols(target: &AssignmentTarget<'_>, scoping: &Scoping) -> Option<Vec<SymbolId>> {
+    struct Ids<'s> {
+        scoping: &'s Scoping,
+        found: Vec<SymbolId>,
+    }
+    impl Ids<'_> {
+        fn add(&mut self, id: &IdentifierReference<'_>) {
+            self.found.extend(
+                id.reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id()),
+            );
+        }
+    }
+    impl<'a> Visit<'a> for Ids<'_> {
+        fn visit_simple_assignment_target(&mut self, t: &SimpleAssignmentTarget<'a>) {
+            if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = t {
+                self.add(id);
+            }
+        }
+        fn visit_assignment_target_property_identifier(
+            &mut self,
+            p: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+        ) {
+            self.add(&p.binding);
+        }
+    }
+    if !matches!(
+        target,
+        AssignmentTarget::ArrayAssignmentTarget(_) | AssignmentTarget::ObjectAssignmentTarget(_)
+    ) {
+        return None;
+    }
+    let mut ids = Ids {
+        scoping,
+        found: Vec::new(),
+    };
+    ids.visit_assignment_target(target);
+    Some(ids.found)
+}
+
+/// The binding at the root of `a.b[c]`, if it is one.
+fn root_ident<'e, 'x>(mut expr: &'e Expression<'x>) -> Option<&'e IdentifierReference<'x>> {
+    loop {
+        expr = match expr {
+            Expression::Identifier(id) => return Some(id),
+            Expression::StaticMemberExpression(m) => &m.object,
+            Expression::ComputedMemberExpression(m) => &m.object,
+            Expression::ParenthesizedExpression(p) => &p.expression,
+            Expression::TSAsExpression(e) => &e.expression,
+            Expression::TSNonNullExpression(e) => &e.expression,
+            _ => return None,
+        };
+    }
+}
+
+/// Methods that store their arguments in the object they are called on.
+const STORING_METHODS: &[&str] = &["push", "unshift", "splice", "set", "add", "fill"];
+
+/// What a statement stores into an existing object: `o.k = v`, `a[i] = v`, `a.push(v)`.
+/// Gives the object's root identifier and the stored values.
+fn stored_into<'e, 'x>(
+    assign: Option<&'e AssignmentExpression<'x>>,
+    call: Option<&'e CallExpression<'x>>,
+) -> Option<(&'e IdentifierReference<'x>, Vec<&'e Expression<'x>>)> {
+    if let Some(assign) = assign {
+        let member = assign.left.as_member_expression()?;
+        return Some((root_ident(member.object())?, vec![&assign.right]));
+    }
+    let call = call?;
+    let Expression::StaticMemberExpression(m) = &call.callee else {
+        return None;
+    };
+    if !STORING_METHODS.contains(&m.property.name.as_str()) {
+        return None;
+    }
+    let values = call
+        .arguments
+        .iter()
+        .map(|a| match a {
+            Argument::SpreadElement(s) => &s.argument,
+            other => other.to_expression(),
+        })
+        .collect();
+    Some((root_ident(&m.object)?, values))
+}
+
 struct StepReturnChecker<'a, 'b> {
     collector: &'b BodyCollector<'a>,
     local_kinds: FxHashMap<SymbolId, ValueKind>,
@@ -518,6 +710,24 @@ struct StepReturnChecker<'a, 'b> {
 }
 
 impl<'a> StepReturnChecker<'a, '_> {
+    /// `o.k = s`, `a.push(s)`: the object now holds what was stored.
+    fn record_store(
+        &mut self,
+        assign: Option<&AssignmentExpression<'_>>,
+        call: Option<&CallExpression<'_>>,
+    ) {
+        if let Some((root, values)) = stored_into(assign, call)
+            && let Some(sym) = self.collector.symbol_of(root)
+        {
+            let kind = self
+                .collector
+                .first_non_storable(values.into_iter(), Some(&self.local_kinds));
+            if kind.non_storable_reason().is_some() {
+                self.local_kinds.insert(sym, kind);
+            }
+        }
+    }
+
     fn record_local(&mut self, sym: SymbolId, value: &Expression<'_>) {
         let kind = self
             .collector
@@ -534,6 +744,16 @@ impl<'a> Visit<'a> for StepReturnChecker<'a, '_> {
             && let Some(sym) = id.symbol_id.get()
         {
             self.record_local(sym, init);
+        } else if let Some(init) = &decl.init {
+            // `const [s] = [new Secret(..)]`: every binding may hold the value.
+            let kind = self
+                .collector
+                .classify_expr_with_locals(init, Some(&self.local_kinds));
+            if kind.non_storable_reason().is_some() {
+                for sym in pattern_symbols(&decl.id) {
+                    self.local_kinds.insert(sym, kind.clone());
+                }
+            }
         }
         walk::walk_variable_declarator(self, decl);
     }
@@ -543,7 +763,18 @@ impl<'a> Visit<'a> for StepReturnChecker<'a, '_> {
             && let Some(sym) = self.collector.symbol_of(id)
         {
             self.record_local(sym, &assign.right);
+        } else if let Some(syms) = destructured_symbols(&assign.left, self.collector.scoping) {
+            // `[s] = [new Secret(..)]`: every target may hold the value.
+            let kind = self
+                .collector
+                .classify_expr_with_locals(&assign.right, Some(&self.local_kinds));
+            if kind.non_storable_reason().is_some() {
+                for sym in syms {
+                    self.local_kinds.insert(sym, kind.clone());
+                }
+            }
         }
+        self.record_store(Some(assign), None);
         walk::walk_assignment_expression(self, assign);
     }
 
@@ -568,6 +799,11 @@ impl<'a> Visit<'a> for StepReturnChecker<'a, '_> {
         walk::walk_return_statement(self, ret);
     }
 
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.record_store(None, Some(call));
+        walk::walk_call_expression(self, call);
+    }
+
     // Do not confuse a nested function's `return` with the step callback's `return`.
     fn visit_arrow_function_expression(&mut self, _arrow: &ArrowFunctionExpression<'a>) {}
     fn visit_function(&mut self, _func: &Function<'a>, _flags: ScopeFlags) {}
@@ -580,6 +816,13 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
             && let Some(sym) = id.symbol_id.get()
         {
             self.record(sym, init);
+        } else if !self.in_step
+            && let Some(init) = &decl.init
+            && !matches!(decl.id, BindingPattern::BindingIdentifier(_))
+        {
+            for sym in pattern_symbols(&decl.id) {
+                self.record_store(sym, &[init]);
+            }
         }
         walk::walk_variable_declarator(self, decl);
     }
@@ -590,6 +833,18 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
             && let Some(sym) = self.symbol_of(id)
         {
             self.record(sym, &assign.right);
+        } else if !self.in_step
+            && let Some(syms) = destructured_symbols(&assign.left, self.scoping)
+        {
+            for sym in syms {
+                self.record_store(sym, &[&assign.right]);
+            }
+        }
+        if !self.in_step
+            && let Some((root, values)) = stored_into(Some(assign), None)
+            && let Some(sym) = self.symbol_of(root)
+        {
+            self.record_store(sym, &values);
         }
         walk::walk_assignment_expression(self, assign);
     }
@@ -605,11 +860,11 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
     }
 
     fn visit_await_expression(&mut self, aw: &AwaitExpression<'a>) {
-        if !self.in_step && durable_op_name(&aw.argument, self.ctx_name).is_none() {
+        if !self.in_step && durable_op_name(&aw.argument, self.ctx).is_none() {
             // `ctx.allSettled(...)` and friends look durable but nothing implements them.
             let unknown_ctx_op = match &aw.argument {
                 Expression::CallExpression(call) => match &call.callee {
-                    Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name) => {
+                    Expression::StaticMemberExpression(m) if self.ctx.is_ctx_expr(&m.object) => {
                         Some(m.property.name.as_str())
                     }
                     _ => None,
@@ -622,7 +877,7 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
                 message: match unknown_ctx_op {
                     Some(op) => format!(
                         "`{}.{op}` is not a durable operation (supported: {})",
-                        self.ctx_name,
+                        self.ctx,
                         premier_oxc::DURABLE_CTX_OPS.join(", ")
                     ),
                     None => {
@@ -640,12 +895,17 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let ctx_op = match &call.callee {
-            Expression::StaticMemberExpression(m) if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name) => {
+            Expression::StaticMemberExpression(m) if self.ctx.is_ctx_expr(&m.object) => {
                 Some(m.property.name.as_str())
             }
             _ => None,
         };
         if !self.in_step && matches!(ctx_op, Some("step" | "onRollback")) {
+            let (names, objs) = Self::reveal_names(call);
+            let saved = (
+                std::mem::replace(&mut self.reveal, names),
+                std::mem::replace(&mut self.reveal_objs, objs),
+            );
             if ctx_op == Some("step") {
                 self.check_step_body_for_secret_return(call);
             }
@@ -654,7 +914,14 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
                 self.visit_argument(arg);
             }
             self.in_step = false;
+            (self.reveal, self.reveal_objs) = saved;
             return;
+        }
+        if !self.in_step
+            && let Some((root, values)) = stored_into(None, Some(call))
+            && let Some(sym) = self.symbol_of(root)
+        {
+            self.record_store(sym, &values);
         }
         walk::walk_call_expression(self, call);
     }
@@ -786,5 +1053,114 @@ mod tests {
             "default parameter await must trigger E101: {:?}",
             r_dp.diagnostics
         );
+    }
+
+    #[test]
+    fn destructured_stored_constructed_and_renamed_secrets_are_tracked() {
+        let leaks = |body: &str| -> bool {
+            let src = format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n{body}\n}});"
+            );
+            premier_ir_free_non_storable(&src)
+        };
+        for body in [
+            r#"const [s] = [new Secret("k")]; await ctx.sleep("w", "1m"); return s;"#,
+            r#"const { s } = { s: new Secret("k") }; await ctx.sleep("w", "1m"); return s;"#,
+            r#"const box: any = {}; box.k = new Secret("k"); await ctx.sleep("w", "1m"); return box;"#,
+            r#"const xs: any[] = []; xs.push(new Secret("k")); await ctx.sleep("w", "1m"); return xs;"#,
+        ] {
+            assert!(leaks(body), "{body}");
+        }
+        assert!(!leaks(
+            r#"const [s] = [1]; await ctx.sleep("w", "1m"); return s;"#
+        ));
+
+        let e301 = |step: &str| -> bool {
+            let src = format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx) => {{\n const r = ctx.secret(\"K\");\n return await ctx.step(\"s\", {step});\n}});"
+            );
+            analyze_typescript_source("w.ts", &src)
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E301")
+        };
+        assert!(e301(r#"({ secret: reveal }) => reveal(r)"#));
+        assert!(e301(r#"(c) => c.secret(r)"#));
+        assert!(e301(r#"({ secret }) => new Wrapper(secret(r))"#));
+        assert!(e301(
+            r#"() => { const xs: any[] = []; xs.push(new Secret("k")); return xs; }"#
+        ));
+        assert!(!e301(r#"({ secret: reveal }) => charge(reveal(r))"#));
+
+        // A constructor holds the secret it is handed, through a local too.
+        assert!(e301(
+            r#"({ secret }) => { const k = secret(r); return new Wrapper(k); }"#
+        ));
+        assert!(e301(
+            r#"() => { const s = new Secret("k"); return new Wrapper(s); }"#
+        ));
+        assert!(!e301(r#"() => { const n = 1; return new Wrapper(n); }"#));
+        // Destructuring assignment, not only declaration.
+        assert!(e301(
+            r#"() => { let s: any; [s] = [new Secret("k")]; return s; }"#
+        ));
+        assert!(e301(
+            r#"() => { let s: any; ({ s } = { s: new Secret("k") }); return s; }"#
+        ));
+        assert!(e301(
+            r#"() => { let t: any; ({ a: t } = { a: new Secret("k") }); return t; }"#
+        ));
+        assert!(!e301(r#"() => { let s: any; [s] = [1]; return s; }"#));
+        for body in [
+            r#"let s: any; [s] = [new Secret("k")]; await ctx.sleep("w", "1m"); return s;"#,
+            r#"let s: any; ({ s } = { s: new Secret("k") }); await ctx.sleep("w", "1m"); return s;"#,
+            r#"const s = new Secret("k"); const w = new Wrapper(s); await ctx.sleep("w", "1m"); return w;"#,
+        ] {
+            assert!(leaks(body), "{body}");
+        }
+    }
+
+    /// Whether any handler binding is classified as non-Storable.
+    fn premier_ir_free_non_storable(src: &str) -> bool {
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, src, SourceType::ts()).parse();
+        let semantic = SemanticBuilder::new().build(&ret.program);
+        let scoping = semantic.semantic.scoping();
+        let line_index = LineIndex::new(src);
+        struct Find<'s, 'a> {
+            src: &'s str,
+            line_index: &'s LineIndex,
+            scoping: &'s Scoping,
+            found: bool,
+            _p: std::marker::PhantomData<&'a ()>,
+        }
+        impl<'a> Visit<'a> for Find<'_, 'a> {
+            fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+                if is_premier_durable_call(call, Some(self.scoping))
+                    && let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.get(1)
+                    && let ArrowFunctionBody::FunctionBody(body) = &arrow.body
+                {
+                    let ctx = durable_ctx(call, Some(self.scoping)).unwrap();
+                    self.found = !non_storable_bindings_with_params(
+                        self.src,
+                        self.line_index,
+                        self.scoping,
+                        Some(&arrow.params),
+                        Ok(body),
+                        ctx,
+                    )
+                    .is_empty();
+                }
+            }
+        }
+        let mut find = Find {
+            src,
+            line_index: &line_index,
+            scoping,
+            found: false,
+            _p: std::marker::PhantomData,
+        };
+        find.visit_program(&ret.program);
+        find.found
     }
 }

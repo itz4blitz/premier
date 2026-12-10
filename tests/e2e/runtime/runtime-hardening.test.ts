@@ -249,7 +249,11 @@ test("continueAsNew: deletes prior-generation rows across all 5 tables, clears u
   assert.equal(rt.storage.all(`SELECT * FROM _premier_steps WHERE execution_id = ?`, [h.executionId]).length, 0);
   assert.equal(rt.storage.all(`SELECT * FROM _premier_events WHERE execution_id = ?`, [h.executionId]).length, 0);
   assert.equal(rt.storage.all(`SELECT * FROM _premier_compensations WHERE execution_id = ?`, [h.executionId]).length, 0);
-  assert.equal(rt.storage.all(`SELECT * FROM _premier_ai_ledger WHERE execution_id = ?`, [h.executionId]).length, 0);
+  // AI spend is rolled up into one row, so continueAsNew cannot reset the execution's budget.
+  assert.deepEqual(
+    rt.storage.all(`SELECT label, status, settled_nanos FROM _premier_ai_ledger WHERE execution_id = ?`, [h.executionId]).map((r) => ({ ...r })),
+    [{ label: "__prior_generations__", status: "SETTLED", settled_nanos: "100" }],
+  );
   assert.equal(rt.storage.all(`SELECT * FROM _premier_timers WHERE execution_id = ?`, [h.executionId]).length, 0);
   assert.equal(
     rt.storage.get(`SELECT unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [h.executionId])?.unwind_cde,

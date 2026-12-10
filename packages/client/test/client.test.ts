@@ -80,3 +80,104 @@ test("more than one argument is refused before anything is sent", async () => {
   await assert.rejects(() => client.call("a.one", [1, 2] as never), rpcError("PREMIER_E_RPC_ARGS", 400));
   assert.equal(requests.length, 0);
 });
+
+const echo = (sent: Sent) => json(sent.map((c) => ({ id: c.id, ok: true, result: c.method })));
+
+test("a call made while a request is in flight does not wait for it", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const { client, requests } = clientWith(async (sent) => {
+    if (sent[0].method === "slow") await gate;
+    return echo(sent);
+  });
+  const slow = client.call("slow");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(await client.call("fast"), "fast");
+  release();
+  assert.equal(await slow, "slow");
+  assert.equal(requests.length, 2);
+});
+
+test("abort rejects at once, also while the input is still being validated, and nothing is sent", async () => {
+  const never: StandardSchemaV1 = { "~standard": { version: 1, vendor: "test", validate: () => new Promise(() => {}) } };
+  const { client, requests } = clientWith(echo);
+  const ac = new AbortController();
+  const pending = client.call("a.one", [1], { inputSchema: never, signal: ac.signal });
+  ac.abort();
+  await assert.rejects(pending, rpcError("PREMIER_E_ABORTED"));
+  assert.equal(requests.length, 0);
+});
+
+test("one call larger than maxBodyBytes is refused locally", async () => {
+  const { client, requests } = clientWith(echo);
+  await assert.rejects(client.call("a.big", ["x".repeat(1024 * 1024)]), rpcError("PREMIER_E_RPC_BODY_TOO_LARGE", 413));
+  assert.equal(requests.length, 0);
+});
+
+test("retry sends keyed calls again with fresh headers, and leaves unkeyed ones failed", async () => {
+  const bodies: Sent[] = [];
+  const nonces: string[] = [];
+  let n = 0;
+  const client = createPremierClient({
+    headers: () => ({ "x-premier-nonce": String(++n) }),
+    retry: { baseDelayMs: 1 },
+    fetch: async (_url, init) => {
+      const sent = JSON.parse(String(init?.body)) as Sent;
+      bodies.push(sent);
+      nonces.push((init!.headers as Record<string, string>)["x-premier-nonce"]);
+      if (bodies.length === 1) throw new TypeError("fetch failed");
+      if (bodies.length === 2) return new Response("busy", { status: 503 });
+      return echo(sent);
+    },
+  });
+  const [keyed, unkeyed] = await Promise.allSettled([client.call("a.keyed", [], { idempotencyKey: "k" }), client.call("a.unkeyed")]);
+  assert.equal(keyed.status === "fulfilled" && keyed.value, "a.keyed");
+  assert.equal(unkeyed.status, "rejected");
+  assert.deepEqual(bodies.map((b) => b.length), [2, 1, 1]);
+  assert.deepEqual(nonces, ["1", "2", "3"]);
+});
+
+test("retry stops at maxAttempts, and does not repeat a refusal that cannot change", async () => {
+  let status = 502;
+  let sends = 0;
+  const client = createPremierClient({
+    retry: { maxAttempts: 2, baseDelayMs: 1, retryNonIdempotent: true },
+    fetch: async () => (sends++, new Response("no", { status })),
+  });
+  await assert.rejects(client.call("a.one"), rpcError("PREMIER_E_HTTP", 502));
+  assert.equal(sends, 2);
+  status = 401;
+  await assert.rejects(client.call("a.one"), rpcError("PREMIER_E_HTTP", 401));
+  assert.equal(sends, 3);
+});
+
+test("timeoutMs ends an attempt that gets no answer", async () => {
+  const client = createPremierClient({
+    timeoutMs: 20,
+    fetch: (_url, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason))),
+  });
+  // AbortSignal.timeout does not keep Node alive on its own.
+  const alive = setTimeout(() => {}, 2000);
+  try {
+    await assert.rejects(client.call("a.one"), rpcError("PREMIER_E_TIMEOUT", 408));
+  } finally {
+    clearTimeout(alive);
+  }
+});
+
+test("without AbortSignal.any, timeoutMs and a caller's abort still end the call", async () => {
+  const any = AbortSignal.any;
+  (AbortSignal as { any?: unknown }).any = undefined;
+  const alive = setTimeout(() => {}, 2000);
+  try {
+    const hang: typeof fetch = (_url, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)));
+    await assert.rejects(createPremierClient({ timeoutMs: 20, fetch: hang }).call("a.one"), rpcError("PREMIER_E_TIMEOUT", 408));
+    const caller = new AbortController();
+    const call = createPremierClient({ timeoutMs: 1000, fetch: hang }).call("a.one", undefined, { signal: caller.signal });
+    setTimeout(() => caller.abort(), 5);
+    await assert.rejects(call, { name: "PremierRpcError", message: "RPC call aborted" });
+  } finally {
+    AbortSignal.any = any;
+    clearTimeout(alive);
+  }
+});

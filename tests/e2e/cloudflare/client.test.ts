@@ -210,6 +210,7 @@ test("RPC-3: client splits batches by UTF-8 byte size so bodies stay under maxBo
   assert.ok(sizes.every((b) => b <= 1024 * 1024));
 
   // A single call over 1 MiB fails alone without failing the small call queued next to it.
+  const before = requests();
   const [huge, small] = await Promise.allSettled([
     client.call("premier.status", [{ executionId: "z".repeat(1_200_000) }]),
     client.call("premier.status", [{ executionId: "ok-small" }]),
@@ -217,5 +218,5 @@ test("RPC-3: client splits batches by UTF-8 byte size so bodies stay under maxBo
   assert.equal(huge.status, "rejected");
   assert.equal((huge.reason as PremierRpcError).status, 413);
   assert.equal(small.status, "fulfilled");
-  assert.ok(requests() >= 6);
+  assert.equal(requests(), before + 1, "the oversized call was refused locally");
 });

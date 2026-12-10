@@ -123,7 +123,20 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
 export function encode(value: unknown, profile: DecodeProfileName, opts: { isProxy?: (v: unknown) => boolean } = {}): Uint8Array {
   const lim = prof(profile), tick = mkTick(lim), tick1 = mkTick(lim);
   const cnt = new Map<object, number>(), tags = new Map<object, [number, unknown]>(), ids = new Map<object, number>();
+  // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
+  // writes these, and never runs a getter, iterator or instanceof check on the live value again.
+  const snap = new Map<object, { k: "arr" | "set" | "map" | "obj"; es: unknown[] } | { k: "u8"; b: Uint8Array }>();
   let buf = new Uint8Array(256), pos = 4;
+
+  function entries(v: Record<string, unknown>): unknown[] {
+    if (!isPlain(v) || Object.getOwnPropertySymbols(v).length) fail("UNSUPPORTED_TYPE", Object.prototype.toString.call(v));
+    return Object.keys(v).map((k) => {
+      if (BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
+      const pd = Object.getOwnPropertyDescriptor(v, k);
+      if (!pd || !("value" in pd)) fail("ACCESSOR_FORBIDDEN", k);
+      return [k, pd.value];
+    });
+  }
 
   // Pass 1: safety checks and reference counts. Its depth and node counts never exceed pass 2's; here they only bound the work.
   function scan(v: unknown, d: number): void {
@@ -131,25 +144,49 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: { isPro
     if (!isObj(v)) return;
     if (opts.isProxy?.(v)) fail("PROXY_FORBIDDEN");
     if (WIRE_SYM in v) fail("SECRET_FORBIDDEN");
-    if (v instanceof Uint8Array) return;
-    const bt = tagOf(v);
-    if (bt) chkTag(bt[0], bt[1], lim, !d);
-    const lt = bt ?? leafTag(v);
+    let s = snap.get(v), lt = tags.get(v);
+    if (s?.k === "u8") return;
+    // A value reached twice (a DAG) runs its tag getter or extractor once.
+    if (!s && !lt) {
+      if (v instanceof Uint8Array) { snap.set(v, { k: "u8", b: Uint8Array.prototype.slice.call(v) }); return; }
+      const bt = tagOf(v);
+      if (bt) chkTag(bt[0], bt[1], lim, !d);
+      lt = bt ?? leafTag(v) ?? undefined;
+      if (lt) tags.set(v, lt);
+    } else if (lt?.[0] === 40966 && d) fail("FORBIDDEN_NESTED_SPILLOVER");
     // cached so pass 2 writes exactly the payload that was checked here
-    if (lt) { tags.set(v, lt); return scan(lt[1], d + 1); }
+    if (lt) return scan(lt[1], d + 1);
     const p = cnt.get(v) ?? 0;
     if (p && lim.sorted) fail("CYCLES_FORBIDDEN");
     cnt.set(v, p + 1);
     if (p) return;
-    if (Array.isArray(v) || v instanceof Set) for (const x of v) scan(x, d + 1);
-    else if (v instanceof Map) for (const [k, x] of v) { scan(k, d + 1); scan(x, d + 1); }
-    else {
-      if (!isPlain(v) || Object.getOwnPropertySymbols(v).length) fail("UNSUPPORTED_TYPE", Object.prototype.toString.call(v));
-      for (const k of Object.keys(v)) {
-        if (BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
-        const pd = Object.getOwnPropertyDescriptor(v, k);
-        if (!pd || !("value" in pd)) fail("ACCESSOR_FORBIDDEN", k);
-        scan(pd.value, d + 1);
+    if (s) {
+      // wire DAG: seen on another path, so walk what was read then
+      for (const x of s.es) if (s.k === "arr" || s.k === "set") scan(x, d + 1); else { scan((x as unknown[])[0], d + 1); scan((x as unknown[])[1], d + 1); }
+    } else {
+      const k = Array.isArray(v) ? "arr" : v instanceof Set ? "set" : v instanceof Map ? "map" : "obj";
+      const es: unknown[] = k === "obj" ? entries(v) : [];
+      snap.set(v, { k, es });
+      // Arrays, Sets and Maps are read one item at a time as each is checked, so a huge sparse length or an endless
+      // iterator hits the node limit, not memory.
+      if (k === "arr") for (let i = 0; i < (v as unknown as unknown[]).length; i++) {
+        const pd = Object.getOwnPropertyDescriptor(v, i);
+        if (pd && !("value" in pd)) fail("ACCESSOR_FORBIDDEN", i);
+        es.push(pd?.value); // a hole reads as undefined
+        scan(pd?.value, d + 1);
+      }
+      else if (k === "obj") for (const [kk, x] of es as unknown[][]) { scan(kk, d + 1); scan(x, d + 1); }
+      else try {
+        for (const e of v as unknown as Iterable<unknown>) {
+          if (k === "set") { es.push(e); scan(e, d + 1); continue; }
+          if (!Array.isArray(e)) fail("UNSUPPORTED_TYPE", "Map entry");
+          const kv = [e[0], e[1]];
+          es.push(kv); scan(kv[0], d + 1); scan(kv[1], d + 1);
+        }
+      } catch (e) {
+        // a Set or Map that is not one underneath (a bare prototype object, say) throws a TypeError
+        if (e instanceof CdeError) throw e;
+        fail("UNSUPPORTED_TYPE", k === "set" ? "Set" : "Map");
       }
     }
     // wire: cnt holds only the current path, so a value reached twice is written twice and only a true cycle fails
@@ -191,7 +228,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: { isPro
       if (b.length > lim.maxBignumBytes) fail("MAX_BIGNUM_EXCEEDED", b.length);
       for (let i = 0; i < b.length; i++) b[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
       head(6, v < 0n ? 3 : 2);
-      return w(b, d + 1);
+      tick(d + 1); head(2, b.length); put(b); return;
     }
     if (typeof v === "string") {
       if (v.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", v.length);
@@ -199,19 +236,20 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: { isPro
       const b = TE.encode(v);
       head(3, b.length); put(b); return;
     }
-    if (v instanceof Uint8Array) { head(2, v.length); put(v); return; }
     if (!isObj(v)) fail("UNSUPPORTED_TYPE", typeof v);
-    const lt = tags.get(v);
+    const lt = tags.get(v), sn = snap.get(v);
     if (lt) { head(6, lt[0]); return w(lt[1], d + 1); }
+    if (!sn) return fail("UNSUPPORTED_TYPE", "unscanned");
+    if (sn.k === "u8") { head(2, sn.b.length); put(sn.b); return; }
     if ((cnt.get(v) ?? 0) > 1) {
       const id = ids.get(v);
       if (id !== undefined) { head(6, 29); return w(id, d + 1); }
       ids.set(v, ids.size); head(6, 28); tick(++d);
     }
-    if (Array.isArray(v)) { head(4, v.length); for (let i = 0; i < v.length; i++) w(v[i], d + 1); return; }
-    const set = v instanceof Set, map = v instanceof Map;
-    if (set || map) { head(6, set ? 40960 : 40961); tick(++d); }
-    const es: unknown[][] = set ? Array.from(v, (x) => [x]) : map ? Array.from(v) : Object.keys(v).map((k) => [k, v[k]]);
+    if (sn.k === "arr") { head(4, sn.es.length); for (const x of sn.es) w(x, d + 1); return; }
+    const set = sn.k === "set";
+    if (sn.k !== "obj") { head(6, set ? 40960 : 40961); tick(++d); }
+    const es = (set ? sn.es.map((x) => [x]) : sn.es) as unknown[][];
     head(set ? 4 : 5, es.length);
     const start = pos, offs: number[][] = [];
     for (const e of es) {

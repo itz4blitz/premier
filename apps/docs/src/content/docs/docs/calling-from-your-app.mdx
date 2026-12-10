@@ -3,7 +3,7 @@ title: Calling From Your App
 description: Start a workflow, deliver an event to a waiting one and read its status from your own server, using signed requests through @premierdev/client.
 ---
 
-Your app talks to a cell over HTTP. `@premierdev/client` sends JSON to one route, `POST /_premier/rpc`, and a cell answers three built-in methods: `premier.start`, `premier.deliverEvent` and `premier.status`.
+Your app talks to a cell over HTTP. `@premierdev/client` sends JSON to one route, `POST /_premier/rpc`, and a cell answers four built-in methods: `premier.start`, `premier.deliverEvent`, `premier.cancel` and `premier.status`.
 
 ## Every request is signed
 
@@ -107,9 +107,17 @@ The result is `null` for an unknown id, otherwise a snapshot:
 
 There is no push channel to the client. To show progress, poll `premier.status` from your server.
 
+## 4. Cancel
+
+```ts
+const snapshot = await premier.call("premier.cancel", [{ executionId: `order:${id}` }]);
+```
+
+The cell marks the execution cancelled and runs its next turn, which runs the rollback, then resolves with a snapshot. An execution that has already ended, or is already rolling back, is left as it is.
+
 ## Idempotency keys
 
-A call with an `idempotencyKey` runs once per cell for 24 hours. `premier.start`, `premier.deliverEvent` and your own methods all honour the key.
+A call with an `idempotencyKey` runs once per cell for 24 hours. `premier.start`, `premier.deliverEvent`, `premier.cancel` and your own methods all honour the key.
 
 - A retry that arrives while the first call is still running waits for it and gets the same answer.
 - A call that threw is recorded too: the retry gets the same error and the method does not run again.
@@ -136,6 +144,8 @@ A request body over 1 MiB (`maxRpcBodyBytes`) is refused with status 413 and `PR
 | `fetch` | global `fetch` | Replace it in tests. |
 | `batching` | `true` | Calls made in the same tick are sent as one request, at most 100 calls and `maxBodyBytes` per request, sequentially in call order. |
 | `maxBodyBytes` | `1048576` (1 MiB) | Largest UTF-8 JSON batch body the client packs into one request (matches `maxRpcBodyBytes` on the cell). |
+| `timeoutMs` | none | Per-request timeout in milliseconds. |
+| `retry` | off | `{ maxAttempts?, baseDelayMs?, maxDelayMs?, retryNonIdempotent? }` exponential backoff + jitter on transient network errors, timeouts and HTTP 429/502/503/504; re-invokes `headers()` per attempt for a fresh nonce. |
 
 `call(method, [input], options)` takes at most one argument in the array. Options:
 
@@ -156,13 +166,13 @@ export const OrderCell = createPremierCellClass({
   workflows: [checkout],
   rpcKeyRing: (env) => ({ activeKid: "k1", keys: { k1: String(env.PREMIER_RPC_KEY) } }),
   methods: {
-    "order.cancel": async (args, runtime) => {
-      const { executionId } = args as { executionId: string };
-      runtime.requestCancel(executionId);
-      return await runtime.driveTurn(executionId); // runs the rollback and returns the snapshot
+    "order.approve": async (args, runtime) => {
+      const { orderId, approver } = args as { orderId: string; approver: string };
+      runtime.deliverEvent(`order:${orderId}`, "manager-approval", { approved: true, approver });
+      return await runtime.driveTurn(`order:${orderId}`); // runs the next turn and returns the snapshot
     },
   },
 });
 ```
 
-There is no built-in cancel method. `runtime.requestCancel` marks the execution, and `runtime.driveTurn` runs its next turn, which is how a method like the one above cancels it.
+A method with the name of a built-in one replaces it, so wrap `premier.cancel` this way if cancelling needs a check of its own. Set `enableAdminMethods: true` on `createPremierCellClass` (paired with `authorize`) to also enable `"premier.list"`, `"premier.inspect"`, and `"premier.prune"`.

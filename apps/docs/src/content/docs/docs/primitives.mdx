@@ -114,8 +114,8 @@ Both functions take the profile as their second argument. It is required.
 
 | Profile | Used by | Cycles and shared references | Size limit | Depth limit |
 | :--- | :--- | :--- | :--- | :--- |
-| `STORAGE_LOCAL` | Everything the runtime stores | Both kept | 4 MiB | 64 |
-| `WIRE_SANDBOX` | Nothing in the runtime yet | Cycles refused; a shared reference is decoded as separate copies | 4 MiB | 64 |
+| `STORAGE_LOCAL` | Everything the runtime stores | Both kept | 1.5 MB | 64 |
+| `WIRE_SANDBOX` | Fingerprints of keyed RPC calls | Cycles refused; a shared reference is decoded as separate copies | 4 MiB | 64 |
 | `WIRE_EXTERNAL` | RPC bodies sent as `application/premier-cde` | Cycles refused; a shared reference is decoded as separate copies | 256 KiB | 32 |
 
 The limits are the `PROFILES` constants in `packages/cde/src/index.ts`. Decoding fails with a `CdeError` when one is exceeded.

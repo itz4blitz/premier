@@ -39,6 +39,9 @@ interface BatchItem {
   arg: unknown;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  /** The call as it goes on the wire, and its id there. Set when it is packed into a request. */
+  part?: string;
+  id?: number;
   resolve: (value: unknown) => void;
   reject: (err: unknown) => void;
 }
@@ -62,6 +65,8 @@ export function createPremierClient({
   headers = {},
   batching = true,
   maxBodyBytes = 1024 * 1024,
+  timeoutMs,
+  retry,
 }: {
   baseUrl?: string;
   fetch?: typeof globalThis.fetch;
@@ -69,96 +74,117 @@ export function createPremierClient({
   batching?: boolean;
   /** Largest JSON batch body the client will pack into one request (UTF-8 bytes, default 1 MiB). */
   maxBodyBytes?: number;
+  /** Give up on one attempt after this long (PREMIER_E_TIMEOUT). No limit by default. */
+  timeoutMs?: number;
+  /**
+   * Send again after a network error, a timeout or HTTP 429/502/503/504, with exponential backoff and jitter. Off unless
+   * set. Only calls with an `idempotencyKey` are sent again, unless `retryNonIdempotent`. `headers` is called for each
+   * attempt, so a signing function gives each its own nonce.
+   */
+  retry?: { maxAttempts?: number; baseDelayMs?: number; maxDelayMs?: number; retryNonIdempotent?: boolean };
 } = {}) {
   const url = `${String(baseUrl).replace(/\/+$/, "")}/_premier/rpc`;
   const encoder = new TextEncoder();
   let queue: BatchItem[] = [];
   let scheduled = false;
 
-  async function sendBatch(sent: BatchItem[], parts: string[]): Promise<void> {
-    // A caller that gives up gets its rejection at once; the request itself is aborted only when every call in it gave up.
+  async function sendBatch(sent: BatchItem[]): Promise<void> {
+    // The request itself is aborted only when every call in it gave up; each caller is rejected by its own listener.
     const request = new AbortController();
     const done = new AbortController();
-    let live = sent.length;
-    for (const item of sent) {
-      item.signal?.addEventListener(
-        "abort",
-        () => {
-          item.reject(aborted());
-          if (--live === 0) request.abort();
-        },
-        { once: true, signal: done.signal },
-      );
-    }
+    let pending = sent;
+    const giveUp = (): void => {
+      if (pending.every((item) => item.signal?.aborted)) request.abort();
+    };
+    for (const item of sent) item.signal?.addEventListener("abort", giveUp, { signal: done.signal });
 
-    try {
-      const body = `[${parts.join(",")}]`;
-      const resolvedHeaders =
-        typeof headers === "function" ? await headers({ method: "POST", pathname: new URL(url, "http://localhost").pathname, body }) : headers;
-      const res = await fetchFn(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...resolvedHeaders },
-        body,
-        signal: request.signal,
-      });
-      type Failure = { code?: string; message?: string };
-      const payload = (await res.json().catch(() => null)) as
-        | Array<{ id?: unknown; ok?: boolean; result?: unknown; error?: Failure } | null>
-        | { error?: Failure }
-        | null;
-      if (!res.ok || !Array.isArray(payload)) {
-        const e = Array.isArray(payload) ? undefined : payload?.error;
-        throw new PremierRpcError(e?.code ?? "PREMIER_E_HTTP", e?.message ?? `RPC batch failed with HTTP ${res.status}`, res.status);
+    const { maxAttempts = 3, baseDelayMs = 100, maxDelayMs = 2000, retryNonIdempotent } = retry ?? { maxAttempts: 1 };
+    for (let attempt = 1; pending.length > 0; attempt++) {
+      let signal = request.signal;
+      let transient = false;
+      try {
+        if (timeoutMs) {
+          const timeout = AbortSignal.timeout(timeoutMs);
+          if (typeof AbortSignal.any === "function") signal = AbortSignal.any([request.signal, timeout]);
+          else {
+            const either = new AbortController();
+            for (const source of [request.signal, timeout]) {
+              if (source.aborted) either.abort(source.reason);
+              else source.addEventListener("abort", () => either.abort(source.reason), { signal: done.signal });
+            }
+            signal = either.signal;
+          }
+        }
+        const body = `[${pending.map((item) => item.part)}]`;
+        const resolvedHeaders =
+          typeof headers === "function" ? await headers({ method: "POST", pathname: new URL(url, "http://localhost").pathname, body }) : headers;
+        transient = true; // from here a throw is the network's
+        const res = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json", ...resolvedHeaders }, body, signal });
+        transient = [429, 502, 503, 504].includes(res.status);
+        type Failure = { code?: string; message?: string };
+        const payload = (await res.json().catch(() => null)) as
+          | Array<{ id?: unknown; ok?: boolean; result?: unknown; error?: Failure } | null>
+          | { error?: Failure }
+          | null;
+        if (!res.ok || !Array.isArray(payload)) {
+          const e = Array.isArray(payload) ? undefined : payload?.error;
+          throw new PremierRpcError(e?.code ?? "PREMIER_E_HTTP", e?.message ?? `RPC batch failed with HTTP ${res.status}`, res.status);
+        }
+        const byId = new Map(payload.map((r) => [r?.id, r]));
+        for (const item of pending) {
+          const r = byId.get(item.id);
+          if (r?.ok) item.resolve(r.result);
+          else item.reject(new PremierRpcError(r?.error?.code ?? "PREMIER_E_RPC", r?.error?.message ?? "The server sent no result for this call"));
+        }
+        break;
+      } catch (err) {
+        const timedOut = signal.aborted && !request.signal.aborted;
+        const again =
+          attempt < maxAttempts && (transient || timedOut)
+            ? pending.filter((item) => (retryNonIdempotent || item.idempotencyKey) && !item.signal?.aborted)
+            : [];
+        const error = timedOut ? new PremierRpcError("PREMIER_E_TIMEOUT", `No answer in ${timeoutMs} ms`, 408) : err;
+        for (const item of pending) if (!again.includes(item)) item.reject(error);
+        pending = again;
+        if (again.length === 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2)));
+        pending = pending.filter((item) => !item.signal?.aborted);
       }
-      const byId = new Map(payload.map((r) => [r?.id, r]));
-      sent.forEach((item, id) => {
-        const r = byId.get(id);
-        if (r?.ok) item.resolve(r.result);
-        else item.reject(new PremierRpcError(r?.error?.code ?? "PREMIER_E_RPC", r?.error?.message ?? "The server sent no result for this call"));
-      });
-    } catch (err) {
-      for (const item of sent) item.reject(err);
-    } finally {
-      done.abort();
     }
+    done.abort();
   }
 
   async function flushBatch(): Promise<void> {
-    try {
-      while (queue.length > 0) {
-        // A cell refuses more than 100 calls or a body larger than maxBodyBytes, so longer queues go out sequentially in chunks.
-        const batch = queue.splice(0, batching ? 100 : 1);
+    // Take what is queued now: calls made while this is in flight go out in a request of their own, without waiting.
+    const mine = queue;
+    queue = [];
+    scheduled = false;
+    while (mine.length > 0) {
+      // A cell refuses more than 100 calls or a body larger than maxBodyBytes, so longer queues go out sequentially in chunks.
+      const sent: BatchItem[] = [];
+      let bytes = 1; // the brackets, less the comma the first call does not have
+      while (mine.length > 0 && sent.length < (batching ? 100 : 1)) {
+        const item = mine.shift()!;
+        if (item.signal?.aborted) continue;
         // Each call is serialised on its own, so one that cannot be sent fails alone.
-        const sent: BatchItem[] = [];
-        const parts: string[] = [];
-        let bytes = 2; // "[]"
-        for (let i = 0; i < batch.length; i++) {
-          const item = batch[i];
-          if (item.signal?.aborted) {
-            item.reject(aborted());
-            continue;
-          }
-          let part: string;
-          try {
-            part = JSON.stringify({ id: sent.length, method: item.method, args: item.arg, idempotencyKey: item.idempotencyKey });
-          } catch (err) {
-            item.reject(new PremierRpcError("PREMIER_E_RPC_ARGS", `The argument of "${item.method}" cannot be sent as JSON: ${(err as Error).message}`, 400));
-            continue;
-          }
-          const nextBytes = bytes + encoder.encode(part).byteLength + (sent.length > 0 ? 1 : 0);
-          if (sent.length > 0 && nextBytes > maxBodyBytes) {
-            queue.unshift(...batch.slice(i));
-            break;
-          }
-          bytes = nextBytes;
-          parts.push(part);
-          sent.push(item);
+        try {
+          item.part = JSON.stringify({ id: (item.id = sent.length), method: item.method, args: item.arg, idempotencyKey: item.idempotencyKey });
+        } catch (err) {
+          item.reject(new PremierRpcError("PREMIER_E_RPC_ARGS", `The argument of "${item.method}" cannot be sent as JSON: ${(err as Error).message}`, 400));
+          continue;
         }
-        if (sent.length > 0) await sendBatch(sent, parts);
-        if (!batching) break;
+        const size = encoder.encode(item.part).byteLength + 1;
+        if (size + 1 > maxBodyBytes) {
+          item.reject(new PremierRpcError("PREMIER_E_RPC_BODY_TOO_LARGE", `"${item.method}" exceeds maxBodyBytes`, 413));
+          continue;
+        }
+        if ((bytes += size) > maxBodyBytes) {
+          mine.unshift(item);
+          break;
+        }
+        sent.push(item);
       }
-    } finally {
-      if (batching) scheduled = false;
+      if (sent.length > 0) await sendBatch(sent);
     }
   }
 
@@ -182,18 +208,36 @@ export function createPremierClient({
         reject(new PremierRpcError("PREMIER_E_RPC_ARGS", `"${method}" was given ${args.length} arguments: an RPC method takes one`, 400));
         return;
       }
+      const { signal, outputSchema } = opts;
+      let item: BatchItem;
+      const settle =
+        <V>(done: (value: V) => void) =>
+        (value: V): void => {
+          signal?.removeEventListener("abort", onAbort);
+          done(value);
+        };
+      const fail = settle(reject);
+      // Listening from the start: a call that is still queued, or still being validated, is rejected at once.
+      const onAbort = (): void => {
+        queue = queue.filter((queued) => queued !== item);
+        fail(aborted());
+      };
+      signal?.addEventListener("abort", onAbort);
       Promise.resolve()
         .then(async () => {
-          queue.push({
+          const arg = opts.inputSchema ? await validateStandardSchema(opts.inputSchema, args[0]) : args[0];
+          if (signal?.aborted) return;
+          item = {
             method,
-            arg: opts.inputSchema ? await validateStandardSchema(opts.inputSchema, args[0]) : args[0],
+            arg,
             idempotencyKey: opts.idempotencyKey,
-            signal: opts.signal,
+            signal,
             resolve: (val) => {
-              Promise.resolve(opts.outputSchema ? validateStandardSchema(opts.outputSchema, val) : (val as T)).then(resolve, reject);
+              if (!signal?.aborted) Promise.resolve(outputSchema ? validateStandardSchema(outputSchema, val) : (val as T)).then(settle(resolve), fail);
             },
-            reject,
-          });
+            reject: fail,
+          };
+          queue.push(item);
           if (!batching) {
             void flushBatch();
           } else if (!scheduled) {
@@ -201,7 +245,7 @@ export function createPremierClient({
             queueMicrotask(() => void flushBatch());
           }
         })
-        .catch(reject);
+        .catch(fail);
     });
   }
 

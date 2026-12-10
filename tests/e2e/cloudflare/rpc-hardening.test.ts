@@ -238,10 +238,16 @@ test("security R6: a request that is refused creates no Durable Object through t
   // Signed for one cell, sent to another: refused by the handler too.
   const rerouted = await signedRpc(charge, { ...signer, cellId: "tenant-a", headers: { "x-premier-cell": "attacker-made-x" } });
   assert.equal((await worker.fetch(rerouted, { CELL: ns })).status, 401);
-  // Without the key the header does not pick a cell for other routes either.
-  await worker.fetch(new Request("https://app.example/other", { headers: { "x-premier-cell": "attacker-made-y" } }), { CELL: ns });
+  // With a key ring, other paths are closed unless opened, and even then the header does not pick the cell.
+  const other = () => new Request("https://app.example/other", { headers: { "x-premier-cell": "attacker-made-y" } });
+  assert.equal((await worker.fetch(other(), { CELL: ns })).status, 404);
+  assert.equal(ns.cells.size, 0, "no Durable Object was reached");
+  const opened = createPremierWorkerHandler({ cellBindingName: "CELL", rpcKeyRing: keyRing, allowUnauthenticatedPaths: true });
+  await opened.fetch(other(), { CELL: ns });
   assert.deepEqual([...ns.cells.keys()], ["default"], "only the fixed default cell was ever reached");
   assert.deepEqual(states.get("default")!.rows(`SELECT name FROM sqlite_master`), [], "and it stored nothing");
+  const own = createPremierWorkerHandler({ cellBindingName: "CELL", rpcKeyRing: keyRing, onRequest: () => new Response("mine") });
+  assert.equal(await (await own.fetch(other(), { CELL: ns })).text(), "mine");
 
   // A cell reached directly (a Worker without the key ring on its handler) refuses without building its database.
   const direct = createWorkerdShapedState("direct");

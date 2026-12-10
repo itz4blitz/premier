@@ -7,6 +7,8 @@ import util from "node:util";
 import {
   DurableOp,
   type DurablePromise,
+  type MutateDb,
+  PREMIER_TRACK_OP,
   PremierUncompiledFrameError,
   Secret,
   SecretRef,
@@ -16,7 +18,7 @@ import {
 import { decode as cdeDecode, encode as cdeEncode, tagOf } from "@premierdev/cde";
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 
-export { ensureRuntimeSchema, MIGRATIONS, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter, type Migration } from "./schema.ts";
+export { ensureRuntimeSchema, MIGRATIONS, PREMIER_SCHEMA_VERSION, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter, type Migration } from "./schema.ts";
 export {
   createWorkerdStorageAdapter,
   type WorkerdDoStorageLike,
@@ -241,35 +243,169 @@ type OpResult = {
   inTx?: () => unknown;
 };
 
+/** Shorter secret values are not tracked: they would match ordinary text. */
+const MIN_SECRET_LENGTH = 4;
+const TEXT_ENCODER = new TextEncoder();
+const base64Of = (bytes: Uint8Array): string => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+/** The secret values themselves, per tracking set: the derived forms (Base64 slices) are too short to accuse a result with. */
+const RAW_SECRETS = new WeakMap<Set<string>, Set<string>>();
+
 function recordActiveSecret(set: Set<string> | undefined, val: string): void {
-  if (!set || val.length < 8) return;
+  if (!set || typeof val !== "string" || val.length < MIN_SECRET_LENGTH) return;
+  let raw = RAW_SECRETS.get(set);
+  if (!raw) RAW_SECRETS.set(set, (raw = new Set()));
+  raw.add(val);
   set.add(val);
   const enc = encodeURIComponent(val);
   if (enc !== val) set.add(enc);
   const jsonEsc = JSON.stringify(val).slice(1, -1);
   if (jsonEsc !== val) set.add(jsonEsc);
-  const bytes = Buffer.from(val, "utf8");
-  set.add(bytes.toString("base64"));
+  const bytes = TEXT_ENCODER.encode(val);
+  set.add(base64Of(bytes));
+  const hex = hexOf(bytes);
+  set.add(hex);
+  set.add(hex.toUpperCase());
   // Inside a longer Base64 string (`base64("user:" + secret)`) the secret starts 0, 1 or 2 bytes into a 3-byte group.
   // For each, the characters made of the secret's bits alone: at most one mixed character is left at either edge.
   for (let lead = 0; lead < 3; lead++) {
-    const b64 = Buffer.concat([new Uint8Array(lead), bytes]).toString("base64");
-    set.add(b64.slice(Math.ceil((8 * lead) / 6), Math.floor((8 * (lead + bytes.length)) / 6)));
+    const padded = new Uint8Array(lead + bytes.length);
+    padded.set(bytes, lead);
+    const slice = base64Of(padded).slice(Math.ceil((8 * lead) / 6), Math.floor((8 * (lead + bytes.length)) / 6));
+    if (slice.length >= MIN_SECRET_LENGTH) set.add(slice);
   }
 }
 
 function makeScrubber(secrets: Set<string> | undefined): (s: string) => string {
   if (!secrets || secrets.size === 0) return (s) => s;
-  const needles = [...secrets].sort((a, b) => b.length - a.length);
+  const needles = [...secrets].filter((n) => n.length >= MIN_SECRET_LENGTH).sort((a, b) => b.length - a.length);
   return (input: string) => {
     let out = typeof input === "string" ? input : String(input);
     for (const needle of needles) {
-      if (needle.length >= 8 && out.includes(needle)) {
-        out = out.replaceAll(needle, "[REDACTED:Secret]");
-      }
+      if (out.includes(needle)) out = out.replaceAll(needle, "[REDACTED:Secret]");
     }
     return out;
   };
+}
+
+function indexOfBytes(hay: Uint8Array, needle: Uint8Array): number {
+  const n = needle.length;
+  outer: for (let i = hay.indexOf(needle[0]); i >= 0 && i + n <= hay.length; i = hay.indexOf(needle[0], i + 1)) {
+    for (let j = 1; j < n; j++) if (hay[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+/**
+ * Whether a checkpoint blob holds a secret resolved while its value was produced. It scans the encoded bytes, exactly
+ * what is stored: every string, byte string, URL, RegExp, Error field and Tagged payload is in there as raw UTF-8.
+ * shortcut: a needle could match across two adjacent items' bytes; that only refuses a result, it never leaks one.
+ */
+function holdsSecret(blob: Uint8Array, secrets: Set<string>): boolean {
+  const raw = RAW_SECRETS.get(secrets);
+  // Full encodings, or the value itself however short: a short Base64 slice could match innocent text.
+  for (const n of secrets) if ((n.length >= 8 || raw?.has(n)) && indexOfBytes(blob, TEXT_ENCODER.encode(n)) >= 0) return true;
+  return false;
+}
+
+/** An abort controller that also aborts when `parent` does: a cancellation reaches every nested branch. */
+function linkedAbort(parent?: AbortSignal): AbortController & { unlink(): void } {
+  const ac = new AbortController();
+  const on = (): void => ac.abort(parent!.reason);
+  if (parent) {
+    if (parent.aborted) ac.abort(parent.reason);
+    else parent.addEventListener("abort", on, { once: true });
+  }
+  // Called once the branch settles, so a long-lived parent signal does not collect a listener per step or map item.
+  return Object.assign(ac, { unlink: () => parent?.removeEventListener("abort", on) });
+}
+
+/**
+ * Check a model's output against a Standard Schema (`~standard.validate`) and return the parsed value. Anything else
+ * passed as `schema` is for the provider (a JSON Schema in the prompt, say) and is left alone.
+ */
+async function validateWithSchema(schema: unknown, value: unknown, where: string): Promise<unknown> {
+  const std = (schema as { "~standard"?: { validate?: unknown } } | null | undefined)?.["~standard"];
+  if (typeof std?.validate !== "function") return value;
+  const r = (await (std.validate as (v: unknown) => unknown)(value)) as { value?: unknown; issues?: ReadonlyArray<{ message?: unknown }> } | null | undefined;
+  if (!r || r.issues) {
+    const detail = (r?.issues ?? []).map((i) => String(i?.message ?? "invalid")).join("; ");
+    throw coded("PREMIER_E_AI_SCHEMA_MISMATCH", `${where} returned output that does not match its schema${detail ? `: ${detail}` : ""}`);
+  }
+  return r.value;
+}
+
+const secretExposed = (what: string): Error & { code: string } =>
+  coded("PREMIER_E301", `${what} returned a value containing a secret it resolved`);
+
+// Comments become a space (so `_pre/**/mier_` cannot glue into a name); string literals become '' (their text is data);
+// SQLite quoted identifiers ("...", [...], `...`) stay intact so `--`/`/*`/`'` inside an identifier cannot desync the scan.
+const SQL_NOISE = /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'?|"(?:[^"]|"")*"?|\[[^\]]*\]?|`(?:[^`]|``)*`?/g;
+const SQL_INTERNAL = /_premier_|sqlite_(?:temp_)?(?:master|schema)|\bpragma_/i;
+// Statement-leading only: `CASE ... END` and a column named `release` are ordinary SQL.
+const SQL_CONTROL = /(?:^|;)\s*(?:EXPLAIN\s+(?:QUERY\s+PLAN\s+)?)?(?:BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE|PRAGMA|ATTACH|DETACH|VACUUM)\b/i;
+
+/**
+ * Fails SQL that names Premier's own tables or SQLite's catalog, or that controls the transaction or the database:
+ * user code reaches only the cell's tables, inside the runtime's transaction.
+ */
+function sandboxedDb(storage: DoStorageAdapter): MutateDb {
+  const guard = (sql: unknown): string => {
+    const text = String(sql);
+    const code = text.replace(SQL_NOISE, (m) => (m[0] === "'" ? "''" : m[0] === '"' || m[0] === "[" || m[0] === "`" ? m : " "));
+    if (SQL_INTERNAL.test(code) || SQL_CONTROL.test(code)) {
+      throw coded("PREMIER_E_INTERNAL_TABLE_ACCESS", "Premier's _premier_* tables, SQLite's catalog and transaction or database control are off limits");
+    }
+    return text;
+  };
+  // Keys under `_premier` hold the runtime's own state (the schema watermark); other KV names like "commit" are allowed.
+  const key = (k: unknown): string => {
+    const s = String(k);
+    if (s.toLowerCase().startsWith("_premier")) {
+      throw coded("PREMIER_E_INTERNAL_TABLE_ACCESS", "Premier's _premier* KV keys are off limits");
+    }
+    return s;
+  };
+  return Object.freeze({
+    kv: Object.freeze({
+      get: (k: string) => storage.kv.get(key(k)),
+      put: (k: string, v: unknown) => storage.kv.put(key(k), v),
+      delete: (k: string) => storage.kv.delete(key(k)),
+    }),
+    exec: (sql: string) => storage.exec(guard(sql)),
+    run: (sql: string, params?: unknown[]) => storage.run(guard(sql), params),
+    get: (sql: string, params?: unknown[]) => storage.get(guard(sql), params),
+    all: (sql: string, params?: unknown[]) => storage.all(guard(sql), params),
+  });
+}
+
+/** A failure the runtime gives up on: a compensation that kept failing, or an execution whose turns kept throwing. */
+export type PremierLifecycleEvent = {
+  type: "dead_letter";
+  executionId: string;
+  reason: "compensation_failed" | "turn_attempts_exhausted";
+  /** The compensation's label, for `compensation_failed`. */
+  label?: string;
+  error: { name: string; message: string; code?: string };
+};
+
+export interface PremierCellRuntimeOptions {
+  storage: DoStorageAdapter;
+  clock: { now(): number };
+  secrets?: Record<string, string>;
+  handlers?: Record<string, (arg: unknown, ctx: unknown) => unknown>;
+  mockAi?: Record<string, unknown>;
+  maxBudgetNanos?: bigint;
+  strictPurity?: boolean;
+  /** How many executions one `alarm()` drives at the same time (default 16). */
+  maxConcurrentAlarmTurns?: number;
+  /** Workflow steps one turn runs before it yields to the next alarm (default 1000). */
+  maxStepsPerTurn?: number;
+  /** Runs of a compensation that throws before it is failed for good (default 3). */
+  maxCompensationAttempts?: number;
+  /** Told about failures the runtime gives up on. It must not throw; whatever it throws is ignored. */
+  onLifecycleEvent?: (event: PremierLifecycleEvent) => void;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -329,11 +465,14 @@ export class IsolateMemoryLeaseTable {
 }
 
 export function parseDurationMs(d: string | number): number {
-  if (typeof d === "number") return d;
-  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/.exec(String(d).trim());
-  if (!m) throw new Error(`Invalid Premier duration: ${d}`);
-  const mult = ({ ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[m[2]];
-  return Math.round(Number(m[1]) * mult);
+  let ms = Number.NaN;
+  if (typeof d === "number") ms = d;
+  else if (typeof d === "string") {
+    const m = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/.exec(String(d).trim());
+    if (m) ms = Math.round(Number(m[1]) * ({ ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[m[2]]);
+  }
+  if (!Number.isFinite(ms) || ms < 0) throw coded("PREMIER_E_INVALID_DURATION", `Invalid Premier duration: ${String(d)}`);
+  return ms;
 }
 
 function deterministicUuid(execId: string, seq: number): string {
@@ -421,10 +560,25 @@ export class PremierCellRuntime {
   readonly mockAi: Record<string, unknown>;
   readonly strictPurity: boolean;
   maxBudgetNanos: bigint;
+  readonly maxConcurrentAlarmTurns: number;
+  readonly maxStepsPerTurn: number;
+  readonly maxCompensationAttempts: number;
+  readonly onLifecycleEvent?: (event: PremierLifecycleEvent) => void;
+  /** The latest registered build of each workflow, by name: what a new execution starts on. */
   readonly workflows = new Map<string, CompiledWorkflow>();
+  /** Every registered build by `name\0replayHash`, so executions started on an older build drain on it beside the newer one. */
+  readonly #byReplayHash = new Map<string, CompiledWorkflow>();
   readonly crashHooks = new Map<string, () => void>();
   readonly #activeTurnIds = new Map<string, symbol>();
   readonly #turnQueues = new Map<string, Promise<unknown>>();
+  /** The running turn's abort controller per execution: a cancellation aborts the step or model call in flight. */
+  readonly #turnAborts = new Map<string, AbortController>();
+  /** Executions whose last turn stopped at `maxStepsPerTurn` with work left, for `alarm()` to leave to the next alarm. */
+  readonly #yielded = new Set<string>();
+  /** Compensations running now, by execution and key: a nested race's settle and its outer race's never run one twice. */
+  readonly #activeComps = new Map<string, Promise<void>>();
+  #registeredScrubber: ((s: string) => string) | null = null;
+  #scrubberKey = "";
   /** DurableOps created during the current synchronous step or map callback, to catch operations that were never awaited. */
   #opTracker: DurableOp[] | null = null;
   /** False from construction (a cold start) until its first alarm has picked up the turns the eviction cut off. */
@@ -438,15 +592,15 @@ export class PremierCellRuntime {
     mockAi = {},
     maxBudgetNanos = 5_000_000_000n,
     strictPurity = true,
-  }: {
-    storage: DoStorageAdapter;
-    clock: { now(): number };
-    secrets?: Record<string, string>;
-    handlers?: Record<string, (arg: unknown, ctx: unknown) => unknown>;
-    mockAi?: Record<string, unknown>;
-    maxBudgetNanos?: bigint;
-    strictPurity?: boolean;
-  }) {
+    maxConcurrentAlarmTurns = 16,
+    maxStepsPerTurn = 1000,
+    maxCompensationAttempts = 3,
+    onLifecycleEvent,
+  }: PremierCellRuntimeOptions) {
+    const atLeastOne = (name: string, n: number): number => {
+      if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be a finite number of at least 1, got ${n}`);
+      return Math.floor(n);
+    };
     this.storage = storage;
     this.clock = clock;
     this.secrets = secrets;
@@ -454,16 +608,60 @@ export class PremierCellRuntime {
     this.mockAi = mockAi;
     this.maxBudgetNanos = maxBudgetNanos;
     this.strictPurity = strictPurity;
+    this.maxConcurrentAlarmTurns = atLeastOne("maxConcurrentAlarmTurns", maxConcurrentAlarmTurns);
+    this.maxStepsPerTurn = atLeastOne("maxStepsPerTurn", maxStepsPerTurn);
+    this.maxCompensationAttempts = atLeastOne("maxCompensationAttempts", maxCompensationAttempts);
+    this.onLifecycleEvent = onLifecycleEvent;
     ensureRuntimeSchema(this.storage);
   }
 
-  register(compiledWorkflow: CompiledWorkflow): CompiledWorkflow {
+  register(compiledWorkflow: CompiledWorkflow, opts?: { keepPreviousVersions?: boolean }): CompiledWorkflow {
     if (!compiledWorkflow || compiledWorkflow.$kind !== "premier.compiled") {
       throw new PremierUncompiledFrameError("Expected a premier_lower compiled workflow");
     }
     registerCompiledWorkflow(compiledWorkflow);
+    if (!opts?.keepPreviousVersions) {
+      const prefix = `${compiledWorkflow.name}\0`;
+      for (const key of this.#byReplayHash.keys()) {
+        if (key.startsWith(prefix)) this.#byReplayHash.delete(key);
+      }
+    }
     this.workflows.set(compiledWorkflow.name, compiledWorkflow);
+    this.#byReplayHash.set(`${compiledWorkflow.name}\0${replayHashOf(compiledWorkflow)}`, compiledWorkflow);
     return compiledWorkflow;
+  }
+
+  /** Register a workflow version alongside previously registered builds of the same name so in-flight runs drain safely. */
+  registerVersion(compiledWorkflow: CompiledWorkflow): CompiledWorkflow {
+    return this.register(compiledWorkflow, { keepPreviousVersions: true });
+  }
+
+  /** The build an execution runs on: the one with the replay hash it stored, else the latest of its name (which may then block it). */
+  #workflowFor(exec: Record<string, unknown>): CompiledWorkflow | undefined {
+    const name = String(exec.durable_name);
+    return (exec.replay_plan_hash != null && this.#byReplayHash.get(`${name}\0${String(exec.replay_plan_hash)}`)) || this.workflows.get(name);
+  }
+
+  #emit(event: PremierLifecycleEvent): void {
+    try {
+      this.onLifecycleEvent?.(event);
+    } catch {
+      // an observer cannot break the runtime
+    }
+  }
+
+  /** Scrubs every secret value the runtime holds: for errors recorded where no step's own resolved secrets are known. */
+  #scrub(s: string): string {
+    // Rebuilt when the secrets map changed, so a rotated or added secret is never left unscrubbed.
+    const vals = Object.values(this.secrets).filter((v) => typeof v === "string");
+    const key = JSON.stringify(vals);
+    if (!this.#registeredScrubber || key !== this.#scrubberKey) {
+      const all = new Set<string>();
+      for (const v of vals) recordActiveSecret(all, v);
+      this.#registeredScrubber = makeScrubber(all);
+      this.#scrubberKey = key;
+    }
+    return this.#registeredScrubber(s);
   }
 
   /**
@@ -499,7 +697,8 @@ export class PremierCellRuntime {
   }
 
   startExecution(executionId: string, compiledWorkflow: CompiledWorkflow, input: unknown): void {
-    this.register(compiledWorkflow);
+    // Kept beside earlier builds: a run still draining on v1 must not lose its build because v2 started.
+    if (!this.#byReplayHash.has(`${compiledWorkflow.name}\0${replayHashOf(compiledWorkflow)}`)) this.registerVersion(compiledWorkflow);
     const now = this.clock.now();
     const initialSlots: Record<string, unknown> = Object.create(null);
     if (compiledWorkflow.inputSlot) initialSlots[compiledWorkflow.inputSlot] = input;
@@ -550,25 +749,161 @@ export class PremierCellRuntime {
     return woke;
   }
 
-  requestCancel(executionId: string): void {
+  requestCancel(executionId: string, opts?: { force?: boolean }): void {
+    const force = opts?.force === true;
+    let abort = false;
     this.storage.transactionSync(() => {
       // A cancellation already on its way out through a finally block is left alone: unwinding again from inside the block would drop the rest of it.
       const at = this.storage.get(
-        `SELECT f.pc, f.unwind_cde, e.durable_name FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id WHERE f.execution_id = ? AND f.fiber_id = 'root'`,
+        `SELECT f.pc, f.unwind_cde, f.status AS fiber, e.durable_name, e.replay_plan_hash, e.status FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id WHERE f.execution_id = ? AND f.fiber_id = 'root'`,
         [executionId],
       );
-      const wf = at && this.workflows.get(String(at.durable_name));
-      if (at && wf) {
-        for (let p = this.#pendingUnwind(wf, at.unwind_cde, Number(at.pc)); p; p = this.#pendingUnwind(wf, p.outer, Number(at.pc))) {
-          if (p.t === 4) return;
+      if (!at) return;
+      const wf = this.#workflowFor(at);
+      const compatible = Boolean(wf && replayHashOf(wf) === (at.replay_plan_hash ?? replayHashOf(wf)));
+      if (at.status === "BLOCKED") {
+        // A build that can run it is loaded: unblock it and let the turn unwind it like any cancellation.
+        if (compatible && at.fiber !== "COMPENSATING") {
+          this.storage.run(`UPDATE _premier_executions SET status = 'RUNNING', error_cde = NULL WHERE execution_id = ?`, [executionId]);
+        } else if (compatible) {
+          // A rollback blocked mid-way whose build is back: it finishes its remaining compensations, force or not.
+          this.storage.run(`UPDATE _premier_executions SET status = 'RUNNING', error_cde = NULL WHERE execution_id = ?`, [executionId]);
+          return;
+        } else if (force) {
+          // Operator explicitly forced cancellation of a blocked execution whose build is not loaded.
+          this.#cancelBlocked(executionId);
+          return;
+        } else {
+          // Preserve BLOCKED + queue CANCELLING so finally/compensate still run once the compatible build is loaded.
+          // A cancellation already inside its finally block is left alone (same check as below, on the stored chain).
+          if (this.#cancelInFinally(at, wf, compatible)) return;
+          if (at.fiber === "READY" || at.fiber === "WAITING") {
+            this.storage.run(
+              `UPDATE _premier_fibers SET status = 'CANCELLING', pending_comp = 'CANCEL', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root' AND status IN ('READY', 'WAITING')`,
+              [executionId],
+            );
+          }
+          return;
         }
+      } else if (at.status !== "RUNNING") {
+        return;
+      } else if (force && !compatible) {
+        this.#cancelBlocked(executionId);
+        return;
       }
+      if (this.#cancelInFinally(at, wf, compatible)) return;
       // A rollback that is already running, or an execution that ended, is left alone.
+      if (at.fiber !== "READY" && at.fiber !== "WAITING") return;
       this.storage.run(
         `UPDATE _premier_fibers SET status = 'CANCELLING', pending_comp = 'CANCEL', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root' AND status IN ('READY', 'WAITING')`,
         [executionId],
       );
+      abort = true;
     });
+    // The step or model call in flight sees its signal abort; what it does with that is up to it.
+    if (abort) this.#turnAborts.get(executionId)?.abort(new Error("Cancelled"));
+  }
+
+  /** Whether the stored unwind chain holds a cancellation (`t === 4`) whose finally block is still running. */
+  #cancelInFinally(at: Record<string, unknown>, wf: CompiledWorkflow | undefined, compatible: boolean): boolean {
+    if (at.unwind_cde == null) return false;
+    try {
+      if (wf && compatible) {
+        for (let p = this.#pendingUnwind(wf, at.unwind_cde, Number(at.pc)); p; p = this.#pendingUnwind(wf, p.outer, Number(at.pc))) if (p.t === 4) return true;
+        return false;
+      }
+      // No matching build to say where its finally blocks end: any stored cancellation counts as one still running.
+      for (let p = decodeSafe(at.unwind_cde as ArrayLike<number>) as Unwind | null | undefined; p; p = p.outer) if (p.t === 4) return true;
+      return false;
+    } catch {
+      // A chain that cannot be read is left alone rather than clobbered.
+      return true;
+    }
+  }
+
+  /** End an execution no loaded build can run as CANCELLED. Its compensations stay as they are: their code is not loaded. */
+  #cancelBlocked(executionId: string): void {
+    const recorded: RecordedError = {
+      name: "CancelledError",
+      code: "PREMIER_E_CANCELLED_BLOCKED",
+      message: `PREMIER_E_CANCELLED_BLOCKED: "${executionId}" was cancelled while blocked; no compensation or finally ran`,
+    };
+    const now = this.clock.now();
+    this.storage.run(`UPDATE _premier_executions SET status = 'CANCELLED', error_cde = ?, retry_at_ms = NULL, drive_failures = 0, updated_at_ms = ? WHERE execution_id = ?`, [
+      encodeSafe(recorded),
+      now,
+      executionId,
+    ]);
+    this.storage.run(`UPDATE _premier_fibers SET status = 'CANCELLED', pending_comp = NULL, wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+  }
+
+  /** Executions in this cell, oldest id first; `cursor` is the last `executionId` of the previous page. */
+  listExecutions(opts: { status?: string; limit?: number; cursor?: string } = {}): Array<{
+    executionId: string;
+    durableName: string;
+    status: string;
+    activeGeneration: number;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }> {
+    const limit = Math.min(Math.max(1, Math.floor(Number(opts.limit ?? 100)) || 100), 1000);
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (opts.status !== undefined) {
+      where.push("status = ?");
+      params.push(opts.status);
+    }
+    if (opts.cursor !== undefined) {
+      where.push("execution_id > ?");
+      params.push(opts.cursor);
+    }
+    return this.storage
+      .all(
+        `SELECT execution_id, durable_name, status, active_generation, created_at_ms, updated_at_ms FROM _premier_executions ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY execution_id LIMIT ?`,
+        [...params, limit],
+      )
+      .map((r) => ({
+        executionId: String(r.execution_id),
+        durableName: String(r.durable_name),
+        status: String(r.status),
+        activeGeneration: Number(r.active_generation),
+        createdAtMs: Number(r.created_at_ms),
+        updatedAtMs: Number(r.updated_at_ms),
+      }));
+  }
+
+  /** Every stored row of one execution, as stored (CDE columns stay encoded), for debugging and support tooling. */
+  inspectExecution(executionId: string): {
+    execution: Record<string, unknown>;
+    fiber: Record<string, unknown> | null;
+    steps: Record<string, unknown>[];
+    compensations: Record<string, unknown>[];
+    events: Record<string, unknown>[];
+    aiLedger: Record<string, unknown>[];
+  } | null {
+    const execution = this.storage.get(`SELECT * FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+    if (!execution) return null;
+    const rows = (sql: string) => this.storage.all(sql, [executionId]);
+    return {
+      execution,
+      fiber: this.storage.get(`SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]) ?? null,
+      steps: rows(`SELECT * FROM _premier_steps WHERE execution_id = ? ORDER BY step_key`),
+      compensations: rows(`SELECT * FROM _premier_compensations WHERE execution_id = ? ORDER BY comp_seq`),
+      events: rows(`SELECT * FROM _premier_events WHERE execution_id = ? ORDER BY event_seq`),
+      aiLedger: rows(`SELECT * FROM _premier_ai_ledger WHERE execution_id = ? ORDER BY created_at_ms, entry_id`),
+    };
+  }
+
+  /** Delete executions that ended (COMPLETED, FAILED, CANCELLED) before `olderThanMs`, with all their rows. Returns how many. */
+  pruneTerminalExecutions(olderThanMs: number): number {
+    const ids = this.storage
+      .all(`SELECT execution_id FROM _premier_executions WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED') AND updated_at_ms < ?`, [olderThanMs])
+      .map((r) => String(r.execution_id));
+    const tables = ["_premier_fibers", "_premier_steps", "_premier_compensations", "_premier_events", "_premier_ai_ledger", "_premier_generations", "_premier_timers", "_premier_executions"];
+    this.storage.transactionSync(() => {
+      for (const id of ids) for (const t of tables) this.storage.run(`DELETE FROM ${t} WHERE execution_id = ?`, [id]);
+    });
+    return ids.length;
   }
 
   getExecutionState(executionId: string): ExecutionSnapshot | null {
@@ -591,25 +926,48 @@ export class PremierCellRuntime {
     };
   }
 
-  /** Run the execution until it parks or ends. Turns for one execution run one at a time, whoever calls. */
+  /**
+   * Run the execution until it parks or ends, or until `maxStepsPerTurn` steps ran (then it is due again at once).
+   * Turns for one execution run one at a time, whoever calls.
+   */
   driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
-    const run = () =>
-      this.#driveTurn(executionId).then(
-        (state) => {
-          this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = NULL WHERE execution_id = ? AND retry_at_ms IS NOT NULL`, [executionId]);
-          this.syncAlarm();
-          return state;
-        },
-        (err) => {
-          // An injected crash is the process dying: nothing runs after it.
-          if (!isCrash(err)) {
-            this.#turnFailed(executionId, err);
+    const run = () => {
+      const info = { yielded: false };
+      const ac = new AbortController();
+      this.#turnAborts.set(executionId, ac);
+      this.#yielded.delete(executionId);
+      return this.#driveTurn(executionId, info, ac.signal)
+        .finally(() => {
+          if (this.#turnAborts.get(executionId) === ac) this.#turnAborts.delete(executionId);
+        })
+        .then(
+          (state) => {
+            // A turn that yielded keeps the retry time it set: that is what makes it due again.
+            if (info.yielded) {
+              this.#yielded.add(executionId);
+              this.storage.run(`UPDATE _premier_executions SET drive_failures = 0 WHERE execution_id = ?`, [executionId]);
+            } else {
+              this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = NULL WHERE execution_id = ? AND retry_at_ms IS NOT NULL`, [executionId]);
+            }
             this.syncAlarm();
-          }
-          throw err;
-        },
-      );
-    const next = (this.#turnQueues.get(executionId) ?? Promise.resolve()).then(run);
+            return state;
+          },
+          (err) => {
+            // An injected crash is the process dying: nothing runs after it.
+            if (!isCrash(err)) {
+              this.#turnFailed(executionId, err);
+              this.syncAlarm();
+            }
+            throw err;
+          },
+        );
+    };
+    return this.#enqueue(executionId, run);
+  }
+
+  /** Run `work` after everything already queued for the execution, and before anything queued later. */
+  #enqueue<T>(executionId: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.#turnQueues.get(executionId) ?? Promise.resolve()).then(work);
     const tail = next.catch(() => {}).finally(() => {
       if (this.#turnQueues.get(executionId) === tail) this.#turnQueues.delete(executionId);
     });
@@ -622,7 +980,7 @@ export class PremierCellRuntime {
    * off (not parked, not ended, no turn of this isolate running them), and blocked ones, because a cold start is the
    * one moment the loaded build can have changed. One whose turn threw is not here: it waits for its retry time.
    */
-  #interrupted(): string[] {
+  #interrupted(limit = -1): string[] {
     // Each half is an index search (idx_exec_blocked, idx_fibers_status): the cost does not grow with finished executions.
     return this.storage
       .all(
@@ -630,7 +988,11 @@ export class PremierCellRuntime {
          UNION
          SELECT f.execution_id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
           WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL
-         ORDER BY id`,
+         UNION
+         SELECT c.execution_id FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id
+          WHERE c.status = 'LOSER' AND e.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+         ORDER BY id LIMIT ?`,
+        [limit < 0 ? -1 : limit + this.#turnQueues.size],
       )
       .map((r) => String(r.id))
       .filter((id) => !this.#turnQueues.has(id));
@@ -647,65 +1009,98 @@ export class PremierCellRuntime {
       Number.MAX_SAFE_INTEGER,
       Number.MAX_SAFE_INTEGER,
     ])?.t;
-    const at = !this.#recovered && this.#interrupted().length ? this.clock.now() : next == null ? null : Number(next);
-    // Optional on the adapter: without it a finished cell keeps a stale alarm that fires once for nothing.
-    const storage = this.storage as DoStorageAdapter & { deleteAlarm?(): void };
-    if (at === null) storage.deleteAlarm?.();
-    else storage.setAlarm(at);
+    const at = !this.#recovered && this.#interrupted(1).length ? this.clock.now() : next == null ? null : Number(next);
+    if (at === null) this.storage.deleteAlarm?.();
+    else this.storage.setAlarm(at);
+  }
+
+  /** Resolves once every alarm write issued so far has reached the platform (a no-op on a synchronous storage). */
+  async flushAlarms(): Promise<void> {
+    await this.storage.flushAlarms?.();
   }
 
   /**
    * What the Durable Object's `alarm()` does: drive every execution whose wake or retry time has come, then re-arm.
-   * Returns how many turns it drove. They run side by side (each execution still one turn at a time), so a slow step
-   * holds back only its own execution. One that throws does not stop the others; `#turnFailed` says when it is tried again.
+   * Returns how many turns it drove. They run side by side, at most `maxConcurrentAlarmTurns` at once (each execution
+   * still one turn at a time), so a slow step holds back only its own execution. One that throws does not stop the
+   * others; `#turnFailed` says when it is tried again. One that yields at `maxStepsPerTurn` waits for the next alarm.
    */
   async alarm(): Promise<number> {
     const running = new Set<Promise<void>>();
+    /** Yielded during this alarm: due again at once, but left to the next alarm so this one ends. */
+    const deferred = new Set<string>();
+    const backlog: string[] = [];
+    /** Turns this alarm launched (already in `running`) or already waits on: one waiter per busy execution. */
+    const mine = new Set<string>();
+    let active = 0;
     let driven = 0;
     let crashed: unknown;
-    const idle = (r: Record<string, unknown>): boolean => !this.#turnQueues.has(String(r.id));
+    const max = this.maxConcurrentAlarmTurns;
+    const candidate = (id: string): boolean => !this.#turnQueues.has(id) && !deferred.has(id);
+    // Only as many rows as could be driven, plus the ones that will be skipped: never the whole due set.
+    const dueRows = (bound: number, limit: number) =>
+      this.storage.all(`SELECT t, id FROM (${DUE_SQL}) ORDER BY t, id LIMIT ?`, [bound, bound, limit + this.#turnQueues.size + deferred.size]);
+    const launch = (id: string): void => {
+      driven++;
+      active++;
+      mine.add(id);
+      const turn: Promise<void> = this.driveTurn(id)
+        .then(
+          () => {
+            if (this.#yielded.delete(id)) deferred.add(id);
+          },
+          (err) => {
+            if (isCrash(err)) crashed ??= err;
+            else console.error(`Premier alarm: execution "${id}" could not be driven`, err);
+          },
+        )
+        .finally(() => {
+          active--;
+          mine.delete(id);
+          running.delete(turn);
+        });
+      running.add(turn);
+    };
     const driveDue = (): void => {
       const now = this.clock.now();
-      const rows = this.storage.all(`SELECT id FROM (${DUE_SQL}) ORDER BY t, id`, [now, now]);
+      const rows = dueRows(now, Math.max(0, max - active));
       // Due, but a caller's turn has it: stay open until that turn ends, then look again. Returning now would re-arm to a time already past.
       for (const r of rows) {
-        const busy = this.#turnQueues.get(String(r.id));
-        if (busy) {
-          const wait: Promise<void> = busy.then(() => void running.delete(wait));
+        const id = String(r.id);
+        const busy = this.#turnQueues.get(id);
+        if (busy && !deferred.has(id) && !mine.has(id)) {
+          mine.add(id);
+          const wait: Promise<void> = busy.then(() => {
+            mine.delete(id);
+            running.delete(wait);
+          });
           running.add(wait);
         }
       }
-      const due = rows.filter(idle).map((r) => String(r.id));
-      if (!this.#recovered) due.push(...this.#interrupted());
+      for (const r of rows) if (active < max && candidate(String(r.id))) launch(String(r.id));
+      // A cold start's cut-off turns, as many as there is room for; the rest wait for a turn to end.
+      if (!this.#recovered) backlog.push(...this.#interrupted());
       this.#recovered = true;
-      for (const id of due) {
-        driven++;
-        const turn: Promise<void> = this.driveTurn(id)
-          .then(
-            () => {},
-            (err) => {
-              if (isCrash(err)) crashed ??= err;
-              else console.error(`Premier alarm: execution "${id}" could not be driven`, err);
-            },
-          )
-          .finally(() => running.delete(turn));
-        running.add(turn);
-      }
+      const waiting = backlog.splice(0).filter(candidate);
+      while (waiting.length && active < max) launch(waiting.shift()!);
+      backlog.push(...waiting);
     };
     driveDue();
     // The platform delivers no second alarm while this one is open. So while a slow step keeps it open, whatever
     // comes due meanwhile is driven from here, at its time, instead of waiting for that step.
     while (running.size && !crashed) {
-      const next = this.storage.all(`SELECT t, id FROM (${DUE_SQL}) ORDER BY t`, [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]).find(idle)?.t;
+      const next = dueRows(Number.MAX_SAFE_INTEGER, 1).find((r) => candidate(String(r.id)))?.t;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const racers: Promise<void>[] = [...running];
-      if (next != null) racers.push(new Promise((wake) => (timer = setTimeout(wake, Math.min(Math.max(0, Number(next) - this.clock.now()), 0x7fffffff)))));
+      // At the cap only a turn ending makes room, so there is no time to wait for.
+      if (next != null && active < max) racers.push(new Promise((wake) => (timer = setTimeout(wake, Math.min(Math.max(0, Number(next) - this.clock.now()), 0x7fffffff)))));
       await Promise.race(racers);
       clearTimeout(timer);
       driveDue();
     }
     if (crashed) throw crashed;
     this.syncAlarm();
+    await this.flushAlarms();
     return driven;
   }
 
@@ -716,6 +1111,7 @@ export class PremierCellRuntime {
    */
   #turnFailed(executionId: string, err: unknown): void {
     const now = this.clock.now();
+    let deadLetter: RecordedError | undefined;
     this.storage.transactionSync(() => {
       const row = this.storage.get(
         `SELECT e.status, e.drive_failures AS n, e.retry_at_ms AS retry, f.status AS fiber FROM _premier_executions e JOIN _premier_fibers f ON f.execution_id = e.execution_id AND f.fiber_id = 'root' WHERE e.execution_id = ?`,
@@ -733,13 +1129,14 @@ export class PremierCellRuntime {
         ]);
         return;
       }
-      const cause = recordableError(err, (s) => s);
+      const cause = recordableError(err, (s) => this.#scrub(s));
       const recorded: RecordedError = {
         name: "TurnError",
         code: "PREMIER_E_TURN_FAILED",
         message: `PREMIER_E_TURN_FAILED: execution "${executionId}" could not be driven after ${n} attempts: ${cause.message}`,
         cause,
       };
+      deadLetter = recorded;
       if (row.fiber === "COMPENSATING") {
         this.storage.run(`UPDATE _premier_executions SET status = 'FAILED', error_cde = ?, drive_failures = 0, retry_at_ms = NULL, updated_at_ms = ? WHERE execution_id = ?`, [
           encodeSafe(recorded),
@@ -753,6 +1150,9 @@ export class PremierCellRuntime {
       // The rollback gets its own count, and its first turn is due now.
       this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = ? WHERE execution_id = ?`, [now, executionId]);
     });
+    if (deadLetter) {
+      this.#emit({ type: "dead_letter", executionId, reason: "turn_attempts_exhausted", error: { name: deadLetter.name, message: deadLetter.message, code: deadLetter.code } });
+    }
   }
 
   /** From here on the execution only rolls back and then ends: nothing in the workflow gets to handle what `unwindBlob` holds. */
@@ -812,10 +1212,10 @@ export class PremierCellRuntime {
    * A turn. State or a return value that no checkpoint can hold would fail every later turn the same way, so it ends
    * the execution instead: whatever the failed write was part of is rolled back with it, and the rollback runs.
    */
-  async #driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
+  async #driveTurn(executionId: string, info: { yielded: boolean }, signal: AbortSignal): Promise<ExecutionSnapshot | null> {
     while (true) {
       try {
-        return await this.#turn(executionId);
+        return await this.#turn(executionId, info, signal);
       } catch (err) {
         if (!isCodecError(err)) throw err;
         const fib = this.storage.get(
@@ -830,7 +1230,7 @@ export class PremierCellRuntime {
     }
   }
 
-  async #turn(executionId: string): Promise<ExecutionSnapshot | null> {
+  async #turn(executionId: string, info: { yielded: boolean }, signal: AbortSignal): Promise<ExecutionSnapshot | null> {
     this.storage.transactionSync(() => {
       this.storage.run(
         `UPDATE _premier_executions SET wake_count = wake_count + 1, updated_at_ms = ? WHERE execution_id = ?`,
@@ -838,7 +1238,10 @@ export class PremierCellRuntime {
       );
     });
 
+    let stepsInTurn = 0;
     while (true) {
+      // Every pass of this loop starts from what is stored, so the turn can stop at any pass: past the cap it yields
+      // and the execution is due again at once, leaving the isolate to other executions and other alarms.
       let exec: Record<string, unknown> | undefined;
       let fib: Record<string, unknown> | undefined;
       this.storage.transactionSync(() => {
@@ -846,9 +1249,20 @@ export class PremierCellRuntime {
         fib = this.storage.get(`SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
       });
       if (!exec || !fib || exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
+        // A race loser that committed after its run ended, and that a crash kept from being undone: undo it now if its build matches.
+        const done = exec ? this.#workflowFor(exec) : undefined;
+        if (done && exec && replayHashOf(done) === (exec.replay_plan_hash ?? replayHashOf(done))) {
+          await this.#runCompensations(executionId, done, `status = 'LOSER'`, [], new Set());
+        }
         return this.getExecutionState(executionId);
       }
-      const wf = this.workflows.get(String(exec.durable_name));
+      // Checked after the terminal statuses, so an execution that just ended is never marked as yielded.
+      if (++stepsInTurn > this.maxStepsPerTurn) {
+        this.storage.run(`UPDATE _premier_executions SET retry_at_ms = ? WHERE execution_id = ? AND status = 'RUNNING'`, [this.clock.now(), executionId]);
+        info.yielded = true;
+        return this.getExecutionState(executionId);
+      }
+      const wf = this.#workflowFor(exec);
       if (!wf) {
         // Like a build that cannot read the frame: nothing runs, and a build that has the workflow again carries on.
         this.#block(
@@ -1053,7 +1467,7 @@ export class PremierCellRuntime {
         if (!(op instanceof DurableOp)) {
           throw new PremierUncompiledFrameError(`Expected cold DurableOp at PC ${frame.$pc}`);
         }
-        const suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root");
+        const suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal);
         if (suspendResult.parked) return this.getExecutionState(executionId);
         if (suspendResult.continuedAsNew) continue;
         if (suspendResult.threw) {
@@ -1100,7 +1514,7 @@ export class PremierCellRuntime {
     nextInput: unknown,
   ): { ok: true } | { ok: false; error: Error } {
     const pending = this.storage.get(
-      `SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status = 'PENDING'`,
+      `SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status IN ('PENDING', 'LOSER')`,
       [executionId],
     );
     if (pending && Number(pending.cnt) > 0) {
@@ -1121,11 +1535,19 @@ export class PremierCellRuntime {
         `INSERT INTO _premier_generations (execution_id, generation, archived_at) VALUES (?, ?, ?)`,
         [executionId, activeGen, now],
       );
-      // Reclaim prior-generation rows so long-running continueAsNew loops stay O(1) in SQLite storage.
+      // Reclaim prior-generation rows so long-running continueAsNew loops stay O(1) in SQLite storage. Events not yet
+      // consumed are kept for the next generation, and AI spend is rolled up into one row: the budget is per execution.
       this.storage.run(`DELETE FROM _premier_steps WHERE execution_id = ?`, [executionId]);
-      this.storage.run(`DELETE FROM _premier_events WHERE execution_id = ?`, [executionId]);
+      this.storage.run(`DELETE FROM _premier_events WHERE execution_id = ? AND consumed = 1`, [executionId]);
       this.storage.run(`DELETE FROM _premier_compensations WHERE execution_id = ?`, [executionId]);
+      const spent = this.#committedAiNanos(executionId);
       this.storage.run(`DELETE FROM _premier_ai_ledger WHERE execution_id = ?`, [executionId]);
+      if (spent > 0n) {
+        this.storage.run(
+          `INSERT INTO _premier_ai_ledger (entry_id, execution_id, label, status, reserved_nanos, settled_nanos, created_at_ms) VALUES (?, ?, '__prior_generations__', 'SETTLED', ?, ?, ?)`,
+          [`${executionId}:spent-before-g${nextGen}`, executionId, spent.toString(), spent.toString(), now],
+        );
+      }
       this.storage.run(`DELETE FROM _premier_timers WHERE execution_id = ?`, [executionId]);
       this.storage.run(
         `UPDATE _premier_executions SET active_generation = ?, updated_at_ms = ? WHERE execution_id = ?`,
@@ -1137,6 +1559,16 @@ export class PremierCellRuntime {
       );
     });
     return { ok: true };
+  }
+
+  /** AI spend the execution is committed to: settled costs, and the worst case of calls whose cost is not known. */
+  #committedAiNanos(executionId: string): bigint {
+    let committed = 0n;
+    for (const r of this.storage.all(`SELECT status, reserved_nanos, settled_nanos FROM _premier_ai_ledger WHERE execution_id = ?`, [executionId])) {
+      if (r.status === "REFUNDED") continue;
+      committed += r.status === "SETTLED" ? BigInt(String(r.settled_nanos)) : BigInt(String(r.reserved_nanos));
+    }
+    return committed;
   }
 
   #nextEvent(executionId: string, eventName: string, activeGen: number): Record<string, unknown> | undefined {
@@ -1193,7 +1625,12 @@ export class PremierCellRuntime {
     }
 
     if (kind === "sleep") {
-      const wakeAt = this.clock.now() + parseDurationMs(payload.duration as string | number);
+      let wakeAt: number;
+      try {
+        wakeAt = this.clock.now() + parseDurationMs(payload.duration as string | number);
+      } catch (error) {
+        return { parked: false, threw: true, error };
+      }
       const compJson = frame.$comp ? JSON.stringify(frame.$comp) : null;
       this.storage.transactionSync(() => {
         this.storage.run(
@@ -1209,7 +1646,13 @@ export class PremierCellRuntime {
       if (this.#nextEvent(executionId, eventName, activeGen)) {
         return { parked: false, inTx: () => this.#takeEvent(executionId, eventName, activeGen)?.payload };
       }
-      const wakeAt = payload.timeout ? this.clock.now() + parseDurationMs(payload.timeout as string | number) : null;
+      let wakeAt: number | null = null;
+      try {
+        // `timeout: 0` is a timeout too: it fires on the next turn unless the event is already there.
+        if (payload.timeout !== undefined && payload.timeout !== null) wakeAt = this.clock.now() + parseDurationMs(payload.timeout as string | number);
+      } catch (error) {
+        return { parked: false, threw: true, error };
+      }
       const compJson = frame.$comp ? JSON.stringify(frame.$comp) : null;
       this.storage.transactionSync(() => {
         this.storage.run(
@@ -1221,7 +1664,7 @@ export class PremierCellRuntime {
     }
 
     if (kind === "mutate") {
-      const apply = (): unknown => (payload.fn as (s: DoStorageAdapter, a: unknown) => unknown)(this.storage, payload.args);
+      const apply = (): unknown => (payload.fn as (s: MutateDb, a: unknown) => unknown)(sandboxedDb(this.storage), payload.args);
       // The root fiber commits the effect together with its frame checkpoint.
       if (fiberId === "root") return { parked: false, inTx: apply };
       // A branch has no checkpoint until the whole group settles, so its effect commits with a row that says it
@@ -1292,15 +1735,7 @@ export class PremierCellRuntime {
           // One ledger row per provider call: a row a dead call left RESERVED keeps counting at its worst case.
           const call = Number(row?.attempts ?? 0) + 1;
           if (call > 1) entryId = `${stepKey}#${call}`;
-          const spentRows = this.storage.all(
-            `SELECT status, reserved_nanos, settled_nanos FROM _premier_ai_ledger WHERE execution_id = ?`,
-            [executionId],
-          );
-          let committed = 0n;
-          for (const r of spentRows) {
-            if (r.status === "REFUNDED") continue;
-            committed += r.status === "SETTLED" ? BigInt(String(r.settled_nanos)) : BigInt(String(r.reserved_nanos));
-          }
+          const committed = this.#committedAiNanos(executionId);
           if (committed + worstCaseNanos > this.maxBudgetNanos) {
             throw Object.assign(new Error(`AI budget cap exceeded: ${committed + worstCaseNanos} > ${this.maxBudgetNanos} usd_nanos`), {
               code: "PREMIER_E_AI_BUDGET_EXCEEDED",
@@ -1330,11 +1765,7 @@ export class PremierCellRuntime {
 
       const activeSecrets = new Set<string>();
       const secretResolver = this.#makeSecretResolver(activeSecrets);
-      const ac = new AbortController();
-      if (branchAbortSignal) {
-        if (branchAbortSignal.aborted) ac.abort(branchAbortSignal.reason);
-        else branchAbortSignal.addEventListener("abort", () => ac.abort(branchAbortSignal.reason), { once: true });
-      }
+      const ac = linkedAbort(branchAbortSignal);
 
       let out: unknown;
       let costNanos: bigint | undefined;
@@ -1343,9 +1774,9 @@ export class PremierCellRuntime {
       let answered = false;
       let preFlightError = false;
       try {
-        const opts = payload.opts as { provider?: (o: unknown) => Promise<{ output?: unknown; costNanos?: bigint }> } | undefined;
+        const opts = payload.opts as { provider?: (o: unknown) => Promise<{ output?: unknown; costNanos?: bigint }>; schema?: unknown } | undefined;
         const callOpts = { ...(opts ?? {}), secret: secretResolver, signal: ac.signal };
-        if (label in this.mockAi) {
+        if (Object.hasOwn(this.mockAi, label)) {
           const mock = this.mockAi[label];
           out =
             typeof mock === "function"
@@ -1353,7 +1784,8 @@ export class PremierCellRuntime {
               : mock;
         } else if (typeof opts?.provider === "function") {
           const r = await stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () => opts.provider!(callOpts));
-          out = r?.output ?? r;
+          // `{ output: null }` is an answer of null, not a missing output.
+          out = r !== null && typeof r === "object" && "output" in r ? r.output : r;
           if (r?.costNanos !== undefined) {
             let parsedCost: bigint;
             try {
@@ -1372,7 +1804,9 @@ export class PremierCellRuntime {
         }
         answered = true;
         if (out instanceof Secret) throw new Error("PREMIER_E301: durableGenerate cannot return a raw Secret<T>");
+        out = await validateWithSchema(opts?.schema, out, `durableGenerate("${label}")`);
         outBlob = encodeSafe(out);
+        if (holdsSecret(outBlob, activeSecrets)) throw secretExposed(`durableGenerate("${label}")`);
       } catch (err) {
         if (isCrash(err)) {
           activeSecrets.clear();
@@ -1380,6 +1814,7 @@ export class PremierCellRuntime {
         }
         failure = recordableError(err, makeScrubber(activeSecrets));
       } finally {
+        ac.unlink();
         activeSecrets.clear();
       }
 
@@ -1399,7 +1834,7 @@ export class PremierCellRuntime {
         );
       });
       this.maybeCrash(`after-generate:${label}`);
-      return failure ? { parked: false, threw: true, error: thrown(failure) } : { parked: false, value: out };
+      return failure ? { parked: false, threw: true, error: thrown(failure) } : { parked: false, value: decodeSafe(outBlob!) };
     }
 
     if (kind === "step") {
@@ -1409,6 +1844,9 @@ export class PremierCellRuntime {
       const retry = payload.retry as { maxAttempts?: number; backoffMs?: number } | undefined;
       const maxAttempts = retry?.maxAttempts ?? 1;
       const backoffMs = retry?.backoffMs ?? 0;
+      if (typeof maxAttempts !== "number" || !Number.isFinite(maxAttempts) || maxAttempts < 1 || typeof backoffMs !== "number" || !Number.isFinite(backoffMs) || backoffMs < 0) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_STEP_RETRY_INVALID", `ctx.step("${label}") needs retry.maxAttempts >= 1 and retry.backoffMs >= 0, both finite`) };
+      }
       const where = [executionId, fiberId, stepKey];
       let comp: ReturnType<typeof compensationRef>;
       let capturesBlob: Uint8Array | null = null;
@@ -1421,7 +1859,7 @@ export class PremierCellRuntime {
       }
 
       const existing = this.storage.get(
-        `SELECT status, attempts, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+        `SELECT status, attempts, runs, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
         where,
       );
       if (existing?.status === "COMPLETED") {
@@ -1436,6 +1874,22 @@ export class PremierCellRuntime {
       if (backoffMs > 0 && fiberId !== "root") {
         const msg = `PREMIER_E_RETRY_BACKOFF_IN_BRANCH: step "${label}" uses retry.backoffMs inside ctx.all/race/map, where a step cannot wait durably; drop backoffMs or move the step out`;
         return { parked: false, threw: true, error: Object.assign(new Error(msg), { code: "PREMIER_E_RETRY_BACKOFF_IN_BRANCH" }) };
+      }
+      // Poison pill: every start of the body is counted before it runs. One crash in flight is recovered from (the
+      // body runs again); a body that keeps taking the process down (out of memory, say) is failed instead of re-run forever.
+      if (existing?.status === "RUNNING" && Number(existing.runs ?? 0) >= maxAttempts + 1) {
+        const recorded: RecordedError = {
+          name: "StepPoisonedError",
+          code: "PREMIER_E_STEP_POISONED",
+          message: `PREMIER_E_STEP_POISONED: step "${label}" never finished in ${Number(existing.runs)} runs`,
+        };
+        this.storage.transactionSync(() => {
+          this.storage.run(`UPDATE _premier_steps SET status = 'FAILED', error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [encodeSafe(recorded), ...where]);
+          // The body ran, maybe in part: its undo is owed, with no result to hand it.
+          if (comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true);
+        });
+        if (comp) branchComps?.push(stepKey);
+        return { parked: false, threw: true, error: thrown(recorded) };
       }
 
       // Record RUNNING without advancing rng_seq/pc: a crash before the step commits re-enters the same PC with the same ctx.uuid() values.
@@ -1461,16 +1915,16 @@ export class PremierCellRuntime {
       while (true) {
         attempt++;
         const beforeBytes = this.strictPurity && fiberId === "root" ? encodeSafe(frame.s) : null;
+        this.storage.transactionSync(() => {
+          this.storage.run(`UPDATE _premier_steps SET runs = runs + 1 WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
+        });
+        const ac = linkedAbort(branchAbortSignal);
         try {
-          const ac = new AbortController();
-          if (branchAbortSignal) {
-            if (branchAbortSignal.aborted) ac.abort(branchAbortSignal.reason);
-            else branchAbortSignal.addEventListener("abort", () => ac.abort(branchAbortSignal.reason), { once: true });
-          }
           res = await stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () =>
             (payload.run as (s: unknown) => unknown)({ idempotencyKey, attempt, signal: ac.signal, secret: secretResolver }),
           );
         } catch (err) {
+          ac.unlink();
           if (isCrash(err)) {
             activeSecrets.clear();
             throw err;
@@ -1492,6 +1946,7 @@ export class PremierCellRuntime {
           activeSecrets.clear();
           return { parked: true };
         }
+        ac.unlink();
         ran = true;
         this.maybeCrash(`after-run:${label}`);
         // The body ran, so nothing from here on may run it again: a result that cannot be kept fails the step for good.
@@ -1499,7 +1954,9 @@ export class PremierCellRuntime {
           if (beforeBytes) verifyDeepOuterPurity(label, beforeBytes, frame.s);
           if (res instanceof Secret) throw new Error("PREMIER_E301: ctx.step cannot return a raw Secret<T>");
           // A sibling may have aborted the group meanwhile; this step still happened, so it is stored like any other.
-          encodedRes = encodeSafe(res);
+          const blob = encodeSafe(res);
+          if (holdsSecret(blob, activeSecrets)) throw secretExposed(`ctx.step("${label}")`);
+          encodedRes = blob;
         } catch (err) {
           failure = isCodecError(err)
             ? Object.assign(new Error(`step "${label}" returned a value that cannot be checkpointed: ${err.message}`), { name: "CdeError", code: err.code })
@@ -1508,6 +1965,11 @@ export class PremierCellRuntime {
         break;
       }
 
+      // A branch that outlived its run (a race loser after continueAsNew or a prune) writes nothing into a newer generation.
+      if (fiberId !== "root" && !this.#genLive(executionId, activeGen)) {
+        activeSecrets.clear();
+        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.step("${label}") finished after its generation ended; nothing was recorded`) };
+      }
       if (!encodedRes) {
         const recorded = recordableError(failure, makeScrubber(activeSecrets));
         activeSecrets.clear();
@@ -1535,7 +1997,7 @@ export class PremierCellRuntime {
       if (comp) branchComps?.push(stepKey);
       activeSecrets.clear();
       this.maybeCrash(`after-step:${label}`);
-      return { parked: false, value: res };
+      return { parked: false, value: decodeSafe(encodedRes!) };
     }
 
     if (kind === "all") {
@@ -1544,25 +2006,30 @@ export class PremierCellRuntime {
         return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", "ctx.all expects an array of durable operations") };
       }
       const ops = payload.ops as DurableOp[];
-      const ac = new AbortController();
+      const ac = linkedAbort(branchAbortSignal);
       const perBranchComps: string[][] = ops.map(() => []);
-      const settled = await Promise.all(
-        ops.map((childOp, idx) =>
-          this.#handleSuspendOp(
-            executionId,
-            wf,
-            frame,
-            childOp,
-            activeGen,
-            `${fiberId}.all.${idx}`,
-            ac.signal,
-            perBranchComps[idx],
-          ).then((res) => {
-            if (res.threw && !ac.signal.aborted) ac.abort(res.error);
-            return res;
-          }),
-        ),
-      );
+      let settled: OpResult[];
+      try {
+        settled = await Promise.all(
+          ops.map((childOp, idx) =>
+            this.#handleSuspendOp(
+              executionId,
+              wf,
+              frame,
+              childOp,
+              activeGen,
+              `${fiberId}.all.${idx}`,
+              ac.signal,
+              perBranchComps[idx],
+            ).then((res) => {
+              if (res.threw && !ac.signal.aborted) ac.abort(res.error);
+              return res;
+            }),
+          ),
+        );
+      } finally {
+        ac.unlink();
+      }
       this.#orderBranchCompensations(executionId, perBranchComps, branchComps);
 
       const firstFailure = settled.find((r) => r.threw);
@@ -1577,10 +2044,13 @@ export class PremierCellRuntime {
       const ops = payload.ops as DurableOp[];
       const raceKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, "__race__");
       const raceWhere = [executionId, fiberId, raceKey];
+      // The branches' fiber ids name this race site, so two races of one fiber never see each other's rows. No `_`
+      // in it: that is a LIKE wildcard.
+      const racePrefix = `${fiberId}.race.g${activeGen}-p${frame.$pc}-l${frame.$loop}`;
       // A loser that completed anyway did work nobody wants: its compensations run now, not at some later rollback.
       // One that fails is noted on the race's own row, so the race throws for it after a crash as well.
       const settleLosers = async (value: unknown): Promise<OpResult> => {
-        await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${fiberId}.race.%`], new Set(), (failure) =>
+        await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${racePrefix}.%`], new Set(), (failure) =>
           this.storage.run(`UPDATE _premier_steps SET error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [encodeSafe(failure), ...raceWhere]),
         );
         const failed = this.storage.get(`SELECT error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, raceWhere)?.error_cde;
@@ -1594,20 +2064,17 @@ export class PremierCellRuntime {
       if (existingWinner && existingWinner.status === "COMPLETED") {
         // Restore winner compensation keys on crash replay (critical when ctx.race is nested inside ctx.all)
         // and mark any late-settling loser compensations as LOSER.
-        const winMatch = /:win:(\d+)$/.exec(String(existingWinner.idempotency_key ?? ""));
-        const winFiberPrefix = winMatch ? `${fiberId}.race.${winMatch[1]}` : null;
         const pendingRaceComps = this.storage.all(
           `SELECT fiber_id, comp_key FROM _premier_compensations
            WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' AND comp_key IS NOT NULL
            ORDER BY comp_seq ASC`,
-          [executionId, `${fiberId}.race.%`],
+          [executionId, `${racePrefix}.%`],
         );
         const lateLoserKeys: string[] = [];
         for (const row of pendingRaceComps) {
           const fid = String(row.fiber_id);
           const key = String(row.comp_key);
-          const isWinner = winFiberPrefix === null || fid === winFiberPrefix || fid.startsWith(`${winFiberPrefix}.`);
-          if (isWinner) branchComps?.push(key);
+          if (this.#onWinningPath(executionId, fid, fiberId.length)) branchComps?.push(key);
           else lateLoserKeys.push(key);
         }
         if (lateLoserKeys.length > 0) {
@@ -1624,7 +2091,7 @@ export class PremierCellRuntime {
       }
       if (ops.length === 0) return { parked: false, threw: true, error: new Error("Empty ctx.race") };
 
-      const ac = new AbortController();
+      const ac = linkedAbort(branchAbortSignal);
       const perBranchComps: string[][] = ops.map(() => []);
       const settled: Array<OpResult | undefined> = new Array(ops.length);
       let winnerIdx = -1;
@@ -1645,7 +2112,7 @@ export class PremierCellRuntime {
           frame,
           childOp,
           activeGen,
-          `${fiberId}.race.${idx}`,
+          `${racePrefix}.${idx}`,
           ac.signal,
           perBranchComps[idx],
         ).then(
@@ -1659,26 +2126,7 @@ export class PremierCellRuntime {
             } else if (winnerIdx === -1 && remaining === 0) {
               resolveRace();
             } else if (winnerCommitted && idx !== winnerIdx && perBranchComps[idx].length > 0) {
-              // Uncooperative loser finished after the race already returned: mark and compensate its work cleanly.
-              try {
-                this.storage.transactionSync(() => {
-                  for (const key of perBranchComps[idx]) {
-                    this.storage.run(
-                      `UPDATE _premier_compensations SET status = 'LOSER' WHERE execution_id = ? AND comp_key = ? AND status = 'PENDING'`,
-                      [executionId, key],
-                    );
-                  }
-                });
-                void this.#runCompensations(
-                  executionId,
-                  wf,
-                  `status = 'LOSER' AND (fiber_id = ? OR fiber_id LIKE ?)`,
-                  [`${fiberId}.race.${idx}`, `${fiberId}.race.${idx}.%`],
-                  new Set(),
-                ).catch(() => {});
-              } catch {
-                // Storage may already be closed if the runtime shut down after the winner completed.
-              }
+              this.#settleLateLoser(executionId, wf, activeGen, perBranchComps[idx], `${racePrefix}.${idx}`);
             }
             return res;
           },
@@ -1695,6 +2143,9 @@ export class PremierCellRuntime {
       } catch (err) {
         for (const p of branchPromises) void p.catch(() => {});
         throw err;
+      } finally {
+        // Losers were aborted with the winner (or all settled): a later cancel has nothing left to reach through it.
+        ac.unlink();
       }
       if (winnerIdx === -1) return settled[0] ?? { parked: false, threw: true, error: new Error("Empty ctx.race") };
 
@@ -1715,6 +2166,9 @@ export class PremierCellRuntime {
       winnerCommitted = true;
 
       const winVal = settled[winnerIdx]!.value;
+      if (!this.#genLive(executionId, activeGen)) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `race "${raceKey}" finished after generation ${activeGen} ended`) };
+      }
       this.storage.transactionSync(() => {
         this.storage.run(
           `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde)
@@ -1730,12 +2184,19 @@ export class PremierCellRuntime {
     }
 
     if (kind === "map") {
+      if (!Array.isArray(payload.items)) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_MAP_INVALID", "ctx.map items must be an array") };
+      }
+      const rawConcurrency = (payload.opts as { concurrency?: unknown } | undefined)?.concurrency ?? 4;
+      if (typeof payload.fn !== "function" || typeof rawConcurrency !== "number" || !Number.isFinite(rawConcurrency) || rawConcurrency < 1) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_MAP_INVALID", `ctx.map needs a callback and a concurrency >= 1 (got ${String(rawConcurrency)})`) };
+      }
       const items = payload.items as unknown[];
       const fn = payload.fn as (item: unknown, idx: number) => DurableOp;
-      const concurrency = Math.max(1, Number((payload.opts as { concurrency?: number } | undefined)?.concurrency ?? 4));
+      const concurrency = Math.floor(rawConcurrency);
       const results: unknown[] = new Array(items.length);
       const perItemComps: string[][] = items.map(() => []);
-      const ac = new AbortController();
+      const ac = linkedAbort(branchAbortSignal);
       let cursor = 0;
       let firstErr: { parked: boolean; threw?: boolean; error?: unknown } | null = null;
 
@@ -1788,7 +2249,7 @@ export class PremierCellRuntime {
       };
 
       const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
-      await Promise.all(workers);
+      await Promise.all(workers).finally(() => ac.unlink());
       this.#orderBranchCompensations(executionId, perItemComps, branchComps);
 
       if (firstErr) return firstErr;
@@ -1796,6 +2257,55 @@ export class PremierCellRuntime {
     }
 
     throw new Error(`Unsupported DurableOp kind: ${kind}`);
+  }
+
+  /**
+   * A race loser that completed after the race returned: its compensations are marked LOSER in storage at once (a
+   * rollback or a cold start finds them), then run after the turn in flight, in this execution's turn queue.
+   */
+  #settleLateLoser(executionId: string, wf: CompiledWorkflow, activeGen: number, keys: readonly string[], branchFiber: string): void {
+    try {
+      this.storage.transactionSync(() => {
+        // Pruned or continued as new: its rows went with its generation, and nothing is written into the next one.
+        if (!this.#genLive(executionId, activeGen)) return;
+        for (const key of keys) {
+          this.storage.run(`UPDATE _premier_compensations SET status = 'LOSER' WHERE execution_id = ? AND comp_key = ? AND status = 'PENDING'`, [executionId, key]);
+        }
+      });
+    } catch (err) {
+      // The isolate is gone (a crash): the compensations stay PENDING and the rollback or the race's replay settles them.
+      if (!isCrash(err)) console.error(`Premier: could not mark the late race loser of execution "${executionId}"`, err);
+      return;
+    }
+    this.#enqueue(executionId, () =>
+      this.#runCompensations(executionId, wf, `status = 'LOSER' AND (fiber_id = ? OR fiber_id LIKE ?)`, [branchFiber, `${branchFiber}.%`], new Set()),
+    ).catch((err) => {
+      // A failure is already stored on the compensation row (and reported as a dead letter); this is the crash case.
+      if (!isCrash(err)) console.error(`Premier: compensations of a late race loser of execution "${executionId}" did not settle`, err);
+    });
+  }
+
+  /** Whether the execution still exists and is still in generation `gen`. */
+  #genLive(executionId: string, gen: number): boolean {
+    return Number(this.storage.get(`SELECT active_generation AS g FROM _premier_executions WHERE execution_id = ?`, [executionId])?.g) === gen;
+  }
+
+  /**
+   * Whether every race a branch fiber id passes through, from `from` on, picked that branch. Each `.race.gG-pP-lL.B`
+   * segment names the race (its fiber id before the segment, generation, pc, loop) and the branch B taken in it.
+   */
+  #onWinningPath(executionId: string, fid: string, from: number): boolean {
+    const seg = /\.race\.g(\d+)-p(\d+)-l(\d+)\.(\d+)/g;
+    seg.lastIndex = from;
+    for (let m = seg.exec(fid); m; m = seg.exec(fid)) {
+      const raceFiber = fid.slice(0, m.index);
+      const key = deterministicStepKey(executionId, Number(m[1]), raceFiber, Number(m[2]), Number(m[3]), "__race__");
+      const row = this.storage.get(`SELECT status, idempotency_key FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [executionId, raceFiber, key]);
+      const win = row?.status === "COMPLETED" ? /:win:(\d+)$/.exec(String(row.idempotency_key ?? ""))?.[1] : undefined;
+      // An undecided inner race has no loser yet; a decided one that picked another branch makes this one a loser.
+      if (win !== undefined && win !== m[4]) return false;
+    }
+    return true;
   }
 
   /** Store a compensation. `key` is where in the run it was registered, so doing it again after a crash changes nothing. */
@@ -1854,37 +2364,89 @@ export class PremierCellRuntime {
         [executionId, ...params],
       );
       if (!row) return;
-      const name = String(row.handler_name);
-      const label = String(row.label);
-      let failure: RecordedError | undefined;
-      try {
-        const cctx = { secret, storage: this.storage, idempotencyKey: `comp:${String(row.comp_key ?? row.comp_seq)}`, ...(row.no_result ? { resultUnavailable: true } : {}) };
-        const arg = decodeSafe(row.args_cde as ArrayLike<number>);
-        if (row.captures_cde != null) {
-          const fn = wf.compensations && Object.hasOwn(wf.compensations, name) ? wf.compensations[name] : undefined;
-          if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `workflow "${wf.name}" has no compiled compensation "${name}"`);
-          await fn(decodeSafe(row.captures_cde as ArrayLike<number>) as Record<string, unknown>, arg, cctx);
-        } else {
-          const fn = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
-          if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `no handler "${name}" is registered with the runtime`);
-          await fn(arg, cctx);
-        }
-      } catch (err) {
-        if (isCrash(err)) throw err;
-        failure = recordableError(err, makeScrubber(activeSecrets));
+      const ck = `${executionId}\0${String(row.comp_key ?? `#${String(row.comp_seq)}`)}`;
+      const busy = this.#activeComps.get(ck);
+      if (busy) {
+        // Another settle is running this one: wait for it, then look again at what it left.
+        await busy;
+        continue;
       }
-      this.storage.transactionSync(() => {
-        this.storage.run(`UPDATE _premier_compensations SET status = ?, error_cde = ? WHERE comp_seq = ?`, [
-          failure ? "FAILED" : "EXECUTED",
-          failure ? encodeSafe(failure) : null,
-          row.comp_seq,
-        ]);
-        if (failure) {
-          onFailedInTx?.({ name: "CompensationError", code: "PREMIER_E_COMPENSATION_FAILED", message: `PREMIER_E_COMPENSATION_FAILED: ${label} did not run: ${failure.message}` });
-        }
-      });
-      this.maybeCrash(`after-comp:${label}`);
+      let release!: () => void;
+      this.#activeComps.set(ck, new Promise<void>((r) => (release = r)));
+      try {
+        // A transient failure leaves the row selected, so the loop runs it again.
+        await this.#runCompensation(executionId, wf, row, activeSecrets, secret, onFailedInTx);
+      } finally {
+        this.#activeComps.delete(ck);
+        release();
+      }
     }
+  }
+
+  /** One run of one compensation row. True when it failed transiently and is to run again. */
+  async #runCompensation(
+    executionId: string,
+    wf: CompiledWorkflow,
+    row: Record<string, unknown>,
+    activeSecrets: Set<string>,
+    secret: (ref: unknown) => Secret<string>,
+    onFailedInTx?: (failure: RecordedError) => void,
+  ): Promise<boolean> {
+    const name = String(row.handler_name);
+    const label = String(row.label);
+    const prior = Number(row.attempts ?? 0);
+    // Checked before counting, so a poisoned row ends with attempts = maxCompensationAttempts.
+    const poisoned = prior >= this.maxCompensationAttempts;
+    const attempts = poisoned ? prior : prior + 1;
+    let failure: RecordedError | undefined;
+    let permanent = false;
+    // Counted before it runs, so one that keeps killing the process still reaches its limit.
+    if (!poisoned) this.storage.transactionSync(() => this.storage.run(`UPDATE _premier_compensations SET attempts = ? WHERE comp_seq = ?`, [attempts, row.comp_seq]));
+    try {
+      if (poisoned) {
+        permanent = true;
+        throw coded("PREMIER_E_COMPENSATION_POISONED", `${label} was started ${prior} times without finishing`);
+      }
+      const cctx = { secret, storage: sandboxedDb(this.storage), idempotencyKey: `comp:${String(row.comp_key ?? row.comp_seq)}`, ...(row.no_result ? { resultUnavailable: true } : {}) };
+      const arg = decodeSafe(row.args_cde as ArrayLike<number>);
+      if (row.captures_cde != null) {
+        const fn = wf.compensations && Object.hasOwn(wf.compensations, name) ? wf.compensations[name] : undefined;
+        if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `workflow "${wf.name}" has no compiled compensation "${name}"`);
+        await fn(decodeSafe(row.captures_cde as ArrayLike<number>) as Record<string, unknown>, arg, cctx);
+      } else {
+        const fn = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
+        if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `no handler "${name}" is registered with the runtime`);
+        await fn(arg, cctx);
+      }
+    } catch (err) {
+      if (isCrash(err)) throw err;
+      failure = recordableError(err, (s) => makeScrubber(activeSecrets)(this.#scrub(s)));
+      // A missing handler or a poisoned one will not get better by running again.
+      const code = codeOf(err);
+      permanent ||= code === "PREMIER_E_COMPENSATION_HANDLER_MISSING" || code === "PREMIER_E_UNCOMPILED_COMPENSATION";
+    }
+    // A transient failure leaves the row selected (its status unchanged) and it runs again at once, up to the limit.
+    const retry = failure && !permanent && attempts < this.maxCompensationAttempts;
+    this.storage.transactionSync(() => {
+      if (retry) {
+        this.storage.run(`UPDATE _premier_compensations SET error_cde = ? WHERE comp_seq = ?`, [encodeSafe(failure), row.comp_seq]);
+        return;
+      }
+      this.storage.run(`UPDATE _premier_compensations SET status = ?, error_cde = ? WHERE comp_seq = ?`, [
+        failure ? "FAILED" : "EXECUTED",
+        failure ? encodeSafe(failure) : null,
+        row.comp_seq,
+      ]);
+      if (failure) {
+        onFailedInTx?.({ name: "CompensationError", code: "PREMIER_E_COMPENSATION_FAILED", message: `PREMIER_E_COMPENSATION_FAILED: ${label} did not run: ${failure.message}` });
+      }
+    });
+    if (retry) return true;
+    if (failure) {
+      this.#emit({ type: "dead_letter", executionId, reason: "compensation_failed", label, error: { name: failure.name, message: failure.message, code: failure.code } });
+    }
+    this.maybeCrash(`after-comp:${label}`);
+    return false;
   }
 
   /**
@@ -1925,7 +2487,7 @@ export class PremierCellRuntime {
       });
     };
     // A thrown value no checkpoint can hold is kept as the Error it would be recorded as.
-    const recorded = comp.recorded ?? recordableError(comp.error, (s) => s);
+    const recorded = comp.recorded ?? recordableError(comp.error, (s) => this.#scrub(s));
     const encodeUnwind = (region?: number, outer?: Unwind | null): Uint8Array => {
       try {
         return encodeSafe({ t: comp.t, error: comp.error, region, recorded, outer });
@@ -2003,7 +2565,7 @@ export class PremierCellRuntime {
     await this.#runCompensations(executionId, wf, `status IN ('PENDING', 'LOSER')`, [], activeSecrets);
     activeSecrets.clear();
 
-    const cause = comp.recorded ?? recordableError(comp.error, (s) => s);
+    const cause = comp.recorded ?? recordableError(comp.error, (s) => this.#scrub(s));
     const failed = this.storage.all(
       `SELECT label, error_cde FROM _premier_compensations WHERE execution_id = ? AND status = 'FAILED' ORDER BY comp_seq DESC`,
       [executionId],
@@ -2067,6 +2629,11 @@ export class PremierCellRuntime {
       }
     };
     return {
+      // How `durableGenerate` (or another helper outside ctx) reports the op it built, so one never awaited is caught.
+      [PREMIER_TRACK_OP]: (op: DurableOp) => {
+        assertTick();
+        return this.#trackOp(op);
+      },
       uuid: () => {
         assertTick();
         const id = deterministicUuid(executionId, frame.$rng);

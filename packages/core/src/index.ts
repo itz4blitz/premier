@@ -5,6 +5,11 @@ export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
 export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
 /** Same symbol as `CDE_TAG` in @premierdev/cde: the codec writes a CBOR tag only for objects with a method under it, which data cannot carry. */
 export const PREMIER_CDE_TAG: unique symbol = Symbol.for("premier.cde.tag") as never;
+/**
+ * A method the runtime puts on the durable `ctx` under this symbol. A helper outside `ctx` that builds a DurableOp
+ * (`durableGenerate`) hands it over, so an operation created but never awaited is reported like a `ctx.*` one.
+ */
+export const PREMIER_TRACK_OP: unique symbol = Symbol.for("premier.track.op") as never;
 declare const __durable: unique symbol;
 declare const __durableOnly: unique symbol;
 const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
@@ -29,6 +34,22 @@ export interface MutateDb {
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
 }
 
+/** What a compensation (a step's `compensate`, or an `onRollback` handler) gets as its last argument. */
+export interface CompensationContext {
+  secret: (ref: SecretRef) => Secret<string>;
+  /** Stable across re-runs of the same compensation: it runs at least once, and again after a crash. */
+  idempotencyKey: string;
+  /** The cell's own tables; Premier's internal `_premier_*` tables are refused. */
+  storage: MutateDb;
+  /** The step's body finished but its result could not be stored: the compensation's argument is then undefined. */
+  resultUnavailable?: true;
+}
+
+/**
+ * Inside `ctx.all`, `ctx.race` and `ctx.map` a branch cannot park: `sleep` and `waitEvent` there fail with
+ * PREMIER_E_WAIT_IN_BRANCH, `continueAsNew` with PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH, and a step's `retry.backoffMs`
+ * with PREMIER_E_RETRY_BACKOFF_IN_BRANCH. Await them before or after the group.
+ */
 export interface DurableContext {
   step<T>(label: string, fn: (stepCtx: DurableStepContext) => Promise<T> | T): DurablePromise<T>;
   step<T>(
@@ -37,16 +58,26 @@ export interface DurableContext {
       run: (stepCtx: DurableStepContext) => Promise<T> | T;
       // Runs at least once: after a crash it runs again, with the same idempotencyKey. What it returns is ignored.
       // `resultUnavailable` is true when `run` finished but its result could not be stored: `result` is then undefined.
-      compensate?: (result: T, ctx: { secret: (ref: SecretRef) => Secret<string>; idempotencyKey: string; resultUnavailable?: true }) => unknown;
+      compensate?: (result: T, ctx: CompensationContext) => unknown;
       /** A failed attempt is retried up to `maxAttempts` in total, each after a durable wait of `backoffMs` (default: at once). */
       retry?: { maxAttempts?: number; backoffMs?: number };
       /** Handed to `run` as `idempotencyKey` in place of the key derived from the step's position. */
       idempotencyKey?: string;
     },
   ): DurablePromise<T>;
+  /** `db` reaches the cell's own tables only: SQL naming a `_premier_*` table throws PREMIER_E_INTERNAL_TABLE_ACCESS. */
   mutate<T, A = undefined>(label: string, fn: (db: MutateDb, args: A) => T, args?: A): DurablePromise<T>;
-  onRollback(label: string, fn?: (...args: unknown[]) => unknown, args?: unknown): void;
+  /**
+   * Registers an undo that runs if the execution rolls back (it fails or is cancelled), newest first. `fn` gets `args`
+   * and a CompensationContext; without `fn`, the runtime handler named `onRollback:<label>` runs.
+   */
+  onRollback<A = unknown>(label: string, fn?: (args: A, ctx: CompensationContext) => unknown, args?: A): void;
+  /** A durable timer: `duration` is milliseconds or `"<n>ms|s|m|h|d"`, finite and not negative. Not allowed inside all/race/map. */
   sleep(label: string, duration: string | number): DurablePromise<void>;
+  /**
+   * Parks until `eventName` is delivered (an event that came earlier is taken at once). With `timeout` (0 included)
+   * it throws PREMIER_E_WAIT_TIMEOUT once that much time has passed. Not allowed inside all/race/map.
+   */
   waitEvent<T = unknown>(label: string, eventName: string, opts?: { timeout?: string | number }): DurablePromise<T>;
   now(): DurablePromise<number>;
   random(): number;
@@ -54,6 +85,7 @@ export interface DurableContext {
   secret(keyName: string): SecretRef;
   all<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T[]>;
   race<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
+  /** `items` must be an array and `concurrency` (default 4) a finite number of at least 1. */
   map<T, R>(items: readonly T[], fn: (item: T, index: number) => DurablePromise<R>, opts?: { concurrency?: number }): DurablePromise<R[]>;
   continueAsNew(nextInput: unknown): DurablePromise<never>;
 }

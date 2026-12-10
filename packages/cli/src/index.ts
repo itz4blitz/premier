@@ -16,8 +16,17 @@ export interface CompilerEnvelope<T = Record<string, unknown>> {
   exitCode: number;
   durationMs: number;
   data: T;
-  diagnostics: Array<{ code: string; message: string }>;
+  diagnostics: Array<{ code: string; message: string; start?: { line?: number; col_utf16?: number }; suggested_fix?: string | null }>;
 }
+
+/** `data` of a compile envelope. A refused file has none of it. */
+export type CompileResult = {
+  file?: string;
+  functions?: unknown[];
+  jsCode?: string;
+  outPath?: string | null;
+  sourceMap?: string;
+};
 
 /**
  * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premierdev/compiler-<os>-<cpu>`
@@ -115,10 +124,10 @@ export function checkFile(filePath: string): CompilerEnvelope {
   return envelope(["check", filePath, "--json"]);
 }
 
-export function compileFile(filePath: string, outPath?: string): CompilerEnvelope {
+export function compileFile(filePath: string, outPath?: string): CompilerEnvelope<CompileResult> {
   const args = ["compile", filePath, "--json"];
   if (outPath) args.push("-o", outPath);
-  return envelope(args);
+  return envelope(args) as CompilerEnvelope<CompileResult>;
 }
 
 export function inspectFile(filePath: string, diffPath: string | null = null): CompilerEnvelope {
@@ -198,6 +207,15 @@ export function emitCloudflareConfig({
     if (ctr.image !== undefined) entry.image = ctr.image;
     if (ctr.images !== undefined) entry.images = ctr.images;
     normalizedContainers.push(entry);
+  }
+
+  // Both are written into the file as bare code, so anything but an identifier would be broken or injected source.
+  for (const c of cells) {
+    for (const key of ["className", "binding"] as const) {
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c[key])) {
+        throw new Error(`PREMIER_E_CONFIG: cell ${key} ${JSON.stringify(c[key])} is not a JavaScript identifier`);
+      }
+    }
   }
 
   const exportLines = cells.map(

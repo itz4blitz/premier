@@ -216,11 +216,18 @@ test("F2 (probe D): a compensation that throws, or whose handler is gone, is rec
   assert.match(st?.error?.message ?? "", /compensate:N/);
   assert.match(st?.error?.message ?? "", /compensate:B/);
   assert.equal((st?.error?.cause as { message?: string })?.message, "C failed");
-  assert.deepEqual(log, ["run:C", "compensate:B", "compensate:A"]);
+  // B's failure may be transient, so it runs up to maxCompensationAttempts (3); N's missing handler is not retried.
+  const expected = ["run:C", "compensate:B", "compensate:B", "compensate:B", "compensate:A"];
+  assert.deepEqual(log, expected);
   assert.deepEqual(comps(rt), ["compensate:A=EXECUTED", "compensate:B=FAILED", "compensate:N=FAILED"]);
+  assert.deepEqual(rt.storage.all(`SELECT label, attempts FROM _premier_compensations ORDER BY comp_seq`).map((r) => `${r.label}:${r.attempts}`), [
+    "compensate:A:1",
+    "compensate:B:3",
+    "compensate:N:1",
+  ]);
   await rt.runtime.driveTurn(h.executionId);
   await rt.simulateEviction(h);
-  assert.deepEqual(log, ["run:C", "compensate:B", "compensate:A"], "a finished rollback is not run again");
+  assert.deepEqual(log, expected, "a finished rollback is not run again");
   rt.close();
 });
 

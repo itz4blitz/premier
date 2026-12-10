@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT OR Apache-2.0
+import fs from "node:fs";
+import path from "node:path";
 import { inspectFile, runCompiler, type CompilerEnvelope } from "./index.ts";
 
 const HELP = `Usage: premier <command> <file> [options]
@@ -12,8 +14,9 @@ Commands:
   lock-verify <file>              Check the integrity hash of a types.lock file
 
 Options:
-  --json      Print the result as one JSON object
-  -h, --help  Show this help
+  --json         Print the result as one JSON object
+  -h, --help     Show this help
+  -v, --version  Print the version of @premierdev/cli
 
 Exit codes: 0 ok, 1 diagnostics, 2 usage or I/O error.
 `;
@@ -22,6 +25,12 @@ const COMMANDS = ["check", "compile", "inspect", "lock-verify"];
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
   process.stdout.write(HELP);
+  process.exit(0);
+}
+if (args[0] === "--version" || args[0] === "-v") {
+  // One level up from both src/ and the published dist/.
+  const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8")) as { version: string };
+  process.stdout.write(`${pkg.version}\n`);
   process.exit(0);
 }
 const usage = (problem: string): never => {
@@ -36,6 +45,8 @@ for (let i = 2; i < args.length; i++) {
   const opt = args[i];
   const takesValue = ["--diff", "-o", "--out"].includes(opt);
   if (!takesValue && opt !== "--json") usage(`Unexpected argument: ${opt}`);
+  const owner = opt === "--diff" ? "inspect" : "compile";
+  if (takesValue && args[0] !== owner) usage(`${opt} is only for ${owner}`);
   if (takesValue) {
     const val = args[++i];
     if (!val || val.startsWith("-")) {
@@ -56,9 +67,14 @@ interface InspectedFunction {
   checkpoints: Array<{ pc: number; kind: string; label: string; resume_pc: number; live_slots: string[] }>;
 }
 
-/** What plain `inspect` prints for each workflow. Empty for a file the compiler refuses: its hashes describe code that cannot run. */
+/**
+ * What plain `inspect` prints for each workflow. Empty for a file the compiler refuses: its hashes describe code that
+ * cannot run. A breaking `--diff` is not a refusal, so the new build is still listed.
+ */
 function listing(env: CompilerEnvelope): string {
-  if (!env.ok) return "";
+  // A failure may carry no data at all: nothing to list, and not a reason to report a broken compiler.
+  if (!env.data || !Array.isArray(env.data.functions)) return "";
+  if (!env.ok && !env.diagnostics.every((d) => d.code === "PREMIER_E_VERSION_MISMATCH")) return "";
   return (env.data.functions as InspectedFunction[])
     .map((f) => {
       const rows = f.checkpoints.map((c) => [String(c.pc), c.kind, JSON.stringify(c.label), `resumes at ${c.resume_pc}${c.live_slots.length > 0 ? `, keeps ${c.live_slots.join(", ")}` : ""}`]);
@@ -69,18 +85,34 @@ function listing(env: CompilerEnvelope): string {
     .join("\n");
 }
 
-let res: ReturnType<typeof runCompiler>;
-let inspected = "";
-try {
+/** The status line and diagnostics the compiler prints without --json, rebuilt from its envelope. */
+function status(env: CompilerEnvelope): string {
+  if (env.ok) return `[premier-compile ${env.command}] OK (${env.durationMs} ms)\n`;
+  const lines = env.diagnostics.flatMap((d) => {
+    // Positions are stored zero-based; people and editors count from one.
+    const at = d.start?.line != null && d.start.col_utf16 != null ? `${d.start.line + 1}:${d.start.col_utf16 + 1}: ` : "";
+    return [`  - ${at}${JSON.stringify(d.code)}: ${JSON.stringify(d.message)}`, ...(d.suggested_fix ? [`      fix: ${d.suggested_fix}`] : [])];
+  });
+  return [`[premier-compile ${env.command}] FAILED (exit ${env.exitCode})`, ...lines, ""].join("\n");
+}
+
+function run(): { exitCode: number; stdout: string; stderr: string } {
+  if (args[0] !== "inspect" || args.includes("--json")) return runCompiler(args);
   // The compiler's own plain output for inspect is one status line; the checkpoints and hashes are in its JSON.
-  if (args[0] === "inspect" && !args.includes("--json")) inspected = listing(inspectFile(args[1]));
-  res = runCompiler(args);
+  // One run gives both.
+  const diff = args.indexOf("--diff");
+  const env = inspectFile(args[1], diff === -1 ? null : args[diff + 1]);
+  return { exitCode: env.exitCode, stdout: listing(env), stderr: status(env) };
+}
+
+let res: ReturnType<typeof run>;
+try {
+  res = run();
 } catch (err) {
   // The compiler is missing or does not run on this machine: say so without a stack trace.
   process.stderr.write(`${(err as Error).message}\n`);
   process.exit(2);
 }
-process.stdout.write(inspected);
 if (res.stdout) process.stdout.write(res.stdout);
 if (res.stderr) process.stderr.write(res.stderr);
 // Not process.exit: a compiled module of several megabytes written to a pipe would be cut short.

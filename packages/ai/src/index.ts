@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premierdev/ai - Split-plane durable LLM steps with exact integer usd_nanos 2-phase Reserve->Settle (ADR-0020)
 
-import { DurableOp, type DurableContext, type DurablePromise, type Secret, type SecretRef } from "@premierdev/core";
+import { DurableOp, PREMIER_TRACK_OP, type DurableContext, type DurablePromise, type Secret, type SecretRef } from "@premierdev/core";
 
 export interface DurableGenerateProviderContext<T = unknown> extends DurableGenerateOptions<T> {
   secret: (ref: SecretRef) => Secret<string>;
@@ -11,6 +11,7 @@ export interface DurableGenerateProviderContext<T = unknown> extends DurableGene
 export interface DurableGenerateOptions<T = unknown> {
   model?: string;
   prompt?: string;
+  /** A Standard Schema (`~standard.validate`): the output is checked before it is stored, and replaced by the parsed value. */
   schema?: unknown;
   maxCostNanos?: bigint;
   /** Makes the model call. It gets these options with `model`, `maxCostNanos`, `secret`, and `signal` filled in; a cost it does not report is booked at `maxCostNanos`. */
@@ -18,14 +19,17 @@ export interface DurableGenerateOptions<T = unknown> {
 }
 
 export function durableGenerate<T = unknown>(
-  _ctx: DurableContext,
+  ctx: DurableContext,
   label: string,
   opts: DurableGenerateOptions<T> = {},
 ): DurablePromise<T> {
   const maxCostNanos = opts.maxCostNanos ?? 500_000_000n;
-  return new DurableOp<T>("durableGenerate", {
+  const op = new DurableOp<T>("durableGenerate", {
     label,
     maxCostNanos,
     opts: { ...opts, model: opts.model ?? "claude-sonnet-4-5", maxCostNanos },
   });
+  // The runtime's ctx tracks the op, so one that is never awaited is reported instead of silently skipped.
+  const track = (ctx as unknown as Record<symbol, unknown> | null | undefined)?.[PREMIER_TRACK_OP];
+  return typeof track === "function" ? (track.call(ctx, op) as DurableOp<T>) : op;
 }

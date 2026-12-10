@@ -131,7 +131,7 @@ export default defineConfig({
     name,
     entrypoint,
     compatibilityDate: "2026-12-08",
-    compatibilityFlags: ["nodejs_als"],
+    compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
     exports: {
       RefundCell: exports.durableObject({ storage: "sqlite" }),
     },
@@ -165,7 +165,9 @@ export function scaffoldProject(
     scripts: {
       check: "premier check src/refund.cell.ts",
       compile,
-      test: "node --test test/refund.test.ts",
+      // The test and the Worker import the compiled module, so both compile first: a fresh scaffold has none yet.
+      test: `${compile} && node --test test/refund.test.ts`,
+      typecheck: `${compile} && tsc --noEmit`,
       dev: `${compile} && cf dev`,
       deploy: `${compile} && cf deploy`,
     },
@@ -177,8 +179,26 @@ export function scaffoldProject(
     devDependencies: {
       "@premierdev/cli": `^${version}`,
       "@premierdev/testing": `^${version}`,
+      "@types/node": "^24.0.0",
       cf: "^1.0.0",
+      typescript: "^5.9.3",
     },
+  };
+
+  const tsconfig = {
+    compilerOptions: {
+      target: "ES2024",
+      module: "NodeNext",
+      moduleResolution: "NodeNext",
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      erasableSyntaxOnly: true,
+      verbatimModuleSyntax: true,
+      skipLibCheck: true,
+      types: ["node"],
+    },
+    include: ["src", "test"],
   };
 
   const files: Record<string, string> = {
@@ -187,6 +207,7 @@ export function scaffoldProject(
     // Without this, `pnpm install` exits 1: cf brings workerd, whose install script pnpm refuses until it is allowed.
     "pnpm-workspace.yaml": "# pnpm runs a dependency's install script only when it is allowed here. cf needs workerd's.\nallowBuilds:\n  workerd: true\n",
     "cloudflare.config.ts": cloudflareConfig(projectName),
+    "tsconfig.json": JSON.stringify(tsconfig, null, 2) + "\n",
     "src/refund.cell.ts": CELL,
     "src/lib.ts": LIB,
     "src/worker.ts": WORKER,

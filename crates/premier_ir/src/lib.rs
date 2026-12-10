@@ -10,16 +10,16 @@ use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentExpression, AssignmentOperator,
     AssignmentTarget, BindingPattern, CallExpression, ChainElement, ChainExpression, Declaration,
     Expression, ForStatementInit, FormalParameter, FunctionBody, LogicalOperator,
-    ObjectPropertyKind, PropertyKey, Statement, UnaryOperator, VariableDeclarationKind,
-    VariableDeclarator,
+    ObjectPropertyKind, PropertyKey, SimpleAssignmentTarget, Statement, UnaryOperator,
+    VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use premier_oxc::{
-    DURABLE_CTX_OPS, DURABLE_FREE_OPS, DiagnosticSeverity, LineCol, LineIndex, PremierDiagnostic,
-    durable_call_name, durable_ctx_name, durable_op_name, is_premier_durable_call,
+    DURABLE_CTX_OPS, DURABLE_FREE_OPS, DiagnosticSeverity, LineCol, LineIndex, OpCtx,
+    PremierDiagnostic, durable_call_name, durable_ctx, durable_op_name, is_premier_durable_call,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -180,6 +180,10 @@ pub struct CfgFunction {
     /// Slots held as `{ v }` cells in a stored frame (sorted).
     #[serde(default)]
     pub cell_slots: Vec<String>,
+    /// Type aliases and interfaces declared in the handler, emitted in a scope around the whole
+    /// compiled object (`step` and `compensations`) so the code that names them still type-checks.
+    #[serde(default)]
+    pub local_types: Vec<String>,
     pub bundle_hash: String,
     pub replay_plan_hash: String,
 }
@@ -225,6 +229,9 @@ pub struct CfgModule {
     /// Every top-level statement that is not a durable declaration, verbatim, with the index of
     /// the function it precedes (`functions.len()` for trailing ones) so module order survives.
     pub passthrough: Vec<(usize, String)>,
+    /// Zero-based source line each `passthrough` entry starts on, by index (for source maps).
+    #[serde(default)]
+    pub passthrough_lines: Vec<u32>,
     pub diagnostics: Vec<PremierDiagnostic>,
     #[serde(default)]
     pub parse_errors: Vec<String>,
@@ -514,6 +521,7 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
         filename: filename.to_owned(),
         functions: Vec::new(),
         passthrough: Vec::new(),
+        passthrough_lines: Vec::new(),
         diagnostics: report.diagnostics,
         parse_errors: report.parse_errors,
         durable_functions_found: report.durable_functions_found,
@@ -542,7 +550,9 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
         };
         let durable = vd_opt.and_then(|vd| {
             vd.declarations.iter().find_map(|decl| match &decl.init {
-                Some(Expression::CallExpression(call)) if is_premier_durable_call(call) => {
+                Some(Expression::CallExpression(call))
+                    if is_premier_durable_call(call, Some(scoping)) =>
+                {
                     Some((vd.kind, decl, call.as_ref(), vd.declarations.len()))
                 }
                 _ => None,
@@ -553,6 +563,9 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
                 module.functions.len(),
                 stmt.span().source_text(source).to_owned(),
             ));
+            module
+                .passthrough_lines
+                .push(line_index.line_col(source, stmt.span().start).line);
             continue;
         };
         if declarators != 1 {
@@ -600,6 +613,7 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
     }
 
     let mut finder = UnloweredDurableFinder {
+        scoping,
         handled: &handled,
         found: Vec::new(),
     };
@@ -682,7 +696,7 @@ fn lower_durable_decl(
     if params.rest.is_some() || params.items.len() > 2 {
         return refuse(params.span, "the handler takes exactly `(ctx, input)`");
     }
-    let Ok(ctx_name) = durable_ctx_name(call) else {
+    let Ok(op_ctx) = durable_ctx(call, Some(cx.scoping)) else {
         return Err(Vec::new()); // destructured context parameter: Tier 1 already reported E107
     };
 
@@ -698,7 +712,7 @@ fn lower_durable_decl(
         cx.line_index,
         export_id.name.as_str().to_owned(),
         durable_name,
-        ctx_name.to_owned(),
+        op_ctx,
     );
     builder.non_storable = premier_analyzer::non_storable_bindings_with_params(
         cx.source,
@@ -706,7 +720,7 @@ fn lower_durable_decl(
         cx.scoping,
         Some(params),
         body,
-        ctx_name,
+        op_ctx,
     );
     builder.check_names_and_operations(params, &body);
     if let Some(param) = params.items.get(1) {
@@ -741,6 +755,7 @@ fn lower_durable_decl(
 
 /// Finds every use of `premier.durable` the module loop did not lower, so none is skipped silently.
 struct UnloweredDurableFinder<'h> {
+    scoping: &'h Scoping,
     handled: &'h [Span],
     found: Vec<(Span, &'static str)>,
 }
@@ -759,7 +774,7 @@ impl UnloweredDurableFinder<'_> {
 
 impl<'a> Visit<'a> for UnloweredDurableFinder<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if is_premier_durable_call(call) && !self.handled.contains(&call.span) {
+        if is_premier_durable_call(call, Some(self.scoping)) && !self.handled.contains(&call.span) {
             self.found.push((
                 call.span,
                 "it must be the only declarator of a top-level `const`, optionally exported",
@@ -942,17 +957,15 @@ impl<'a> Visit<'a> for ReservedNameFinder<'_> {
 /// Like `durable_call_name`, but also looks through parens, TS wrappers (`as`, `satisfies`, `!`),
 /// and static string/template computed members (`ctx["step"]`) so floating operations written that
 /// way are caught by `OpPlacement` (PREMIER_E112).
-fn durable_call_name_loose<'b>(call: &'b CallExpression<'_>, ctx_name: &str) -> Option<&'b str> {
+fn durable_call_name_loose<'b>(call: &'b CallExpression<'_>, ctx: OpCtx<'_>) -> Option<&'b str> {
     match call.callee.get_inner_expression() {
         Expression::StaticMemberExpression(m) => {
             let name = m.property.name.as_str();
-            (matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == ctx_name)
-                && DURABLE_CTX_OPS.contains(&name))
-            .then_some(name)
+            (ctx.is_ctx_expr(m.object.get_inner_expression()) && DURABLE_CTX_OPS.contains(&name))
+                .then_some(name)
         }
         Expression::ComputedMemberExpression(m) => {
-            if !matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == ctx_name)
-            {
+            if !ctx.is_ctx_expr(m.object.get_inner_expression()) {
                 return None;
             }
             let name = match m.expression.get_inner_expression() {
@@ -964,18 +977,16 @@ fn durable_call_name_loose<'b>(call: &'b CallExpression<'_>, ctx_name: &str) -> 
             };
             DURABLE_CTX_OPS.contains(&name).then_some(name)
         }
-        Expression::Identifier(id) => DURABLE_FREE_OPS
-            .contains(&id.name.as_str())
-            .then_some(id.name.as_str()),
+        Expression::Identifier(id) => ctx.is_free_op(id).then_some(id.name.as_str()),
         _ => None,
     }
 }
 
-fn durable_op_name_loose<'b>(expr: &'b Expression<'_>, ctx_name: &str) -> Option<&'b str> {
+fn durable_op_name_loose<'b>(expr: &'b Expression<'_>, ctx: OpCtx<'_>) -> Option<&'b str> {
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return None;
     };
-    durable_call_name_loose(call, ctx_name)
+    durable_call_name_loose(call, ctx)
 }
 
 /// Why a durable operation call is refused where it stands.
@@ -1002,7 +1013,7 @@ enum BranchPos {
 /// Finds durable operations that are not awaited where they are created. One that nothing awaits
 /// never runs; one kept in a variable is an object in the frame that no checkpoint can store.
 struct OpPlacement<'c> {
-    ctx: &'c str,
+    ctx: OpCtx<'c>,
     /// Functions entered since the handler.
     fn_depth: u32,
     /// Whether the current expression position is consumed as a branch or branch list.
@@ -1398,7 +1409,7 @@ struct FreeSlotCollector<'a> {
     problems: Vec<(Span, String)>,
     /// Set when rewriting handler code: the context name and the loop bindings, so that the
     /// functions the expression makes are told apart from the code that runs now.
-    closures: Option<(&'a str, &'a LoopBindings)>,
+    closures: Option<(OpCtx<'a>, &'a LoopBindings)>,
     /// Sub-expressions lowered on their own: their text is replaced, so nothing in them counts.
     skip: Vec<Span>,
     /// Inside a call on the context: its callbacks run while the frame is parked at that call.
@@ -1498,6 +1509,10 @@ impl<'a> FreeSlotCollector<'a> {
         id: &oxc_ast::ast::IdentifierReference<'_>,
     ) -> Option<(String, String)> {
         let reference = self.scoping.get_reference(id.reference_id.get()?);
+        // A type name (`(r: Row) => ..`) is no value to capture; local types stay in scope.
+        if reference.flags().is_type_only() {
+            return None;
+        }
         let sym = reference.symbol_id()?;
         let slot = self.sym_to_slot.get(&sym).cloned();
         let cell = if self.cells.contains(&sym) { ".v" } else { "" };
@@ -1610,7 +1625,7 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
         let on_ctx = self.closures.is_some_and(|(ctx, _)| {
             durable_call_name(call, ctx).is_some()
                 || matches!(&call.callee, Expression::StaticMemberExpression(m)
-                    if matches!(&m.object, Expression::Identifier(id) if id.name == ctx))
+                    if ctx.is_ctx_expr(&m.object))
         });
         self.in_op += u32::from(on_ctx);
         walk::walk_call_expression(self, call);
@@ -1620,8 +1635,14 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
     fn visit_object_property(&mut self, prop: &oxc_ast::ast::ObjectProperty<'a>) {
         if prop.shorthand
             && let Expression::Identifier(id) = &prop.value
-            && let Some((text, slot)) = self.resolve_slot(id)
         {
+            // Already replaced as a spilled operand (`lower_expr_to_js` gives it its name).
+            if self.skip.contains(&id.span) {
+                return;
+            }
+            let Some((text, slot)) = self.resolve_slot(id) else {
+                return;
+            };
             self.hits
                 .push((id.span, format!("{}: {text}", id.name), slot));
             return;
@@ -1684,7 +1705,7 @@ struct CompSiteFinder<'s> {
     scoping: &'s Scoping,
     sym_to_slot: &'s FxHashMap<SymbolId, String>,
     cells: &'s FxHashSet<SymbolId>,
-    ctx: &'s str,
+    ctx: OpCtx<'s>,
     sites: Vec<CompSite>,
 }
 
@@ -1704,7 +1725,7 @@ impl CompSiteFinder<'_> {
             _ => {}
         }
         let mut collector = FreeSlotCollector {
-            lift: Some((handler.span(), self.ctx)),
+            lift: Some((handler.span(), self.ctx.name)),
             ..FreeSlotCollector::new(self.scoping, self.sym_to_slot, self.cells)
         };
         // Anything else is evaluated when the rollback runs, where it may no longer be a function.
@@ -1739,7 +1760,7 @@ impl CompSiteFinder<'_> {
 impl<'a> Visit<'a> for CompSiteFinder<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Expression::StaticMemberExpression(m) = &call.callee
-            && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx)
+            && self.ctx.is_ctx_expr(&m.object)
         {
             let label = match call.arguments.first() {
                 Some(Argument::StringLiteral(s)) => s.value.as_str().unwrap_or("?").to_owned(),
@@ -1794,8 +1815,93 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
 
 /// Durable operations anywhere inside a fan-out operation, in source order: (span, operation,
 /// label as written).
+/// Whether an expression writes a member named `name` (`None`: any member). A method call
+/// `o.m(await ...)` looks `o.m` up before its arguments run, but a function cannot wait in a
+/// checkpoint, so a call whose arguments may replace the method is refused instead.
+struct MemberWriteFinder<'n> {
+    name: Option<&'n str>,
+    found: bool,
+}
+
+impl MemberWriteFinder<'_> {
+    fn check(&mut self, member: Option<&oxc_ast::ast::MemberExpression<'_>>) {
+        if let Some(m) = member {
+            // `xs[0]` names property "0" as surely as `xs["0"]` does.
+            let numeric = match m {
+                oxc_ast::ast::MemberExpression::ComputedMemberExpression(c) => {
+                    match c.expression.get_inner_expression() {
+                        Expression::NumericLiteral(n) => Some(n.value.to_string()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let got = m
+                .static_property_name()
+                .and_then(|n| n.as_str().map(str::to_owned))
+                .or(numeric);
+            self.found |= match (self.name, got) {
+                (Some(want), Some(got)) => got == want,
+                _ => true,
+            };
+        }
+    }
+}
+
+impl<'a> Visit<'a> for MemberWriteFinder<'_> {
+    // A callback (`ctx.step("s", () => { m[k] = 1 })`) or closure does not run while the
+    // arguments are evaluated, so its writes cannot replace the method first.
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &oxc_ast::ast::ArrowFunctionExpression<'a>) {}
+
+    // An IIFE does run during the arguments.
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        match call.callee.get_inner_expression() {
+            Expression::ArrowFunctionExpression(f) => self.visit_arrow_function_body(&f.body),
+            Expression::FunctionExpression(f) => {
+                if let Some(body) = &f.body {
+                    self.visit_function_body(body);
+                }
+            }
+            _ => {}
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    // Every write target, including the leaves of `[o.m] = ...` and `({ f: o.m } = ...)`.
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        self.check(target.as_member_expression());
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_update_expression(&mut self, expr: &oxc_ast::ast::UpdateExpression<'a>) {
+        let member = expr.argument.as_member_expression();
+        // `counts[i]++` stores a number under a computed key: taken as an index, not as the
+        // method's name. shortcut: `o[k]++` with `k === "m"` slips through; track keys if that matters.
+        let computed_index = member.is_some_and(|m| m.static_property_name().is_none())
+            && self
+                .name
+                .is_some_and(|n| !n.chars().all(|c| c.is_ascii_digit()));
+        if !computed_index {
+            self.check(member);
+        }
+        // Not through `visit_simple_assignment_target`, which would check the target again.
+        if let Some(m) = member {
+            walk::walk_member_expression(self, m);
+        }
+    }
+
+    fn visit_unary_expression(&mut self, expr: &oxc_ast::ast::UnaryExpression<'a>) {
+        if expr.operator == UnaryOperator::Delete {
+            self.check(expr.argument.get_inner_expression().as_member_expression());
+        }
+        walk::walk_unary_expression(self, expr);
+    }
+}
+
 struct BranchOpFinder<'c> {
-    ctx: &'c str,
+    ctx: OpCtx<'c>,
     source: &'c str,
     found: Vec<(Span, String, String)>,
 }
@@ -1803,18 +1909,10 @@ struct BranchOpFinder<'c> {
 impl<'a> Visit<'a> for BranchOpFinder<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         // `ctx.step(label, ..)` has its label first, `durableGenerate(ctx, label, ..)` second.
-        let op = match &call.callee {
-            Expression::StaticMemberExpression(m)
-                if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx)
-                    && DURABLE_CTX_OPS.contains(&m.property.name.as_str()) =>
-            {
-                Some((m.property.name.as_str(), 0))
-            }
-            Expression::Identifier(id) if DURABLE_FREE_OPS.contains(&id.name.as_str()) => {
-                Some((id.name.as_str(), 1))
-            }
-            _ => None,
-        };
+        // Loose: `ctx["continueAsNew"]` and `(ctx).sleep` are the same operations, and a local
+        // `durableGenerate` is not one.
+        let op = durable_call_name_loose(call, self.ctx)
+            .map(|name| (name, usize::from(DURABLE_FREE_OPS.contains(&name))));
         if let Some((name, label_at)) = op {
             // A nested group has no label; its first argument is its branches.
             let label = match call.arguments.get(label_at) {
@@ -1842,7 +1940,7 @@ impl<'a> Visit<'a> for BranchOpFinder<'_> {
 /// Counts the durable awaits an expression suspends on, and notes whether evaluating it can
 /// change what another expression reads (a write or a call, including inside inline callbacks).
 struct OperandScan<'c> {
-    ctx: &'c str,
+    ctx: OpCtx<'c>,
     fn_depth: u32,
     in_op: u32,
     awaits: usize,
@@ -1969,17 +2067,22 @@ fn operands_of<'e, 'x>(expr: &'e Expression<'x>) -> Option<Vec<(&'e Expression<'
         Expression::ObjectExpression(e) => {
             for prop in &e.properties {
                 match prop {
-                    // A shorthand `{ a }` is rewritten to `a: <slot>` as a whole, never spliced.
-                    ObjectPropertyKind::ObjectProperty(p) if !p.shorthand => {
+                    // A shorthand `{ a }` is an operand too; `lower_expr_to_js` spells a spilled one `a: <tmp>`.
+                    ObjectPropertyKind::ObjectProperty(p) => {
                         if let Some(key) = p.key.as_expression() {
                             ops.push((key, true));
                         }
                         ops.push((&p.value, true));
                     }
+                    // A method's computed key runs in order; its function is made in place.
+                    ObjectPropertyKind::MethodProperty(m) => {
+                        if let Some(key) = m.key.as_expression() {
+                            ops.push((key, true));
+                        }
+                    }
                     ObjectPropertyKind::SpreadProperty(spread) => {
                         ops.push((&spread.argument, true))
                     }
-                    _ => {}
                 }
             }
         }
@@ -2096,6 +2199,7 @@ struct CfgBuilder<'a> {
     export_name: String,
     durable_name: String,
     param_ctx: String,
+    op_ctx: OpCtx<'a>,
     param_input: Option<String>,
     slots_order: Vec<String>,
     slots_set: FxHashSet<String>,
@@ -2124,6 +2228,8 @@ struct CfgBuilder<'a> {
     prepared_comp_spans: FxHashSet<Span>,
     loops: LoopBindings,
     /// Slots a closure reads when it is called, not when it is made (see `finish`).
+    /// (name, source text, is an interface).
+    local_types: Vec<(String, String, bool)>,
     captured: FxHashSet<String>,
     current_pc: usize,
     current_terminated: bool,
@@ -2195,7 +2301,7 @@ impl<'a> CfgBuilder<'a> {
         line_index: &'a LineIndex,
         export_name: String,
         durable_name: String,
-        param_ctx: String,
+        op_ctx: OpCtx<'a>,
     ) -> Self {
         let entry = CfgBlock {
             pc: 0,
@@ -2216,7 +2322,8 @@ impl<'a> CfgBuilder<'a> {
             line_index,
             export_name,
             durable_name,
-            param_ctx,
+            param_ctx: op_ctx.name.to_owned(),
+            op_ctx,
             param_input: None,
             slots_order: Vec::new(),
             // A slot is a property of a plain object, so these names would reach its prototype
@@ -2256,6 +2363,7 @@ impl<'a> CfgBuilder<'a> {
             pending_comp_sites: FxHashMap::default(),
             prepared_comp_spans: FxHashSet::default(),
             loops: LoopBindings::default(),
+            local_types: Vec::new(),
             captured: FxHashSet::default(),
             current_pc: 0,
             current_terminated: false,
@@ -2496,7 +2604,7 @@ impl<'a> CfgBuilder<'a> {
             }
         }
         let mut collector = FreeSlotCollector {
-            closures: Some((&self.param_ctx, &self.loops)),
+            closures: Some((self.op_ctx, &self.loops)),
             skip: replaced.iter().map(|(span, ..)| *span).collect(),
             ..FreeSlotCollector::new(self.scoping, &self.sym_to_slot, &self.loops.cells)
         };
@@ -2541,7 +2649,7 @@ impl<'a> CfgBuilder<'a> {
             scoping: self.scoping,
             sym_to_slot: &self.sym_to_slot,
             cells: &self.loops.cells,
-            ctx: &self.param_ctx,
+            ctx: self.op_ctx,
             sites: Vec::new(),
         };
         finder.visit_expression(expr);
@@ -2600,7 +2708,9 @@ impl<'a> CfgBuilder<'a> {
                     self.compensations.push((
                         id.clone(),
                         format!(
-                            "($c: any, $arg: any, $cctx: any) => ({})($arg, $cctx)",
+                            // Variadic for strict tsc: `(r: Row) => ..` takes fewer arguments,
+                            // and an unannotated `(r) => ..` gets `any` from the cast.
+                            "($c: any, $arg: any, $cctx: any) => (({}) as (...a: any[]) => unknown)($arg, $cctx)",
                             site.lifted_js
                         ),
                         captured,
@@ -2625,7 +2735,9 @@ impl<'a> CfgBuilder<'a> {
                 .captures
                 .into_iter()
                 .filter_map(|(_, at_site, sym)| {
-                    sym.and_then(|_| at_site.strip_prefix("$f.s.").map(str::to_owned))
+                    // A loop cell reads `$f.s.<slot>.v`; liveness tracks `<slot>`.
+                    sym.and_then(|_| at_site.strip_prefix("$f.s."))
+                        .map(|s| s.strip_suffix(".v").unwrap_or(s).to_owned())
                 })
                 .collect();
             self.pending_comp_sites
@@ -2683,7 +2795,7 @@ impl<'a> CfgBuilder<'a> {
     }
 
     fn classify_suspend(&self, expr: &Expression<'_>) -> Option<(SuspendKind, String)> {
-        let name = durable_op_name(expr, &self.param_ctx)?;
+        let name = durable_op_name(expr, self.op_ctx)?;
         let kind = suspend_kind(name)?;
         let Expression::CallExpression(call) = expr else {
             return None;
@@ -2708,7 +2820,7 @@ impl<'a> CfgBuilder<'a> {
     /// `OperandScan`.
     fn scan_all(&self, expr: &Expression<'_>) -> (usize, bool, bool) {
         let mut scan = OperandScan {
-            ctx: &self.param_ctx,
+            ctx: self.op_ctx,
             fn_depth: 0,
             in_op: 0,
             awaits: 0,
@@ -2731,7 +2843,7 @@ impl<'a> CfgBuilder<'a> {
         params: &oxc_ast::ast::FormalParameters<'_>,
         body: &Result<&FunctionBody<'_>, &Expression<'_>>,
     ) {
-        let ctx = self.param_ctx.clone();
+        let ctx = self.op_ctx;
         let mut nested_finder = NestedBindingFinder::default();
         nested_finder.visit_formal_parameters(params);
         match body {
@@ -2745,7 +2857,7 @@ impl<'a> CfgBuilder<'a> {
             found: Vec::new(),
         };
         let mut ops = OpPlacement {
-            ctx: &ctx,
+            ctx,
             fn_depth: 0,
             branch: BranchPos::None,
             fn_return_branch: Vec::new(),
@@ -2763,7 +2875,7 @@ impl<'a> CfgBuilder<'a> {
             Err(expr) => {
                 names.visit_expression(expr);
                 // `async (ctx) => ctx.step(...)` returns the operation, like `return ctx.step(...)`.
-                if durable_op_name_loose(expr, &ctx).is_some() {
+                if durable_op_name_loose(expr, ctx).is_some() {
                     ops.consumed
                         .insert(expr.get_inner_expression().span().start);
                 }
@@ -2872,13 +2984,21 @@ impl<'a> CfgBuilder<'a> {
             SuspendKind::All | SuspendKind::Race | SuspendKind::Map
         ) {
             let mut inner = BranchOpFinder {
-                ctx: &self.param_ctx,
+                ctx: self.op_ctx,
                 source: self.source,
                 found: Vec::new(),
             };
             inner.visit_expression(op);
             for (span, name, label) in inner.found {
-                if matches!(name.as_str(), "sleep" | "waitEvent") {
+                if name == "continueAsNew" {
+                    let ctx = self.param_ctx.clone();
+                    self.refuse(
+                        "PREMIER_E110",
+                        span,
+                        &format!("`{ctx}.continueAsNew` cannot run inside `{ctx}.all`, `{ctx}.race` or `{ctx}.map`: it ends the whole workflow, which a branch cannot do"),
+                        "Await the group first, then call `ctx.continueAsNew(...)` on its own",
+                    );
+                } else if matches!(name.as_str(), "sleep" | "waitEvent") {
                     let ctx = self.param_ctx.clone();
                     self.refuse(
                         "PREMIER_E110",
@@ -3134,7 +3254,40 @@ impl<'a> CfgBuilder<'a> {
             }
             _ => match operands_of(expr) {
                 Some(ops) => {
-                    let replaced = self.lower_operands(&ops);
+                    if let Expression::CallExpression(call) = expr
+                        && let Some(member) =
+                            call.callee.get_inner_expression().as_member_expression()
+                    {
+                        let mut writes = MemberWriteFinder {
+                            name: member.static_property_name().and_then(|n| n.as_str()),
+                            found: false,
+                        };
+                        for arg in &call.arguments {
+                            writes.visit_argument(arg);
+                        }
+                        if writes.found {
+                            self.refuse(
+                                "PREMIER_E105",
+                                call.span,
+                                "The arguments of this method call can replace the method before it is called, across an `await` of a durable operation",
+                                "Await the argument into a `const` before the call, then make the call with that value",
+                            );
+                            return ("undefined".into(), Vec::new());
+                        }
+                    }
+                    let mut replaced = self.lower_operands(&ops);
+                    // A spilled shorthand `{ a }` must keep its property name: `{ a: <tmp> }`.
+                    if let Expression::ObjectExpression(obj) = expr {
+                        for prop in &obj.properties {
+                            if let ObjectPropertyKind::ObjectProperty(p) = prop
+                                && p.shorthand
+                                && let Expression::Identifier(id) = &p.value
+                                && let Some(r) = replaced.iter_mut().find(|r| r.0 == id.span)
+                            {
+                                r.1 = format!("{}: {}", id.name, r.1);
+                            }
+                        }
+                    }
                     self.rewrite(expr, replaced)
                 }
                 None => self.refuse_await(expr.span()),
@@ -3420,7 +3573,7 @@ impl<'a> CfgBuilder<'a> {
                     .push(CfgInstr::BindSlot {
                         slot: arr_slot.clone(),
                         expr_js: format!(
-                            "((v) => (Array.isArray(v) ? v : Array.from(v)))($f.s.{rhs_slot})"
+                            "((v: unknown) => (Array.isArray(v) ? v : Array.from(v as Iterable<unknown>)))($f.s.{rhs_slot})"
                         ),
                         used_slots: vec![rhs_slot.to_owned()],
                     });
@@ -3471,7 +3624,27 @@ impl<'a> CfgBuilder<'a> {
         }
     }
 
+    /// `using` disposes at scope exit, which a frame that suspends and resumes elsewhere cannot do.
+    fn refuse_using(&mut self, vd: &oxc_ast::ast::VariableDeclaration<'_>) -> bool {
+        let using = matches!(
+            vd.kind,
+            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+        );
+        if using {
+            self.refuse(
+                "PREMIER_E104",
+                vd.span,
+                "`using` and `await using` declarations are not supported inside a durable handler: their disposal would not survive a suspension",
+                "Release the resource explicitly in `try { ... } finally { ... }`, or register the undo with `ctx.onRollback(...)`",
+            );
+        }
+        using
+    }
+
     fn lower_var_decl(&mut self, vd: &oxc_ast::ast::VariableDeclaration<'_>) {
+        if self.refuse_using(vd) {
+            return;
+        }
         for decl in &vd.declarations {
             let Some(ref init) = decl.init else {
                 // Explicitly reset uninitialized `let x;` to `undefined` so loop iterations never
@@ -3905,7 +4078,7 @@ impl<'a> CfgBuilder<'a> {
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
                     slot: items_slot.clone(),
                     // An IIFE so the iterable expression is evaluated exactly once.
-                    expr_js: format!("((v) => (Array.isArray(v) ? v : Array.from(v)))({rhs_js})"),
+                    expr_js: format!("((v: unknown) => (Array.isArray(v) ? v : Array.from(v as Iterable<unknown>)))({rhs_js})"),
                     used_slots: rhs_used,
                 });
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
@@ -3940,6 +4113,7 @@ impl<'a> CfgBuilder<'a> {
                 });
                 match &fo.left {
                     oxc_ast::ast::ForStatementLeft::VariableDeclaration(vd) => {
+                        self.refuse_using(vd);
                         if let Some(decl) = vd.declarations.first() {
                             self.lower_binding_pattern(&decl.id, &cur_item_slot);
                         }
@@ -4313,10 +4487,10 @@ impl<'a> CfgBuilder<'a> {
                 };
                 self.current_terminated = true;
             }
-            // Types only: nothing to run.
-            Statement::EmptyStatement(_)
-            | Statement::TSTypeAliasDeclaration(_)
-            | Statement::TSInterfaceDeclaration(_) => {}
+            // Types only: nothing to run, but kept for code that names them (see `local_types`).
+            Statement::EmptyStatement(_) => {}
+            Statement::TSTypeAliasDeclaration(t) => self.keep_local_type(&t.id.name, stmt, false),
+            Statement::TSInterfaceDeclaration(t) => self.keep_local_type(&t.id.name, stmt, true),
             Statement::FunctionDeclaration(_)
             | Statement::ClassDeclaration(_)
             | Statement::TSEnumDeclaration(_) => self.refuse(
@@ -4331,6 +4505,23 @@ impl<'a> CfgBuilder<'a> {
                 "This statement is not supported inside a durable handler",
                 "Move it into a `ctx.step(...)` callback or a module-level helper function",
             ),
+        }
+    }
+
+    /// A type that reads a handler value (`typeof x`) cannot leave the handler; it is dropped as before.
+    fn keep_local_type(&mut self, name: &str, decl: &Statement<'_>, is_interface: bool) {
+        struct TypeQuery(bool);
+        impl<'a> Visit<'a> for TypeQuery {
+            fn visit_ts_type_query(&mut self, _: &oxc_ast::ast::TSTypeQuery<'a>) {
+                self.0 = true;
+            }
+        }
+        let mut query = TypeQuery(false);
+        query.visit_statement(decl);
+        if !query.0 {
+            let text = decl.span().source_text(self.source);
+            self.local_types
+                .push((name.to_owned(), text.to_owned(), is_interface));
         }
     }
 
@@ -4848,6 +5039,17 @@ impl<'a> CfgBuilder<'a> {
         };
         let replay_digest = Sha256::digest(replay_payload.as_bytes());
         let replay_plan_hash = format!("rplan:{}", hex::encode(&replay_digest[..16]));
+        // Two block-scoped types of one name cannot share one scope: both stay dropped. Interfaces
+        // of one name merge, as they would in one block.
+        let local_types = self
+            .local_types
+            .iter()
+            .filter(|(n, _, _)| {
+                let mut same = self.local_types.iter().filter(|(m, _, _)| m == n);
+                same.clone().count() == 1 || same.all(|(_, _, interface)| *interface)
+            })
+            .map(|(_, text, _)| text.clone())
+            .collect();
 
         let func = CfgFunction {
             export_name: self.export_name,
@@ -4862,6 +5064,7 @@ impl<'a> CfgBuilder<'a> {
             pc_map,
             compensations: self.compensations,
             cell_slots,
+            local_types,
             bundle_hash,
             replay_plan_hash,
         };
@@ -5555,7 +5758,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            instr_dump.contains("Array.isArray(v) ? v : Array.from(v)"),
+            instr_dump.contains("Array.isArray(v) ? v : Array.from(v as Iterable<unknown>)"),
             "ArrayPattern must materialize iterables: {instr_dump}"
         );
         assert!(
@@ -5676,6 +5879,166 @@ mod tests {
         assert_eq!(
             c1.functions[0].bundle_hash, c2.functions[0].bundle_hash,
             "adding comments/blank lines must keep bundle_hash identical"
+        );
+    }
+
+    fn codes_of(body: &str) -> Vec<String> {
+        let src = format!(
+            "export const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n{body}\n}});"
+        );
+        build_cfg_module("w.ts", &src)
+            .diagnostics
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn using_continue_as_new_in_a_group_and_a_replaceable_method_are_refused() {
+        for (body, code) in [
+            ("using r = input.res; return 1;", "PREMIER_E104"),
+            ("await using r = input.res; return 1;", "PREMIER_E104"),
+            (
+                "for (using r of input.rs) { await ctx.sleep(\"s\", \"1s\"); } return 1;",
+                "PREMIER_E104",
+            ),
+            (
+                r#"return await ctx.all([ctx.step("a", () => 1), ctx.continueAsNew(input)]);"#,
+                "PREMIER_E110",
+            ),
+            (
+                r#"const o = input.o; return o.m(((o.m = input.f), await ctx.step("s", () => 1)));"#,
+                "PREMIER_E105",
+            ),
+        ] {
+            assert!(
+                codes_of(body).contains(&code.to_owned()),
+                "{body}: {:?}",
+                codes_of(body)
+            );
+        }
+        // An argument that does not touch the method keeps working.
+        assert!(
+            codes_of(
+                r#"const xs: number[] = []; xs.push(await ctx.step("s", () => 1)); return xs;"#
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn method_replacement_is_found_in_patterns_and_iifes_but_not_in_callbacks_or_counters() {
+        let e105 = |body: &str| codes_of(body).iter().any(|c| c == "PREMIER_E105");
+        for body in [
+            r#"const o = input.o; return o.m(([o.m] = [input.f], await ctx.step("s", () => 1)));"#,
+            r#"const o = input.o; return o.m((({ f: o.m } = input), await ctx.step("s", () => 1)));"#,
+            r#"const o = input.o; return o.m((o[input.k] = input.f, await ctx.step("s", () => 1)));"#,
+            r#"const o = input.o; return o.m((() => { o.m = input.f; })(), await ctx.step("s", () => 1));"#,
+            r#"const o = input.o; return o.m(o.m++, await ctx.step("s", () => 1));"#,
+        ] {
+            assert!(e105(body), "{body}: {:?}", codes_of(body));
+        }
+        for body in [
+            r#"const xs: number[] = []; const counts = [0]; xs.push(counts[0]++, await ctx.step("s", () => 1)); return xs;"#,
+            r#"const xs: number[] = []; const m: any = {}; const k = input.k; xs.push(await ctx.step("s", () => { m[k] = 1; return 1; })); return xs;"#,
+            r#"const xs: any[] = []; xs.push(await ctx.step("s", function () { xs.push = input.f; return 1; })); return xs;"#,
+        ] {
+            assert!(!e105(body), "{body}: {:?}", codes_of(body));
+        }
+    }
+
+    #[test]
+    fn continue_as_new_in_a_group_is_refused_however_it_is_written() {
+        for body in [
+            r#"return await ctx.all([ctx.step("a", () => 1), ctx["continueAsNew"](input)]);"#,
+            r#"return await ctx.race([ctx.step("a", () => 1), (ctx).continueAsNew(input)]);"#,
+            r#"return await ctx.all([ctx.step("a", () => 1), ctx["sleep"]("z", "1s")]);"#,
+        ] {
+            assert!(
+                codes_of(body).contains(&"PREMIER_E110".to_owned()),
+                "{body}: {:?}",
+                codes_of(body)
+            );
+        }
+    }
+
+    #[test]
+    fn local_types_keep_typeof_lookalikes_and_merged_interfaces() {
+        let types = |body: &str| {
+            let src = format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n{body}\n}});"
+            );
+            let m = build_cfg_module("w.ts", &src);
+            assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+            m.functions[0].local_types.clone()
+        };
+        let kept = types(
+            r#"type Ev = { typeofEvent: string }; type Kind = "typeof"; const x = input.x; type T = typeof x;
+            interface Foo { a: number } interface Foo { b: string }
+            const f: Foo = { a: 1, b: "b" }; const e: Ev = { typeofEvent: "k" }; const k: Kind = "typeof";
+            return [f, e, k, await ctx.step("s", () => 1)];"#,
+        );
+        assert_eq!(kept.len(), 4, "{kept:?}");
+        assert!(kept.iter().all(|t| !t.contains("type T")), "{kept:?}");
+        // Two aliases of one name in different blocks still cannot share a scope.
+        let dup = types(
+            r#"if (input.a) { type R = number; const r: R = 1; } else { type R = string; const r: R = ""; }
+            return await ctx.step("s", () => 1);"#,
+        );
+        assert!(dup.is_empty(), "{dup:?}");
+    }
+
+    #[test]
+    fn a_shadowed_ctx_or_local_durable_generate_is_not_a_durable_operation() {
+        let module = build_cfg_module(
+            "w.ts",
+            r#"export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
+                const a = input.xs.map((ctx: any) => ctx.step("x", 1));
+                let b = 0;
+                { const ctx = { sleep: (n: number) => n + 1 }; b = ctx.sleep(1); }
+                const durableGenerate = (_c: any, l: string) => l;
+                const g = durableGenerate(ctx, "x");
+                return [a, b, g, await ctx.step("real", () => 2)];
+            });"#,
+        );
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let labels: Vec<_> = module.functions[0]
+            .checkpoints
+            .iter()
+            .map(|c| c.label.clone())
+            .collect();
+        assert_eq!(labels, ["real"]);
+    }
+
+    #[test]
+    fn spilled_shorthand_and_computed_method_keys_keep_their_order() {
+        let module = build_cfg_module(
+            "w.ts",
+            r#"export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
+                let a = 1;
+                let i = 0;
+                const o = { a, b: (a = 2) + (await ctx.step("s", () => 3)) };
+                const p = { [String(++i)]() { return 1; }, b: await ctx.step("t", () => i) };
+                const q = { [await ctx.step("k", () => "key")]() { return 2; } };
+                type Local = { n: number };
+                interface Shape { k: string }
+                const xs: Local[] = [];
+                return [o, p, q, xs];
+            });"#,
+        );
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let f = &module.functions[0];
+        let dump = format!("{f}");
+        // `a` is read before `b` assigns it, and keeps its property name.
+        assert!(dump.contains("{ a: $f.s.$__t_1, b:"), "{dump}");
+        assert!(dump.contains("[$f.s.$__t_4]() { return 1; }"), "{dump}");
+        assert!(dump.contains("[$f.s.$__t_6]() { return 2; }"), "{dump}");
+        assert_eq!(
+            f.local_types,
+            [
+                "type Local = { n: number };",
+                "interface Shape { k: string }"
+            ]
         );
     }
 }

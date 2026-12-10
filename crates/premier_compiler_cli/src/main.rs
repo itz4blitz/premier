@@ -297,7 +297,8 @@ fn run() -> ExitCode {
                     "file": target,
                     "outPath": out_path,
                     "functions": lowered.functions,
-                    "jsCode": if out_path.is_none() { Value::String(lowered.js_code) } else { Value::Null }
+                    "jsCode": if out_path.is_none() { Value::String(lowered.js_code) } else { Value::Null },
+                    "sourceMap": lowered.source_map
                 }),
                 json!([]),
                 as_json,
@@ -333,7 +334,9 @@ fn run() -> ExitCode {
                 }
             };
             let cfg = build_cfg_module(target, &source);
-            let mut diagnostics = serde_json::to_value(&cfg.diagnostics).unwrap();
+            // The lowering's own checks too: a file that cannot be emitted cannot be deployed.
+            let mut diagnostics =
+                serde_json::to_value(lower_cfg_module(&cfg, None).diagnostics).unwrap();
             let diff_target = parsed_opts.diff_path;
 
             let diff_val = if let Some(ref other_path) = diff_target {
@@ -354,8 +357,9 @@ fn run() -> ExitCode {
                 let other_cfg = build_cfg_module(other_path, &other_src);
                 // A previous build that does not compile proves nothing about its frames: fail
                 // immediately instead of diffing against an empty function list.
-                if !other_cfg.diagnostics.is_empty() {
-                    for d in &other_cfg.diagnostics {
+                let other_diagnostics = lower_cfg_module(&other_cfg, None).diagnostics;
+                if !other_diagnostics.is_empty() {
+                    for d in &other_diagnostics {
                         diagnostics.as_array_mut().unwrap().push(json!({
                             "code": "PREMIER_E_VERSION_MISMATCH",
                             "message": format!("{other_path} does not compile ({}: {}), so compatibility with it cannot be checked", d.code, d.message),
@@ -472,6 +476,17 @@ fn run() -> ExitCode {
             )
         }
         "lock-verify" => {
+            if let Err(msg) = parse_opts(rest, false, false) {
+                return emit(
+                    cmd,
+                    false,
+                    2,
+                    start,
+                    json!(null),
+                    json!([{"code": "CLI", "message": msg}]),
+                    as_json,
+                );
+            }
             let raw = match fs::read_to_string(target) {
                 Ok(s) => s,
                 Err(e) => {

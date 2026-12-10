@@ -48,6 +48,14 @@ test("a client build gets the workflow's name and none of the cell file, nor any
   }
 });
 
+test("literal constants reach a client bundle only with preserveClientLiterals", async () => {
+  fs.writeFileSync(path.join(TMP, "secret.cell.ts"), `export const WEBHOOK_SECRET = "sk_live_LEAK_MARKER";\nexport const Job = premier.durable({ name: "secret" }, async (ctx) => await ctx.step("a", () => 1));\n`);
+  fs.writeFileSync(path.join(TMP, "secret-entry.ts"), `import * as cell from "./secret.cell.ts";\ndocument.title = JSON.stringify(cell);\n`);
+  const options = { build: { write: false, minify: false, rollupOptions: { input: path.join(TMP, "secret-entry.ts") } } };
+  assert.doesNotMatch(await bundle(options), /sk_live_LEAK_MARKER/);
+  assert.match(await bundle({ ...options, plugins: [premierVitePlugin({ preserveClientLiterals: true })] }), /sk_live_LEAK_MARKER/);
+});
+
 test("a server build gets the compiled state machine, with the cell file's own imports bundled", async () => {
   const code = await bundle({ build: { write: false, minify: false, ssr: path.join(TMP, "server-entry.ts"), rollupOptions: { external: [/^@premierdev\//] } } });
   assert.match(code, /switch \(\$f\.\$pc\)/);
@@ -60,5 +68,63 @@ test("a cell file the compiler refuses fails the build with its diagnostic", asy
   fs.writeFileSync(path.join(TMP, "bad-entry.ts"), `export { Bad } from "./bad.cell.ts";\n`);
   for (const buildOptions of [{ ssr: path.join(TMP, "bad-entry.ts") }, { rollupOptions: { input: path.join(TMP, "bad-entry.ts") } }]) {
     await assert.rejects(() => bundle({ build: { write: false, ...buildOptions } }), /PREMIER_E243/);
+  }
+});
+
+// The hook on its own, as Vite calls it, for what a production build does not reach.
+const transform = (plugin: ReturnType<typeof premierVitePlugin>, id: string, ssr = true) =>
+  (plugin.transform as (this: object, code: string, id: string, options: { ssr: boolean }) => { code: string; map: unknown } | null).call({}, "", id, { ssr });
+
+test("?raw, ?url and ?worker imports are left alone; any other query is still compiled", () => {
+  const file = path.join(TMP, "refund.cell.ts");
+  const plugin = premierVitePlugin();
+  for (const query of ["raw", "url", "worker", "sharedworker", "worker&inline"]) assert.equal(transform(plugin, `${file}?${query}`), null, query);
+  assert.doesNotMatch(transform(plugin, `${file}?v=abc123`, false)!.code, /SERVER_ONLY_MARKER|server-helper/);
+});
+
+test("mode forces the server or client output whatever the environment says", () => {
+  const file = path.join(TMP, "refund.cell.ts");
+  assert.match(transform(premierVitePlugin({ mode: "server" }), file, false)!.code, /switch \(\$f\.\$pc\)/);
+  assert.doesNotMatch(transform(premierVitePlugin({ mode: "client" }), file, true)!.code, /\$pc/);
+});
+
+test("a client stub omits literal constants unless preserveClientLiterals, and never reaches server code", () => {
+  const file = path.join(TMP, "consts.cell.ts");
+  fs.writeFileSync(
+    file,
+    `import { premier } from "@premierdev/core";
+import { helper } from "./server-helper.ts";
+export const EVENT = "manager-approval";
+export const LIMIT: number = 5_000;
+export const WEBHOOK_SECRET = "sk_live_LEAK_MARKER";
+export const derived = helper(null, "SERVER_ONLY_MARKER", "x");
+export const Job = premier.durable({ name: "consts" }, async (ctx) => await ctx.step("a", () => 1));
+`,
+  );
+  assert.equal(transform(premierVitePlugin(), file, false)!.code, 'export const Job = Object.freeze({ name: "consts" });\n');
+  const { code } = transform(premierVitePlugin({ preserveClientLiterals: true }), file, false)!;
+  assert.match(code, /export const WEBHOOK_SECRET = "sk_live_LEAK_MARKER";/);
+  assert.match(code, /export const EVENT = "manager-approval";/);
+  assert.match(code, /export const LIMIT: number = 5_000;/);
+  assert.match(code, /export const Job = Object\.freeze\(\{ name: "consts" \}\);/);
+  assert.doesNotMatch(code, /derived|helper|SERVER_ONLY_MARKER|import/);
+});
+
+test("an unchanged cell file is compiled once", () => {
+  const file = path.join(TMP, "cached.cell.ts");
+  const source = `export const Job = premier.durable({ name: "cached" }, async (ctx) => await ctx.step("a", () => 1));\n`;
+  fs.writeFileSync(file, source);
+  const plugin = premierVitePlugin();
+  const first = transform(plugin, file)!.code;
+  const before = process.env.PREMIER_COMPILE_BIN;
+  process.env.PREMIER_COMPILE_BIN = process.execPath; // a compiler run from here on would fail
+  try {
+    assert.equal(transform(plugin, file)!.code, first);
+    assert.equal(transform(plugin, file, false)!.code.includes('"cached"'), true);
+    fs.writeFileSync(file, source + "// changed\n");
+    assert.throws(() => transform(plugin, file));
+  } finally {
+    if (before === undefined) delete process.env.PREMIER_COMPILE_BIN;
+    else process.env.PREMIER_COMPILE_BIN = before;
   }
 });

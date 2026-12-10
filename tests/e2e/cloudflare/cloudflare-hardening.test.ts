@@ -193,7 +193,7 @@ test("Max RPC body size enforced directly on PremierDurableCell.fetch (413 PREMI
   assert.equal(((await res.json()) as { error: { code: string } }).error.code, "PREMIER_E_RPC_BODY_TOO_LARGE");
 });
 
-test("SingleAlarmMultiplexer: onTimer fires in alarm(), omits silent swallow without onTimer, and prunes expired rows", async () => {
+test("SingleAlarmMultiplexer: onTimer fires in alarm(), a due timer without onTimer is dropped with a warning, and expired rows are pruned", async () => {
   const fired: MultiplexedTimer[] = [];
   let now = NOW;
   const state = createWorkerdShapedState("timers");
@@ -226,15 +226,24 @@ test("SingleAlarmMultiplexer: onTimer fires in alarm(), omits silent swallow wit
   assert.equal(state.rows(`SELECT * FROM _premier_timers WHERE timer_id = 't1'`).length, 0);
   assert.equal(state.rows(`SELECT * FROM _premier_idempotency`).length, 0);
 
-  // Without onTimer, alarm() does NOT silently swallow scheduled timers!
+  // Without onTimer a due timer is marked fired, loudly: left unfired it would re-arm an alarm in the past forever.
   const state2 = createWorkerdShapedState("timers2");
   let now2 = NOW;
   const CellNoHandler = createPremierCellClass({ workflows: [], clock: { now: () => now2 }, dangerouslyAllowUnauthenticatedRpc: true });
   const cell2 = new CellNoHandler(state2, {});
-  cell2.alarms.schedule("keep-me", "exec2", "custom", now2 + 500, { keep: true });
+  cell2.alarms.schedule("orphan", "exec2", "custom", now2 + 500, { keep: true });
   now2 += 1000;
-  await cell2.alarm();
-  assert.equal(state2.rows(`SELECT fired FROM _premier_timers WHERE timer_id = 'keep-me'`)[0].fired, 0);
+  const warned: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (message: string) => void warned.push(message);
+  try {
+    await cell2.alarm();
+  } finally {
+    console.warn = realWarn;
+  }
+  assert.equal(state2.rows(`SELECT fired FROM _premier_timers WHERE timer_id = 'orphan'`)[0].fired, 1);
+  assert.match(warned.join("\n"), /orphan/);
+  assert.equal(state2.alarmAtMs, null);
 });
 
 test("WebSocket fanout resilience: one throwing socket does not abort delivery to healthy sockets", () => {

@@ -22,7 +22,7 @@ function walkFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-const mdFiles = walkFiles(ROOT).filter((f) => f.endsWith(".md")).sort();
+const mdFiles = walkFiles(ROOT).filter((f) => /\.mdx?$/.test(f)).sort();
 const failures: string[] = [];
 
 console.log("=== Documentation: relative links ===");

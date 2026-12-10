@@ -5,6 +5,7 @@ import util from "node:util";
 import {
   DurableOp,
   PREMIER_CDE_TAG,
+  PREMIER_TRACK_OP,
   PREMIER_WIRE,
   PremierUncompiledFrameError,
   Secret,
@@ -74,4 +75,8 @@ test("premier.error registers recoverable error classes", () => {
   assert.equal(err instanceof Error, true);
   assert.equal(err instanceof InsufficientFunds, true);
   assert.equal(err.code, "ERR_INSUFFICIENT_FUNDS");
+});
+
+test("PREMIER_TRACK_OP is the registry symbol a runtime ctx exposes for helpers such as durableGenerate", () => {
+  assert.equal(PREMIER_TRACK_OP, Symbol.for("premier.track.op"));
 });

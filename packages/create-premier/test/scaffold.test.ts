@@ -57,7 +57,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   for (const next of ["cd my-app", "pnpm install", "pnpm run compile", "pnpm test"]) assert.ok(created.stdout.includes(next), `prints "${next}"`);
 
   const app = path.join(TMP, "my-app");
-  assert.deepEqual(listFiles(app), [".gitignore", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "src/lib.ts", "src/refund.cell.ts", "src/worker.ts", "test/refund.test.ts"]);
+  assert.deepEqual(listFiles(app), [".gitignore", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "src/lib.ts", "src/refund.cell.ts", "src/worker.ts", "test/refund.test.ts", "tsconfig.json"]);
   const pkg = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")) as {
     name: string;
     scripts: Record<string, string>;
@@ -86,12 +86,21 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
     fs.symlinkSync(path.join(PACKAGES, name.slice("@premierdev/".length)), path.join(app, "node_modules", name), "junction");
   }
 
-  // Its own scripts, with the two bins an install would put on PATH spelled out.
+  // Its own scripts, with the two bins an install would put on PATH spelled out. "test" and "typecheck" compile
+  // first, so they work on a project that was never compiled.
   assert.match(pkg.scripts.compile, /^premier compile /);
+  for (const script of [pkg.scripts.test, pkg.scripts.typecheck]) assert.ok(script.startsWith(`${pkg.scripts.compile} && `), script);
+  assert.ok("typescript" in pkg.devDependencies && "@types/node" in pkg.devDependencies);
   const compiled = run(app, path.join(PACKAGES, "cli", "src", "cli.ts"), ...pkg.scripts.compile.split(" ").slice(1));
   assert.equal(compiled.status, 0, compiled.stderr);
-  assert.match(pkg.scripts.test, /^node --test /);
-  const tested = spawnSync(process.execPath, pkg.scripts.test.split(" ").slice(1), { cwd: app, encoding: "utf8", env });
+  // The repo's own TypeScript and @types/node stand in for the installed ones.
+  const ROOT_MODULES = path.resolve(PACKAGES, "..", "node_modules");
+  fs.mkdirSync(path.join(app, "node_modules", "@types"), { recursive: true });
+  fs.symlinkSync(path.join(ROOT_MODULES, "@types", "node"), path.join(app, "node_modules", "@types", "node"), "junction");
+  const typed = run(app, path.join(ROOT_MODULES, "typescript", "bin", "tsc"), "--noEmit");
+  assert.equal(typed.status, 0, typed.stdout + typed.stderr);
+  assert.match(pkg.scripts.test, /&& node --test /);
+  const tested = spawnSync(process.execPath, pkg.scripts.test.split(" && ")[1].split(" ").slice(1), { cwd: app, encoding: "utf8", env });
   assert.equal(tested.status, 0, tested.stdout + tested.stderr);
   assert.match(tested.stdout, /pass [1-9]/);
   assert.match(tested.stdout, /fail 0/);
@@ -99,6 +108,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   // The Worker entry, bundled as it would be deployed and run in workerd with the binding its config declares.
   const config = fs.readFileSync(path.join(app, "cloudflare.config.ts"), "utf8");
   assert.match(config, /from "\.\/src\/worker\.ts"/);
+  assert.ok(config.includes(`compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"]`), config);
   assert.match(config, /REFUND_CELL: bindings\.durableObject\(\{ worker: name, exportName: "RefundCell" \}\)/);
   const bundle = await build({
     entryPoints: [path.join(app, "src", "worker.ts")],
@@ -115,7 +125,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
     convertV4MiniflareOptions({
       modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
       compatibilityDate: "2026-12-08",
-      compatibilityFlags: ["nodejs_als"],
+      compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
       durableObjects: { REFUND_CELL: { className: "RefundCell", useSQLite: true } },
       bindings: { PREMIER_RPC_KEY: key, STRIPE_KEY: "sk_test_scaffold" },
     }),

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveCompilerBinary } from "../src/index.ts";
+import { emitCloudflareConfig, resolveCompilerBinary } from "../src/index.ts";
 import { TARGETS, platformPackageFiles } from "../../compiler-binaries/generate.ts";
 
 const PKG = path.resolve(import.meta.dirname, "..");
@@ -35,6 +35,31 @@ test("--help lists exactly the commands that exist", () => {
   }
   // Help for one command is the same help, not a compiler run on a file named "--help".
   assert.equal(premier("compile", "--help").status, 0);
+});
+
+test("--version and -v print the package's version", () => {
+  const { version } = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")) as { version: string };
+  for (const flag of ["--version", "-v"]) {
+    const res = premier(flag);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, `${version}\n`);
+  }
+});
+
+test("a flag that belongs to another command is a usage error", () => {
+  for (const args of [["check", "x.cell.ts", "--diff", "y"], ["compile", "x.cell.ts", "--diff", "y"], ["check", "x.cell.ts", "-o", "y"], ["inspect", "x.cell.ts", "--out", "y"]]) {
+    const res = premier(...args);
+    assert.equal(res.status, 2, `premier ${args.join(" ")}`);
+    assert.match(res.stderr, /is only for (inspect|compile)/);
+    assert.equal(res.stdout, "");
+  }
+});
+
+test("emitCloudflareConfig refuses a cell name or binding that is not an identifier", () => {
+  for (const cell of [{ binding: "A-B", className: "Cell" }, { binding: "CELL", className: "x: 1, y" }]) {
+    assert.throws(() => emitCloudflareConfig({ name: "app", cells: [cell] }), /PREMIER_E_CONFIG.*not a JavaScript identifier/);
+  }
+  assert.match(emitCloudflareConfig({ name: "app", cells: [{ binding: "$CELL_1", className: "_Cell" }] }), /\$CELL_1: bindings/);
 });
 
 test("anything else is a usage error and never reaches the compiler", () => {
@@ -116,6 +141,25 @@ test("the release workflow gives npm tarball paths it reads as files and sets --
   assert.match(release, /npm publish "\.\/\$1" --access public --provenance --tag "\$tag"/);
 });
 
+test("the release workflow checks the Cargo version, tests before publishing and publishes dependencies first", () => {
+  const root = path.resolve(PKG, "..", "..");
+  const release = fs.readFileSync(path.join(root, ".github", "workflows", "release.yml"), "utf8");
+  const [building, publishing] = release.split(/^  publish:$/m);
+  assert.match(building, /Cargo\.toml/);
+  assert.match(building, /cargo test --workspace/);
+  assert.match(building, /node --test "tests\/e2e/);
+
+  const order = /for name in ([a-z -]+); do publish "tarballs\/\$name\.tgz"; done/.exec(publishing)?.[1].split(" ") ?? [];
+  const packages = fs.readdirSync(path.join(root, "packages")).filter((d) => d !== "compiler-binaries");
+  assert.deepEqual([...order].sort(), packages.sort(), "every package is published");
+  for (const [i, name] of order.entries()) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "packages", name, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
+    for (const dep of Object.keys(pkg.dependencies ?? {}).filter((d) => d.startsWith("@premierdev/"))) {
+      assert.ok(order.slice(0, i).includes(dep.slice("@premierdev/".length)), `${name} is published before its dependency ${dep}`);
+    }
+  }
+});
+
 test("PREMIER_COMPILE_BIN is looked at first", () => {
   const fake = path.join(TMP, "my-compiler");
   fs.writeFileSync(fake, "");
@@ -153,4 +197,20 @@ test("the platform compiler packages on disk are what the generator writes, and 
     assert.deepEqual([pkg.os.join(), pkg.cpu.join()], target.split("-"));
     assert.deepEqual(pkg.files, [pkg.os[0] === "win32" ? "premier-compile.exe" : "premier-compile", "LICENSE-MIT", "LICENSE-APACHE"]);
   }
+});
+
+test("inspect reports a failure that carries no data and no diagnostics as that failure, not as a crash", () => {
+  // A stand-in compiler: Node itself, with a preload that answers when it is run as `<bin> inspect ...`.
+  const preload = path.join(TMP, "empty-failure.cjs");
+  fs.writeFileSync(preload, `if (/inspect$/.test(process.argv[1] ?? "")) {
+  require("node:fs").writeSync(1, JSON.stringify({ ok: false, command: "inspect", exitCode: 1, durationMs: 0, diagnostics: [] }));
+  process.exit(1);
+}\n`);
+  const res = spawnSync(process.execPath, [path.join(PKG, "src", "cli.ts"), "inspect", "x.cell.ts"], {
+    encoding: "utf8",
+    env: { ...process.env, PREMIER_COMPILE_BIN: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(preload.replaceAll("\\", "/"))}` },
+  });
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(res.stderr, /\[premier-compile inspect\] FAILED \(exit 1\)/);
+  assert.doesNotMatch(res.stderr, /TypeError|Cannot read/);
 });

@@ -140,6 +140,7 @@ export class RefundCell {
 const cells = createPremierWorkerHandler({
   cellBindingName: "REFUND_CELL",
   rpcKeyRing,
+  allowUnauthenticatedPaths: true,
   resolveCellKey: (request) =>
     (request.method === "POST" && new URL(request.url).pathname === "/_premier/rpc" && request.headers.get("x-premier-cell")) || "demo",
 });

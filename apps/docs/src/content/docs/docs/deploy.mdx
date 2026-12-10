@@ -18,7 +18,7 @@ export default defineConfig({
     name,
     entrypoint,
     compatibilityDate: "2026-12-08",
-    compatibilityFlags: ["nodejs_als"],
+    compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
     exports: {
       RefundCell: exports.durableObject({ storage: "sqlite" }),
     },
@@ -32,7 +32,7 @@ export default defineConfig({
 - `exports.RefundCell` declares the Durable Object class that `src/worker.ts` exports, with SQLite storage.
 - `env.REFUND_CELL` is the binding the Worker uses to reach it. Its name is what you pass to `createPremierWorkerHandler`.
 
-`emitCloudflareConfig` from `@premierdev/cli` generates a file of this shape from `{ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? }`. There is no `premier.config.ts`.
+`emitCloudflareConfig` from `@premierdev/cli` generates a file of this shape from `{ name, entrypoint?, compatibilityDate?, compatibilityFlags?, cells?, multiJurisdiction?, containers? }`. `compatibilityFlags` defaults to `["nodejs_compat", "webcrypto_modern_algorithms"]`; a list you pass replaces it. Each cell's `binding` and `className` must be JavaScript identifiers. There is no `premier.config.ts`.
 
 ## 2. The Worker and the cell
 
@@ -102,7 +102,7 @@ pnpm run dev      # premier compile ... && cf dev
 pnpm run deploy   # premier compile ... && cf deploy
 ```
 
-As said at the top, these two commands are not covered by the repository's tests.
+The repository's tests do not run these two commands.
 
 ## 5. Changing a workflow while executions wait
 

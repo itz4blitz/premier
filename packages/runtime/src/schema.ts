@@ -15,6 +15,10 @@ export interface DoStorageAdapter {
   get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
   setAlarm(tsMs: number): void;
+  /** Clears the alarm; without it a finished cell keeps a stale alarm that fires once for nothing. */
+  deleteAlarm?(): void;
+  /** Resolves once every `setAlarm`/`deleteAlarm` issued so far has reached the platform, in order. */
+  flushAlarms?(): Promise<void>;
   transactionSync<T>(fn: () => T): T;
 }
 
@@ -184,8 +188,20 @@ CREATE INDEX IF NOT EXISTS idx_premier_rpc_nonces_exp ON _premier_rpc_nonces (ex
 ALTER TABLE _premier_idempotency ADD COLUMN args_hash TEXT;
 ALTER TABLE _premier_compensations ADD COLUMN no_result INTEGER NOT NULL DEFAULT 0;
 `),
+  // A compensation counts its runs so a transient failure is retried a bounded number of times; a step counts the
+  // times its body was started, so one that keeps killing the process is failed instead of re-run forever; the lookups that
+  // expire idempotency keys, total an execution's AI spend and read a channel's log go through an index.
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_compensations ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_steps ADD COLUMN runs INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON _premier_idempotency (expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_ai_ledger_exec ON _premier_ai_ledger (execution_id);
+CREATE INDEX IF NOT EXISTS idx_channel_log_name_seq ON _premier_channel_log (channel_name, seq);
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
+export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;
 
 /** Bring the database up to `migrations.length`: the missing steps run in order in one transaction. Returns whether any ran. */
 export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: readonly Migration[] = MIGRATIONS): boolean {

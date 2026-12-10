@@ -59,7 +59,12 @@ impl LineIndex {
     }
 
     pub fn line_col(&self, source: &str, byte_offset: u32) -> LineCol {
-        let clamped = (byte_offset as usize).min(source.len()) as u32;
+        let mut clamped = (byte_offset as usize).min(source.len());
+        // An offset inside a multi-byte character counts from the character's start.
+        while !source.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        let clamped = clamped as u32;
         let line_idx = match self.line_starts.binary_search(&clamped) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
@@ -112,69 +117,248 @@ pub const DURABLE_CTX_OPS: &[&str] = &[
 ];
 pub const DURABLE_FREE_OPS: &[&str] = &["durableGenerate"];
 
+/// The handler's context parameter, recognised by name and, with `scoping`, by symbol: a
+/// callback parameter or block local that shadows it is a different binding and makes no
+/// durable operation. Without `scoping` (no semantic pass) only the name is compared.
+#[derive(Clone, Copy)]
+pub struct OpCtx<'s> {
+    pub name: &'s str,
+    /// The parameter's symbol; `None` when the handler declares no parameter (then only an
+    /// unresolved global `ctx` matches).
+    pub sym: Option<SymbolId>,
+    pub scoping: Option<&'s Scoping>,
+}
+
+impl std::fmt::Display for OpCtx<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl<'s> OpCtx<'s> {
+    /// Name only, as before symbols were consulted.
+    pub fn named(name: &'s str) -> Self {
+        Self {
+            name,
+            sym: None,
+            scoping: None,
+        }
+    }
+
+    /// Whether `id` is this context parameter.
+    pub fn is_ctx(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+        id.name == self.name && self.scoping.is_none_or(|s| symbol_of(s, id) == self.sym)
+    }
+
+    /// Whether `expr` is this context parameter.
+    pub fn is_ctx_expr(&self, expr: &Expression<'_>) -> bool {
+        matches!(expr, Expression::Identifier(id) if self.is_ctx(id))
+    }
+
+    /// Whether `id` names a free durable operation (`durableGenerate`): a global or a module-level
+    /// binding such as its import, never a local of that name.
+    pub fn is_free_op(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+        DURABLE_FREE_OPS.contains(&id.name.as_str())
+            && self.scoping.is_none_or(|s| is_module_level(s, id))
+    }
+}
+
+/// The identifier a member chain (`ctx.storage`, `(ctx as any)["storage"]`) starts from.
+fn member_root<'b, 'a>(
+    expr: &'b Expression<'a>,
+) -> Option<&'b oxc_ast::ast::IdentifierReference<'a>> {
+    match expr.get_inner_expression() {
+        Expression::Identifier(id) => Some(id),
+        e => member_root(e.as_member_expression()?.object()),
+    }
+}
+
+/// Unresolved (a global) or bound at module scope.
+fn is_module_level(scoping: &Scoping, id: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+    symbol_of(scoping, id).is_none_or(|sym| scoping.symbol_scope_id(sym) == scoping.root_scope_id())
+}
+
 /// Name of the durable op `expr` calls (`<ctx>.step(...)`, `durableGenerate(...)`), if any.
-pub fn durable_op_name<'b>(expr: &'b Expression<'_>, ctx_name: &str) -> Option<&'b str> {
+pub fn durable_op_name<'b>(expr: &'b Expression<'_>, ctx: OpCtx<'_>) -> Option<&'b str> {
     let Expression::CallExpression(call) = expr else {
         return None;
     };
-    durable_call_name(call, ctx_name)
+    durable_call_name(call, ctx)
 }
 
 /// Name of the durable op the call `call` makes, if it makes one.
-pub fn durable_call_name<'b>(call: &'b CallExpression<'_>, ctx_name: &str) -> Option<&'b str> {
+pub fn durable_call_name<'b>(call: &'b CallExpression<'_>, ctx: OpCtx<'_>) -> Option<&'b str> {
     match &call.callee {
         Expression::StaticMemberExpression(m) => {
             let name = m.property.name.as_str();
-            (matches!(&m.object, Expression::Identifier(id) if id.name == ctx_name)
-                && DURABLE_CTX_OPS.contains(&name))
-            .then_some(name)
+            (ctx.is_ctx_expr(&m.object) && DURABLE_CTX_OPS.contains(&name)).then_some(name)
         }
-        Expression::Identifier(id) => DURABLE_FREE_OPS
-            .contains(&id.name.as_str())
-            .then_some(id.name.as_str()),
+        Expression::Identifier(id) => ctx.is_free_op(id).then_some(id.name.as_str()),
         _ => None,
     }
 }
 
-/// `premier.durable(...)` or `premier.durable.fn(...)`.
-pub fn is_premier_durable_call(call: &CallExpression<'_>) -> bool {
+/// `premier.durable(...)` or `premier.durable.fn(...)`. With `scoping`, `premier` must be the
+/// global or a module-level binding (its import), not a local of that name.
+pub fn is_premier_durable_call(call: &CallExpression<'_>, scoping: Option<&Scoping>) -> bool {
     let is_durable = |e: &Expression<'_>| {
         matches!(e, Expression::StaticMemberExpression(m)
             if m.property.name == "durable"
-                && matches!(&m.object, Expression::Identifier(id) if id.name == "premier"))
+                && matches!(&m.object, Expression::Identifier(id)
+                    if id.name == "premier" && scoping.is_none_or(|s| is_module_level(s, id))))
     };
     is_durable(&call.callee)
         || matches!(&call.callee, Expression::StaticMemberExpression(m)
             if m.property.name == "fn" && is_durable(&m.object))
 }
 
-/// Name of a durable handler's context parameter (`ctx` when it declares none), or the span of
-/// the parameter when it is destructured and so has no name to recognise `ctx.step(...)` by.
-pub fn durable_ctx_name<'b>(call: &'b CallExpression<'_>) -> Result<&'b str, Span> {
+/// The handler's context parameter (`ctx` when it declares none), or the span of the parameter
+/// when it is destructured and so has no name to recognise `ctx.step(...)` by.
+pub fn durable_ctx<'b>(
+    call: &CallExpression<'b>,
+    scoping: Option<&'b Scoping>,
+) -> Result<OpCtx<'b>, Span> {
     let params = call.arguments.iter().find_map(|arg| match arg {
         Argument::ArrowFunctionExpression(arrow) => Some(&arrow.params),
         Argument::FunctionExpression(func) => Some(&func.params),
         _ => None,
     });
     match params.and_then(|p| p.items.first()).map(|p| &p.pattern) {
-        None => Ok("ctx"),
-        Some(BindingPattern::BindingIdentifier(id)) => Ok(id.name.as_str()),
+        None => Ok(OpCtx {
+            name: "ctx",
+            sym: None,
+            scoping,
+        }),
+        Some(BindingPattern::BindingIdentifier(id)) => Ok(OpCtx {
+            name: id.name.as_str(),
+            sym: id.symbol_id.get(),
+            scoping,
+        }),
         Some(other) => Err(other.span()),
     }
+}
+
+/// Name of a durable handler's context parameter; see `durable_ctx`.
+pub fn durable_ctx_name<'b>(call: &CallExpression<'b>) -> Result<&'b str, Span> {
+    durable_ctx(call, None).map(|c| c.name)
 }
 
 /// Returns `(start, end, ctx_name)` for every `premier.durable` handler in `source`.
 /// Used by tooling (such as `premier-lsp` quick-fixes) to use the handler's actual context
 /// parameter name instead of hardcoding `ctx`.
 pub fn durable_handler_ctx_ranges(filename: &str, source: &str) -> Vec<(LineCol, LineCol, String)> {
+    with_program(filename, source, |program, line_index| {
+        struct CtxRangeFinder<'s> {
+            source: &'s str,
+            line_index: &'s LineIndex,
+            scoping: &'s Scoping,
+            ranges: Vec<(LineCol, LineCol, String)>,
+        }
+        impl<'a> Visit<'a> for CtxRangeFinder<'_> {
+            fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+                // A local `premier` that shadows the import declares no handler.
+                if is_premier_durable_call(call, Some(self.scoping))
+                    && let Ok(ctx_name) = durable_ctx_name(call)
+                {
+                    for arg in &call.arguments {
+                        // The body only, matching `function_ranges`.
+                        let span = match arg {
+                            Argument::ArrowFunctionExpression(a) => Some(a.body.span()),
+                            Argument::FunctionExpression(f) => f.body.as_ref().map(|b| b.span),
+                            _ => None,
+                        };
+                        if let Some(span) = span {
+                            self.ranges.push((
+                                self.line_index.line_col(self.source, span.start),
+                                self.line_index.line_col(self.source, span.end),
+                                ctx_name.to_owned(),
+                            ));
+                        }
+                    }
+                }
+                walk::walk_call_expression(self, call);
+            }
+        }
+        let semantic = SemanticBuilder::new().build(program);
+        let mut finder = CtxRangeFinder {
+            source,
+            line_index,
+            scoping: semantic.semantic.scoping(),
+            ranges: Vec::new(),
+        };
+        finder.visit_program(program);
+        finder.ranges
+    })
+}
+
+/// `(start, end, is_async)` for every function body in `source`, so tooling can tell whether code
+/// at a position may `await` (the innermost function containing it is `async`). Parameter
+/// defaults are outside the body; class field initialisers and static blocks count as
+/// non-async scopes of their own.
+pub fn function_ranges(filename: &str, source: &str) -> Vec<(LineCol, LineCol, bool)> {
+    with_program(filename, source, |program, line_index| {
+        struct Fns<'s> {
+            source: &'s str,
+            line_index: &'s LineIndex,
+            ranges: Vec<(LineCol, LineCol, bool)>,
+        }
+        impl Fns<'_> {
+            fn push(&mut self, span: Span, is_async: bool) {
+                self.ranges.push((
+                    self.line_index.line_col(self.source, span.start),
+                    self.line_index.line_col(self.source, span.end),
+                    is_async,
+                ));
+            }
+        }
+        impl<'a> Visit<'a> for Fns<'_> {
+            fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+                self.push(f.params.span, false);
+                if let Some(body) = &f.body {
+                    self.push(body.span, f.r#async);
+                }
+                walk::walk_function(self, f, flags);
+            }
+            fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+                self.push(f.params.span, false);
+                self.push(f.body.span(), f.r#async);
+                walk::walk_arrow_function_expression(self, f);
+            }
+            fn visit_property_definition(&mut self, p: &oxc_ast::ast::PropertyDefinition<'a>) {
+                if let Some(value) = &p.value {
+                    self.push(value.span(), false);
+                }
+                walk::walk_property_definition(self, p);
+            }
+            fn visit_static_block(&mut self, b: &oxc_ast::ast::StaticBlock<'a>) {
+                self.push(b.span, false);
+                walk::walk_static_block(self, b);
+            }
+        }
+        let mut fns = Fns {
+            source,
+            line_index,
+            ranges: Vec::new(),
+        };
+        fns.visit_program(program);
+        fns.ranges
+    })
+}
+
+/// Run `f` on the parsed program, or give nothing when it does not parse or is nested too deep.
+fn with_program<T: Default>(
+    filename: &str,
+    source: &str,
+    f: impl FnOnce(&Program<'_>, &LineIndex) -> T,
+) -> T {
     if bracket_depth_overflow(source).is_some() {
-        return Vec::new();
+        return T::default();
     }
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
     let ret = Parser::new(&allocator, source, source_type).parse();
     if !ret.diagnostics.is_empty() {
-        return Vec::new();
+        return T::default();
     }
     let mut guard = DepthGuard {
         depth: 0,
@@ -182,44 +366,9 @@ pub fn durable_handler_ctx_ranges(filename: &str, source: &str) -> Vec<(LineCol,
     };
     guard.visit_program(&ret.program);
     if guard.too_deep_at.is_some() {
-        return Vec::new();
+        return T::default();
     }
-    let line_index = LineIndex::new(source);
-    struct CtxRangeFinder<'s> {
-        source: &'s str,
-        line_index: &'s LineIndex,
-        ranges: Vec<(LineCol, LineCol, String)>,
-    }
-    impl<'a> Visit<'a> for CtxRangeFinder<'_> {
-        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-            if is_premier_durable_call(call)
-                && let Ok(ctx_name) = durable_ctx_name(call)
-            {
-                for arg in &call.arguments {
-                    let span = match arg {
-                        Argument::ArrowFunctionExpression(a) => Some(a.span),
-                        Argument::FunctionExpression(f) => Some(f.span),
-                        _ => None,
-                    };
-                    if let Some(span) = span {
-                        self.ranges.push((
-                            self.line_index.line_col(self.source, span.start),
-                            self.line_index.line_col(self.source, span.end),
-                            ctx_name.to_owned(),
-                        ));
-                    }
-                }
-            }
-            walk::walk_call_expression(self, call);
-        }
-    }
-    let mut finder = CtxRangeFinder {
-        source,
-        line_index: &line_index,
-        ranges: Vec::new(),
-    };
-    finder.visit_program(&ret.program);
-    finder.ranges
+    f(&ret.program, &LineIndex::new(source))
 }
 
 /// Deepest syntactic nesting the pipeline accepts. Every pass recurses once or more per level,
@@ -236,6 +385,8 @@ fn bracket_depth_overflow(source: &str) -> Option<u32> {
     // Depth at which each active `${ ... }` template interpolation was entered.
     let mut template_depths: Vec<usize> = Vec::new();
     let mut in_template = false;
+    // Index of the last byte outside whitespace and comments: tells a regex `/` from a division.
+    let mut last_sig: Option<usize> = None;
     while i < b.len() {
         if in_template {
             match b[i] {
@@ -245,6 +396,7 @@ fn bracket_depth_overflow(source: &str) -> Option<u32> {
                 }
                 b'`' => {
                     in_template = false;
+                    last_sig = Some(i);
                 }
                 b'$' if b.get(i + 1) == Some(&b'{') => {
                     template_depths.push(depth);
@@ -253,6 +405,7 @@ fn bracket_depth_overflow(source: &str) -> Option<u32> {
                         return Some((i + 1) as u32);
                     }
                     in_template = false;
+                    last_sig = Some(i + 1);
                     i += 2;
                     continue;
                 }
@@ -295,13 +448,76 @@ fn bracket_depth_overflow(source: &str) -> Option<u32> {
                 while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
                     i += 1;
                 }
+                i += 2;
+                continue;
+            }
+            // A regex literal: its `` ` ``, quotes and brackets are not code.
+            b'/' if regex_may_start(b, last_sig) => {
                 i += 1;
+                let mut class = false;
+                while i < b.len() && b[i] != b'\n' {
+                    match b[i] {
+                        // An escape never swallows the line end that ends an unterminated regex.
+                        b'\\' if !matches!(b.get(i + 1), Some(b'\n' | b'\r')) => i += 1,
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'/' if !class => break,
+                        _ => {}
+                    }
+                    i += 1;
+                }
             }
             _ => {}
+        }
+        if !b.get(i).is_some_and(u8::is_ascii_whitespace) {
+            last_sig = Some(i.min(b.len().saturating_sub(1)));
         }
         i += 1;
     }
     None
+}
+
+/// Whether a `/` after the byte at `last_sig` starts a regex literal rather than dividing.
+/// shortcut: a heuristic (no parser state), so `a\n/re/` or `}` ending an object misread; enough to keep
+/// a regex's backtick or brackets from switching the depth count off.
+fn regex_may_start(b: &[u8], last_sig: Option<usize>) -> bool {
+    let Some(at) = last_sig else {
+        return true;
+    };
+    let c = b[at];
+    // Non-ASCII bytes end an identifier (`é / 2`), and `a++ / b` divides an updated operand.
+    if c >= 0x80 || (matches!(c, b'+' | b'-') && at > 0 && b[at - 1] == c) {
+        return false;
+    }
+    if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
+        let start = b[..=at]
+            .iter()
+            .rposition(|x| !(x.is_ascii_alphanumeric() || *x == b'_' || *x == b'$' || *x >= 0x80))
+            .map_or(0, |p| p + 1);
+        // `obj.return / 2` reads a property named like a keyword.
+        if start > 0 && b[start - 1] == b'.' {
+            return false;
+        }
+        return matches!(
+            &b[start..=at],
+            b"return"
+                | b"typeof"
+                | b"case"
+                | b"do"
+                | b"else"
+                | b"in"
+                | b"of"
+                | b"new"
+                | b"delete"
+                | b"void"
+                | b"throw"
+                | b"yield"
+                | b"await"
+                | b"instanceof"
+                | b"default"
+        );
+    }
+    !matches!(c, b')' | b']' | b'"' | b'\'' | b'`' | b'.' | b'/') && !c.is_ascii_whitespace()
 }
 
 /// Finds the first AST node nested deeper than `MAX_NESTING_DEPTH` (bracket-free chains such as
@@ -352,7 +568,8 @@ fn too_deep(source: &str, line_index: &LineIndex, at: u32) -> CheckResult {
             severity: DiagnosticSeverity::Error,
             message,
             start: line_index.line_col(source, at),
-            end: line_index.line_col(source, at + 1),
+            // One character, which may take several bytes.
+            end: line_index.line_col(source, at + source.get(at as usize..).and_then(|s| s.chars().next()).map_or(1, |c| c.len_utf8() as u32)),
             suggested_fix: Some("Split the nested expression or block into named intermediate values or helper functions".into()),
         }],
         durable_functions_found: 0,
@@ -431,7 +648,11 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         durable_handler_fn_spans: HashSet::new(),
         reported_uncompiled_fn_spans: HashSet::new(),
         durable_functions_found: 0,
-        ctx_name: "ctx".to_owned(),
+        ctx: OpCtx {
+            name: "ctx",
+            sym: None,
+            scoping: Some(scoping),
+        },
         outer_mutable_symbols: HashSet::new(),
         outer_const_symbols: HashSet::new(),
         durable_local_symbols: HashSet::new(),
@@ -633,7 +854,11 @@ pub fn validate_sqlite_query(sql: &str) -> Result<(), (&'static str, String)> {
         | SqlStatement::Delete(_)
         | SqlStatement::CreateIndex(_) => true,
         SqlStatement::CreateTable(ct) => {
-            if ct.temporary {
+            // `CREATE TABLE temp.t` makes a temporary table as surely as `CREATE TEMP TABLE t`.
+            // The parsed parts are unquoted, so every quoting form (`"temp"`, `[temp]`, ...) matches.
+            let temp_schema = ct.name.0.len() >= 2
+                && matches!(ct.name.0.first(), Some(ObjectNamePart::Identifier(i)) if i.value.eq_ignore_ascii_case("temp"));
+            if ct.temporary || temp_schema {
                 return Err((
                     "PREMIER_E506",
                     "CREATE TEMP/TEMPORARY TABLE is forbidden in DO SQLite".into(),
@@ -884,7 +1109,7 @@ struct Tier1Visitor<'a> {
     reported_uncompiled_fn_spans: HashSet<Span>,
     durable_functions_found: usize,
     /// Context parameter name of the durable handler being visited.
-    ctx_name: String,
+    ctx: OpCtx<'a>,
     outer_mutable_symbols: HashSet<SymbolId>,
     outer_const_symbols: HashSet<SymbolId>,
     durable_local_symbols: HashSet<SymbolId>,
@@ -1098,7 +1323,7 @@ impl<'a> Tier1Visitor<'a> {
             &call.callee,
             Expression::StaticMemberExpression(m)
                 if matches!(m.property.name.as_str(), "step" | "onRollback")
-                    && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
+                    && matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
         )
     }
 
@@ -1229,19 +1454,19 @@ impl<'a> Tier1Visitor<'a> {
 
     fn expr_contains_ctx_await(&self, expr: &Expression<'_>) -> bool {
         struct CtxAwaitFinder<'c> {
-            ctx_name: &'c str,
+            ctx: OpCtx<'c>,
             found: bool,
         }
         impl<'a> Visit<'a> for CtxAwaitFinder<'_> {
             fn visit_await_expression(&mut self, expr: &oxc_ast::ast::AwaitExpression<'a>) {
-                if durable_op_name(&expr.argument, self.ctx_name).is_some()
+                if durable_op_name(&expr.argument, self.ctx).is_some()
                     || matches!(
                         &expr.argument,
                         Expression::CallExpression(call)
                             if matches!(
                                 &call.callee,
                                 Expression::StaticMemberExpression(m)
-                                    if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
+                                    if matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
                             )
                     )
                 {
@@ -1252,7 +1477,7 @@ impl<'a> Tier1Visitor<'a> {
             }
         }
         let mut finder = CtxAwaitFinder {
-            ctx_name: &self.ctx_name,
+            ctx: self.ctx,
             found: false,
         };
         finder.visit_expression(expr);
@@ -1264,7 +1489,7 @@ impl<'a> Tier1Visitor<'a> {
         walk_fn: impl FnOnce(&mut DirectCtxAwaitFinder<'_>),
     ) -> bool {
         let mut finder = DirectCtxAwaitFinder {
-            ctx_name: &self.ctx_name,
+            ctx: self.ctx,
             found: false,
         };
         walk_fn(&mut finder);
@@ -1317,20 +1542,20 @@ impl<'a> Tier1Visitor<'a> {
 /// Finds `await <ctx>.*` or `await durableGenerate(...)` directly inside one function scope,
 /// without descending into nested functions (so inner closures report on themselves).
 struct DirectCtxAwaitFinder<'c> {
-    ctx_name: &'c str,
+    ctx: OpCtx<'c>,
     found: bool,
 }
 
 impl<'a> Visit<'a> for DirectCtxAwaitFinder<'_> {
     fn visit_await_expression(&mut self, expr: &oxc_ast::ast::AwaitExpression<'a>) {
-        if durable_op_name(&expr.argument, self.ctx_name).is_some()
+        if durable_op_name(&expr.argument, self.ctx).is_some()
             || matches!(
                 &expr.argument,
                 Expression::CallExpression(call)
                     if matches!(
                         &call.callee,
                         Expression::StaticMemberExpression(m)
-                            if matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name)
+                            if matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
                     )
             )
         {
@@ -1381,7 +1606,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 "PREMIER_E204",
                 id.span,
                 "`arguments` is forbidden inside `premier.durable` handlers; compiled state machines rewrite handler parameters",
-                Some("Use explicit named parameters or rest parameters (`...args`) instead of `arguments`"),
+                Some("Use explicit named parameters instead of `arguments`"),
             );
             return;
         }
@@ -1411,12 +1636,12 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if is_premier_durable_call(call) {
+        if is_premier_durable_call(call, Some(self.scoping)) {
             self.durable_functions_found += 1;
             self.durable_depth += 1;
             let saved_locals = std::mem::take(&mut self.durable_local_symbols);
-            let saved_ctx = match durable_ctx_name(call) {
-                Ok(name) => std::mem::replace(&mut self.ctx_name, name.to_owned()),
+            let saved_ctx = match durable_ctx(call, Some(self.scoping)) {
+                Ok(ctx) => std::mem::replace(&mut self.ctx, ctx),
                 Err(span) => {
                     self.push_error(
                         "PREMIER_E107",
@@ -1424,7 +1649,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                         "The context parameter of a `premier.durable` handler cannot be destructured: durable operations are recognised as calls on the context identifier",
                         Some("Name the parameter and call through it: `async (ctx, input) => { await ctx.step(...) }`"),
                     );
-                    self.ctx_name.clone()
+                    self.ctx
                 }
             };
             let saved_this = (std::mem::take(&mut self.own_this_depth), self.handler_fn);
@@ -1448,7 +1673,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 self.visit_argument(arg);
             }
             (self.own_this_depth, self.handler_fn) = saved_this;
-            self.ctx_name = saved_ctx;
+            self.ctx = saved_ctx;
             self.durable_local_symbols = saved_locals;
             self.durable_depth -= 1;
             return;
@@ -1468,7 +1693,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         // Allow `await ctx.*` directly inside `ctx.map` callbacks and `ctx.all`/`ctx.race` items.
         if self.in_durable_orchestrator()
             && let Expression::StaticMemberExpression(m) = &call.callee
-            && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
+            && matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
         {
             match m.property.name.as_str() {
                 "map" => {
@@ -1596,10 +1821,22 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             );
         }
 
+        if self.in_durable_orchestrator()
+            && !self.finally_scopes.is_empty()
+            && durable_call_name(call, self.ctx) == Some("continueAsNew")
+        {
+            self.push_error(
+                "PREMIER_E231",
+                call.span,
+                "`continueAsNew` inside a durable `finally` block replaces the workflow while an exception or cancellation may still be propagating",
+                Some("Call `ctx.continueAsNew(...)` after the `try/finally` statement, using a flag set in `finally` if needed"),
+            );
+        }
+
         if self.in_durable_orchestrator() {
             if let Expression::StaticMemberExpression(m) = &call.callee
                 && m.property.name == "mutate"
-                && matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
+                && matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
                 && let Some(callback) = call.arguments.get(1)
             {
                 self.check_mutate_sql(callback);
@@ -1623,7 +1860,10 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                             format!(
                                 "Unmanaged timer `{chain}` is forbidden inside `premier.durable` scopes"
                             ),
-                            Some("Use `await ctx.sleep(ms)` for durable, hibernation-safe timers"),
+                            Some(&format!(
+                                "Use `await {}.sleep(\"label\", duration)` for durable, hibernation-safe timers",
+                                self.ctx
+                            )),
                         );
                     }
                     "fetch" => {
@@ -1641,7 +1881,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             // E202: Uncompiled higher-order array methods containing `await ctx.*`
             if let Expression::StaticMemberExpression(m) = &call.callee
                 && UNCOMPILED_HOF_METHODS.contains(&m.property.name.as_str())
-                && !matches!(&m.object, Expression::Identifier(id) if id.name == self.ctx_name.as_str())
+                && !matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
             {
                 for arg in &call.arguments {
                     if let Some(expr) = arg.as_expression() {
@@ -1796,7 +2036,8 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             if let Some((object, prop, span)) = member_parts {
                 if prop == "sql"
                     && let Some(chain) = Self::member_chain(object)
-                    && chain.strip_suffix(".storage") == Some(self.ctx_name.as_str())
+                    && chain.strip_suffix(".storage") == Some(self.ctx.name)
+                    && member_root(object).is_some_and(|root| self.ctx.is_ctx(root))
                 {
                     self.push_error(
                         "PREMIER_E303",
@@ -2557,5 +2798,192 @@ mod tests {
                 .0,
             "PREMIER_E506"
         );
+    }
+
+    #[test]
+    fn too_deep_at_a_multi_byte_character_reports_instead_of_panicking() {
+        // Bracket-free nesting deeper than the limit, built of a two-byte identifier.
+        let chain = vec!["é"; MAX_NESTING_DEPTH + 10].join(" + ");
+        let res = check_typescript_source("deep.ts", &format!("const x = {chain};\n"));
+        assert!(
+            res.diagnostics.iter().any(|d| d.code == "PREMIER_E108"),
+            "{:?}",
+            res.parse_errors
+        );
+        let at = 10; // the first `é`
+        let src = "const x = é;";
+        let d = &too_deep(src, &LineIndex::new(src), at).diagnostics[0];
+        assert_eq!((d.start.col_utf16, d.end.col_utf16), (10, 11));
+        // An offset inside a character counts from its start.
+        assert_eq!(LineIndex::new(src).line_col(src, 11).col_utf16, 10);
+    }
+
+    #[test]
+    fn a_regex_literal_does_not_switch_the_bracket_guard_off() {
+        let deep = "(".repeat(MAX_NESTING_DEPTH + 1);
+        for prefix in [
+            "const r = /`/;\n",
+            "const r = /[`'\"(]/g;\n",
+            "if (x) return /`/.test(s);\n",
+        ] {
+            assert!(
+                bracket_depth_overflow(&format!("{prefix}{deep}")).is_some(),
+                "guard lost after {prefix:?}"
+            );
+        }
+        // Division is still division: `a / b / c` opens no regex.
+        assert!(bracket_depth_overflow(&format!("const q = a / b / (c);\n{deep}")).is_some());
+        assert!(bracket_depth_overflow("const q = a / b; const s = `x`;").is_none());
+    }
+
+    #[test]
+    fn the_regex_heuristic_reads_division_after_updates_properties_and_non_ascii() {
+        let deep = "(".repeat(MAX_NESTING_DEPTH + 1);
+        // Each `/` divides; misread as a regex, it would swallow the backtick and hide `deep`.
+        for prefix in [
+            "let q = i++ / 2; const s = `x`;\n",
+            "let q = i-- / 2; const s = `x`;\n",
+            "let q = é / 2; const s = `x`;\n",
+            "let q = obj.return / 2; const s = `x`;\n",
+            "let q = obj.default / 2; const s = `x`;\n",
+        ] {
+            assert!(
+                bracket_depth_overflow(&format!("{prefix}{deep}")).is_some(),
+                "guard lost after {prefix:?}"
+            );
+        }
+        // `export default /re/` is a regex; an escaped line end does not continue it.
+        assert!(bracket_depth_overflow(&format!("export default /`/;\n{deep}")).is_some());
+        assert!(
+            bracket_depth_overflow(&format!("const r = /a\\\nconst s = `x`;\n{deep}")).is_some()
+        );
+    }
+
+    #[test]
+    fn shadowed_ctx_and_premier_do_not_count_and_temp_schema_quoting_is_uniform() {
+        for sql in [
+            "CREATE TABLE `temp`.foo (a INT)",
+            "CREATE TABLE [temp].foo (a INT)",
+            "CREATE TABLE \"TEMP\".foo (a INT)",
+        ] {
+            assert_eq!(
+                validate_sqlite_query(sql).unwrap_err().0,
+                "PREMIER_E506",
+                "{sql}"
+            );
+        }
+        assert!(validate_sqlite_query("CREATE TABLE temp (a INT)").is_ok());
+
+        let e303 = |body: &str| {
+            let src = format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n{body}\n}});"
+            );
+            check_typescript_source("w.ts", &src)
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "PREMIER_E303")
+                .count()
+        };
+        assert_eq!(e303("return ctx.storage.sql;"), 1);
+        assert_eq!(e303("return (ctx as any).storage.sql;"), 1);
+        assert_eq!(
+            e303("return input.xs.map((ctx: any) => ctx.storage.sql);"),
+            0
+        );
+
+        // A local `premier` is not the import: its handler gives no ctx range.
+        let src = "const a = premier.durable({ name: \"a\" }, async (c1) => 1);\nfunction f() { const premier = { durable: (_o: any, h: any) => h }; return premier.durable({ name: \"b\" }, async (c2: any) => 2); }\n";
+        let names: Vec<String> = durable_handler_ctx_ranges("w.ts", src)
+            .into_iter()
+            .map(|r| r.2)
+            .collect();
+        assert_eq!(names, ["c1"]);
+
+        // Function ranges are bodies plus parameter lists; class fields and static blocks are non-async scopes.
+        let src = "class C { x = 1; static { } }\nasync function g(a = 1) { return a; }\n";
+        let ranges = function_ranges("w.ts", src);
+        assert_eq!(ranges.iter().filter(|r| !r.2).count(), 3, "{ranges:?}");
+        let body = ranges.iter().find(|r| r.2).unwrap();
+        assert_eq!((body.0.line, body.0.col_utf16), (1, 24), "{ranges:?}");
+    }
+
+    #[test]
+    fn temp_schema_tables_continue_as_new_in_finally_and_fix_texts() {
+        for sql in [
+            "CREATE TABLE temp.foo (a INT)",
+            "create table TEMP.foo (a INT)",
+            "CREATE TABLE \"temp\".foo (a INT)",
+        ] {
+            assert_eq!(
+                validate_sqlite_query(sql).unwrap_err().0,
+                "PREMIER_E506",
+                "{sql}"
+            );
+        }
+        assert!(validate_sqlite_query("CREATE TABLE temperature (a INT)").is_ok());
+
+        let codes = |src: &str| -> Vec<(String, Option<String>)> {
+            check_typescript_source("w.ts", src)
+                .diagnostics
+                .into_iter()
+                .map(|d| (d.code, d.suggested_fix))
+                .collect()
+        };
+        let fin = codes(
+            r#"export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
+                try { await ctx.step("a", () => 1); } finally { await ctx.continueAsNew(input); }
+            });"#,
+        );
+        assert!(fin.iter().any(|(c, _)| c == "PREMIER_E231"), "{fin:?}");
+        let after = codes(
+            r#"export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
+                try { await ctx.step("a", () => 1); } finally { }
+                return await ctx.continueAsNew(input);
+            });"#,
+        );
+        assert!(after.is_empty(), "{after:?}");
+
+        let timer = codes(
+            r#"export const W = premier.durable({ name: "w" }, async (c) => { setTimeout(() => {}, 5); return 1; });"#,
+        );
+        let fix = timer
+            .iter()
+            .find(|(c, _)| c == "PREMIER_E221")
+            .and_then(|(_, f)| f.clone())
+            .unwrap();
+        assert!(fix.contains("c.sleep(\"label\", duration)"), "{fix}");
+        let args = codes(
+            r#"export const W = premier.durable({ name: "w" }, async (ctx) => { return arguments.length; });"#,
+        );
+        let fix = args
+            .iter()
+            .find(|(c, _)| c == "PREMIER_E204")
+            .and_then(|(_, f)| f.clone())
+            .unwrap();
+        assert!(!fix.contains("...args"), "{fix}");
+    }
+
+    #[test]
+    fn a_shadowed_ctx_or_premier_is_not_the_durable_one() {
+        let src = r#"
+            function local() { const premier = { durable: (a: any, b: any) => b }; return premier.durable({}, () => 1); }
+            export const W = premier.durable({ name: "w" }, async (ctx, input: any) => {
+                const a = input.xs.map((ctx: any) => ctx.now());
+                return await ctx.step("s", () => a);
+            });"#;
+        let res = check_typescript_source("w.ts", src);
+        assert_eq!(res.durable_functions_found, 1);
+        let ranges = function_ranges("w.ts", "async function f() { const g = () => 1; }");
+        assert_eq!(
+            ranges.iter().map(|r| r.2).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        // Regex literal right after `${` inside a template literal must not disable bracket_depth_overflow.
+        let deep = format!(
+            "const s = `${{/\\(a/}}`; const x = {}1{};",
+            "(".repeat(MAX_NESTING_DEPTH + 2),
+            ")".repeat(MAX_NESTING_DEPTH + 2)
+        );
+        assert!(bracket_depth_overflow(&deep).is_some());
     }
 }
