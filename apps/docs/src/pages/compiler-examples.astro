@@ -1,0 +1,242 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// premier.dev/compiler-examples: side-by-side TypeScript input and compiled state machine output.
+import { ClientRouter } from "astro:transitions";
+import { Code } from "astro:components";
+import premierMarkSvg from "../assets/premier-mark.svg?raw";
+import playground from "../data/playground.json";
+import { premierDarkTheme } from "../styles/premier-theme";
+
+const examples = playground.examples;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Compiler examples | premier</title>
+    <meta name="description" content="Side-by-side TypeScript workflows, compiled state machine output, and build-time diagnostics from premier-compile." />
+    <meta property="og:title" content="Compiler examples | premier" />
+    <meta property="og:description" content="Side-by-side TypeScript workflows, compiled state machine output, and build-time diagnostics." />
+    <meta property="og:image" content="https://premier.dev/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <ClientRouter />
+    <script is:inline>
+      (function () {
+        if (window.__premierBooted) return;
+        window.__premierBooted = true;
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        document.documentElement.classList.add("pm-loading");
+        var dismissed = false;
+        function dismiss() {
+          if (dismissed) return;
+          dismissed = true;
+          requestAnimationFrame(function () {
+            setTimeout(function () {
+              var s = document.getElementById("pm-play-splash");
+              if (s) s.classList.add("done");
+              document.documentElement.classList.remove("pm-loading");
+              setTimeout(function () { if (s) s.remove(); }, 340);
+            }, 180);
+          });
+        }
+        if (document.readyState === "loading") {
+          window.addEventListener("DOMContentLoaded", dismiss, { once: true });
+        } else {
+          dismiss();
+        }
+        setTimeout(dismiss, 900);
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style is:global>
+      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+      :root {
+        --bg: #09090b; --surface: #0e0e11; --border: rgba(255,255,255,0.08);
+        --fg: #fafafa; --muted: #a1a1aa; --dim: #71717a; --accent: #7c6bff;
+        --sans: 'Inter', -apple-system, sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, monospace;
+      }
+      body { background: var(--bg); color: var(--fg); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
+      a { color: inherit; text-decoration: none; }
+      .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 48px; }
+      header {
+        height: 76px; display: flex; align-items: center; justify-content: space-between;
+        border-bottom: 1px solid var(--border); margin-bottom: 24px;
+      }
+      .brand { display: inline-flex; align-items: center; gap: 12px; font-weight: 600; font-size: 24px; letter-spacing: -0.03em; }
+      .mark {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 48px; height: 48px; border-radius: 11px; flex-shrink: 0;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(124, 107, 255, 0.14));
+        border: 1px solid rgba(167, 139, 250, 0.28);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      }
+      .mark :global(svg) { height: 32px; width: auto; max-width: 100%; display: block; }
+      nav { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
+      nav a:hover, nav a.active { color: var(--fg); }
+      h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
+      .lede { color: var(--muted); font-size: 14.5px; line-height: 1.6; max-width: 760px; margin-bottom: 20px; }
+      .lede code, .blurb code { font-family: var(--mono); font-size: 0.92em; color: var(--fg); }
+      .lede a { color: #a99cff; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(169, 156, 255, 0.4); }
+      .lede a:hover { color: #fff; text-decoration-color: #a99cff; }
+      .presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+      .btn {
+        min-height: 34px; padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14);
+        background: var(--surface); color: var(--fg); font-size: 12.5px; cursor: pointer; font-family: var(--sans);
+      }
+      .btn[aria-selected="true"] { border-color: var(--accent); color: #c4b5fd; background: rgba(124, 107, 255, 0.12); }
+      .blurb { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin-bottom: 12px; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+      .grid > div { min-width: 0; }
+      .right { border-left: 1px solid var(--border); }
+      .bar { min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+      .grid pre { padding: 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; overflow: auto; max-height: 560px; background: transparent !important; }
+      .diag { padding: 16px; font-size: 13.5px; line-height: 1.6; }
+      .diag + .diag { border-top: 1px solid var(--border); }
+      .diag-code { font-family: var(--mono); color: #f87171; font-weight: 600; }
+      .diag-pos { font-family: var(--mono); color: var(--dim); font-size: 12px; margin-left: 8px; }
+      .diag p { margin-top: 6px; color: #e4e4e7; }
+      .diag .fix { color: var(--muted); }
+      @media (max-width: 860px) {
+        .wrap { padding: 0 16px 36px; }
+        header { height: auto; padding: 16px 0; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+        nav { gap: 16px; font-size: 13.5px; }
+        .grid { grid-template-columns: 1fr; }
+        .right { border-left: none; border-top: 1px solid var(--border); }
+        .grid pre { max-height: 320px; font-size: 12px; padding: 12px 14px; }
+      }
+
+      .pm-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bg);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-splash { opacity: 1; pointer-events: auto; }
+      html.pm-loading .wrap { opacity: 0; }
+      .pm-splash.done { opacity: 0; pointer-events: none; }
+      .pm-splash-mark {
+        width: 56px;
+        height: 56px;
+        transform: scale(0.92);
+        transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-splash-mark { transform: scale(1); }
+      .pm-splash.done .pm-splash-mark { transform: scale(1.04); }
+      .pm-splash-mark :global(svg) { width: 100%; height: 100%; }
+
+      @keyframes pm-play-in {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .wrap {
+        animation: pm-play-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      ::view-transition-old(root) { animation: 140ms ease-out both pm-vt-out; }
+      ::view-transition-new(root) { animation: 220ms cubic-bezier(0.16, 1, 0.3, 1) both pm-vt-in; }
+      @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
+      @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .pm-splash, .wrap, ::view-transition-old(root), ::view-transition-new(root) {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="pm-play-splash" class="pm-splash" aria-hidden="true">
+      <div class="pm-splash-mark" set:html={premierMarkSvg} />
+    </div>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="/"><span class="mark" aria-hidden="true" set:html={premierMarkSvg} /><span>premier</span></a>
+        <nav>
+          <a href="/docs/what-is-premier">Docs</a>
+          <a href="/docs/benchmarks">Benchmarks</a>
+          <a class="active" href="/compiler-examples">Compiler examples</a>
+          <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Playground</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </header>
+
+      <h1>Compiler examples</h1>
+      <p class="lede">
+        Plain TypeScript on the left, compiled state machine (or build-time diagnostics) from <code>premier compile</code> on the right.
+        Want to run workflows live and kill isolates mid-wait? Open the
+        <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">interactive playground &rarr;</a>
+      </p>
+
+      <div class="presets" role="tablist" aria-label="Examples">
+        {examples.map((ex, i) => (
+          <button class="btn" type="button" role="tab" id={`tab-${ex.id}`} data-example={ex.id} aria-controls={`panel-${ex.id}`} aria-selected={i === 0 ? "true" : "false"}>
+            {ex.ok ? ex.title : `${ex.title} (${ex.diagnostics[0]?.code})`}
+          </button>
+        ))}
+      </div>
+
+      {examples.map((ex, i) => (
+        <section role="tabpanel" id={`panel-${ex.id}`} aria-labelledby={`tab-${ex.id}`} hidden={i !== 0}>
+          <p class="blurb">{ex.blurb}</p>
+          <div class="grid">
+            <div>
+              <div class="bar"><span>{ex.id}.cell.ts</span><span>source</span></div>
+              <Code code={ex.source} lang="ts" theme={premierDarkTheme} />
+            </div>
+            <div class="right">
+              <div class="bar">
+                <span>{ex.ok ? "premier compile: generated module" : "premier compile: diagnostics"}</span>
+                <span>exit {ex.exitCode}</span>
+              </div>
+              {ex.compiled && <Code code={ex.compiled} lang="ts" theme={premierDarkTheme} />}
+              {ex.diagnostics.map((d) => (
+                <div class="diag">
+                  <span class="diag-code">{d.code}</span>
+                  <span class="diag-pos">line {d.line}, column {d.column}</span>
+                  <p>{d.message}</p>
+                  {d.fix && <p class="fix">Fix: {d.fix}</p>}
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ))}
+    </div>
+
+    <script>
+      function bindExamples() {
+        const tabs = document.querySelectorAll<HTMLButtonElement>("[data-example]");
+        tabs.forEach((tab) => {
+          if (tab.dataset.bound === "1") return;
+          tab.dataset.bound = "1";
+          tab.addEventListener("click", () => {
+            tabs.forEach((t) => {
+              const on = t === tab;
+              t.setAttribute("aria-selected", on ? "true" : "false");
+              const panel = document.getElementById(`panel-${t.dataset.example}`);
+              if (panel) panel.hidden = !on;
+            });
+          });
+        });
+      }
+      bindExamples();
+      document.addEventListener("astro:page-load", bindExamples);
+    </script>
+  </body>
+</html>

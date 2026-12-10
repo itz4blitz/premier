@@ -43,5 +43,6 @@
 - Error Codes: https://premier.dev/docs/errors
 - FAQ: https://premier.dev/docs/faq
 - Glossary: https://premier.dev/docs/glossary
-- Compiler examples (read-only, compiled ahead of time): https://premier.dev/playground
+- Live interactive playground: https://demo.premier.dev
+- Compiler output examples: https://premier.dev/compiler-examples
 - Repository: https://github.com/itz4blitz/premier

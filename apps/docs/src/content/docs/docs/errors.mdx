@@ -42,7 +42,7 @@ const [b, c] = await ctx.all([ctx.step("b", () => loadB()), ctx.step("c", () => 
 await ctx.map(items, (item) => ctx.step("send", () => send(item)));
 ```
 
-The [compiler examples](/playground) show the exact output of the compiler for several of these.
+The [compiler examples](/compiler-examples) show the exact output of the compiler for several of these.
 
 ## Compiler diagnostics
 

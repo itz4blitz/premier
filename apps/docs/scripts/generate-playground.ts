@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Compiles the examples shown on /playground with the real compiler binary and writes src/data/playground.json.
+// Compiles the examples shown on /compiler-examples with the real compiler binary and writes src/data/playground.json.
 // Run from anywhere: node apps/docs/scripts/generate-playground.ts
 // With --check it writes nothing and exits 1 when the committed JSON differs from what the compiler produces now.
 
