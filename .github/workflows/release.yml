@@ -145,23 +145,23 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
       - name: Verify npm supports OIDC trusted publishing
         run: |
           npm --version
           node -e 'const [maj, min, pat] = require("child_process").execSync("npm --version", { encoding: "utf8" }).trim().split(".").map(Number); if (maj < 11 || (maj === 11 && min < 5) || (maj === 11 && min === 5 && pat < 1)) process.exit(1);'
       - name: Publish to npm via OIDC Trusted Publishing
         run: |
-          # Never set NODE_AUTH_TOKEN when using OIDC Trusted Publishing so npm performs the OIDC token exchange.
+          # Never set NODE_AUTH_TOKEN or setup-node registry-url when using OIDC Trusted Publishing,
+          # so npm performs the automatic OIDC token exchange without an empty .npmrc _authToken override.
           unset NODE_AUTH_TOKEN NPM_TOKEN
           publish() {
             id=$(tar -xzOf "$1" package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); p.name + "@" + p.version')
             # A rerun after a publish that stopped half way skips what is already on the registry.
-            if npm view "$id" version > /dev/null 2>&1; then
+            if [ -n "$(npm view "$id" version --registry https://registry.npmjs.org 2>/dev/null)" ]; then
               echo "$id is already published"
             else
               case "${id##*@}" in *-*) tag=next ;; *) tag=latest ;; esac
-              npm publish "./$1" --access public --provenance --tag "$tag"
+              npm publish "./$1" --registry https://registry.npmjs.org --access public --provenance --tag "$tag"
             fi
           }
           # The compiler packages first, so @premierdev/cli never points at one that is not there yet.
