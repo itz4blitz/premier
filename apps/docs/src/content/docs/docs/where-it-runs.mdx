@@ -10,12 +10,11 @@ description: Where Premier runs today (Node for tests, Cloudflare Durable Object
 `@premier/testing` runs the runtime in a Node process on an in-memory `node:sqlite` database, with a clock you advance by hand. It needs no Cloudflare account and no other service.
 
 ```ts title="test/local.test.ts"
-import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
 import { onboarding } from "../src/generated/onboarding.compiled.ts";
 
 const rt = await createTestRuntime();
-const handle = await rt.start(onboarding as unknown as CompiledWorkflow, { userId: "u_1", email: "dev@example.com" });
+const handle = await rt.start(onboarding, { userId: "u_1", email: "dev@example.com" });
 await rt.clock.advance("14d");
 await handle.result();
 rt.close();

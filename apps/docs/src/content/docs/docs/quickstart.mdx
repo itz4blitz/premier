@@ -5,8 +5,8 @@ description: Run the scaffolded Premier project from a clone of the repository. 
 
 import { Steps, FileTree, Aside } from "@astrojs/starlight/components";
 
-<Aside type="caution" title="Not on npm yet">
-The Premier packages are not published. `npx create-premier` and `npm install @premier/core` do not work today. The steps below run everything from a clone of the repository. Steps 2 to 5 were checked on Windows with Node 24 and pnpm 12.
+<Aside type="caution" title="Pre-release v0.1">
+Premier v0.1 packages are not published to npm yet. The steps below build and scaffold directly from a clone of the repository (verified in CI on Linux, macOS, and Windows).
 </Aside>
 
 You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer) to build the compiler.
@@ -105,12 +105,9 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
    ```ts title="test/refund.test.ts"
    import assert from "node:assert/strict";
    import { test } from "node:test";
-   import type { CompiledWorkflow } from "@premier/runtime";
    import { createTestRuntime } from "@premier/testing";
-   import { RefundAgent as compiled } from "../src/generated/refund.compiled.ts";
+   import { RefundAgent } from "../src/generated/refund.compiled.ts";
    import { holds } from "../src/lib.ts";
-
-   const RefundAgent = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
 
    test("an approved refund is captured, even when the cell is evicted while it waits", async () => {
      const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });

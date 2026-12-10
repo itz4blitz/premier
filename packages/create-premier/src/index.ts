@@ -70,7 +70,7 @@ export async function riskModel(opts: { prompt?: string }) {
 }
 `;
 
-const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type CompiledWorkflow, type KeyRing } from "@premier/runtime";
+const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premier/runtime";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 
 const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
@@ -79,7 +79,7 @@ const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
 // The Durable Object that runs the workflow. Callers of POST /_premier/rpc must sign their requests with
 // PREMIER_RPC_KEY (see signRpcRequest in @premier/runtime); until that secret is set, every call is answered 401.
 export const RefundCell = createPremierCellClass({
-  workflows: [RefundAgent as unknown as CompiledWorkflow], // the compiled module is not typed as one yet
+  workflows: [RefundAgent],
   rpcKeyRing,
 });
 
@@ -89,12 +89,9 @@ export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcK
 
 const TEST = `import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
-import { RefundAgent as compiled } from "../src/generated/refund.compiled.ts";
+import { RefundAgent } from "../src/generated/refund.compiled.ts";
 import { holds } from "../src/lib.ts";
-
-const RefundAgent = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
 
 test("an approved refund is captured, even when the cell is evicted while it waits", async () => {
   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });

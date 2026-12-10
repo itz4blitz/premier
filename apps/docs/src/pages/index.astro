@@ -115,11 +115,8 @@ export async function POST(req: Request) {
     lang: "ts" as const,
     code: `import test from "node:test";
 import assert from "node:assert/strict";
-import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
-import { onboarding as compiled } from "../src/generated/onboarding.compiled.ts";
-
-const onboarding = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
+import { onboarding } from "../src/generated/onboarding.compiled.ts";
 
 // Runs in Node on node:sqlite with a simulated clock. No Cloudflare account.
 test("14-day onboarding survives a cold start", async () => {

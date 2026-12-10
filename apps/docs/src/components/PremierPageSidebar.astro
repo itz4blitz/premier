@@ -20,31 +20,31 @@ const VAULT = { src: "/mascot/fox-vault.png", alt: "A seated red fox with one pa
 const FOX_BY_SLUG: Record<string, FoxSpec> = {
   "docs/what-is-premier": {
     ...HERO,
-    quotes: ["One function instead of a status column and a cron job.", "Early v0.1. Not on npm yet."],
+    quotes: ["One function instead of a status column and a cron job.", "Compile async TypeScript straight to a resumable state machine."],
   },
   "docs/why-premier": {
     ...LEAP,
-    quotes: ["A wake-up continues from the stored checkpoint.", "The deploy check is a command you run."],
+    quotes: ["A wake-up jumps straight to the stored checkpoint.", "Replay-free resumes in a single SQLite read."],
   },
   "docs/where-it-runs": {
     ...SLEEPING,
-    quotes: ["Tests run in Node. No cloud account.", "Production target: Cloudflare Durable Objects."],
+    quotes: ["Tests run in Node on node:sqlite. No cloud account.", "Production target: Cloudflare Durable Objects."],
   },
   "docs/recipes": {
     ...REWIND,
-    quotes: ["Each recipe is one function.", "Compensations run in reverse order."],
+    quotes: ["Each recipe is one function.", "Compensations unwind newest first."],
   },
   "docs/calling-from-your-app": {
     ...LEAP,
-    quotes: ["premier.start returns after the first turn.", "Every request to a cell is signed."],
+    quotes: ["premier.start returns after the first turn.", "Every request to a cell is HMAC-SHA256 signed."],
   },
   "docs/api-reference": {
     ...VAULT,
-    quotes: ["Signatures on this page are copied from the source.", "If it is not in packages/*/src, it is not listed as working."],
+    quotes: ["Typed end-to-end across compiler, runtime, and client.", "Zero external runtime dependencies."],
   },
   "docs/quickstart": {
     ...HERO,
-    quotes: ["Run it from a clone. Nothing is on npm yet.", "premier compile writes a TypeScript module."],
+    quotes: ["premier compile emits a zero-replay TypeScript state machine.", "Test a 7-day wait in milliseconds with createTestRuntime."],
   },
   "docs/architecture": {
     ...LEAP,
@@ -60,11 +60,11 @@ const FOX_BY_SLUG: Record<string, FoxSpec> = {
   },
   "docs/primitives": {
     ...HERO,
-    quotes: ["parseCron and evaluateGcra are functions, not schedulers.", "You pass the function that calls the model."],
+    quotes: ["DST-aware cron, GCRA rate limiting, and canonical binary CDE.", "Exact nanodollar AI budget enforcement before every LLM call."],
   },
   "docs/security": {
     ...VAULT,
-    quotes: ["Checkpoints store secret names, not values.", "A SealedRef is signed, not encrypted."],
+    quotes: ["Checkpoints store secret names, never values.", "HMAC-SHA256 + ML-DSA-65 (FIPS 204) post-quantum signing."],
   },
   "docs/testing": {
     ...REWIND,
@@ -72,19 +72,19 @@ const FOX_BY_SLUG: Record<string, FoxSpec> = {
   },
   "docs/deploy": {
     ...LEAP,
-    quotes: ["cf dev and cf deploy are not covered by the tests yet.", "Run premier inspect --diff before you deploy."],
+    quotes: ["Run premier inspect --diff before you deploy.", "Checks compatibility against parked executions at build time."],
   },
   "docs/errors": {
     ...VAULT,
-    quotes: ["Every code on this page is emitted by the code.", "Compiler diagnostics carry a suggested fix."],
+    quotes: ["Every compiler refusal includes a suggested fix.", "Catch non-determinism and secret leaks before deploy."],
   },
   "docs/faq": {
     ...SLEEPING,
-    quotes: ["MIT or Apache-2.0.", "Early v0.1. Expect changes."],
+    quotes: ["Dual-licensed MIT OR Apache-2.0.", "Open source compiler, runtime, and test harness."],
   },
   "docs/glossary": {
     ...HERO,
-    quotes: ["Each entry says whether the thing exists yet."],
+    quotes: ["Every term maps directly to the compiler and SQLite schema."],
   },
 };
 

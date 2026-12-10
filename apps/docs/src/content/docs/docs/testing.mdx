@@ -10,11 +10,8 @@ description: Run compiled workflows in Node with a simulated clock, simulated co
 ```ts title="test/refund.test.ts"
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CompiledWorkflow } from "@premier/runtime";
 import { createTestRuntime } from "@premier/testing";
-import { RefundAgent as compiled } from "../src/generated/refund.compiled.ts";
-
-const RefundAgent = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
+import { RefundAgent } from "../src/generated/refund.compiled.ts";
 
 test("the refund fails when nobody approves within seven days", async () => {
   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });

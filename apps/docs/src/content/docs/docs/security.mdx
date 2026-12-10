@@ -45,7 +45,8 @@ When a step throws, the runtime stores the error's message, code and cause. The 
 Limits:
 
 - Only secrets of 8 characters or more are scrubbed.
-- Inside a longer Base64 string, at most one Base64 character that mixes a secret byte with its neighbour stays at either edge of the redaction.- It is an exact substring match. A secret that was hashed, split, truncated or encoded another way is not found.
+- Inside a longer Base64 string, at most one Base64 character that mixes a secret byte with its neighbour stays at either edge of the redaction.
+- It is an exact substring match. A secret that was hashed, split, truncated or encoded another way is not found.
 - It applies to stored errors, not to step results and not to anything your code logs.
 
 ## 3. Signed RPC requests
@@ -54,7 +55,7 @@ A cell rejects every request to `POST /_premier/rpc` unless it is signed with a 
 
 ```ts title="src/worker.ts"
 export const RefundCell = createPremierCellClass({
-  workflows: [RefundAgent as unknown as CompiledWorkflow],
+  workflows: [RefundAgent],
   rpcKeyRing: (env) =>
     typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY
       ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } }

@@ -463,7 +463,7 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
 
     let export = if f.exported { "export " } else { "" };
     let _ = writeln!(out, "\n{export}const {} = Object.freeze({{", f.export_name);
-    let _ = writeln!(out, "  $kind: \"premier.compiled\",");
+    let _ = writeln!(out, "  $kind: \"premier.compiled\" as const,");
     let _ = writeln!(
         out,
         "  name: {},",

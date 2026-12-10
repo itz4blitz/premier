@@ -153,7 +153,7 @@ A failed call rejects with a `PremierRpcError` that has `code`, `status` and `is
 
 ```ts title="src/worker.ts"
 export const OrderCell = createPremierCellClass({
-  workflows: [checkout as unknown as CompiledWorkflow],
+  workflows: [checkout],
   rpcKeyRing: (env) => ({ activeKid: "k1", keys: { k1: String(env.PREMIER_RPC_KEY) } }),
   methods: {
     "order.cancel": async (args, runtime) => {

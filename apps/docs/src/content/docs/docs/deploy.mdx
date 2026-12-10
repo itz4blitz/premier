@@ -43,7 +43,7 @@ export default defineConfig({
 ## 2. The Worker and the cell
 
 ```ts title="src/worker.ts"
-import { createPremierCellClass, createPremierWorkerHandler, type CompiledWorkflow, type KeyRing } from "@premier/runtime";
+import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premier/runtime";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 
 // The key callers sign with. The Worker and the cell both check it.
@@ -53,7 +53,7 @@ const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
     : undefined;
 
 export const RefundCell = createPremierCellClass({
-  workflows: [RefundAgent as unknown as CompiledWorkflow], // the compiled module is not typed as one yet
+  workflows: [RefundAgent],
   rpcKeyRing,
 });
 

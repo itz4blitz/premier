@@ -96,13 +96,16 @@ export interface CompiledWorkflow {
   readonly exTable: readonly CompiledExRegion[];
   readonly meta: unknown;
   /** Compensation code the compiler lifted out of the handler, by handler id; it reads handler variables from the stored captures. */
-  readonly compensations?: Readonly<Record<string, (captures: Record<string, unknown>, arg: unknown, ctx: unknown) => unknown>>;
-  step(frame: CompiledFrame, ctx: unknown, resumeVal: unknown, hasResume: boolean): {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly compensations?: Readonly<Record<string, (captures: Record<string, any>, arg: any, ctx: any) => unknown>>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  step(frame: CompiledFrame, ctx: any, resumeVal: unknown, hasResume: boolean): {
     kind: "RETURN" | "SUSPEND" | "CONTINUE_AS_NEW" | "END_FINALLY";
     value?: unknown;
     input?: unknown;
     /** What a `ctx` operation returned: at run time always a DurableOp, which is how compiled code sees it typed. */
-    op?: DurablePromise<unknown>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    op?: DurablePromise<any>;
     nextPc?: number;
   };
 }
