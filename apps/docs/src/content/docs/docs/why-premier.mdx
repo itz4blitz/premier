@@ -50,11 +50,11 @@ This table compares designs, not products. The Premier column lists only what is
 | **Undo** | Hand-written | Hand-written or a saga helper | `compensate` on a step, reverse order |
 | **Runtime & host boundary** | Your queue and database | Dedicated engine cluster or hosted service | Provider-agnostic compiler + `DoStorageAdapter` (SQLite); Cloudflare Durable Objects is the flagship v0.1 production adapter, Node `node:sqlite` for tests |
 | **Languages** | Any | Depends on the engine | TypeScript only |
-| **Maturity** | Established | Established | Early v0.1, not published |
+| **Maturity** | Established | Established | Early v0.1 on npm (`@premierdev/*`) |
 
 ## When not to use Premier
 
-- **You need something that runs in production today.** Premier is early and unpublished. Use an established engine.
+- **You need a battle-tested, mature production platform today.** Premier `v0.1.0` is live on npm and on [demo.premier.dev](https://demo.premier.dev), but it is early pre-1.0 software whose API can still evolve. For mission-critical production workloads today, an established engine is the safer bet.
 - **Your services are not TypeScript.** Premier compiles TypeScript only.
 - **You only need fire-and-forget jobs.** One webhook or one image resize with no state between steps is simpler on a plain queue.
 - **You need a built-in production adapter outside Cloudflare today.** Although the compiler and runtime core are provider-agnostic via `DoStorageAdapter`, Cloudflare Durable Objects is the only production adapter shipped in v0.1 (Postgres, AWS, Fly, and self-hosted clusters do not ship yet). Running on another host today requires writing and operating your own `DoStorageAdapter` host.

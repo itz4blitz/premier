@@ -1,38 +1,27 @@
 ---
 title: Quickstart
-description: Run the scaffolded Premier project from a clone of the repository. The npm packages are not published yet.
+description: Scaffold, compile, and test a replay-free Premier workflow in under a minute with npx create-premier.
 ---
 
 import { Steps, FileTree, Aside } from "@astrojs/starlight/components";
 
-<Aside type="caution" title="Pre-release v0.1">
-Premier v0.1 packages are not published to npm yet. The steps below build and scaffold directly from a clone of the repository (verified in CI on Linux, macOS, and Windows).
+<Aside type="note" title="Early v0.1 on npm">
+Premier `v0.1.0` is live on npm under `@premierdev/*` and `create-premier`, published with GitHub Actions OIDC SLSA provenance. No Rust toolchain is needed — the prebuilt compiler binary for Windows, Linux, or macOS installs automatically with `@premierdev/cli`.
 </Aside>
 
-You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer) to build the compiler.
+You need **Node 24 or newer** (and `npm` or `pnpm`).
 
 <Steps>
 
-1. **Clone and build**
+1. **Scaffold a project**
 
    ```bash title="terminal"
-   git clone https://github.com/itz4blitz/premier.git
-   cd premier
-   pnpm install
-   cargo build -p premier_compiler_cli
+   npx create-premier my-app
+   cd my-app
+   npm install
    ```
 
-   `cargo build` produces the compiler binary, `premier-compile`. The `premier` command in `@premierdev/cli` is a thin wrapper around it.
-
-2. **Scaffold a project from the local packages**
-
-   ```bash title="terminal"
-   node scripts/pack-smoke.ts --keep
-   ```
-
-   This builds the packages, packs them into tarballs, installs the tarballs in a temporary directory outside the repository, and runs `create-premier my-app` there. It then compiles and tests the new project. It needs network access, or a warm pnpm store, for third-party dependencies.
-
-   Near the end it prints a line that starts with `Kept` and names the directory it left behind. The project is in `my-app` inside it:
+   `create-premier` writes a ready-to-run project with a workflow, stand-in APIs, a Cloudflare Worker + Durable Object entry, and a simulated-clock crash test:
 
    <FileTree>
    - my-app/
@@ -47,7 +36,7 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
        - refund.test.ts
    </FileTree>
 
-3. **Read the workflow**
+2. **Read the workflow**
 
    `src/refund.cell.ts` holds money, waits up to seven days for a manager, and releases the hold if the manager says no:
 
@@ -84,20 +73,19 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
 
    `stripe` and `riskModel` in `src/lib.ts` are stand-ins that call nothing, so the project runs with no accounts and no keys.
 
-4. **Check and compile**
+3. **Check and compile**
 
    ```bash title="terminal"
-   cd <the directory pack-smoke printed>/my-app
-   pnpm run check     # premier check src/refund.cell.ts
-   pnpm run compile   # premier compile src/refund.cell.ts -o src/generated/refund.compiled.ts
+   npm run check     # premier check src/refund.cell.ts
+   npm run compile   # premier compile src/refund.cell.ts -o src/generated/refund.compiled.ts
    ```
 
    `check` prints diagnostics and exits 1 if there are any. `compile` writes a TypeScript module that holds the state machine. The [compiler examples](/playground) show what that module looks like and what the diagnostics look like.
 
-5. **Run the tests**
+4. **Run the tests**
 
    ```bash title="terminal"
-   pnpm test
+   npm test
    ```
 
    The tests run the compiled workflow in Node on `node:sqlite`. One of them advances the clock two days, throws away everything in memory, delivers the approval and checks that the hold was captured:
@@ -124,27 +112,17 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
    });
    ```
 
-6. **Change it**
+5. **Change it**
 
-   Edit `src/refund.cell.ts`, run `pnpm run compile` again, then `pnpm test`.
+   Edit `src/refund.cell.ts`, run `npm run compile` again, then `npm test`.
 
 </Steps>
 
-## What this does not cover
+## Try the live Cloudflare demo or develop from source
 
-- **Running on Cloudflare.** The project has `dev` and `deploy` scripts that call `cf dev` and `cf deploy`. Those two commands are not exercised by any test in the repository, so they are not part of this quickstart. See [Deploy](/docs/deploy) for what is and is not verified.
-- **A Vite build.** `@premierdev/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build. The scaffolded project does not use it.
+- **Live Cloudflare SQLite DO demo:** See a compiled workflow running on real Cloudflare Durable Objects with SQLite checkpoint inspection and LIFO rollback at [demo.premier.dev](https://demo.premier.dev).
+- **Deploying to Cloudflare:** The scaffolded project includes `cloudflare.config.ts` and `dev`/`deploy` scripts (`cf dev` and `cf deploy`). See [Deploy](/docs/deploy) for deployment checks and `premier inspect --diff`.
+- **Vite builds:** `@premierdev/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build.
+- **Developing Premier from a clone:** Clone `https://github.com/itz4blitz/premier`, run `pnpm install && cargo build -p premier_compiler_cli`, and run `pnpm test`.
 
-## After the packages are published
-
-Once the packages are on npm the first two steps become one command. This does not work yet:
-
-```bash title="terminal (not available yet)"
-pnpm create premier my-app
-cd my-app
-pnpm install
-pnpm run compile
-pnpm test
-```
-
-Next: [Workflows](/docs/workflows), [How it works](/docs/architecture), or [Undo and rollback](/docs/sagas).
+Next: [Workflows](/docs/workflows), [How it works](/docs/architecture), [Benchmarks](/docs/benchmarks), or [Undo and rollback](/docs/sagas).

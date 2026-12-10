@@ -13,7 +13,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "premier",
-      description: "Provider-agnostic, replay-free TypeScript durable execution compiler and SQLite runtime, with Cloudflare Durable Objects as its flagship production target. Early v0.1, not on npm yet.",
+      description: "Provider-agnostic, replay-free TypeScript durable execution compiler and SQLite runtime, with Cloudflare Durable Objects as its flagship production target. v0.1 on npm.",
       favicon: "/favicon.svg",
       logo: {
         src: "./src/assets/premier-mark.svg",

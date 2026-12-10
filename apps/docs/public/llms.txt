@@ -1,14 +1,15 @@
 # Premier (premier.dev)
 
-> Provider-agnostic, replay-free TypeScript durable execution compiler (Rust) and SQLite runtime (TypeScript). Compiles async TypeScript functions into resumable state machines backed by a minimal pluggable DoStorageAdapter interface (SQLite + KV + single alarm). Cloudflare Durable Objects is the flagship first-class production target; Node node:sqlite powers local tests. Early v0.1. Not published to npm. Not run in production. MIT OR Apache-2.0.
+> Provider-agnostic, replay-free TypeScript durable execution compiler (Rust) and SQLite runtime (TypeScript). Compiles async TypeScript functions into resumable state machines backed by a minimal pluggable DoStorageAdapter interface (SQLite + KV + single alarm). Cloudflare Durable Objects is the flagship first-class production target; Node node:sqlite powers local tests. Published on npm at v0.1.0 (`@premierdev/*` and `create-premier`) with OIDC SLSA provenance. Live demo at https://demo.premier.dev. MIT OR Apache-2.0.
 
 ## Status
-- Nothing is on npm. `npx create-premier` and `npm install @premierdev/*` do not work yet. Run it from a clone: see the quickstart.
-- Shipped adapters in v0.1: the first-class Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter` / `createPremierCellClass` / `createPremierWorkerHandler`, tested in workerd through miniflare) and the in-memory `node:sqlite` test harness (`@premierdev/testing`). `cf dev` and `cf deploy` are not run by the project's tests.
+- Published on npm at v0.1.0 with GitHub Actions OIDC Trusted Publishing and SLSA provenance: `npx create-premier my-app` and `npm install @premierdev/core @premierdev/runtime @premierdev/cli` work directly from npm.
+- Live interactive Cloudflare SQLite Durable Object demo: https://demo.premier.dev (`apps/demo`). Reproducible benchmarks: https://premier.dev/docs/benchmarks (`benchmarks/run.ts`).
+- Shipped adapters in v0.1: the first-class Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter` / `createPremierCellClass` / `createPremierWorkerHandler`, tested in workerd through miniflare and deployed live at `demo.premier.dev`) and the in-memory `node:sqlite` test harness (`@premierdev/testing`).
 - Built-in production adapters for Postgres, AWS, Fly, or self-hosted clusters do not ship in v0.1. The compiler emits plain TypeScript and `PremierCellRuntime` talks only to `DoStorageAdapter` (`packages/runtime/src/schema.ts`), so custom hosts are possible, but only Cloudflare Durable Objects ships as a production target today.
 - The documents under docs/adr and docs/specs in the repository are design documents. Each starts with a banner that says how much of it is implemented.
 
-## Packages in the repository (version 0.1.0, unpublished)
+## Published packages on npm (version 0.1.0)
 - `@premierdev/core`: `premier.durable`, `premier.error`, `Secret`, `SecretRef`, `SealedRef`, the `DurableContext` type
 - `@premierdev/cde`: deterministic CBOR codec, `encode(value, profile)` and `decode(bytes, profile)`
 - `@premierdev/runtime`: provider-agnostic `PremierCellRuntime` and `DoStorageAdapter` contract (`packages/runtime/src/schema.ts`), flagship Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), `sealRef`/`verifySealedRef` (signed, not encrypted), `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`

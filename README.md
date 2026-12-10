@@ -22,12 +22,12 @@ export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id:
 
 ## Status
 
-Early v0.1. Read this before anything else:
+Early v0.1 (`@premierdev/*` and `create-premier` are published on npm with GitHub Actions OIDC + SLSA provenance). Read this before adopting:
 
-- **Nothing is published to npm.** The packages build and pack, and `scripts/pack-smoke.ts` installs them from tarballs, but `npm install @premierdev/core` and `npx create-premier` do not work yet. You try Premier from a clone of this repository.
-- **It has not run in production.** The runtime is tested in Node on `node:sqlite`, and the example Worker is tested in workerd through miniflare. `cf dev` and `cf deploy` are not exercised by any test here.
-- **The design documents describe much more than the code does.** Everything under `docs/adr` and `docs/specs` is a design document. Each one starts with a banner saying how much of it is implemented. The table below is the summary.
-- The API can change without notice until a first release.
+- **Live demo & npm v0.1.0:** `npx create-premier my-app` and `npm install @premierdev/core @premierdev/runtime @premierdev/cli` work today from npm. A live interactive Cloudflare SQLite Durable Object demo runs at [demo.premier.dev](https://demo.premier.dev), and reproducible benchmarks are in [`benchmarks/`](benchmarks/README.md).
+- **Early pre-1.0:** The runtime is tested across Node (`node:sqlite`), real `workerd` (Miniflare), and the live demo Worker (`apps/demo`), but the framework is early v0.1 and has not yet been battle-tested at scale in production.
+- **The design documents describe more than v0.1 ships.** Everything under `docs/adr` and `docs/specs` is a design document. Each one starts with a banner saying how much of it is implemented. The table below is the summary.
+- The API can change between minor releases before 1.0.
 
 ## What works, what is partial, what is planned
 
@@ -63,7 +63,7 @@ Early v0.1. Read this before anything else:
 | `types.lock` | `premier lock-verify` checks the integrity of a lock file. | Nothing generates one. Deploy checks use the replay hash instead. |
 | Jurisdiction | `premier.durable({ jurisdiction })` is accepted. | It is not applied to anything. |
 | Deploying to Cloudflare | The example has a `cloudflare.config.ts` and a Worker that pass tests in workerd. | `cf dev` and `cf deploy` have not been run by the tests. |
-| Packaging | Every package builds to `dist/` and installs from a tarball (`scripts/pack-smoke.ts`). Every tarball, including the five compiler packages, contains `LICENSE-MIT` and `LICENSE-APACHE`. A release workflow exists: it builds the compiler for five platforms (Windows with the C runtime linked statically, Linux as static musl binaries) and publishes the tarballs the smoke test installed. | Nothing is published, and the release workflow has never run. Third-party licence notices do not ship with the compiler binaries. |
+| Packaging | All 14 packages (`@premierdev/*`, `create-premier`, and the 5 static compiler binaries for Windows, Linux x64/arm64 musl, and macOS arm64/x64) are published on npm at `v0.1.0` via GitHub Actions OIDC Trusted Publishing with SLSA provenance. Every tarball includes `LICENSE-MIT` and `LICENSE-APACHE`. | Third-party license notices do not yet ship separately inside the compiler binary tarballs. |
 
 ### Planned or design only
 
@@ -83,28 +83,31 @@ These appear in the design documents and have no code in this repository:
 - MCP integration and framework adapters.
 - Source maps, hot reload and an in-browser compiler.
 
-## Try it from a clone
+## Quickstart
 
-You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer) to build the compiler.
+Requires Node 24 or newer (no Rust toolchain needed — the prebuilt compiler binary for your platform installs automatically via `@premierdev/cli`):
+
+```bash
+npx create-premier my-app
+cd my-app
+npm install
+npm run check     # premier check src/refund.cell.ts
+npm run compile   # writes src/generated/refund.compiled.ts
+npm test          # runs the workflow in Node with a simulated clock & eviction test
+```
+
+Edit `src/refund.cell.ts`, run `npm run compile` again, then `npm test`.
+
+### Contributing / developing from a clone
+
+To hack on the compiler or runtime itself, you need Node 24+, pnpm 10+, and Rust 1.88+:
 
 ```bash
 git clone https://github.com/itz4blitz/premier.git
 cd premier
 pnpm install
 cargo build -p premier_compiler_cli
-node scripts/pack-smoke.ts --keep
 ```
-
-`pack-smoke.ts` builds the packages, packs them, installs the tarballs in a temporary directory outside the repository, runs `create-premier` from its tarball, then compiles and tests the project it wrote. It needs network access or a warm pnpm store for third-party dependencies. With `--keep` it prints a line that starts with `Kept` and names the directory it left behind; the scaffolded project is in `my-app` inside it:
-
-```bash
-cd <the directory it printed>/my-app
-pnpm run check     # premier check src/refund.cell.ts
-pnpm run compile   # writes src/generated/refund.compiled.ts
-pnpm test          # runs the workflow in Node with a simulated clock
-```
-
-Edit `src/refund.cell.ts`, run `pnpm run compile` again, then `pnpm test`.
 
 To run the repository's own checks:
 

@@ -5,11 +5,11 @@ description: Answers to common questions about Premier's replay-free architectur
 
 ## 1. Can I install it from npm?
 
-Not yet. The packages build and pack, but nothing is published. You run Premier from a clone of the repository. See the [quickstart](/docs/quickstart).
+Yes. `v0.1.0` is published on npm under `@premierdev/*` and `create-premier` with GitHub Actions OIDC SLSA provenance. Run `npx create-premier my-app` to scaffold, compile, and test a project without installing Rust. See the [quickstart](/docs/quickstart).
 
 ## 2. Is it ready for production?
 
-No. It is early v0.1. The runtime is tested in Node and in workerd through miniflare, and the project's tests do not run `cf dev` or `cf deploy`. The API can change.
+It is early pre-1.0 (`v0.1.0`). The runtime is tested across Node (`node:sqlite`), real `workerd` (Miniflare), and the live Cloudflare SQLite Durable Object demo at [demo.premier.dev](https://demo.premier.dev), but the API can still change before `1.0`.
 
 ## 3. Can I use any npm package inside a workflow?
 
