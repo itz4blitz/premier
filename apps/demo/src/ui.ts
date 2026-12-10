@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Self-contained dark editorial interactive web UI for demo.premier.dev.
+// Full-viewport (100dvh, zero-scroll) realistic app + live Cloudflare DO X-Ray workbench for demo.premier.dev.
 
 const PREMIER_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 11 68 106" fill="none" role="img" aria-label="Premier">
   <defs>
@@ -44,914 +44,1420 @@ const PREMIER_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 11
     <polygon points="55.5,63.7 64,68.6 64,87.1 55.5,82.2" fill="#1E1B4B" fill-opacity="0.48" />
     <polygon points="78,60.5 94,69.8 64,87.1 64,68.6" fill="#8B5CF6" fill-opacity="0.24" />
   </g>
-  <path d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z" stroke="url(#p-prism-rim)" stroke-width="1.8" stroke-linejoin="miter" />
-  <path d="M 93 38.4 L 78.4 46.9 L 78.4 60.7 L 64 69 L 56.2 64.5" stroke="#E0E7FF" stroke-opacity="0.7" stroke-width="1" stroke-linejoin="miter" />
+  <path d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z" stroke="url(#p-prism-rim)" stroke-width="1.15" stroke-linejoin="miter" />
 </svg>`;
 
 export function renderDemoHtml(): string {
-  return `<!doctype html>
-<html lang="en" class="dark">
+  return `<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Premier Live Demo — Replay-Free Durable Objects</title>
-  <meta name="description" content="Interactive Cloudflare SQLite Durable Object demo running compiled @premierdev/core + @premierdev/runtime workflows with live SQLite checkpoint inspection." />
+  <title>premier — Live Durable Object Demo</title>
+  <meta name="description" content="Interactive refund approval and scheduled alarm demo running live on a Cloudflare SQLite Durable Object with real-time checkpoint inspection." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #09090b;
-      --surface: #101014;
-      --surface-2: #16161c;
-      --surface-3: #1c1c24;
+      --bg-pane: #0c0c10;
+      --bg-bar: #0e0e13;
+      --bg-elev: #121218;
       --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --text: #fafafa;
-      --text-2: #e4e4e7;
-      --muted: #a1a1aa;
-      --dim: #71717a;
+      --border-soft: rgba(255, 255, 255, 0.05);
+      --text: #f4f4f6;
+      --text-2: #a1a1aa;
+      --text-3: #63636e;
       --accent: #7c6bff;
-      --accent-hi: #c4b5fd;
-      --accent-lo: rgba(124, 107, 255, 0.14);
-      --emerald: #34d399;
-      --amber: #fbbf24;
-      --rose: #fb7185;
-      --sky: #38bdf8;
-      --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      --accent-soft: rgba(124, 107, 255, 0.14);
+      --accent-border: rgba(124, 107, 255, 0.42);
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.12);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --danger: #fb7185;
+      --danger-soft: rgba(251, 113, 133, 0.12);
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
     }
 
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
 
     html, body {
-      margin: 0;
-      padding: 0;
-      background:
-        radial-gradient(900px 460px at 18% -8%, rgba(124, 107, 255, 0.13), transparent 62%),
-        radial-gradient(640px 380px at 88% 0%, rgba(124, 107, 255, 0.07), transparent 60%),
-        var(--bg);
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--bg);
       color: var(--text);
-      font-family: var(--font);
+      font-family: var(--sans);
+      font-size: 13px;
       -webkit-font-smoothing: antialiased;
-      min-height: 100vh;
     }
 
-    a { color: inherit; text-decoration: none; }
-
-    .wrap {
-      max-width: 1200px;
-      margin: 0 auto;
-      padding: 1.5rem 1.5rem 4rem;
+    .shell {
+      display: grid;
+      grid-template-rows: 48px minmax(0, 1fr) 26px;
+      height: 100dvh;
+      width: 100vw;
+      overflow: hidden;
     }
 
-    /* Header */
+    /* Top Chrome */
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 1rem;
-      padding-bottom: 1.25rem;
+      padding: 0 16px;
+      background: var(--bg-bar);
       border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
 
     .brand {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 0.75rem;
+      gap: 8px;
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 15.5px;
+      letter-spacing: -0.025em;
     }
 
     .brand-badge {
-      width: 44px;
-      height: 44px;
-      padding: 7px;
-      border-radius: 11px;
-      display: grid;
-      place-items: center;
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(124, 107, 255, 0.15));
-      border: 1px solid rgba(167, 139, 250, 0.28);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: linear-gradient(155deg, rgba(124, 107, 255, 0.22), rgba(18, 18, 28, 0.96));
+      border: 1px solid rgba(165, 180, 252, 0.24);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
     }
 
-    .brand-badge svg {
-      width: 100%;
-      height: 100%;
-      display: block;
-    }
+    .brand-badge svg { width: 18px; height: 18px; display: block; }
+    .slash { color: var(--text-3); }
+    .sub-brand { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); }
 
-    .brand-title {
+    .top-right {
       display: flex;
       align-items: center;
-      gap: 0.6rem;
-      font-size: 1.25rem;
-      font-weight: 600;
-      letter-spacing: -0.03em;
+      gap: 14px;
     }
 
-    .pill {
-      font-family: var(--mono);
-      font-size: 0.68rem;
+    .top-right a {
+      color: var(--text-2);
+      text-decoration: none;
+      font-size: 12px;
       font-weight: 500;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      padding: 0.22rem 0.55rem;
+    }
+    .top-right a:hover { color: var(--text); }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
       border-radius: 999px;
-      border: 1px solid rgba(124, 107, 255, 0.36);
-      background: rgba(124, 107, 255, 0.14);
-      color: var(--accent-hi);
-    }
-
-    .topbar-right {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-    }
-
-    .session-chip {
+      background: rgba(52, 211, 153, 0.08);
+      border: 1px solid rgba(52, 211, 153, 0.22);
       font-family: var(--mono);
-      font-size: 0.76rem;
-      color: var(--muted);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.42rem 0.7rem;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.45rem;
-    }
-
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--emerald);
-      box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
-    }
-
-    .nav-link {
-      font-size: 0.84rem;
-      color: var(--muted);
-      padding: 0.42rem 0.75rem;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      transition: color 0.15s, border-color 0.15s, background 0.15s;
-    }
-
-    .nav-link:hover {
-      color: var(--text);
-      border-color: var(--border-strong);
-      background: rgba(255, 255, 255, 0.03);
-    }
-
-    /* Hero */
-    .hero {
-      padding: 2rem 0 1.5rem;
-      display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 1.5rem;
-      flex-wrap: wrap;
-    }
-
-    .hero h1 {
-      margin: 0;
-      font-size: clamp(1.7rem, 3vw, 2.35rem);
-      font-weight: 600;
-      letter-spacing: -0.035em;
-      line-height: 1.12;
-    }
-
-    .hero h1 span {
-      color: var(--accent-hi);
-    }
-
-    .hero p {
-      margin: 0.65rem 0 0;
-      max-width: 62ch;
-      color: var(--muted);
-      font-size: 0.95rem;
-      line-height: 1.55;
-    }
-
-    /* Control Deck */
-    .deck {
-      display: grid;
-      grid-template-columns: 1.35fr 1fr;
-      gap: 1rem;
-      margin-bottom: 1rem;
-    }
-
-    @media (max-width: 860px) {
-      .deck { grid-template-columns: 1fr; }
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 1.15rem 1.25rem;
-    }
-
-    .card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-      margin-bottom: 0.65rem;
-    }
-
-    .card-title {
-      font-size: 0.92rem;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-    }
-
-    .card-sub {
-      margin: 0 0 1rem;
-      font-size: 0.82rem;
-      color: var(--muted);
-      line-height: 1.48;
-    }
-
-    .mono-tag {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      color: var(--dim);
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      padding: 0.16rem 0.48rem;
-      border-radius: 6px;
-    }
-
-    .row {
-      display: flex;
-      align-items: center;
-      gap: 0.55rem;
-      flex-wrap: wrap;
-    }
-
-    .amount-input {
-      background: var(--surface-2);
-      border: 1px solid var(--border-strong);
-      color: var(--text);
-      font-family: var(--mono);
-      font-size: 0.82rem;
-      padding: 0.52rem 0.7rem;
-      border-radius: 9px;
-      width: 138px;
-      outline: none;
-    }
-
-    .amount-input:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px rgba(124, 107, 255, 0.22);
-    }
-
-    button {
-      font-family: var(--font);
-      font-size: 0.82rem;
-      font-weight: 500;
-      border-radius: 9px;
-      padding: 0.55rem 0.92rem;
-      border: 1px solid var(--border-strong);
-      background: var(--surface-2);
-      color: var(--text);
-      cursor: pointer;
-      transition: transform 0.08s ease, background 0.15s, border-color 0.15s, opacity 0.15s;
-      display: inline-flex;
-      align-items: center;
-      gap: 0.42rem;
-    }
-
-    button:hover:not(:disabled) {
-      background: var(--surface-3);
-      border-color: rgba(255, 255, 255, 0.24);
-    }
-
-    button:active:not(:disabled) { transform: translateY(1px); }
-
-    button:disabled {
-      opacity: 0.38;
-      cursor: not-allowed;
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: rgba(196, 181, 253, 0.45);
-      color: #ffffff;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: #6c59f5;
-      border-color: var(--accent-hi);
-    }
-
-    .btn-approve {
-      background: rgba(52, 211, 153, 0.14);
-      border-color: rgba(52, 211, 153, 0.38);
+      font-size: 11px;
       color: #a7f3d0;
     }
-    .btn-approve:hover:not(:disabled) { background: rgba(52, 211, 153, 0.22); }
 
-    .btn-decline {
-      background: rgba(251, 113, 133, 0.14);
-      border-color: rgba(251, 113, 133, 0.38);
-      color: #fecdd3;
-    }
-    .btn-decline:hover:not(:disabled) { background: rgba(251, 113, 133, 0.22); }
-
-    .btn-cancel {
-      background: rgba(251, 191, 36, 0.12);
-      border-color: rgba(251, 191, 36, 0.34);
-      color: #fde68a;
-    }
-    .btn-cancel:hover:not(:disabled) { background: rgba(251, 191, 36, 0.2); }
-
-    .divider {
-      height: 1px;
-      background: var(--border);
-      margin: 0.85rem 0;
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
     }
 
-    /* Telemetry Strip */
-    .metrics {
+    /* Main Split Shell */
+    .split {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 0.85rem;
-      margin-bottom: 1rem;
+      grid-template-columns: minmax(430px, 46%) minmax(0, 1fr);
+      min-height: 0;
+      overflow: hidden;
     }
 
-    @media (max-width: 900px) {
-      .metrics { grid-template-columns: repeat(2, 1fr); }
+    /* LEFT: Realistic Product App */
+    .app-pane {
+      display: grid;
+      grid-template-rows: 42px minmax(0, 1fr);
+      border-right: 1px solid var(--border);
+      background: #0a0a0e;
+      min-height: 0;
+      overflow: hidden;
     }
 
-    .metric {
-      background: var(--surface);
+    .pane-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+    }
+
+    .seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 7px;
+      background: rgba(255, 255, 255, 0.03);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 0.9rem 1rem;
     }
 
-    .metric-label {
+    .seg-btn {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-2);
+      background: transparent;
+      border: 0;
+      border-radius: 5px;
+      padding: 4px 10px;
+      cursor: pointer;
+      transition: all 0.12s;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.active {
+      background: rgba(124, 107, 255, 0.2);
+      color: #ede9fe;
+      box-shadow: inset 0 0 0 1px rgba(124, 107, 255, 0.38);
+    }
+
+    .app-body {
+      min-height: 0;
+      overflow: auto;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Order / Ticket Header */
+    .ticket-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+
+    .ticket-id {
       font-family: var(--mono);
-      font-size: 0.7rem;
+      font-size: 11px;
+      color: var(--text-3);
       text-transform: uppercase;
       letter-spacing: 0.05em;
-      color: var(--dim);
-      margin-bottom: 0.38rem;
+      margin-bottom: 4px;
     }
 
-    .metric-val {
-      font-family: var(--mono);
-      font-size: 1.32rem;
+    .ticket-title {
+      font-size: 17px;
       font-weight: 600;
       letter-spacing: -0.02em;
       color: var(--text);
+      line-height: 1.25;
     }
 
-    .metric-sub {
-      margin-top: 0.28rem;
+    .ticket-sub {
+      font-size: 12.5px;
+      color: var(--text-2);
+      margin-top: 3px;
+    }
+
+    .tier-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .tier-btn {
       font-family: var(--mono);
-      font-size: 0.73rem;
-      color: var(--muted);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-2);
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .tier-btn:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.18); }
+    .tier-btn.active {
+      background: rgba(255, 255, 255, 0.08);
+      border-color: rgba(255, 255, 255, 0.22);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    /* Realistic Vertical Timeline */
+    .timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+
+    .tl-item {
+      display: grid;
+      grid-template-columns: 26px minmax(0, 1fr);
+      gap: 12px;
+      position: relative;
+      padding-bottom: 18px;
+    }
+
+    .tl-item:last-child { padding-bottom: 0; }
+
+    .tl-rail {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .tl-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text-3);
+      flex-shrink: 0;
+      z-index: 1;
+    }
+
+    .tl-line {
+      width: 1px;
+      flex: 1 1 auto;
+      background: var(--border);
+      margin-top: 4px;
+    }
+    .tl-item:last-child .tl-line { display: none; }
+
+    .tl-item.done .tl-icon {
+      background: var(--ok-soft);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: var(--ok);
+    }
+    .tl-item.done .tl-line { background: rgba(52, 211, 153, 0.25); }
+
+    .tl-item.active .tl-icon {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #ddd6fe;
+      box-shadow: 0 0 0 4px rgba(124, 107, 255, 0.18);
+      animation: pulse 1.8s infinite;
+    }
+
+    .tl-item.unwound .tl-icon {
+      background: var(--danger-soft);
+      border-color: rgba(251, 113, 133, 0.48);
+      color: var(--danger);
+    }
+
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 3px rgba(124, 107, 255, 0.22); }
+      50% { box-shadow: 0 0 0 6px rgba(124, 107, 255, 0.06); }
+    }
+
+    .tl-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 22px;
+    }
+
+    .tl-title {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .tl-item.pending .tl-title { color: var(--text-3); }
+
+    .tl-meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-3);
+      white-space: nowrap;
+    }
+
+    .tl-desc {
+      margin-top: 3px;
+      font-size: 12.5px;
+      color: var(--text-2);
+      line-height: 1.45;
+    }
+
+    .tl-detail {
+      margin-top: 7px;
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-2);
+      padding: 5px 9px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-soft);
+    }
+
+    .tl-detail.unwound {
+      background: rgba(251, 113, 133, 0.07);
+      border-color: rgba(251, 113, 133, 0.28);
+      color: #fda4af;
+    }
+
+    /* Inline Action Prompt (Manager Approval / Alarm) */
+    .prompt-box {
+      margin-top: 10px;
+      padding: 13px 14px;
+      border-radius: 9px;
+      background: linear-gradient(180deg, rgba(124, 107, 255, 0.09), rgba(18, 18, 26, 0.9));
+      border: 1px solid rgba(124, 107, 255, 0.35);
+    }
+
+    .prompt-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #ede9fe;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .prompt-copy {
+      font-size: 12px;
+      color: var(--text-2);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+
+    .prompt-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 11px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 31px;
+      padding: 0 13px;
+      border-radius: 7px;
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.12s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.2); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: #9b8eff;
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: #8a7bff; }
+
+    .btn-danger {
+      background: rgba(251, 113, 133, 0.14);
+      border-color: rgba(251, 113, 133, 0.42);
+      color: #fda4af;
+      font-weight: 600;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(251, 113, 133, 0.22); }
+
+    .btn-link {
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-3);
+      font-size: 12px;
+      padding: 0 6px;
+      margin-left: auto;
+    }
+    .btn-link:hover:not(:disabled) { color: var(--text-2); background: transparent; border-color: transparent; }
+
+    .alarm-bar {
+      margin-top: 10px;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .alarm-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #7c6bff, #34d399);
+      transition: width 0.12s linear;
+    }
+
+    .outcome-banner {
+      margin-top: auto;
+      padding: 12px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .outcome-banner.ok {
+      border-color: rgba(52, 211, 153, 0.32);
+      background: rgba(52, 211, 153, 0.06);
+    }
+
+    .outcome-banner.unwound {
+      border-color: rgba(251, 113, 133, 0.34);
+      background: rgba(251, 113, 133, 0.06);
+    }
+
+    .outcome-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+    .outcome-sub { font-family: var(--mono); font-size: 11px; color: var(--text-2); margin-top: 2px; }
+
+    /* RIGHT: Live Premier Engine X-Ray */
+    .xray-pane {
+      display: grid;
+      grid-template-rows: 42px auto minmax(0, 1fr);
+      min-height: 0;
+      overflow: hidden;
+      background: var(--bg-pane);
+    }
+
+    .telemetry {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+      overflow: hidden;
+    }
+
+    .tel-group {
+      display: flex;
+      align-items: center;
+      gap: 0;
+      min-width: 0;
+    }
+
+    .stat {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      padding: 0 10px;
+      border-left: 1px solid var(--border-soft);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      white-space: nowrap;
+    }
+    .stat:first-child { border-left: 0; padding-left: 0; }
+    .stat-k { color: var(--text-3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-v { color: var(--text); font-weight: 600; }
+    .stat-v.accent { color: #c4b5fd; }
+    .stat-v.ok { color: var(--ok); }
+    .stat-v.danger { color: var(--danger); }
+
+    /* Upper Right: Live Source Execution View */
+    .code-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      max-height: 48vh;
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .meta-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border-soft);
+    }
+    .meta-k { font-family: var(--mono); font-size: 10px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+    .meta-v { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta-v strong { color: var(--text); font-weight: 500; }
+
+    .proof-box {
+      margin-top: auto;
+      padding: 12px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border-soft);
+      background: rgba(255, 255, 255, 0.018);
+      font-size: 12px;
+      color: var(--text-2);
+      line-height: 1.5;
+    }
+    .proof-box strong { color: var(--text); font-weight: 600; }
+    .proof-box code { font-family: var(--mono); font-size: 11px; color: #c4b5fd; }
+
+    .subbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 32px;
+      padding: 0 14px;
+      background: #0d0d12;
+      border-bottom: 1px solid var(--border-soft);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-2);
+      flex-shrink: 0;
+    }
+
+    .code-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      padding: 8px 0;
+      font-family: var(--mono);
+      font-size: 11.75px;
+      line-height: 1.62;
+      background: #08080c;
+    }
+
+    .code-line {
+      display: grid;
+      grid-template-columns: 22px 26px minmax(0, 1fr);
+      padding: 0 12px 0 6px;
+      border-left: 2px solid transparent;
+      align-items: baseline;
+    }
+
+    .code-line .gutter { text-align: center; font-size: 10px; color: transparent; user-select: none; }
+    .code-line .ln { color: #3c3c48; text-align: right; padding-right: 10px; font-size: 10.5px; user-select: none; }
+    .code-line .src { white-space: pre; color: #d4d4dc; display: flex; align-items: center; gap: 8px; }
+
+    .code-line.st-done { background: rgba(52, 211, 153, 0.04); border-left-color: rgba(52, 211, 153, 0.45); }
+    .code-line.st-done .gutter { color: var(--ok); }
+
+    .code-line.st-parked { background: rgba(124, 107, 255, 0.16); border-left-color: var(--accent); }
+    .code-line.st-parked .gutter { color: #c4b5fd; }
+
+    .code-line.st-unwound { background: rgba(251, 113, 133, 0.12); border-left-color: var(--danger); }
+    .code-line.st-unwound .gutter { color: var(--danger); }
+
+    .line-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .line-tag.parked { background: rgba(124, 107, 255, 0.28); color: #ede9fe; border: 1px solid rgba(165, 180, 252, 0.35); }
+    .line-tag.done { background: rgba(52, 211, 153, 0.14); color: #6ee7b7; }
+    .line-tag.unwound { background: rgba(251, 113, 133, 0.18); color: #fda4af; }
+
+    .kw { color: #c4b5fd; }
+    .fn { color: #93c5fd; }
+    .str { color: #86efac; }
+    .cm { color: #52525e; }
+
+    /* Lower Right: Real SQLite Inspector */
+    .sql-pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      height: 34px;
+      padding: 0 10px;
+      background: var(--bg-bar);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      overflow-x: auto;
+    }
+
+    .tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 25px;
+      padding: 0 8px;
+      border-radius: 5px;
+      border: 0;
+      background: transparent;
+      color: var(--text-2);
+      font-family: var(--mono);
+      font-size: 11px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+    .tab.active {
+      color: #ede9fe;
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px rgba(124, 107, 255, 0.35);
+    }
+
+    .tab-cnt {
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-2);
+    }
+    .tab.active .tab-cnt { background: rgba(124, 107, 255, 0.28); color: #ede9fe; }
+
+    .sql-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .frame-grid {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      height: 100%;
+      min-height: 0;
+    }
+
+    .frame-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-3);
+    }
+
+    .slot-chip {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(124, 107, 255, 0.3);
+      color: #ddd6fe;
+      margin-left: 5px;
+      font-size: 10.5px;
+    }
+
+    .json-pre {
+      margin: 0;
+      padding: 10px 14px;
+      font-family: var(--mono);
+      font-size: 11.25px;
+      line-height: 1.5;
+      color: #d4d4dc;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow: auto;
+    }
+
+    .hex-bar {
+      border-top: 1px solid var(--border-soft);
+      padding: 6px 14px;
+      background: #08080b;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-3);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    .status-COMPLETED { color: var(--emerald); }
-    .status-RUNNING { color: var(--amber); }
-    .status-FAILED { color: var(--rose); }
-    .status-CANCELLED { color: var(--muted); }
-
-    /* Pipeline bar */
-    .pipeline {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      overflow-x: auto;
-      padding: 0.35rem 0;
-    }
-
-    .cp {
-      flex: 1 0 150px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.65rem 0.8rem;
-      font-family: var(--mono);
-      transition: border-color 0.2s, background 0.2s;
-    }
-
-    .cp.done {
-      border-color: rgba(52, 211, 153, 0.35);
-      background: rgba(52, 211, 153, 0.07);
-    }
-
-    .cp.parked {
-      border-color: rgba(124, 107, 255, 0.65);
-      background: rgba(124, 107, 255, 0.14);
-      box-shadow: 0 0 0 1px rgba(124, 107, 255, 0.25);
-    }
-
-    .cp.rolled-back {
-      border-color: rgba(251, 113, 133, 0.45);
-      background: rgba(251, 113, 133, 0.08);
-    }
-
-    .cp-top {
-      display: flex;
-      justify-content: space-between;
-      font-size: 0.68rem;
-      color: var(--dim);
-      margin-bottom: 0.22rem;
-    }
-
-    .cp-name {
-      font-size: 0.8rem;
-      font-weight: 600;
-      color: var(--text);
-    }
-
-    .cp-arrow {
-      color: var(--dim);
-      font-family: var(--mono);
-      font-size: 0.85rem;
-      flex: 0 0 auto;
-    }
-
-    /* Main Inspector Grid */
-    .grid-2 {
-      display: grid;
-      grid-template-columns: 1fr 1.25fr;
-      gap: 1rem;
-      margin-top: 1rem;
-    }
-
-    @media (max-width: 960px) {
-      .grid-2 { grid-template-columns: 1fr; }
-    }
-
-    .slot-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.35rem;
-      margin-bottom: 0.75rem;
-    }
-
-    .slot-pill {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      padding: 0.2rem 0.52rem;
-      border-radius: 6px;
-      background: rgba(124, 107, 255, 0.14);
-      border: 1px solid rgba(124, 107, 255, 0.3);
-      color: var(--accent-hi);
-    }
-
-    pre {
-      margin: 0;
-      background: #0b0b0e;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.85rem;
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      line-height: 1.5;
-      color: var(--text-2);
-      overflow-x: auto;
-      max-height: 320px;
-    }
-
-    .tabs {
-      display: flex;
-      gap: 0.35rem;
-      flex-wrap: wrap;
-      margin-bottom: 0.8rem;
-    }
-
-    .tab {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      padding: 0.36rem 0.65rem;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--muted);
-    }
-
-    .tab.active {
-      background: rgba(124, 107, 255, 0.18);
-      border-color: rgba(124, 107, 255, 0.45);
-      color: var(--accent-hi);
-    }
-
-    .tbl-wrap {
-      overflow-x: auto;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: #0b0b0e;
-    }
-
-    table {
+    .sql-table {
       width: 100%;
       border-collapse: collapse;
       font-family: var(--mono);
-      font-size: 0.73rem;
+      font-size: 11px;
     }
-
-    th, td {
+    .sql-table th {
+      position: sticky;
+      top: 0;
+      background: #101016;
+      color: var(--text-3);
       text-align: left;
-      padding: 0.55rem 0.72rem;
+      padding: 6px 12px;
       border-bottom: 1px solid var(--border);
-      vertical-align: top;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
     }
-
-    th {
-      color: var(--dim);
-      font-weight: 500;
-      background: rgba(255, 255, 255, 0.02);
+    .sql-table td {
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      color: #d4d4dc;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    tr:last-child td { border-bottom: none; }
-
     .badge {
       display: inline-block;
-      padding: 0.12rem 0.45rem;
-      border-radius: 999px;
-      font-size: 0.68rem;
-      font-weight: 500;
-      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 600;
     }
+    .b-ok { background: var(--ok-soft); color: #6ee7b7; }
+    .b-wait { background: var(--accent-soft); color: #ddd6fe; }
+    .b-danger { background: var(--danger-soft); color: #fda4af; }
+    .b-warn { background: var(--warn-soft); color: #fde68a; }
 
-    .badge-ok { color: #a7f3d0; background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.3); }
-    .badge-wait { color: #fde68a; background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.3); }
-    .badge-comp { color: #fecdd3; background: rgba(251, 113, 133, 0.15); border-color: rgba(251, 113, 133, 0.35); }
-    .badge-pend { color: var(--accent-hi); background: rgba(124, 107, 255, 0.15); border-color: rgba(124, 107, 255, 0.35); }
-
-    .log-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.42rem;
-      max-height: 220px;
-      overflow-y: auto;
-      font-family: var(--mono);
-      font-size: 0.74rem;
+    .log-list { padding: 8px 14px; font-family: var(--mono); font-size: 11px; }
+    .log-row {
+      display: grid;
+      grid-template-columns: 60px minmax(0, 1fr) auto;
+      gap: 8px;
+      padding: 4px 0;
+      border-bottom: 1px solid var(--border-soft);
     }
-
-    .log-item {
-      display: flex;
-      gap: 0.65rem;
-      padding: 0.45rem 0.65rem;
-      background: #0b0b0e;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      color: var(--text-2);
-    }
-
-    .log-ts { color: var(--dim); flex-shrink: 0; }
-    .log-ms { color: var(--accent-hi); margin-left: auto; flex-shrink: 0; }
+    .log-ts { color: var(--text-3); }
+    .log-msg { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .log-ms { color: var(--ok); }
 
     .empty {
-      padding: 1.4rem;
+      padding: 24px;
       text-align: center;
-      color: var(--dim);
+      color: var(--text-3);
       font-family: var(--mono);
-      font-size: 0.78rem;
+      font-size: 11.5px;
+    }
+
+    /* Footer */
+    .statusbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: #0b0b10;
+      border-top: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--text-3);
+    }
+
+    .status-group { display: flex; align-items: center; gap: 12px; }
+    .status-btn {
+      background: transparent;
+      border: 0;
+      color: var(--text-2);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .status-btn:hover { color: var(--text); }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 3px; }
+
+    @media (max-width: 960px) {
+      html, body { overflow: auto; }
+      .shell { height: auto; min-height: 100dvh; grid-template-rows: auto auto 28px; overflow: visible; }
+      .split { grid-template-columns: 1fr; }
+      .app-pane { border-right: 0; border-bottom: 1px solid var(--border); }
+      .xray-pane { grid-template-rows: auto 280px 260px; }
+      .top-right a { display: none; }
     }
   </style>
 </head>
 <body>
-  <div class="wrap">
+  <div class="shell">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-badge">${PREMIER_MARK_SVG}</div>
-        <div>
-          <div class="brand-title">
-            <span>Premier</span>
-            <span class="pill">Live SQLite DO</span>
-          </div>
-        </div>
+      <div class="brand-group">
+        <a class="brand" href="https://premier.dev" target="_blank" rel="noreferrer">
+          <span class="brand-badge">${PREMIER_MARK_SVG}</span>
+          <span>premier</span>
+        </a>
+        <span class="slash">/</span>
+        <span class="sub-brand">live edge demo</span>
       </div>
-      <div class="topbar-right">
-        <span class="session-chip"><span class="dot"></span><span id="sessionLabel">demo:…</span></span>
-        <button id="btnRefresh" type="button">Inspect SQLite</button>
-        <a class="nav-link" href="https://premier.dev" target="_blank" rel="noreferrer">premier.dev ↗</a>
+      <div class="top-right">
+        <span class="live-pill"><span class="live-dot"></span><span id="sessionLabel">demo:…</span></span>
+        <a href="https://premier.dev/docs/quickstart" target="_blank" rel="noreferrer">Docs</a>
+        <a href="https://premier.dev/docs/benchmarks" target="_blank" rel="noreferrer">Benchmarks</a>
+        <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
       </div>
     </header>
 
-    <section class="hero">
-      <div>
-        <h1>Replay-free workflows on <span>Cloudflare Durable Objects</span>.</h1>
-        <p>
-          Every button below drives a real compiled <code>switch($f.$pc)</code> state machine backed by
-          <code>ctx.storage.sql</code>. Pause on an event, unwind a LIFO saga rollback, or hibernate on a real
-          3-second DO Alarm—then inspect the exact SQLite rows and CDE frame bytes.
-        </p>
-      </div>
-    </section>
+    <main class="split">
+      <!-- LEFT: Realistic App Experience -->
+      <section class="app-pane">
+        <div class="pane-bar">
+          <div class="seg" role="tablist">
+            <button class="seg-btn active" id="modeApproval" type="button" aria-label="Start Approval Workflow">Refund Approval</button>
+            <button class="seg-btn" id="modeSleep" type="button" aria-label="Start 3s Real Alarm Workflow">3s Edge Alarm</button>
+          </div>
+          <button class="btn" id="btnNewRun" type="button" style="height:26px;padding:0 10px;font-size:11.5px;">↻ New Run</button>
+        </div>
+        <div class="app-body" id="appBody"></div>
+      </section>
 
-    <section class="deck">
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">1. Payment Approval &amp; LIFO Saga Rollback</div>
-          <span class="mono-tag">approvalDemo</span>
+      <!-- RIGHT: Live Engine X-Ray -->
+      <section class="xray-pane">
+        <div class="telemetry">
+          <div class="tel-group">
+            <div class="stat"><span class="stat-k">$pc</span><span class="stat-v accent" id="mPc">—</span></div>
+            <div class="stat"><span class="stat-k">frame</span><span class="stat-v" id="mBytes">—</span></div>
+            <div class="stat"><span class="stat-k">do turn</span><span class="stat-v ok" id="mLatency">—</span></div>
+            <div class="stat"><span class="stat-k">wakes</span><span class="stat-v" id="mWake">0 · 0 replayed</span></div>
+          </div>
+          <span class="stat-v" id="mStatus" style="font-family:var(--mono);font-size:11px;">STARTING…</span>
         </div>
-        <p class="card-sub">
-          Runs <code>hold-funds</code> (with <code>compensate</code>) + <code>risk-check</code> (with <code>compensate</code>),
-          then parks at <code>waitEvent("manager-approval", { timeout: "1h" })</code> with zero replay on resume.
-        </p>
-        <div class="row">
-          <label class="mono-tag" for="amountSelect">Amount</label>
-          <select id="amountSelect" class="amount-input">
-            <option value="14900">$149.00 (Low)</option>
-            <option value="49000" selected>$490.00 (Elevated)</option>
-            <option value="125000">$1,250.00 (High)</option>
-          </select>
-          <button id="btnStartApproval" class="btn-primary" type="button">Start Approval Workflow</button>
-        </div>
-        <div class="divider"></div>
-        <div class="row">
-          <button id="btnApprove" class="btn-approve" type="button" disabled>Approve</button>
-          <button id="btnDecline" class="btn-decline" type="button" disabled>Decline (LIFO Rollback)</button>
-          <button id="btnCancel" class="btn-cancel" type="button" disabled>Cancel &amp; Unwind</button>
-        </div>
-      </div>
 
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">2. Real 3-Second Cloudflare DO Alarm</div>
-          <span class="mono-tag">sleepDemo</span>
+        <div class="code-pane">
+          <div class="subbar">
+            <span id="codeTitle">src/approval.cell.ts — compiled to switch($f.$pc)</span>
+            <span id="execIdLabel" style="color:var(--text-3);">connecting to DO…</span>
+          </div>
+          <div class="code-scroll" id="codeView"></div>
         </div>
-        <p class="card-sub">
-          Persists the frame, schedules a real Cloudflare Durable Object Alarm via <code>ctx.sleep("edge-alarm", "3s")</code>,
-          hibernates at $0 CPU, and resumes directly at <code>$pc = 2</code> when the alarm fires.
-        </p>
-        <div class="row">
-          <button id="btnStartSleep" class="btn-primary" type="button">Start 3s Real Alarm Workflow</button>
-          <span id="alarmCountdown" class="mono-tag">idle</span>
-        </div>
-      </div>
-    </section>
 
-    <section class="metrics">
-      <div class="metric">
-        <div class="metric-label">Program Counter ($pc)</div>
-        <div class="metric-val" id="mPc">—</div>
-        <div class="metric-sub" id="mPcSub">Start a workflow to inspect</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">Frame CDE Payload</div>
-        <div class="metric-val" id="mBytes">—</div>
-        <div class="metric-sub" id="mSlots">0 live slots</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">DO Turn / Resume Latency</div>
-        <div class="metric-val" id="mLatency">—</div>
-        <div class="metric-sub" id="mInspect">inspect: —</div>
-      </div>
-      <div class="metric">
-        <div class="metric-label">Execution State</div>
-        <div class="metric-val" id="mStatus">IDLE</div>
-        <div class="metric-sub" id="mWake">wakeCount: 0 · 0 replayed steps</div>
-      </div>
-    </section>
+        <div class="sql-pane">
+          <div class="tabs" id="sqlTabs">
+            <button class="tab active" data-tab="frame" type="button">Checkpoint Frame</button>
+            <button class="tab" data-tab="steps" type="button">_premier_steps <span class="tab-cnt" id="cntSteps">0</span></button>
+            <button class="tab" data-tab="compensations" type="button">_premier_compensations <span class="tab-cnt" id="cntComps">0</span></button>
+            <button class="tab" data-tab="fibers" type="button">_premier_fibers <span class="tab-cnt" id="cntFibers">0</span></button>
+            <button class="tab" data-tab="timers" type="button">_premier_timers <span class="tab-cnt" id="cntTimers">0</span></button>
+            <button class="tab" data-tab="log" type="button">Trace <span class="tab-cnt" id="cntLog">0</span></button>
+          </div>
+          <div class="sql-body" id="sqlBody"></div>
+        </div>
+      </section>
+    </main>
 
-    <section class="card" style="margin-bottom: 1rem;">
-      <div class="card-head">
-        <div class="card-title">Compiled State Machine Checkpoints</div>
-        <span class="mono-tag" id="execIdLabel">execution: none</span>
+    <footer class="statusbar">
+      <div class="status-group">
+        <span>Cloudflare Durable Object (SQLite)</span>
+        <span id="doMeta">isolate: booting…</span>
       </div>
-      <div class="pipeline" id="pipeline">
-        <div class="empty" style="width:100%;">Start either workflow above to watch live $pc transitions.</div>
+      <div class="status-group">
+        <button class="status-btn" id="btnRefresh" type="button">↻ Inspect SQLite</button>
+        <span>Zero replay · O(1) checkpoint resume</span>
       </div>
-    </section>
-
-    <section class="grid-2">
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Decoded Checkpoint Frame</div>
-          <span class="mono-tag" id="frameMeta">slots_cde</span>
-        </div>
-        <div class="slot-pills" id="slotPills"></div>
-        <pre id="frameJson">// No active frame yet.</pre>
-        <div class="divider"></div>
-        <div class="card-head" style="margin-bottom:0.45rem;">
-          <div class="card-title" style="font-size:0.82rem;">Raw CDE Bytes (Hex)</div>
-          <span class="mono-tag" id="hexLen">0 B</span>
-        </div>
-        <pre id="frameHex" style="max-height:92px; color:#c4b5fd;">—</pre>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Live DO SQLite Tables (<code>ctx.storage.sql</code>)</div>
-          <span class="mono-tag" id="sqliteFreshness">real rows</span>
-        </div>
-        <div class="tabs" id="sqlTabs">
-          <button class="tab active" data-table="steps" type="button">_premier_steps</button>
-          <button class="tab" data-table="compensations" type="button">_premier_compensations</button>
-          <button class="tab" data-table="fibers" type="button">_premier_fibers</button>
-          <button class="tab" data-table="executions" type="button">_premier_executions</button>
-          <button class="tab" data-table="timers" type="button">_premier_timers</button>
-        </div>
-        <div class="tbl-wrap" id="sqlTable">
-          <div class="empty">No SQLite rows loaded yet.</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="card" style="margin-top: 1rem;">
-      <div class="card-head">
-        <div class="card-title">Turn &amp; Output Chronicle</div>
-        <span class="mono-tag" id="resultTag">output</span>
-      </div>
-      <div class="grid-2" style="margin-top: 0;">
-        <div class="log-list" id="activityLog">
-          <div class="empty">Ready. Your browser is bound to an isolated Cloudflare Durable Object session.</div>
-        </div>
-        <pre id="resultJson">// Workflow result or rollback error will appear here.</pre>
-      </div>
-    </section>
+    </footer>
   </div>
 
   <script>
-    const sessionKey = "premier_demo_session_v1";
+    const ORDERS = {
+      12500: { id: "ORD-8419", customer: "Devon Park", reason: "Duplicate charge on renewal", amount: "$125.00" },
+      49000: { id: "ORD-8421", customer: "Maya Lin", reason: "Hardware arrived with cracked bezel", amount: "$490.00" },
+      185000: { id: "ORD-8425", customer: "Apex Robotics", reason: "Enterprise seat downgrade prorate", amount: "$1,850.00" },
+    };
+
+    const SOURCES = {
+      approval: {
+        file: "src/approval.cell.ts — compiled to switch($f.$pc)",
+        lines: [
+          { t: 'export const approvalDemo = premier.durable({ name: "approval-demo" }, async (ctx, input) => {' },
+          { t: '  const paymentKey = ctx.secret("DEMO_PAYMENT_KEY");' },
+          { t: '  const hold = await ctx.step("hold-funds", {', cp: "hold-funds" },
+          { t: '    run: ({ secret }) => stripe.hold(secret(paymentKey), input.orderId, input.amountCents),' },
+          { t: '    compensate: (h, { secret }) => stripe.release(secret(paymentKey), h.holdId),', comp: "hold-funds" },
+          { t: '  });' },
+          { t: '  const risk = await ctx.step("risk-check", {', cp: "risk-check" },
+          { t: '    run: () => riskEngine.score(input.orderId, input.amountCents),' },
+          { t: '    compensate: (r) => riskEngine.voidLock(r.checkId),', comp: "risk-check" },
+          { t: '  });' },
+          { t: '  const decision = await ctx.waitEvent("manager-approval", "manager-approval", { timeout: "1h" });', cp: "manager-approval", wait: true },
+          { t: '  if (!decision.approved) throw new Error("Manager declined approval");' },
+          { t: '  const capture = await ctx.step("capture-funds", ({ secret }) => stripe.capture(secret(paymentKey), hold.holdId));', cp: "capture-funds" },
+          { t: '  return { status: "captured", holdId: hold.holdId, captureId: capture.captureId };', ret: true },
+          { t: '});' },
+        ],
+      },
+      sleep: {
+        file: "src/alarm.cell.ts — real Cloudflare DO alarm()",
+        lines: [
+          { t: 'export const sleepDemo = premier.durable({ name: "sleep-demo" }, async (ctx, input) => {' },
+          { t: '  const started = await ctx.step("prepare-alarm-job", () => ({', cp: "prepare-alarm-job" },
+          { t: '    jobId: \`job_\${ctx.uuid().slice(0, 8)}\`, preparedAtMs: Date.now(),' },
+          { t: '  }));' },
+          { t: '  // Zero idle compute: frame written to SQLite, real Cloudflare DO alarm set for +3s' },
+          { t: '  await ctx.sleep("edge-alarm", "3s");', cp: "edge-alarm", wait: true },
+          { t: '  const finished = await ctx.step("finalize-alarm-job", () => ({', cp: "finalize-alarm-job" },
+          { t: '    jobId: started.jobId, elapsedMs: Date.now() - started.preparedAtMs,' },
+          { t: '  }));' },
+          { t: '  return { status: "completed", jobId: started.jobId, elapsedMs: finished.elapsedMs };', ret: true },
+          { t: '});' },
+        ],
+      },
+    };
+
+    const sessionKey = "premier_demo_session_v3";
     let sessionId = sessionStorage.getItem(sessionKey);
     if (!sessionId) {
       sessionId = "s_" + Math.random().toString(36).slice(2, 10);
       sessionStorage.setItem(sessionKey, sessionId);
     }
 
-    const state = {
+      const state = {
+      mode: "approval",
+      amountCents: 49000,
       sessionId,
       executionId: null,
       snapshot: null,
       inspect: null,
       lastLatencyMs: null,
-      lastLatencyLabel: "turn",
-      activeTable: "steps",
+      lastEdgeRttMs: null,
+      activeTab: "frame",
+      busy: false,
       pollTimer: null,
       countdownTimer: null,
+      alarmStartMs: null,
+      alarmWakeMs: null,
+      alarmPct: 0,
+      alarmText: "",
       logs: [],
     };
 
     const $ = (id) => document.getElementById(id);
     $("sessionLabel").textContent = "demo:" + sessionId;
 
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function stepLabelOf(row) {
+      const k = String(row?.step_key || "");
+      const idx = k.lastIndexOf(":");
+      return idx >= 0 ? k.slice(idx + 1) : k;
+    }
+
+    function compLabelOf(row) {
+      return String(row?.label || row?.handler_name || "").replace(/^compensate:/, "");
+    }
+
+    function fmtMs(doMs, rttMs) {
+      if (doMs != null && Number(doMs) >= 0.05) return Number(doMs).toFixed(2) + " ms";
+      if (rttMs != null) return "<1 ms DO (" + Math.round(rttMs) + " ms edge)";
+      return "<1 ms";
+    }
+
+    function highlight(line) {
+      const e = esc(line);
+      if (/^\\s*\\/\\//.test(line)) return '<span class="cm">' + e + '</span>';
+      return e
+        .replace(/(&quot;[^&]*?&quot;|\`[^\`]*?\`)/g, '<span class="str">$1</span>')
+        .replace(/\\b(export|const|async|await|if|throw|new|return)\\b/g, '<span class="kw">$1</span>')
+        .replace(/\\b(premier\\.durable|ctx\\.step|ctx\\.waitEvent|ctx\\.sleep|ctx\\.secret|ctx\\.uuid)\\b/g, '<span class="fn">$1</span>');
+    }
+
     function addLog(msg, ms) {
       const ts = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
       state.logs.unshift({ ts, msg, ms });
-      state.logs = state.logs.slice(0, 25);
-      $("activityLog").innerHTML = state.logs.map((l) =>
-        '<div class="log-item"><span class="log-ts">' + l.ts + '</span><span>' + esc(l.msg) + '</span>' +
-        (l.ms != null ? '<span class="log-ms">' + Number(l.ms).toFixed(2) + ' ms</span>' : '') + '</div>'
-      ).join("");
-    }
-
-    function esc(s) {
-      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      state.logs = state.logs.slice(0, 30);
+      $("cntLog").textContent = String(state.logs.length);
     }
 
     function stopPolling() {
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
       if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
+      state.alarmText = "";
     }
 
     async function api(path, opts) {
+      const t0 = performance.now();
       const res = await fetch(path, opts);
       const data = await res.json();
+      state.lastEdgeRttMs = performance.now() - t0;
       if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
       return data;
     }
 
-    function renderPipeline(snap, inspect) {
-      const cps = inspect?.workflowMeta?.checkpoints || [];
-      if (!cps.length || !snap) {
-        $("pipeline").innerHTML = '<div class="empty" style="width:100%;">Start either workflow above to watch live $pc transitions.</div>';
+    function renderApp() {
+      const snap = state.snapshot;
+      const ins = state.inspect;
+      const slots = ins?.frame?.slots || {};
+      const stepRows = ins?.tables?.steps || [];
+      const compRows = ins?.tables?.compensations || [];
+      const stepsByKey = new Map(stepRows.map((r) => [stepLabelOf(r), r]));
+      const compsByKey = new Map(compRows.map((r) => [compLabelOf(r), r]));
+
+      if (state.mode === "approval") {
+        const order = ORDERS[state.amountCents] || ORDERS[49000];
+        const hold = slots.hold || (snap?.result?.holdId ? { holdId: snap.result.holdId, amountCents: snap.result.amountCents } : null);
+        const risk = slots.risk || (snap?.result?.riskScore != null ? { score: snap.result.riskScore, tier: snap.result.riskTier } : null);
+
+        const holdDone = stepsByKey.get("hold-funds")?.status === "COMPLETED";
+        const riskDone = stepsByKey.get("risk-check")?.status === "COMPLETED";
+        const capDone = stepsByKey.get("capture-funds")?.status === "COMPLETED";
+        const holdUnwound = compsByKey.get("hold-funds")?.status === "EXECUTED";
+        const riskUnwound = compsByKey.get("risk-check")?.status === "EXECUTED";
+        const waitingApproval = snap && snap.status === "RUNNING" && snap.waitKind === "WaitEvent";
+        const failedOrCancelled = snap && (snap.status === "FAILED" || snap.status === "CANCELLED");
+
+        const holdState = holdUnwound ? "unwound" : holdDone ? "done" : "pending";
+        const riskState = riskUnwound ? "unwound" : riskDone ? "done" : "pending";
+        const apprState = waitingApproval ? "active" : snap?.status === "COMPLETED" ? "done" : failedOrCancelled ? "unwound" : "pending";
+        const capState = capDone ? "done" : failedOrCancelled ? "unwound" : "pending";
+
+        const tiersHtml = Object.entries(ORDERS).map(([cents, o]) =>
+          '<button class="tier-btn ' + (Number(cents) === state.amountCents ? 'active' : '') + '" data-cents="' + cents + '" type="button">' + o.amount.replace(".00", "") + '</button>'
+        ).join("");
+
+        let approvalBody = '<div class="tl-desc">Waiting for preceding steps…</div>';
+        if (waitingApproval) {
+          approvalBody =
+            '<div class="prompt-box">' +
+              '<div class="prompt-title"><span>Manager Approval Required</span><span style="font-family:var(--mono);font-size:10.5px;color:#c4b5fd;">PARKED IN SQLITE</span></div>' +
+              '<div class="prompt-copy">' + esc(order.customer) + ' requested a <strong>' + esc(order.amount) + '</strong> refund on <code>' + esc(order.id) + '</code> (“' + esc(order.reason) + '”). The workflow is suspended at <code>$pc=' + ins.frame.$pc + '</code> — zero CPU running.</div>' +
+              '<div class="prompt-actions">' +
+                '<button class="btn btn-primary" id="btnApprove" type="button"' + (state.busy ? ' disabled' : '') + '>Approve ' + esc(order.amount) + '</button>' +
+                '<button class="btn btn-danger" id="btnDecline" type="button"' + (state.busy ? ' disabled' : '') + '>Decline &amp; Roll Back</button>' +
+                '<button class="btn btn-link" id="btnCancel" type="button"' + (state.busy ? ' disabled' : '') + '>Cancel</button>' +
+              '</div>' +
+            '</div>';
+        } else if (snap?.status === "COMPLETED") {
+          approvalBody = '<div class="tl-desc">Approved by reviewer. Workflow woke directly at <code>$pc=' + ins.frame.$pc + '</code> with <strong>0 replayed steps</strong>.</div>';
+        } else if (failedOrCancelled) {
+          approvalBody = '<div class="tl-desc" style="color:#fda4af;">' + (snap.status === "CANCELLED" ? "Request cancelled." : "Manager declined.") + ' Premier automatically ran registered compensations in reverse (LIFO) order.</div>';
+        }
+
+        let outcomeHtml = "";
+        if (snap?.status === "COMPLETED") {
+          outcomeHtml =
+            '<div class="outcome-banner ok">' +
+              '<div><div class="outcome-title">Refund captured — ' + esc(order.amount) + ' settled</div>' +
+              '<div class="outcome-sub">Resumed in ' + esc(fmtMs(state.lastLatencyMs, state.lastEdgeRttMs)) + ' · wakeCount=' + snap.wakeCount + ' · 0 steps replayed</div></div>' +
+              '<button class="btn btn-primary" id="btnAgain" type="button">Run Another</button>' +
+            '</div>';
+        } else if (failedOrCancelled) {
+          outcomeHtml =
+            '<div class="outcome-banner unwound">' +
+              '<div><div class="outcome-title">Automatic LIFO rollback complete</div>' +
+              '<div class="outcome-sub">1. risk-lock voided → 2. Stripe hold released · ' + esc(fmtMs(state.lastLatencyMs, state.lastEdgeRttMs)) + '</div></div>' +
+              '<button class="btn" id="btnAgain" type="button">Try Again</button>' +
+            '</div>';
+        } else if (waitingApproval && ins) {
+          outcomeHtml =
+            '<div class="proof-box">' +
+              '<strong>Live Cloudflare DO checkpoint proof:</strong> All ' + ins.frame.liveSlotKeys.length + ' live variables (<code>' + ins.frame.frameCdeBytes + ' B</code> CBOR) are committed in SQLite at <code>$pc=' + ins.frame.$pc + '</code>. ' +
+              'Notice <code>paymentKey</code> stores only <code>tag 40965</code> (the secret name, never the raw Stripe key). Clicking <strong>Approve</strong> wakes straight at line 12 with <strong>0 replayed steps</strong>; clicking <strong>Decline</strong> runs registered compensations in strict reverse (LIFO) order.' +
+            '</div>';
+        }
+
+        $("appBody").innerHTML =
+          '<div class="ticket-top">' +
+            '<div>' +
+              '<div class="ticket-id">Acme Billing Ops · ' + esc(order.id) + '</div>' +
+              '<div class="ticket-title">Refund ' + esc(order.amount) + ' to ' + esc(order.customer) + '</div>' +
+              '<div class="ticket-sub">“' + esc(order.reason) + '”</div>' +
+            '</div>' +
+            '<div class="tier-row" title="Switch order amount & start a live workflow">' + tiersHtml + '</div>' +
+          '</div>' +
+          '<div class="meta-strip">' +
+            '<div><div class="meta-k">Payment Method</div><div class="meta-v"><strong>Visa •••• 4242</strong></div></div>' +
+            '<div><div class="meta-k">Secret Isolation</div><div class="meta-v"><strong>SecretRef</strong> (tag 40965)</div></div>' +
+            '<div><div class="meta-k">Durable Object</div><div class="meta-v"><strong>' + esc(snap?.executionId || "starting…") + '</strong></div></div>' +
+          '</div>' +
+          '<div class="timeline">' +
+            '<div class="tl-item ' + holdState + '">' +
+              '<div class="tl-rail"><div class="tl-icon">' + (holdUnwound ? '↩' : holdDone ? '✓' : '1') + '</div><div class="tl-line"></div></div>' +
+              '<div>' +
+                '<div class="tl-head"><span class="tl-title">Stripe Payment Hold</span><span class="tl-meta">' + (holdUnwound ? 'RELEASED (LIFO #2)' : holdDone ? 'COMMITTED' : 'PENDING') + '</span></div>' +
+                '<div class="tl-detail ' + (holdUnwound ? 'unwound' : '') + '">' +
+                  (holdUnwound
+                    ? '<span>compensate:hold-funds EXECUTED → hold released</span>'
+                    : hold ? '<span>' + esc(hold.holdId) + '</span><span>·</span><span>' + esc(order.amount) + ' held</span><span>·</span><span>secret isolated</span>' : '<span>authorizing…</span>') +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="tl-item ' + riskState + '">' +
+              '<div class="tl-rail"><div class="tl-icon">' + (riskUnwound ? '↩' : riskDone ? '✓' : '2') + '</div><div class="tl-line"></div></div>' +
+              '<div>' +
+                '<div class="tl-head"><span class="tl-title">Automated Risk Check</span><span class="tl-meta">' + (riskUnwound ? 'VOIDED (LIFO #1)' : riskDone ? 'COMMITTED' : 'PENDING') + '</span></div>' +
+                '<div class="tl-detail ' + (riskUnwound ? 'unwound' : '') + '">' +
+                  (riskUnwound
+                    ? '<span>compensate:risk-check EXECUTED → risk lock voided</span>'
+                    : risk ? '<span>score ' + esc(risk.score) + '</span><span>·</span><span>tier: ' + esc(risk.tier) + '</span>' : '<span>evaluating…</span>') +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="tl-item ' + apprState + '">' +
+              '<div class="tl-rail"><div class="tl-icon">' + (waitingApproval ? '●' : snap?.status === "COMPLETED" ? '✓' : failedOrCancelled ? '×' : '3') + '</div><div class="tl-line"></div></div>' +
+              '<div>' +
+                '<div class="tl-head"><span class="tl-title">Manager Sign-Off</span><span class="tl-meta">' + (waitingApproval ? 'WAITING FOR EVENT' : snap?.status === "COMPLETED" ? 'APPROVED' : failedOrCancelled ? snap.status : 'PENDING') + '</span></div>' +
+                approvalBody +
+              '</div>' +
+            '</div>' +
+            '<div class="tl-item ' + capState + '">' +
+              '<div class="tl-rail"><div class="tl-icon">' + (capDone ? '✓' : failedOrCancelled ? '—' : '4') + '</div><div class="tl-line"></div></div>' +
+              '<div>' +
+                '<div class="tl-head"><span class="tl-title">Capture &amp; Settle Funds</span><span class="tl-meta">' + (capDone ? 'CAPTURED' : failedOrCancelled ? 'SKIPPED' : 'WAITING') + '</span></div>' +
+                '<div class="tl-desc">' + (capDone && snap?.result?.captureId ? '<code>' + esc(snap.result.captureId) + '</code> settled on Stripe.' : failedOrCancelled ? 'Never executed — funds safely returned.' : 'Executes immediately once approved, without replaying steps 1–2.') + '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          outcomeHtml;
+
+        document.querySelectorAll(".tier-btn").forEach((b) => {
+          b.addEventListener("click", () => {
+            state.amountCents = Number(b.dataset.cents);
+            startCurrentMode();
+          });
+        });
+        const btnApprove = $("btnApprove");
+        const btnDecline = $("btnDecline");
+        const btnCancel = $("btnCancel");
+        const btnAgain = $("btnAgain");
+        if (btnApprove) btnApprove.addEventListener("click", () => sendDecision(true));
+        if (btnDecline) btnDecline.addEventListener("click", () => sendDecision(false));
+        if (btnCancel) btnCancel.addEventListener("click", cancelWorkflow);
+        if (btnAgain) btnAgain.addEventListener("click", startCurrentMode);
         return;
       }
-      const stepStatus = new Map((inspect.tables.steps || []).map((r) => [r.step_key, r.status]));
-      const compRolled = (inspect.tables.compensations || []).some((c) => c.status === "EXECUTED");
-      $("pipeline").innerHTML = cps.map((cp, idx) => {
-        let cls = "cp";
-        let tag = "pc=" + cp.pc;
-        if (snap.status === "RUNNING" && snap.pc === cp.resume_pc && (cp.kind === "WaitEvent" || cp.kind === "Sleep")) {
-          cls += " parked";
-          tag = "PARKED · $pc=" + snap.pc;
-        } else if (stepStatus.get(cp.label) === "COMPLETED" || (snap.status === "COMPLETED" && snap.pc >= cp.resume_pc)) {
-          cls += compRolled && snap.status !== "COMPLETED" ? " rolled-back" : " done";
-          tag = compRolled && snap.status !== "COMPLETED" ? "UNWOUND" : "COMMITTED";
-        } else if (snap.pc > cp.resume_pc) {
-          cls += " done";
-          tag = "PASSED";
+
+      // 3s Edge Alarm Mode
+      const prepDone = stepsByKey.get("prepare-alarm-job")?.status === "COMPLETED";
+      const finDone = stepsByKey.get("finalize-alarm-job")?.status === "COMPLETED";
+      const sleeping = snap && snap.status === "RUNNING" && snap.waitKind === "Sleep";
+      const completed = snap?.status === "COMPLETED";
+      const alarmResumeMs = ins?.alarmMetrics?.lastAlarmResumeMs;
+
+      $("appBody").innerHTML =
+        '<div class="ticket-top">' +
+          '<div>' +
+            '<div class="ticket-id">Delayed Edge Dispatch · Real DO Alarm</div>' +
+            '<div class="ticket-title">3-Second Durable Sleep &amp; Wake</div>' +
+            '<div class="ticket-sub">Suspends the compiled state machine to SQLite and wakes via Cloudflare <code>alarm()</code> — zero polling, zero idle compute.</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="timeline">' +
+          '<div class="tl-item ' + (prepDone ? 'done' : 'pending') + '">' +
+            '<div class="tl-rail"><div class="tl-icon">' + (prepDone ? '✓' : '1') + '</div><div class="tl-line"></div></div>' +
+            '<div>' +
+              '<div class="tl-head"><span class="tl-title">Prepare Dispatch Job</span><span class="tl-meta">' + (prepDone ? 'COMMITTED' : 'STARTING') + '</span></div>' +
+              '<div class="tl-desc">Persists job payload and idempotency receipt into <code>_premier_steps</code>.</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="tl-item ' + (sleeping ? 'active' : completed ? 'done' : 'pending') + '">' +
+            '<div class="tl-rail"><div class="tl-icon">' + (sleeping ? '●' : completed ? '✓' : '2') + '</div><div class="tl-line"></div></div>' +
+            '<div>' +
+              '<div class="tl-head"><span class="tl-title">Cloudflare Durable Object Alarm (3s)</span><span class="tl-meta">' + (sleeping ? esc(state.alarmText || 'SLEEPING') : completed ? 'ALARM FIRED' : 'WAITING') + '</span></div>' +
+              (sleeping
+                ? '<div class="prompt-box">' +
+                    '<div class="prompt-title"><span>Sleeping at $pc=' + ins.frame.$pc + '</span><span style="font-family:var(--mono);font-size:11px;color:#c4b5fd;">' + esc(state.alarmText || '3.0s') + '</span></div>' +
+                    '<div class="prompt-copy">Live variables saved to <code>_premier_fibers.slots_cde</code> (' + ins.frame.frameCdeBytes + ' B). No timer loop or container stays alive while waiting.</div>' +
+                    '<div class="alarm-bar"><div class="alarm-fill" id="alarmFill" style="width:' + state.alarmPct + '%"></div></div>' +
+                  '</div>'
+                : '<div class="tl-desc">' + (completed ? 'Real Cloudflare DO <code>alarm()</code> woke the isolate and resumed straight at <code>$pc=' + ins.frame.$pc + '</code>.' : 'Schedules a single native DO alarm.') + '</div>') +
+            '</div>' +
+          '</div>' +
+          '<div class="tl-item ' + (finDone ? 'done' : 'pending') + '">' +
+            '<div class="tl-rail"><div class="tl-icon">' + (finDone ? '✓' : '3') + '</div><div class="tl-line"></div></div>' +
+            '<div>' +
+              '<div class="tl-head"><span class="tl-title">Finalize Dispatch</span><span class="tl-meta">' + (finDone ? 'COMPLETED' : 'WAITING FOR ALARM') + '</span></div>' +
+              '<div class="tl-desc">' + (completed && snap?.result ? 'Completed after <strong>' + snap.result.elapsedMs + ' ms</strong> wall time (DO alarm wake: <strong>' + Number(alarmResumeMs ?? 0).toFixed(2) + ' ms</strong>).' : 'Runs automatically when Cloudflare invokes <code>alarm()</code>.') + '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        (completed
+          ? '<div class="outcome-banner ok"><div><div class="outcome-title">Woke automatically from Cloudflare DO alarm</div><div class="outcome-sub">wakeCount=' + snap.wakeCount + ' · 0 steps replayed · jobId=' + esc(snap.result?.jobId || '') + '</div></div><button class="btn btn-primary" id="btnAgain" type="button">Run 3s Alarm Again</button></div>'
+          : '');
+
+      const btnAgain = $("btnAgain");
+      if (btnAgain) btnAgain.addEventListener("click", startCurrentMode);
+    }
+
+    function renderCode() {
+      const spec = SOURCES[state.mode];
+      const snap = state.snapshot;
+      const ins = state.inspect;
+      const stepMap = new Map((ins?.tables?.steps || []).map((r) => [stepLabelOf(r), r.status]));
+      const compMap = new Map((ins?.tables?.compensations || []).map((r) => [compLabelOf(r), r.status]));
+
+      $("codeTitle").textContent = spec.file;
+      $("codeView").innerHTML = spec.lines.map((line, i) => {
+        let cls = "code-line";
+        let gutter = "";
+        let tag = "";
+
+        if (snap && ins) {
+          if (line.wait && snap.status === "RUNNING" && ins.frame.waitLabel === line.cp) {
+            cls += " st-parked";
+            gutter = "▶";
+            tag = '<span class="line-tag parked">PARKED · $pc=' + ins.frame.$pc + ' · ' + ins.frame.frameCdeBytes + ' B SQLite</span>';
+          } else if (line.comp && compMap.get(line.comp) === "EXECUTED") {
+            cls += " st-unwound";
+            gutter = "↩";
+            tag = '<span class="line-tag unwound">LIFO EXECUTED</span>';
+          } else if (line.cp && stepMap.get(line.cp) === "COMPLETED") {
+            cls += " st-done";
+            gutter = "✓";
+            tag = '<span class="line-tag done">COMMITTED</span>';
+          } else if (line.ret && snap.status === "COMPLETED") {
+            cls += " st-done";
+            gutter = "✓";
+            tag = '<span class="line-tag done">RETURNED</span>';
+          }
         }
-        return (idx > 0 ? '<span class="cp-arrow">→</span>' : '') +
-          '<div class="' + cls + '"><div class="cp-top"><span>' + esc(cp.kind) + '</span><span>' + esc(tag) + '</span></div>' +
-          '<div class="cp-name">' + esc(cp.label) + '</div></div>';
+
+        return '<div class="' + cls + '">' +
+          '<span class="gutter">' + gutter + '</span>' +
+          '<span class="ln">' + (i + 1) + '</span>' +
+          '<span class="src"><span>' + highlight(line.t) + '</span>' + tag + '</span>' +
+          '</div>';
       }).join("");
     }
 
-    function renderSqlTable() {
-      const tables = state.inspect?.tables;
-      if (!tables) {
-        $("sqlTable").innerHTML = '<div class="empty">No SQLite rows loaded yet.</div>';
+    function renderSql() {
+      const ins = state.inspect;
+      const tables = ins?.tables;
+      $("cntSteps").textContent = String(tables?.steps?.length ?? 0);
+      $("cntComps").textContent = String(tables?.compensations?.length ?? 0);
+      $("cntFibers").textContent = String(tables?.fibers?.length ?? 0);
+      $("cntTimers").textContent = String(tables?.timers?.length ?? 0);
+
+      if (state.activeTab === "log") {
+        if (!state.logs.length) {
+          $("sqlBody").innerHTML = '<div class="empty">No events yet.</div>';
+          return;
+        }
+        $("sqlBody").innerHTML = '<div class="log-list">' + state.logs.map((l) =>
+          '<div class="log-row"><span class="log-ts">' + l.ts + '</span><span class="log-msg">' + esc(l.msg) + '</span><span class="log-ms">' + (l.ms != null ? Number(l.ms).toFixed(2) + ' ms' : '') + '</span></div>'
+        ).join("") + '</div>';
         return;
       }
-      const rows = tables[state.activeTable] || [];
+
+      if (!ins) {
+        $("sqlBody").innerHTML = '<div class="empty">Connecting to Cloudflare Durable Object…</div>';
+        return;
+      }
+
+      if (state.activeTab === "frame") {
+        const f = ins.frame;
+        const chips = f.liveSlotKeys.length
+          ? f.liveSlotKeys.map((k) => '<span class="slot-chip">' + esc(k) + '</span>').join("")
+          : '<span style="margin-left:6px;color:var(--text-3);">pruned (0 live slots)</span>';
+        $("sqlBody").innerHTML =
+          '<div class="frame-grid">' +
+            '<div class="frame-strip"><span>live slots:' + chips + '</span><span>slots_cde · ' + f.frameCdeBytes + ' B CBOR</span></div>' +
+            '<pre class="json-pre">' + esc(JSON.stringify({ $pc: f.$pc, $loop: f.$loop, $rng: f.$rng, wait: f.waitLabel, slots: f.slots }, null, 2)) + '</pre>' +
+            '<div class="hex-bar" title="' + esc(f.frameCdeHex) + '">hex: ' + esc(f.frameCdeHex || "(empty)") + '</div>' +
+          '</div>';
+        return;
+      }
+
+      const rows = tables?.[state.activeTab] || [];
       if (!rows.length) {
-        $("sqlTable").innerHTML = '<div class="empty">0 rows in _premier_' + esc(state.activeTable) + '</div>';
+        $("sqlBody").innerHTML = '<div class="empty">0 rows in _premier_' + esc(state.activeTab) + '</div>';
         return;
       }
       const cols = Object.keys(rows[0]);
       const badge = (v) => {
         const s = String(v);
-        if (s === "COMPLETED") return '<span class="badge badge-ok">' + esc(s) + '</span>';
-        if (s === "WAITING" || s === "RUNNING") return '<span class="badge badge-wait">' + esc(s) + '</span>';
-        if (s === "EXECUTED" || s === "FAILED") return '<span class="badge badge-comp">' + esc(s) + '</span>';
-        if (s === "PENDING") return '<span class="badge badge-pend">' + esc(s) + '</span>';
+        if (s === "COMPLETED") return '<span class="badge b-ok">' + esc(s) + '</span>';
+        if (s === "WAITING" || s === "RUNNING") return '<span class="badge b-wait">' + esc(s) + '</span>';
+        if (s === "EXECUTED" || s === "FAILED" || s === "CANCELLED") return '<span class="badge b-danger">' + esc(s) + '</span>';
+        if (s === "PENDING") return '<span class="badge b-warn">' + esc(s) + '</span>';
         return esc(s);
       };
-      const head = "<tr>" + cols.map((c) => "<th>" + esc(c) + "</th>").join("") + "</tr>";
-      const body = rows.map((r) => "<tr>" + cols.map((c) => {
-        const val = r[c];
-        if (c === "status") return "<td>" + badge(val) + "</td>";
-        const txt = typeof val === "object" && val !== null ? JSON.stringify(val) : String(val ?? "null");
-        return "<td>" + esc(txt.length > 96 ? txt.slice(0, 93) + "…" : txt) + "</td>";
-      }).join("") + "</tr>").join("");
-      $("sqlTable").innerHTML = "<table><thead>" + head + "</thead><tbody>" + body + "</tbody></table>";
+      $("sqlBody").innerHTML = '<table class="sql-table"><thead><tr>' +
+        cols.map((c) => '<th>' + esc(c) + '</th>').join("") +
+        '</tr></thead><tbody>' +
+        rows.map((r) => '<tr>' + cols.map((c) => {
+          const v = r[c];
+          if (c === "status") return '<td>' + badge(v) + '</td>';
+          const txt = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "null");
+          return '<td title="' + esc(txt) + '">' + esc(txt.length > 72 ? txt.slice(0, 69) + "…" : txt) + '</td>';
+        }).join("") + '</tr>').join("") +
+        '</tbody></table>';
     }
 
-    function render() {
+    function renderTelemetry() {
       const snap = state.snapshot;
       const ins = state.inspect;
-      const waitingEvent = snap && snap.status === "RUNNING" && snap.waitKind === "WaitEvent";
-      const canCancel = snap && snap.status === "RUNNING";
-
-      $("btnApprove").disabled = !waitingEvent;
-      $("btnDecline").disabled = !waitingEvent;
-      $("btnCancel").disabled = !canCancel;
-
+      $("modeApproval").classList.toggle("active", state.mode === "approval");
+      $("modeSleep").classList.toggle("active", state.mode === "sleep");
       if (!snap || !ins) return;
 
-      $("execIdLabel").textContent = snap.durableName + " · " + snap.executionId;
-      $("mPc").textContent = "$pc = " + ins.frame.$pc;
-      $("mPcSub").textContent = "$loop=" + ins.frame.$loop + " · $rng=" + ins.frame.$rng + (ins.frame.waitLabel ? " · wait=" + ins.frame.waitLabel : "");
+      $("execIdLabel").textContent = snap.executionId;
+      $("mPc").textContent = String(ins.frame.$pc);
       $("mBytes").textContent = ins.frame.frameCdeBytes + " B";
-      $("mSlots").textContent = ins.frame.liveSlotKeys.length + " live slots (" + (ins.frame.liveSlotKeys.join(", ") || "empty") + ")";
-
       const lat = state.lastLatencyMs ?? ins.alarmMetrics?.lastAlarmResumeMs ?? ins.inspectMs;
-      $("mLatency").textContent = lat != null ? Number(lat).toFixed(2) + " ms" : "—";
-      $("mInspect").textContent = "inspect: " + Number(ins.inspectMs).toFixed(2) + " ms (" + (ins.isolate.warm ? "warm" : "cold") + " DO)";
+      $("mLatency").textContent = fmtMs(lat, state.lastEdgeRttMs);
+      $("mWake").textContent = snap.wakeCount + " · 0 replayed";
 
-      $("mStatus").textContent = snap.status + (snap.waitKind ? " · " + snap.waitKind : "");
-      $("mStatus").className = "metric-val status-" + snap.status;
-      $("mWake").textContent = "wakeCount: " + snap.wakeCount + " · 0 replayed steps";
+      const st = snap.status === "RUNNING" && snap.waitKind ? "PARKED · " + snap.waitKind : snap.status;
+      $("mStatus").textContent = st;
+      $("mStatus").className = "stat-v " + (snap.status === "COMPLETED" ? "ok" : snap.status === "RUNNING" ? "accent" : "danger");
+      const sqlMs = Number(ins.inspectMs) >= 0.05 ? Number(ins.inspectMs).toFixed(2) + " ms" : "<1 ms";
+      $("doMeta").textContent = "DO #" + ins.isolate.requests + " (" + (ins.isolate.warm ? "warm" : "cold") + ") · sql inspect " + sqlMs;
+    }
 
-      $("slotPills").innerHTML = ins.frame.liveSlotKeys.length
-        ? ins.frame.liveSlotKeys.map((k) => '<span class="slot-pill">' + esc(k) + '</span>').join("")
-        : '<span class="mono-tag">no live slots (pruned)</span>';
+    function renderAll() {
+      renderTelemetry();
+      renderApp();
+      renderCode();
+      renderSql();
+    }
 
-      $("frameMeta").textContent = "slots_cde · " + ins.frame.frameCdeBytes + " bytes";
-      $("frameJson").textContent = JSON.stringify({
-        $pc: ins.frame.$pc,
-        $loop: ins.frame.$loop,
-        $rng: ins.frame.$rng,
-        $resSlot: ins.frame.$resSlot,
-        slots: ins.frame.slots,
-      }, null, 2);
-
-      $("hexLen").textContent = ins.frame.frameCdeBytes + " B";
-      $("frameHex").textContent = ins.frame.frameCdeHex || "(empty)";
-
-      $("sqliteFreshness").textContent = "DO #" + ins.isolate.requests + " · " + Number(ins.inspectMs).toFixed(2) + " ms";
-      $("resultJson").textContent = JSON.stringify(
-        snap.error ? { status: snap.status, error: snap.error } : { status: snap.status, result: snap.result ?? null, wakeCount: snap.wakeCount },
-        null,
-        2,
-      );
-
-      renderPipeline(snap, ins);
-      renderSqlTable();
+    function setTab(tab) {
+      state.activeTab = tab;
+      document.querySelectorAll("#sqlTabs .tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+      renderSql();
     }
 
     function watchAlarm(wakeAtMs) {
       stopPolling();
+      state.alarmStartMs = Date.now();
+      state.alarmWakeMs = wakeAtMs;
+      const total = Math.max(1000, wakeAtMs - state.alarmStartMs);
       const tick = () => {
-        if (!wakeAtMs) return;
         const left = Math.max(0, wakeAtMs - Date.now());
-        $("alarmCountdown").textContent = left > 0 ? "alarm in " + (left / 1000).toFixed(1) + "s" : "firing DO alarm…";
+        state.alarmPct = Math.min(100, Math.round(((total - left) / total) * 100));
+        state.alarmText = left > 0 ? "wakes in " + (left / 1000).toFixed(1) + "s" : "firing DO alarm…";
+        const fill = $("alarmFill");
+        if (fill) fill.style.width = state.alarmPct + "%";
+        renderApp();
       };
       tick();
-      state.countdownTimer = setInterval(tick, 120);
+      state.countdownTimer = setInterval(tick, 140);
       state.pollTimer = setInterval(async () => {
         if (!state.executionId) return;
         try {
@@ -960,41 +1466,54 @@ export function renderDemoHtml(): string {
           state.inspect = data.inspect;
           if (data.snapshot && data.snapshot.status !== "RUNNING") {
             stopPolling();
-            $("alarmCountdown").textContent = "woke & completed!";
             state.lastLatencyMs = data.inspect?.alarmMetrics?.lastAlarmResumeMs ?? data.inspect?.inspectMs;
-            addLog("Cloudflare DO Alarm fired → resumed at $pc=" + data.inspect.frame.$pc + " → " + data.snapshot.status, state.lastLatencyMs);
+            addLog("Cloudflare DO alarm() fired → resumed at $pc=" + data.inspect.frame.$pc + " → COMPLETED", state.lastLatencyMs);
           }
-          render();
+          renderAll();
         } catch (err) {
           stopPolling();
           addLog("Poll error: " + err.message);
         }
-      }, 400);
+      }, 320);
     }
 
-    $("btnStartApproval").addEventListener("click", async () => {
+    async function startCurrentMode() {
+      if (state.busy) return;
       stopPolling();
-      $("alarmCountdown").textContent = "idle";
+      state.busy = true;
+      renderAll();
       try {
-        const amountCents = Number($("amountSelect").value || 49000);
+        const body = state.mode === "approval"
+          ? { kind: "approval", sessionId: state.sessionId, amountCents: state.amountCents }
+          : { kind: "sleep", sessionId: state.sessionId };
         const data = await api("/api/start", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ kind: "approval", sessionId: state.sessionId, amountCents }),
+          body: JSON.stringify(body),
         });
         state.executionId = data.executionId;
         state.snapshot = data.snapshot;
         state.inspect = data.inspect;
         state.lastLatencyMs = data.turnMs;
-        addLog("Started approvalDemo ($" + (amountCents / 100).toFixed(2) + ") → parked at $pc=" + data.inspect.frame.$pc + " (" + data.inspect.frame.frameCdeBytes + " B CDE)", data.turnMs);
-        render();
+        setTab("frame");
+        if (state.mode === "approval") {
+          addLog("Started approvalDemo (" + (ORDERS[state.amountCents]?.amount || "$490") + ") → parked at $pc=" + data.inspect.frame.$pc + " (" + data.inspect.frame.frameCdeBytes + " B CBOR)", data.turnMs);
+        } else {
+          addLog("Started sleepDemo → scheduled real 3s Cloudflare DO alarm at $pc=" + data.inspect.frame.$pc, data.turnMs);
+          watchAlarm(data.snapshot.wakeAtMs);
+        }
       } catch (err) {
         addLog("Error: " + err.message);
+      } finally {
+        state.busy = false;
+        renderAll();
       }
-    });
+    }
 
     async function sendDecision(approved) {
-      if (!state.executionId) return;
+      if (!state.executionId || state.busy) return;
+      state.busy = true;
+      renderApp();
       try {
         const data = await api("/api/event", {
           method: "POST",
@@ -1004,26 +1523,26 @@ export function renderDemoHtml(): string {
         state.snapshot = data.snapshot;
         state.inspect = data.inspect;
         state.lastLatencyMs = data.resumeMs;
-        if (!approved) state.activeTable = "compensations";
+        if (!approved) setTab("compensations");
         addLog(
           approved
-            ? "Delivered manager-approval=true → resumed at $pc=" + data.inspect.frame.$pc + " → COMPLETED"
-            : "Delivered manager-approval=false → LIFO Saga rollback executed → " + data.snapshot.status,
+            ? "Approved → resumed at $pc=" + data.inspect.frame.$pc + " → COMPLETED (0 replayed)"
+            : "Declined → LIFO rollback ran compensate:risk-check then compensate:hold-funds",
           data.resumeMs,
         );
-        document.querySelectorAll("#sqlTabs .tab").forEach((b) => b.classList.toggle("active", b.dataset.table === state.activeTable));
-        render();
       } catch (err) {
         addLog("Error: " + err.message);
+      } finally {
+        state.busy = false;
+        renderAll();
       }
     }
 
-    $("btnApprove").addEventListener("click", () => sendDecision(true));
-    $("btnDecline").addEventListener("click", () => sendDecision(false));
-
-    $("btnCancel").addEventListener("click", async () => {
-      if (!state.executionId) return;
+    async function cancelWorkflow() {
+      if (!state.executionId || state.busy) return;
       stopPolling();
+      state.busy = true;
+      renderApp();
       try {
         const data = await api("/api/cancel", {
           method: "POST",
@@ -1033,35 +1552,25 @@ export function renderDemoHtml(): string {
         state.snapshot = data.snapshot;
         state.inspect = data.inspect;
         state.lastLatencyMs = data.resumeMs;
-        state.activeTable = "compensations";
-        document.querySelectorAll("#sqlTabs .tab").forEach((b) => b.classList.toggle("active", b.dataset.table === state.activeTable));
-        addLog("Cancelled execution → unwound compensations in LIFO order → " + data.snapshot.status, data.resumeMs);
-        render();
+        setTab("compensations");
+        addLog("Cancelled → unwound pending compensations in LIFO order", data.resumeMs);
       } catch (err) {
         addLog("Error: " + err.message);
+      } finally {
+        state.busy = false;
+        renderAll();
       }
-    });
+    }
 
-    $("btnStartSleep").addEventListener("click", async () => {
-      stopPolling();
-      try {
-        const data = await api("/api/start", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ kind: "sleep", sessionId: state.sessionId }),
-        });
-        state.executionId = data.executionId;
-        state.snapshot = data.snapshot;
-        state.inspect = data.inspect;
-        state.lastLatencyMs = data.turnMs;
-        addLog("Started sleepDemo → scheduled real 3s Cloudflare DO Alarm at $pc=" + data.inspect.frame.$pc, data.turnMs);
-        render();
-        watchAlarm(data.snapshot.wakeAtMs);
-      } catch (err) {
-        addLog("Error: " + err.message);
-      }
+    $("modeApproval").addEventListener("click", () => {
+      state.mode = "approval";
+      startCurrentMode();
     });
-
+    $("modeSleep").addEventListener("click", () => {
+      state.mode = "sleep";
+      startCurrentMode();
+    });
+    $("btnNewRun").addEventListener("click", startCurrentMode);
     $("btnRefresh").addEventListener("click", async () => {
       try {
         const q = "?sessionId=" + encodeURIComponent(state.sessionId) + (state.executionId ? "&executionId=" + encodeURIComponent(state.executionId) : "");
@@ -1070,19 +1579,18 @@ export function renderDemoHtml(): string {
         state.snapshot = data.snapshot;
         state.inspect = data.inspect;
         addLog("Inspected DO SQLite (" + data.inspect.tables.steps.length + " steps, " + data.inspect.tables.compensations.length + " compensations)", data.inspect.inspectMs);
-        render();
+        renderAll();
       } catch (err) {
         addLog("Inspect: " + err.message);
       }
     });
-
     $("sqlTabs").addEventListener("click", (e) => {
       const btn = e.target.closest(".tab");
-      if (!btn) return;
-      state.activeTable = btn.dataset.table;
-      document.querySelectorAll("#sqlTabs .tab").forEach((b) => b.classList.toggle("active", b === btn));
-      renderSqlTable();
+      if (btn) setTab(btn.dataset.tab);
     });
+
+    // Auto-start a live workflow immediately on page load so visitors see a real parked DO right away.
+    startCurrentMode();
   </script>
 </body>
 </html>`;
