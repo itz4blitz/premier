@@ -44,14 +44,6 @@ export default defineConfig({
             terminalBackground: "#0e0e13",
             frameBoxShadowCssValue: "none",
           },
-          textMarkers: {
-            markBackground: "rgba(124, 107, 255, 0.08)",
-            markBorderColor: "rgba(124, 107, 255, 0.65)",
-            insBackground: "rgba(52, 211, 153, 0.09)",
-            insBorderColor: "rgba(52, 211, 153, 0.65)",
-            delBackground: "rgba(248, 113, 113, 0.09)",
-            delBorderColor: "rgba(248, 113, 113, 0.65)",
-          },
         },
       },
       head: [

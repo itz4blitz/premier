@@ -1,14 +1,14 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Interactive 4-Tier Rust Compilation Pipeline diagram for /docs/architecture
+// Interactive build pipeline diagram for /docs/architecture (plain English)
 ---
 
 <div class="pm-diagram not-content" data-pipeline>
   <div class="pm-flow">
     <div class="pm-node pm-src">
       <span class="pm-tag">INPUT</span>
-      <strong>Standard TypeScript</strong>
-      <small>Zero directives, zero decorators</small>
+      <strong>Plain TypeScript</strong>
+      <small>No special syntax or YAML</small>
     </div>
 
     <svg class="pm-arrow" viewBox="0 0 36 16" aria-hidden="true">
@@ -16,26 +16,26 @@
     </svg>
 
     <div class="pm-rust-group">
-      <span class="pm-group-label">Rust Compiler Pipeline</span>
+      <span class="pm-group-label">Premier Build Step</span>
       <div class="pm-stages">
-        <button type="button" class="pm-stage active" data-stage="oxc">
-          <strong>Oxc 0.160</strong>
-          <small>SymbolId AST</small>
+        <button type="button" class="pm-stage active" data-stage="parse">
+          <strong>1. Parse</strong>
+          <small>Read your TS</small>
         </button>
         <span class="pm-sep">&rarr;</span>
-        <button type="button" class="pm-stage" data-stage="oracle">
-          <strong>TypeOracle + sqlparser</strong>
-          <small>Effects &amp; SQL</small>
+        <button type="button" class="pm-stage" data-stage="check">
+          <strong>2. Safety Checks</strong>
+          <small>Secrets &amp; SQL</small>
         </button>
         <span class="pm-sep">&rarr;</span>
-        <button type="button" class="pm-stage" data-stage="cfg">
-          <strong>CFG Lowerer</strong>
-          <small>switch($f.$pc)</small>
+        <button type="button" class="pm-stage" data-stage="bookmark">
+          <strong>3. Bookmarks</strong>
+          <small>Pause &amp; resume</small>
         </button>
         <span class="pm-sep">&rarr;</span>
         <button type="button" class="pm-stage" data-stage="lock">
-          <strong>types.lock</strong>
-          <small>STIR diff</small>
+          <strong>4. Upgrade Check</strong>
+          <small>types.lock</small>
         </button>
       </div>
     </div>
@@ -45,48 +45,48 @@
     <button type="button" class="pm-tier" data-stage="client">
       <span class="pm-dot" style="background:#67e8f9"></span>
       <div>
-        <strong>client</strong>
-        <small>&lt;= 15 kB typed RPC</small>
+        <strong>Browser Client</strong>
+        <small>Tiny typed RPC</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="worker">
       <span class="pm-dot" style="background:#a5b4fc"></span>
       <div>
-        <strong>worker</strong>
-        <small>Edge auth &amp; ingress</small>
+        <strong>Edge Worker</strong>
+        <small>Auth &amp; routing</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="cell">
       <span class="pm-dot" style="background:#7c6bff"></span>
       <div>
-        <strong>cell</strong>
-        <small>DO SQLite actor ($0 idle)</small>
+        <strong>Durable Cell</strong>
+        <small>Private SQLite ($0 idle)</small>
       </div>
     </button>
     <button type="button" class="pm-tier" data-stage="container">
       <span class="pm-dot" style="background:#6ee7b7"></span>
       <div>
-        <strong>container</strong>
-        <small>On-demand OCI compute</small>
+        <strong>Container</strong>
+        <small>Heavy jobs on demand</small>
       </div>
     </button>
   </div>
 
   <div class="pm-detail" data-detail>
-    <strong>Oxc 0.160:</strong> Parses TypeScript into a lexical <code>SymbolId</code> graph so shadowed block variables never collide across checkpoints.
+    <strong>1. Parse:</strong> Reads your TypeScript files in milliseconds and tracks every variable scope so nothing gets mixed up when a workflow pauses.
   </div>
 </div>
 
 <script>
   const DETAILS: Record<string, string> = {
-    oxc: "<strong>Oxc 0.160:</strong> Parses TypeScript into a lexical <code>SymbolId</code> graph so shadowed block variables never collide across checkpoints.",
-    oracle: "<strong>TypeOracle + sqlparser 0.64:</strong> Classifies <code>Storable</code>, <code>Wire</code>, and <code>Secret&lt;T&gt;</code> boundaries (<code>PREMIER_E301</code>) and enforces the SQLite AST allowlist (<code>PREMIER_E506</code>).",
-    cfg: "<strong>CFG Lowerer:</strong> Compiles async workflows into flat <code>switch ($f.$pc)</code> state machines verified by <code>verify_ir</code>, deleting dead slots before serialization.",
-    lock: "<strong>types.lock:</strong> Diffs Moore-minimized STIR graphs and suspension labels into Class A (hot-swap), Class B (<code>premier.upgrade</code>), or Class C (pinned bundle).",
-    client: "<strong>client tier:</strong> Thin <code>&lt;= 15 kB</code> gzip HTTP Batch RPC bundle with Standard Schema v1.1 validation. Server secrets and SQLite code cannot enter.",
-    worker: "<strong>worker tier:</strong> Stateless Cloudflare Edge ingress handling auth, webhook signatures, and routing before waking any stateful Cell.",
-    cell: "<strong>cell tier:</strong> Single-threaded Cloudflare Durable Object with embedded SQLite, promoted LIFO sagas, Hibernatable WebSockets, and <code>$0</code> idle sleep.",
-    container: "<strong>container tier:</strong> Heavy Linux OCI / Cloudflare Containers invoked on demand for video encoding, PDF rendering, or native ML.",
+    parse: "<strong>1. Parse:</strong> Reads your TypeScript files in milliseconds and tracks every variable scope so nothing gets mixed up when a workflow pauses.",
+    check: "<strong>2. Safety Checks:</strong> Fails the build right away if a secret would be saved to disk, a SQL query looks unsafe, or an async call is missing <code>ctx.step</code>.",
+    bookmark: "<strong>3. Bookmarks:</strong> Turns every <code>await ctx.*</code> into a saved checkpoint and drops unused local variables before saving to SQLite.",
+    lock: "<strong>4. Upgrade Check:</strong> Compares your build against <code>types.lock</code> so shipping new code never breaks workflows already paused in production.",
+    client: "<strong>Browser Client:</strong> Generates a tiny (&lt; 15 kB) typed client for your frontend. Server secrets and database code can never leak into browser bundles.",
+    worker: "<strong>Edge Worker:</strong> Handles incoming HTTP requests, auth checks, and webhook verification at the edge before waking a Cell.",
+    cell: "<strong>Durable Cell:</strong> A single-threaded unit with its own SQLite database, timers, WebSockets, and automatic undo that sleeps at <code>$0</code> when idle.",
+    container: "<strong>Container:</strong> Spins up a Linux container only when needed for heavy work like video processing, PDFs, or native binaries.",
   };
 
   function bindPipelines() {
@@ -97,7 +97,7 @@
       const btns = root.querySelectorAll<HTMLButtonElement>("[data-stage]");
       btns.forEach((btn) => {
         btn.addEventListener("click", () => {
-          const key = btn.dataset.stage || "oxc";
+          const key = btn.dataset.stage || "parse";
           btns.forEach((b) => b.classList.toggle("active", b === btn));
           if (detail && DETAILS[key]) detail.innerHTML = DETAILS[key];
         });
@@ -121,31 +121,30 @@
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-    margin-bottom: 14px;
   }
   .pm-node {
-    padding: 10px 14px;
-    border-radius: 8px;
-    background: #13131b;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.09);
     display: flex;
     flex-direction: column;
     gap: 2px;
+    min-width: 150px;
   }
   .pm-tag {
+    font-family: var(--sl-font-mono);
     font-size: 10px;
     letter-spacing: 0.08em;
     color: #9d8cff;
-    font-weight: 600;
   }
-  .pm-node strong, .pm-stage strong, .pm-tier strong {
-    font-size: 13px;
-    color: #f4f4f5;
-    font-weight: 600;
+  .pm-node strong {
+    font-size: 13.5px;
+    color: #fafafa;
   }
-  .pm-node small, .pm-stage small, .pm-tier small {
+  .pm-node small {
     font-size: 11.5px;
-    color: #8e8e98;
+    color: #a1a1aa;
   }
   .pm-arrow {
     width: 28px;
@@ -156,15 +155,15 @@
   .pm-rust-group {
     flex: 1;
     min-width: 280px;
-    padding: 10px 12px;
+    padding: 10px 12px 12px;
     border-radius: 10px;
     background: rgba(124, 107, 255, 0.06);
-    border: 1px solid rgba(124, 107, 255, 0.25);
+    border: 1px solid rgba(124, 107, 255, 0.24);
   }
   .pm-group-label {
     display: block;
+    font-family: var(--sl-font-mono);
     font-size: 10.5px;
-    font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: #b4a7ff;
@@ -177,45 +176,71 @@
     flex-wrap: wrap;
   }
   .pm-stage {
-    background: #111118;
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 7px;
-    padding: 7px 10px;
+    flex: 1;
+    min-width: 102px;
     text-align: left;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     transition: border-color 0.15s, background 0.15s;
   }
-  .pm-stage:hover, .pm-tier:hover {
-    border-color: rgba(124, 107, 255, 0.55);
+  .pm-stage:hover {
+    border-color: rgba(124, 107, 255, 0.5);
   }
-  .pm-stage.active, .pm-tier.active {
+  .pm-stage.active {
     background: rgba(124, 107, 255, 0.16);
     border-color: #7c6bff;
   }
+  .pm-stage strong {
+    font-size: 12.5px;
+    color: #fafafa;
+  }
+  .pm-stage small {
+    font-family: var(--sl-font-mono);
+    font-size: 11px;
+    color: #a1a1aa;
+  }
   .pm-sep {
     color: #52525b;
-    font-size: 13px;
+    font-size: 12px;
   }
   .pm-tiers {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
-    margin-bottom: 12px;
+    margin-top: 12px;
+  }
+  @media (max-width: 720px) {
+    .pm-tiers {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .pm-arrow {
+      display: none;
+    }
   }
   .pm-tier {
-    background: #121219;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    text-align: left;
+    padding: 10px 12px;
     border-radius: 8px;
-    padding: 9px 11px;
+    background: #111118;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    cursor: pointer;
     display: flex;
     align-items: center;
-    gap: 9px;
-    text-align: left;
-    cursor: pointer;
+    gap: 10px;
     transition: border-color 0.15s, background 0.15s;
+  }
+  .pm-tier:hover {
+    border-color: rgba(124, 107, 255, 0.45);
+  }
+  .pm-tier.active {
+    background: rgba(124, 107, 255, 0.14);
+    border-color: #7c6bff;
   }
   .pm-dot {
     width: 8px;
@@ -223,24 +248,31 @@
     border-radius: 99px;
     flex-shrink: 0;
   }
-  .pm-tier div {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
+  .pm-tier strong {
+    display: block;
+    font-size: 12.5px;
+    color: #fafafa;
+  }
+  .pm-tier small {
+    display: block;
+    font-size: 11px;
+    color: #a1a1aa;
   }
   .pm-detail {
-    padding: 10px 12px;
+    margin-top: 12px;
+    padding: 10px 14px;
     border-radius: 8px;
-    background: #09090d;
+    background: #111117;
     border-left: 2px solid #7c6bff;
     font-size: 13px;
     line-height: 1.55;
-    color: #c4c4cc;
+    color: #d4d4d8;
   }
   .pm-detail :global(strong) {
     color: #fafafa;
   }
   .pm-detail :global(code) {
+    font-family: var(--sl-font-mono);
     font-size: 12px;
     color: #c4b5fd;
     background: rgba(124, 107, 255, 0.12);

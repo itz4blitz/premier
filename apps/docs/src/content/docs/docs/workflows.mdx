@@ -1,26 +1,26 @@
 ---
 title: Workflows
-description: Write normal async TypeScript that pauses for days, retries failures, and runs steps in parallel without losing state.
+description: Write normal async TypeScript that pauses for days, retries failed API calls, and runs steps in parallel.
 ---
 
-Wrap any `async` function in `premier.durable(...)` to make it crash-proof. Before every external call, sleep, or approval wait, Premier saves a bookmark of your local variables to SQLite so waking up jumps straight to the next line instead of re-running from step 1.
+Wrap any `async` function in `premier.durable(...)` to make it crash-proof. Whenever your code hits a step, a sleep, or an approval wait, Premier saves a bookmark of your local variables. If the server restarts or the workflow sleeps for a week, it picks up on the exact next line without re-running anything that already finished.
 
-## Core `ctx` Primitives
+## Everyday Workflow Building Blocks
 
-```ts title="src/subscription.cell.ts" {6,9,14,22}
+```ts title="src/subscription.cell.ts"
 import { premier, type DurableContext } from "@premier/core";
 
 export const billingCycle = premier.durable(
   { name: "billing-cycle" },
   async (ctx: DurableContext, sub: { customerId: string; cents: number }) => {
-    const invoiceId = ctx.uuid(); // Deterministic across crashes
+    const invoiceId = ctx.uuid(); // Same ID even if the server restarts
 
-    // External I/O runs outside SQLite tx; result commits atomically
+    // Runs your external API call once and saves the result
     await ctx.step("charge", () =>
       stripe.charge(sub.customerId, sub.cents, invoiceId),
     );
 
-    // Co-transactional SQLite write inside Phase 3 transactionSync
+    // Saves a row in this workflow's private SQLite database
     await ctx.mutate(
       "record-invoice",
       (sql, row) =>
@@ -28,18 +28,18 @@ export const billingCycle = premier.durable(
       { id: invoiceId, at: ctx.now() },
     );
 
-    // Hibernates at $0 idle for 30 days, then rolls to next generation
+    // Sleeps at $0 for 30 days, then starts next month's cycle cleanly
     await ctx.sleep("next-month", "30d");
     return ctx.continueAsNew(sub);
   },
 );
 ```
 
-## Step Retries and Typed Errors
+## Automatic Retries and Custom Errors
 
-Configure exponential backoff on `ctx.step`, and register domain errors with `premier.error` so error types survive checkpoints:
+Add a `retry` option to any step to back off automatically on flaky APIs. Define custom errors with `premier.error` so `instanceof` checks still work after a crash or pause:
 
-```ts title="src/retries.cell.ts" {3,7}
+```ts title="src/retries.cell.ts"
 import { premier } from "@premier/core";
 
 export const DeclinedError = premier.error("DeclinedError");
@@ -51,12 +51,12 @@ const charge = await ctx.step("charge", {
 });
 ```
 
-## Structured Concurrency
+## Running Steps in Parallel
 
-Fan out parallel branches with deterministic join and rollback order:
+Run multiple tasks at the same time, cap how many run concurrently, or race providers for the fastest answer:
 
-```ts title="src/parallel.cell.ts" {2,11,19}
-// Parallel fan-out; fails fast and cancels siblings on error
+```ts title="src/parallel.cell.ts"
+// Run in parallel; if one fails, cancel the other and undo what succeeded
 const [flight, hotel] = await ctx.all("book-trip", [
   (c) =>
     c.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
@@ -64,7 +64,7 @@ const [flight, hotel] = await ctx.all("book-trip", [
     c.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
 ]);
 
-// Bounded concurrency over an array
+// Process a list with at most 5 running at once
 const receipts = await ctx.map(
   "notify",
   users,
@@ -72,26 +72,28 @@ const receipts = await ctx.map(
   { concurrency: 5 },
 );
 
-// Race branches and cancel losers cleanly
+// Take the first response and cancel the rest
 const fastest = await ctx.race("quote", [
   (c) => c.step("vendor-a", () => quoteA(req)),
   (c) => c.step("vendor-b", () => quoteB(req)),
 ]);
 ```
 
-## Supported Control Flow
+## Normal JavaScript Control Flow Works
 
-All standard TypeScript control flow lowers cleanly across suspension points with lexical block scoping and automatic dead-slot deletion before persistence:
+You do not need a special DSL or JSON graph. Write regular TypeScript around your `await ctx.*` calls:
 
-- `if` / `else`, ternaries (`?:`), and short-circuit `&&`, `||`, `??` containing `await ctx.*`
-- `for`, `for..of`, `while`, `do..while`, `switch` (fallthrough and mid-positioned `default:`)
-- Labeled `break` and `continue`, plus object/array destructuring with defaults and rest elements
-- `try` / `catch` / `finally` (including `try { return x } finally { await ctx.step(...) }`)
+- `if` / `else`, ternaries (`?:`), and `&&`, `||`, `??`
+- `for`, `for..of`, `while`, `do..while`, and `switch`
+- `break`, `continue`, and object/array destructuring
+- `try` / `catch` / `finally`
 
-## Compile-Time Rules
+## Three Simple Rules (Checked at Build Time)
 
-- **No raw `await` (`PREMIER_E101`):** Wrap external async I/O in `ctx.step(...)`.
-- **No non-deterministic globals (`PREMIER_E243`):** Use `ctx.now()` and `ctx.uuid()`.
-- **No outer state mutation (`PREMIER_E231` / `PREMIER_E221`):** Return new values from `ctx.step(...)`; a deep CDE runtime guard also catches dynamic mutations.
+Premier catches these mistakes before your code ever runs:
 
-See [Error Codes](/docs/errors) for before-and-after fixes.
+- **Wrap async calls in `ctx.step` (`PREMIER_E101`):** Don't call raw `await fetch(...)` directly inside a durable function.
+- **Use `ctx.now()` and `ctx.uuid()` (`PREMIER_E243`):** Don't call `Date.now()` or `Math.random()` directly outside a step.
+- **Return new values from steps (`PREMIER_E231`):** Instead of mutating an outer array inside `ctx.step`, return the updated value and assign it.
+
+See [Error Codes](/docs/errors) for quick before-and-after fixes.

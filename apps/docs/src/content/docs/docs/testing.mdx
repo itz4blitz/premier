@@ -1,13 +1,13 @@
 ---
 title: Testing
-description: Fast-forward 7-day sleeps, simulate server crashes, and test every recovery path locally in under 20 ms.
+description: Fast-forward 7-day waits, simulate crashes, and test recovery locally in under 20 ms.
 ---
 
-You should not wait 7 days or boot Docker Compose to test a workflow. `@premier/testing` runs your compiled workflows locally on in-memory SQLite, lets you jump forward days in a single line, and injects crashes at every step to prove recovery works.
+You should never wait 7 days or spin up Docker Compose just to test a workflow. `@premier/testing` runs your workflows on local in-memory SQLite, lets you fast-forward time in one line, and injects crashes at every step to prove recovery works.
 
-## Virtual Clock and Eviction Simulation
+## Fast-Forward Time and Simulate Crashes
 
-```ts title="test/refund.test.ts" {15,18-19}
+```ts title="test/refund.test.ts"
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createTestRuntime } from "@premier/testing";
@@ -22,9 +22,9 @@ test("times out after 7 days and rolls back Stripe hold", async () => {
     orderId: "ord_9",
     amountCents: 2500,
   });
-  await rt.simulateEviction(handle); // Destroy isolate RAM completely
+  await rt.simulateEviction(handle); // Wipe server memory mid-run
 
-  // Jump 7 days + 1 second in < 1 ms
+  // Jump ahead 7 days + 1 second in under 1 ms
   await rt.clock.advance("7d");
   await rt.clock.advance("1s");
 
@@ -34,11 +34,11 @@ test("times out after 7 days and rolls back Stripe hold", async () => {
 });
 ```
 
-## Eviction-Boundary Fuzzing (`verifyCrashSafety`)
+## Automatic Crash Fuzzing (`verifyCrashSafety`)
 
-Runs a golden baseline, then injects an isolate crash at every `before-step:<label>` and `after-step:<label>` boundary, asserting bit-identical recovered status and output across every schedule:
+Instead of writing separate crash tests for every step, `verifyCrashSafety` runs your workflow once as a baseline, then automatically crashes it right before and right after every step to verify the final result is always identical:
 
-```ts title="test/fuzz.test.ts" {3}
+```ts title="test/fuzz.test.ts"
 import { verifyCrashSafety } from "@premier/testing";
 
 const report = await verifyCrashSafety({
@@ -48,14 +48,14 @@ const report = await verifyCrashSafety({
   secrets: { STRIPE_KEY: "sk_test_123" },
   onResetSideEffects: () => mockLedger.reset(),
 });
-// report.schedulesTested === 6 (before + after every step)
+// Automatically tested 6 crash points (before and after all 3 steps)
 ```
 
-## Cloudflare DO Contract Simulator (`createMockCloudflareDoState`)
+## Local WebSocket & Timer Simulator
 
-Verify single-slot `setAlarm` multiplexing, `2,048 B` attachment limits, and zero-wake WebSocket heartbeats locally:
+Test zero-wake WebSocket heartbeats and timer behavior locally without touching the cloud:
 
-```ts title="test/do-contract.test.ts" {4,8}
+```ts title="test/do-contract.test.ts"
 import { createMockCloudflareDoState } from "@premier/testing";
 
 const doState = createMockCloudflareDoState();

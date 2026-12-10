@@ -1,13 +1,13 @@
 ---
 title: Undo & Rollback
-description: Automatic reverse-order cleanup when multi-step workflows fail or cancel, even after a server crash.
+description: Automatically undo completed steps in reverse order when a multi-step workflow fails or gets canceled.
 ---
 
-Multi-step flows fail halfway through: a card gets held, inventory gets reserved, and then shipping fails. Attach a `compensate` handler right next to any `ctx.step`, and Premier automatically undoes every completed step in reverse order (last done, first undone), even if the server crashed in between.
+Multi-step flows fail halfway through all the time: you hold a customer's card, reserve inventory, and then shipping fails. Attach a `compensate` function right next to any `ctx.step`, and Premier automatically undoes every finished step in reverse order, even if the server crashed in between.
 
-## Registering Compensations
+## Adding Undo Steps
 
-```ts title="src/checkout.cell.ts" {6,11,16}
+```ts title="src/checkout.cell.ts"
 export const checkout = premier.durable(
   { name: "checkout" },
   async (ctx, order: { id: string; sku: string; cents: number }) => {
@@ -21,7 +21,7 @@ export const checkout = premier.durable(
       compensate: (r) => inventory.release(r.reservationId),
     });
 
-    // On failure or cancel, Premier runs in LIFO order:
+    // If shipping fails or the workflow is canceled, Premier automatically runs:
     //   1. inventory.release(lock.reservationId)
     //   2. stripe.release(hold.id)
     await ctx.step("ship", () =>
@@ -32,17 +32,17 @@ export const checkout = premier.durable(
 );
 ```
 
-Each compensation persists atomically in `_premier_compensations` in the same `transactionSync()` commit as its step output and receives that step's exact `Premier-CDE` serialized return value.
+Each undo handler is saved right alongside its step result and receives the exact return value from that step (like `hold.id` or `lock.reservationId`).
 
-## Promoted Sagas Across Parallel Branches
+## Undoing Parallel Steps
 
-When a child fiber inside `ctx.all` or `ctx.map` succeeds, its compensations promote to the parent scope in deterministic `branchIdx` order (independent of wall-clock finish order). If a sibling or a later step fails, in-flight siblings cancel first at the join barrier, then all promoted compensations drain in strict reverse order.
+When parallel steps run inside `ctx.all` or `ctx.map`, any branch that already finished registers its undo handler with the parent workflow in a predictable order. If another branch fails, in-flight siblings are canceled first, and then every completed step is undone in reverse order.
 
-## Un-Swallowable Cancellation
+## Cancellation Cannot Be Accidentally Swallowed
 
-Cancellation uses a dedicated completion record (`CompRecord { t: 4 }`), not a thrown `Error`:
+If a workflow is canceled, a broad `catch (err)` block cannot accidentally ignore the cancellation. Your `finally` block still runs so you can log or clean up:
 
-```ts title="src/cancel-unwind.cell.ts" del={8} ins={11}
+```ts title="src/cancel-unwind.cell.ts"
 try {
   await ctx.step("provision-vm", {
     run: () => cloud.boot(),
@@ -50,13 +50,13 @@ try {
   });
   await ctx.waitEvent("ready", { timeout: "1h" });
 } catch (err) {
-  // Skipped on CANCEL: catch cannot swallow cancellation
+  // Skipped when canceled so cancellation is never swallowed
 } finally {
-  // Always runs on CANCEL (may await cleanup steps)
+  // Always runs on cancel, even if it awaits a cleanup step
   await ctx.step("audit-stop", () => audit.log("stopped"));
 }
 ```
 
-## Crash Recovery Mid-Rollback
+## Safe Even If the Server Crashes Mid-Rollback
 
-Every compensation transitions monotonically (`REGISTERED -> RUNNING -> SUCCEEDED | DLQ`) with a deterministic `idempotency_key`. If the Durable Object evicts mid-rollback, the next wake skips already-succeeded undo steps and finishes cleanly.
+Premier tracks the status of every undo step in SQLite with a stable idempotency key. If the server crashes halfway through rolling back, it wakes up, skips the undo steps that already finished, and completes the rest cleanly.

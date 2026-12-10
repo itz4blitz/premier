@@ -1,15 +1,15 @@
 ---
 title: Quickstart
-description: Scaffold a durable TypeScript project, run sub-20ms crash tests locally, and deploy to Cloudflare with cf 1.0.
+description: Create a durable TypeScript app, test crash recovery locally in milliseconds, and deploy.
 ---
 
 import { Steps, Tabs, TabItem, FileTree } from "@astrojs/starlight/components";
 
-Go from an empty folder to a compiled, crash-tested durable workflow on Cloudflare Workers and Durable Objects.
+Go from an empty folder to a working, crash-tested TypeScript workflow in about a minute.
 
 <Steps>
 
-1. **Scaffold a project**
+1. **Create a project**
 
    <Tabs>
      <TabItem label="pnpm">
@@ -45,11 +45,11 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
        - refund.test.ts
    </FileTree>
 
-2. **Write a durable workflow**
+2. **Write a normal async function**
 
-   Write standard TypeScript in a `.cell.ts` file. Highlighted lines mark the secret boundary, automatic rollback, and `$0` idle hibernation:
+   Put your workflow in a `.cell.ts` file. Here is a refund flow that places a card hold, pauses up to 7 days for a manager to approve it, and automatically releases the hold if the manager says no:
 
-   ```ts title="src/refund.cell.ts" {11,16,22}
+   ```ts title="src/refund.cell.ts"
    import { premier, type DurableContext } from "@premier/core";
 
    export interface RefundInput {
@@ -69,7 +69,7 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
            releaseHold(await stripeKey.reveal(), h.id),
        });
 
-       // Hibernates at $0 idle while waiting up to 7 days
+       // Pauses at $0 while waiting up to 7 days for approval
        const decision = await ctx.waitEvent<{ approved: boolean }>(
          "approval",
          { timeout: "7d" },
@@ -86,7 +86,7 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
 
 3. **Compile**
 
-   `@premier/vite` compiles `.cell.ts` modules automatically during builds, or call `@premier/cli` directly:
+   `@premier/vite` compiles `.cell.ts` files automatically during your build, or you can run `@premier/cli` directly:
 
    ```ts title="scripts/build.ts"
    import { compileFile } from "@premier/cli";
@@ -97,13 +97,13 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
    );
    ```
 
-   The Rust compiler lowers `refund` into a replay-free `switch ($f.$pc)` state machine, deletes dead slots before persisting, and rejects secret leaks (`PREMIER_E301`) or non-deterministic globals (`PREMIER_E243`). Inspect output live in the [Playground](/playground).
+   At build time, Premier turns your `async` function into a resumable state machine and checks for common mistakes like accidentally saving an API key to disk. You can test the compiler live in the [Playground](/playground).
 
-4. **Test crash recovery locally (under 20 ms)**
+4. **Test crashes locally in under 20 ms**
 
-   Run the compiled workflow on in-memory `node:sqlite` and wipe isolate RAM mid-flight:
+   Run your workflow on local in-memory SQLite, wipe memory mid-run, and confirm it picks up right where it paused:
 
-   ```ts title="test/refund.test.ts" {9}
+   ```ts title="test/refund.test.ts"
    import { createTestRuntime } from "@premier/testing";
    import { Refund } from "../src/generated/refund.compiled.ts";
 
@@ -112,14 +112,14 @@ Go from an empty folder to a compiled, crash-tested durable workflow on Cloudfla
    });
 
    const handle = await rt.start(Refund, { orderId: "ord_1", amountCents: 4200 });
-   await rt.simulateEviction(handle); // Destroy isolate RAM completely
+   await rt.simulateEviction(handle); // Wipe server memory mid-flight
    await rt.deliverEvent(handle, "approval", { approved: true });
    const out = await handle.result();
-   // "hold" ran exactly once across the eviction.
+   // "hold" only ran once, even across the crash.
    rt.close();
    ```
 
-5. **Deploy with Cloudflare `cf 1.0`**
+5. **Run locally and deploy**
 
    ```bash title="terminal"
    npx cf dev

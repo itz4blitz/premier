@@ -1,21 +1,21 @@
 ---
 title: Secrets & Security
-description: Keep API keys out of workflow checkpoints, browser bundles, and error logs automatically at build time and runtime.
+description: Keep API keys out of saved checkpoints, browser bundles, and error logs automatically.
 ---
 
-When a workflow saves its state to SQLite, an accidental API key in a local variable would normally be written straight to disk. Premier catches secret leaks at build time and scrubs them from errors at runtime.
+Because durable workflows save your local variables to disk when they pause, an API key sitting in a normal variable would normally end up in your database. Premier prevents that at build time and scrubs leaked keys from errors at runtime.
 
-## 1. `SecretRef` vs `Secret<T>` (`PREMIER_E301`)
+## 1. Keep Secrets Out of Saved State
 
-`ctx.secret("KEY")` returns a `SecretRef` (`Tag 40965`, holding only `{ keyName }`). Calling `.reveal()` yields a `Secret<string>` restricted strictly inside `ctx.step`:
+`ctx.secret("KEY")` gives you a safe reference that only stores the key's name. Call `.reveal()` inside `ctx.step(...)` right where you need the raw value. If you try to hold a revealed secret across a pause, your build fails immediately (`PREMIER_E301`):
 
-```ts title="src/secret-boundary.cell.ts" del={2,4} ins={7,10}
-// PREMIER_E301: revealed Secret<string> crosses a checkpoint
+```ts title="src/secret-boundary.cell.ts"
+// BAD (fails at build time): raw secret would be saved during the 1h sleep
 const raw = await ctx.secret("STRIPE_KEY").reveal();
 await ctx.sleep("wait", "1h");
 await ctx.step("charge", () => fetchStripe(raw));
 
-// SAFE: SecretRef crosses the checkpoint; reveal() stays inside ctx.step
+// GOOD: keep the reference across the sleep, reveal only inside the step
 const keyRef = ctx.secret("STRIPE_KEY");
 await ctx.sleep("wait", "1h");
 await ctx.step("charge", async () => {
@@ -23,16 +23,15 @@ await ctx.step("charge", async () => {
 });
 ```
 
-At runtime, `Secret<T>` blocks `JSON.stringify`, template coercion, `util.inspect`, and `Premier-CDE` serialization.
+Revealed secrets also refuse to serialize into `JSON.stringify`, template strings, or logs.
 
-## 2. Active-Secret Scrubbing and ALS Turn Fencing
+## 2. Automatic Error Scrubbing
 
-- **Secret scrubbing:** `coerceErrorCause` walks `cause` chains and `AggregateError` trees (depth-capped, cycle-safe) and strips every revealed secret across raw, URL-encoded, JSON-escaped, Base64, and HTTP Basic Authorization variants before writing to SQLite.
-- **ALS turn fencing:** Every turn binds an immutable per-execution `AsyncLocalStorage` token so detached `queueMicrotask` callbacks cannot smuggle a stale `ctx` handle into a later turn.
+If a third-party SDK throws an error containing your API key (raw, URL-encoded, Base64, or inside an `Authorization` header), Premier strips it out before saving the error or sending it to logs.
 
-## 3. `SealedRef` (`Tag 40964`) and Signed RPC
+## 3. Signed Tokens and Authenticated Requests
 
-Sign capability tokens and inter-Cell HTTP Batch RPC with WebCrypto `HMAC-SHA256` and dual-`kid` rotation:
+Generate expiring, tamper-proof tokens (for example, upload links scoped to one customer) and sign requests between services with built-in key rotation:
 
 ```ts title="src/auth.ts"
 import {
@@ -42,7 +41,7 @@ import {
   verifyRpcRequest,
 } from "@premier/runtime";
 
-// Jurisdiction- and tenant-bound capability token (Tag 40964)
+// Create a short-lived signed token scoped to one tenant and purpose
 const token = await sealRef({ uploadId: "up_1" }, keyRing, {
   jurisdiction: "eu",
   tenantId: "tenant_7",
@@ -51,7 +50,7 @@ const token = await sealRef({ uploadId: "up_1" }, keyRing, {
 });
 const payload = await verifySealedRef(token, keyRing, expectedAad);
 
-// Signed inter-Cell RPC (+/- 60s window, Cell binding, nonce replay defense)
+// Sign and verify service-to-service requests with replay protection
 const headers = await signRpcRequest({
   method: "POST",
   cellId: "order:42",
@@ -68,10 +67,9 @@ await verifyRpcRequest({
 });
 ```
 
-## 4. Static SQLite AST Allowlist (`PREMIER_E506`)
+## 4. Built-In SQL Safety
 
-`sqlparser 0.64` validates embedded SQL queries at compile time:
+Premier checks your embedded SQL queries at build time so a bug or typo cannot corrupt internal framework tables or run unsafe database commands:
 
 - **Allowed:** `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX`, `DROP INDEX`.
-- **Blocked (`PREMIER_E506`):** stacked statements, `PRAGMA`, `pragma_*` table-valued functions, `ATTACH`, `VACUUM`, triggers, and any access to `_premier_*`, `__cf_*`, or `sqlite_*` tables.
-- **Codec hardening:** `Premier-CDE` enforces explicit `DecodeProfile` and rejects `__proto__`, `constructor`, `prototype`, getter accessors, and `Proxy` traps.
+- **Blocked (`PREMIER_E506`):** multi-statement SQL injection, `PRAGMA`, `ATTACH`, `VACUUM`, triggers, and any direct reads or writes to Premier's internal tables.

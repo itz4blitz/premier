@@ -1,20 +1,20 @@
 ---
 title: WebSockets, Cron & AI
-description: Built-in zero-idle WebSockets, timezone-safe cron schedules, exact rate limiting, AI spend caps, and typed RPC clients.
+description: Built-in WebSockets that sleep at $0, timezone-aware schedules, rate limiting, AI spending caps, and a typed client.
 ---
 
-Premier includes the everyday building blocks most apps buy as separate services: live WebSockets that cost `$0` while idle, timezone-accurate cron schedules, rate limiting, hard AI spending caps, and a typed RPC client.
+Premier includes the everyday tools most apps end up buying as separate services: live WebSockets that cost `$0` while idle, timezone-aware schedules, rate limits, hard AI spending caps, and a typed RPC client.
 
-## Hibernatable WebSockets (Channels)
+## Live WebSockets ($0 While Idle)
 
-`createPremierCellClass` manages Cloudflare Hibernatable WebSockets with zero-wake heartbeats (`setWebSocketAutoResponse("ping", "pong")`), a `1536 B` attachment cap (`MAX_WS_ATTACHMENT_BYTES`), and `?afterSeq=N` reconnect replay:
+Keep thousands of browser connections open without paying for idle server time. Premier answers `ping` heartbeats at the edge without waking your app, and replays any missed messages automatically when a client reconnects with `?afterSeq=N`:
 
-```ts title="src/chat-client.ts" {3}
-// Reconnect with lastSeq to replay missed frames
+```ts title="src/chat-client.ts"
+// Reconnect with the last message number to catch up on missed messages
 const url = `wss://api.example.com/cells/room-42/ws?afterSeq=${lastSeq}`;
 const ws = new WebSocket(url);
 
-// Auto-answered at edge proxy: 0 DO wakeups
+// Edge replies "pong" automatically without waking your server
 ws.addEventListener("open", () => ws.send("ping"));
 ws.addEventListener("message", (ev) => {
   if (ev.data === "pong") return;
@@ -23,14 +23,14 @@ ws.addEventListener("message", (ev) => {
 });
 ```
 
-## Cron and GCRA Rate Limiting
+## Schedules and Rate Limits
 
-Zero-dependency V8-ICU `hourCycle: "h23"` cron (midnight, DST spring-forward/fall-back, leap days) and exact integer GCRA rate limiting (`0 rowsWritten` on rejected traffic):
+Run jobs in any timezone (handling daylight saving changes and leap days cleanly) and cap requests per user without hammering your database on blocked traffic:
 
-```ts title="src/schedulers.ts" {4,13}
+```ts title="src/schedulers.ts"
 import { parseCron, nextCronFireUtcMs, evaluateGcra } from "@premier/runtime";
 
-// Next 02:30 AM America/New_York fire time (DST safe)
+// Find the next 2:30 AM New York time (handles daylight saving shifts)
 const schedule = parseCron("30 2 * * *");
 const nextUtcMs = nextCronFireUtcMs(
   schedule,
@@ -39,21 +39,21 @@ const nextUtcMs = nextCronFireUtcMs(
   "advance",
 );
 
-// Exact integer GCRA rate limiter (1 req/s, burst 5)
+// Rate limit: 1 request per second, allowing a short burst of 5
 const decision = evaluateGcra({
   nowMs: Date.now(),
   tatMs: storedTatMs,
   emissionIntervalMs: 1000,
   burstToleranceMs: 5000,
 });
-// { allowed, nextTatMs, retryAfterMs }
+// Returns { allowed, nextTatMs, retryAfterMs }
 ```
 
-## AI Budget Ledger (`@premier/ai`)
+## AI Spending Caps (`@premier/ai`)
 
-Wrap LLM calls in `durableGenerate` to enforce hard per-execution spending caps in integer `usd_nanos` (`10^-9 USD`):
+Wrap LLM calls in `durableGenerate` with a hard dollar limit so a bug or retry loop can never burn through your AI budget overnight:
 
-```ts title="src/agent.cell.ts" {9}
+```ts title="src/agent.cell.ts"
 import { durableGenerate } from "@premier/ai";
 
 const risk = await durableGenerate<{ score: number; summary: string }>(
@@ -62,18 +62,18 @@ const risk = await durableGenerate<{ score: number; summary: string }>(
   {
     model: "claude-sonnet-4-5",
     prompt: `Score refund risk for order ${input.orderId}`,
-    maxCostNanos: 250_000_000n, // $0.25 hard pre-call cap
+    maxCostNanos: 250_000_000n, // Hard $0.25 cap before the call fires
   },
 );
 ```
 
-Phase 1 atomically reserves `maxCostNanos` inside `transactionSync`; Phase 3 settles actual spend and releases unused headroom. Crashed in-flight calls stay locked so crash loops cannot bypass your cap.
+Premier reserves the max amount before calling the model, then settles the real cost and frees any leftover budget once the reply comes back. If a request crashes mid-call, the reserved amount stays locked so crash loops cannot slip past your cap.
 
 ## Typed Client (`@premier/client`)
 
-Batch RPC calls over HTTP (`protocol: "premier-capnweb-json-v1"`) with Standard Schema v1.1 validation, idempotency keys, and `AbortSignal`:
+Call your backend from the browser or another service with built-in request deduplication (`idempotencyKey`) and timeouts:
 
-```ts title="src/client.ts" {9-10}
+```ts title="src/client.ts"
 import { createPremierClient } from "@premier/client";
 
 const client = createPremierClient({ baseUrl: "https://api.example.com" });
@@ -88,11 +88,11 @@ const res = await client.call(
 );
 ```
 
-## `Premier-CDE` Codec
+## Rich Data Storage (`@premier/cde`)
 
-`@premier/cde` (`<= 4 KiB` gzip, zero dependencies) encodes canonical RFC 8949 section 4.2 CBOR (`PC\x01`):
+Unlike plain JSON, Premier's built-in serializer (`@premier/cde`, under 4 KiB gzipped) saves real JavaScript types cleanly and rejects oversized or deeply nested untrusted payloads at the edge:
 
-```ts title="src/codec.ts" {9,11}
+```ts title="src/codec.ts"
 import { encode, decode } from "@premier/cde";
 
 const bytes = encode({
@@ -100,11 +100,12 @@ const bytes = encode({
   ids: new Set(["a", "b"]),
   amount: 42n,
 });
-// Permits Tag 28/29 cycles and internal tags
+
+// Local storage allows full types including circular references
 const local = decode(bytes, { profile: "STORAGE_LOCAL" });
-// Strict 256 KiB / depth 32 public gate
+
+// Public input enforces strict size and depth limits automatically
 const pub = decode(bytes, { profile: "WIRE_EXTERNAL" });
 ```
 
-- **Supported types:** primitives, sorted objects, arrays, `Date`, `BigInt`, `Uint8Array`, `Map`, `Set` (`40960`), `RegisteredError` (`40962`), `URL` (`40968`), cycles (`28/29`).
-- **Internal tags:** `40964` (`SealedRef`), `40965` (`SecretRef`), `40966` (`R2SpilloverPointer`), `40967` (`DurableFnRef`).
+Supported out of the box: plain objects, arrays, `Date`, `BigInt`, `Uint8Array`, `Map`, `Set`, `URL`, circular objects, and custom errors.

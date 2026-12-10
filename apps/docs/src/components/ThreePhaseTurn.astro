@@ -1,39 +1,39 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Interactive 3-Phase Co-Transactional Durable Object Turn visualizer for /docs/architecture
+// Interactive step execution & crash recovery visualizer for /docs/architecture (plain English)
 ---
 
 <div class="pm-turn not-content" data-turn>
   <div class="pm-turn-head">
     <div class="pm-status-pill" data-turn-status>
       <span class="pm-pulse"></span>
-      <span data-status-text>Cell hibernating ($0 idle)</span>
+      <span data-status-text>Sleeping ($0 idle)</span>
     </div>
     <div class="pm-turn-actions">
       <button type="button" class="pm-btn" data-action="run">Run Turn</button>
-      <button type="button" class="pm-btn pm-btn-warn" data-action="crash">Simulate Eviction</button>
+      <button type="button" class="pm-btn pm-btn-warn" data-action="crash">Simulate Crash</button>
     </div>
   </div>
 
   <div class="pm-phases">
     <div class="pm-phase" data-phase="1">
-      <span class="pm-phase-num">Phase 1 · transactionSync</span>
-      <strong>Ingress &amp; Reserve</strong>
-      <p>Check <code>_premier:schema_watermark</code>, verify <code>fencing_token</code>, hydrate CDE frame, reserve <code>usd_nanos</code>.</p>
+      <span class="pm-phase-num">Step 1 &middot; Wake Up</span>
+      <strong>Load Bookmark</strong>
+      <p>Reads your saved local variables from SQLite and locks any AI budget before calling out.</p>
     </div>
     <div class="pm-phase" data-phase="2">
-      <span class="pm-phase-num">Phase 2 · Async (No SQLite tx)</span>
-      <strong>External I/O</strong>
-      <p>Run <code>ctx.step</code> (Stripe, HTTP, LLM, container) with zero database lock held.</p>
+      <span class="pm-phase-num">Step 2 &middot; External Call</span>
+      <strong>Run API Call</strong>
+      <p>Runs your <code>ctx.step</code> (Stripe, HTTP, AI, email) without holding any database lock.</p>
     </div>
     <div class="pm-phase" data-phase="3">
-      <span class="pm-phase-num">Phase 3 · transactionSync</span>
-      <strong>Commit &amp; Arm Alarm</strong>
-      <p>Persist CDE frame, settle <code>usd_nanos</code>, advance <code>$pc</code>, arm <code>setAlarm()</code>, yield to <code>$0</code> sleep.</p>
+      <span class="pm-phase-num">Step 3 &middot; Save &amp; Sleep</span>
+      <strong>Save Bookmark</strong>
+      <p>Saves the step result, schedules the next timer if needed, and goes back to <code>$0</code> sleep.</p>
     </div>
   </div>
 
-  <div class="pm-log" data-turn-log>Click <strong>Run Turn</strong> or <strong>Simulate Eviction</strong> to watch O(1) recovery in action.</div>
+  <div class="pm-log" data-turn-log>Click <strong>Run Turn</strong> or <strong>Simulate Crash</strong> to see how Premier recovers without replaying finished steps.</div>
 </div>
 
 <script>
@@ -60,23 +60,23 @@
         if (busy) return;
         busy = true;
         statusPill?.classList.add("awake");
-        if (statusText) statusText.textContent = "Awake \u00b7 executing turn";
+        if (statusText) statusText.textContent = "Awake \u00b7 running step";
         highlight(1);
-        if (log) log.innerHTML = "<strong>Phase 1:</strong> Cold-boot watermark OK (0.1 ms). Hydrated <code>$pc = 1</code>, reserved <code>usd_nanos</code>.";
+        if (log) log.innerHTML = "<strong>Step 1:</strong> Woke up in under 1 ms and loaded the saved bookmark right where it paused.";
         await sleep(750);
 
         highlight(2);
-        if (log) log.innerHTML = "<strong>Phase 2:</strong> Running <code>ctx.step(\"capture\")</code> outside SQLite transaction (no lock held).";
+        if (log) log.innerHTML = "<strong>Step 2:</strong> Running <code>ctx.step(\"capture\")</code> with zero database lock held.";
         await sleep(850);
 
         highlight(3);
-        if (log) log.innerHTML = "<strong>Phase 3:</strong> Committed <code>$pc = 2</code> + settled cost in one <code>transactionSync()</code>, armed next alarm.";
+        if (log) log.innerHTML = "<strong>Step 3:</strong> Saved the result in one atomic write and set the next wakeup timer.";
         await sleep(750);
 
         highlight(null);
         statusPill?.classList.remove("awake");
-        if (statusText) statusText.textContent = "Cell hibernating ($0 idle)";
-        if (log) log.innerHTML = "<strong>Done:</strong> Cell yielded back to <code>$0</code> idle hibernation.";
+        if (statusText) statusText.textContent = "Sleeping ($0 idle)";
+        if (log) log.innerHTML = "<strong>Done:</strong> Back to <code>$0</code> sleep until the next event or timer.";
         busy = false;
       });
 
@@ -84,28 +84,28 @@
         if (busy) return;
         busy = true;
         statusPill?.classList.add("awake");
-        if (statusText) statusText.textContent = "Awake \u00b7 Phase 2 I/O";
+        if (statusText) statusText.textContent = "Awake \u00b7 calling external API";
         highlight(2);
-        if (log) log.innerHTML = "<strong>Phase 2:</strong> Executing <code>ctx.step(\"hold\")</code>... injecting hard Durable Object eviction!";
+        if (log) log.innerHTML = "<strong>Step 2:</strong> Running <code>ctx.step(\"hold\")</code>... simulating a sudden server crash!";
         await sleep(700);
 
         highlight(2, true);
-        if (statusText) statusText.textContent = "Isolate evicted \u00b7 RAM wiped";
-        if (log) log.innerHTML = "<strong>Evicted:</strong> Isolate RAM destroyed. Prior committed steps stay safely persisted in DO SQLite.";
+        if (statusText) statusText.textContent = "Server crashed \u00b7 RAM wiped";
+        if (log) log.innerHTML = "<strong>Crashed:</strong> Memory is gone, but every earlier step is already safely saved in SQLite.";
         await sleep(850);
 
         highlight(1);
-        if (statusText) statusText.textContent = "Woke in 0.4 ms \u00b7 O(1) resume";
-        if (log) log.innerHTML = "<strong>Resumed:</strong> Jumped straight to saved <code>$pc</code> (<strong>0 steps replayed</strong>). Retrying with identical idempotency key.";
+        if (statusText) statusText.textContent = "Recovered in 0.4 ms";
+        if (log) log.innerHTML = "<strong>Recovered:</strong> Jumped straight to the unfinished step (<strong>0 earlier steps re-run</strong>) and retried safely.";
         await sleep(900);
 
         highlight(3);
-        if (log) log.innerHTML = "<strong>Phase 3:</strong> Committed checkpoint atomically and returned to <code>$0</code> idle.";
+        if (log) log.innerHTML = "<strong>Step 3:</strong> Saved the new bookmark and went back to <code>$0</code> sleep.";
         await sleep(700);
 
         highlight(null);
         statusPill?.classList.remove("awake");
-        if (statusText) statusText.textContent = "Cell hibernating ($0 idle)";
+        if (statusText) statusText.textContent = "Sleeping ($0 idle)";
         busy = false;
       });
     });
@@ -126,7 +126,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
     flex-wrap: wrap;
     margin-bottom: 14px;
   }
@@ -134,23 +134,23 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 12px;
-    font-family: var(--sl-font-mono);
-    color: #a1a1aa;
-    padding: 4px 10px;
+    padding: 5px 11px;
     border-radius: 99px;
-    background: #14141c;
+    background: #14141d;
     border: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: var(--sl-font-mono);
+    font-size: 11.5px;
+    color: #a1a1aa;
+  }
+  .pm-status-pill.awake {
+    color: #e4e0ff;
+    border-color: rgba(124, 107, 255, 0.45);
   }
   .pm-pulse {
     width: 7px;
     height: 7px;
     border-radius: 99px;
     background: #52525b;
-  }
-  .pm-status-pill.awake {
-    color: #e4e0ff;
-    border-color: rgba(124, 107, 255, 0.45);
   }
   .pm-status-pill.awake .pm-pulse {
     background: #7c6bff;
@@ -161,69 +161,75 @@
     gap: 8px;
   }
   .pm-btn {
-    padding: 5px 11px;
-    border-radius: 6px;
-    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
-    color: #f4f4f5;
-    background: rgba(124, 107, 255, 0.18);
-    border: 1px solid rgba(124, 107, 255, 0.45);
+    border: 1px solid rgba(124, 107, 255, 0.5);
+    background: rgba(124, 107, 255, 0.14);
+    color: #e4e0ff;
     transition: background 0.15s;
   }
   .pm-btn:hover {
-    background: rgba(124, 107, 255, 0.3);
+    background: rgba(124, 107, 255, 0.26);
   }
   .pm-btn-warn {
-    background: rgba(248, 113, 113, 0.12);
-    border-color: rgba(248, 113, 113, 0.4);
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(248, 113, 113, 0.1);
     color: #fecaca;
   }
   .pm-btn-warn:hover {
-    background: rgba(248, 113, 113, 0.24);
+    background: rgba(248, 113, 113, 0.22);
   }
   .pm-phases {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
-    margin-bottom: 12px;
+  }
+  @media (max-width: 760px) {
+    .pm-phases {
+      grid-template-columns: 1fr;
+    }
   }
   .pm-phase {
     padding: 12px;
     border-radius: 9px;
-    background: #121219;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.07);
     transition: border-color 0.2s, background 0.2s, transform 0.2s;
   }
   .pm-phase.active {
+    background: rgba(124, 107, 255, 0.14);
     border-color: #7c6bff;
-    background: rgba(124, 107, 255, 0.13);
     transform: translateY(-2px);
   }
   .pm-phase.crashed {
-    border-color: #f87171;
     background: rgba(248, 113, 113, 0.14);
+    border-color: #f87171;
   }
   .pm-phase-num {
     display: block;
-    font-size: 10.5px;
     font-family: var(--sl-font-mono);
+    font-size: 10.5px;
     color: #9d8cff;
     margin-bottom: 4px;
   }
   .pm-phase strong {
     display: block;
     font-size: 13.5px;
-    color: #f4f4f5;
-    margin-bottom: 5px;
+    color: #fafafa;
+    margin-bottom: 6px;
   }
   .pm-phase p {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 1.5;
     color: #a1a1aa;
   }
-  .pm-phase code, .pm-log :global(code) {
+  .pm-phase code,
+  .pm-log :global(code) {
+    font-family: var(--sl-font-mono);
     font-size: 11.5px;
     color: #c4b5fd;
     background: rgba(124, 107, 255, 0.12);
@@ -231,11 +237,16 @@
     border-radius: 4px;
   }
   .pm-log {
-    padding: 9px 12px;
+    margin-top: 12px;
+    padding: 10px 14px;
     border-radius: 8px;
-    background: #09090d;
+    background: #111117;
     border-left: 2px solid #7c6bff;
     font-size: 12.5px;
-    color: #c4c4cc;
+    line-height: 1.55;
+    color: #d4d4d8;
+  }
+  .pm-log :global(strong) {
+    color: #fafafa;
   }
 </style>

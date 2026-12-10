@@ -1,13 +1,13 @@
 ---
 title: Deploy
-description: Run locally, deploy to Cloudflare Workers and SQLite Durable Objects via cf 1.0, and ship updates without breaking running workflows.
+description: Run locally, deploy to Cloudflare Workers and Durable Objects with cf 1.0, and ship updates safely.
 ---
 
-Premier deploys cleanly to Cloudflare Workers and SQLite Durable Objects using Cloudflare's `cf 1.0` CLI (`cloudflare.config.ts`) and checks every deploy against `types.lock` so in-flight workflows never break.
+Premier deploys cleanly to Cloudflare Workers and SQLite Durable Objects using Cloudflare's `cf 1.0` CLI (`cloudflare.config.ts`) and checks every deploy against `types.lock` so paused workflows never break.
 
 ## 1. Configure `cloudflare.config.ts`
 
-```ts title="cloudflare.config.ts" {1,10,13}
+```ts title="cloudflare.config.ts"
 import { defineConfig, bindings, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
 
@@ -25,11 +25,11 @@ export default defineConfig({
 });
 ```
 
-## 2. Wire the Durable Object and Worker
+## 2. Export Your Worker and Cell
 
-Cloudflare Durable Objects expose a single `setAlarm` slot per object. `createPremierCellClass` wires `SingleAlarmMultiplexer` automatically so sleeps, retries, and cron wakeups never overwrite each other and re-arm in `finally` after every commit:
+`createPremierCellClass` handles persistence, timers, WebSockets, and rollbacks for your workflows automatically:
 
-```ts title="src/worker.ts" {7,11}
+```ts title="src/worker.ts"
 import {
   createPremierCellClass,
   createPremierWorkerHandler,
@@ -52,12 +52,12 @@ npx cf dev
 npx cf deploy
 ```
 
-## 4. Safe Rollouts With `types.lock`
+## 4. Safe Updates With `types.lock`
 
-Run `checkFile` / `inspectFile` via `@premier/cli` in CI to diff your build against `types.lock` before `cf deploy`:
+Before you ship, `@premier/cli` compares your new build against `types.lock` to check how running workflows will behave:
 
-- **Class A:** Bisimilar types and labels; hot-swaps in place.
-- **Class B:** State shape change; requires a pure `premier.upgrade` forward lens (`PREMIER_E402` if missing).
-- **Class C:** Breaking control-flow or label change; pins in-flight executions to their signed historical bundle until completion or `continueAsNew` (`PREMIER_E403` if unacknowledged).
+- **Safe edit (Class A):** Your saved state is unchanged; running workflows pick up the new code immediately.
+- **State change (Class B):** You changed the shape of saved state; add a `premier.upgrade` function to migrate existing runs cleanly.
+- **Major rewrite (Class C):** You removed or reordered pause steps; workflows already in progress finish on the version they started with, while new runs start on the new code.
 
-See [Architecture](/docs/architecture#4-deploy-evolution-typeslock) for Tiered Dynamic Worker routing details.
+See [How It Works](/docs/architecture#4-shipping-updates-without-breaking-running-workflows) for more details.
