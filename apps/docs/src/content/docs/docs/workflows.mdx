@@ -42,9 +42,9 @@ export const billingCycle = premier.durable(
 - The first parameter can have any name, but it cannot be destructured (`PREMIER_E107`).
 - `export default`, a handler passed by reference, an alias of `premier` and `premier.durable.fn` are refused with `PREMIER_E104`.
 - `function`, `class` and `enum` declarations cannot be written inside the handler (`PREMIER_E106`). Declare them at module level. Arrow functions and function expressions are fine: see [Functions inside a handler](#functions-inside-a-handler).
-- The names `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg` and `$cctx`, and `arguments`, cannot be used in a handler (`PREMIER_E114`). Every other name is free, including `constructor` and `toString`.
+- The names `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg` and `$cctx`, and `arguments`, cannot be used in a handler (`PREMIER_E114`), except as private parameters or locals inside a nested callback (`$f` is reserved at every depth, and `$c` is reserved inside compensation handlers). Every other name is free, including `constructor` and `toString`.
 
-The compiler writes a complete TypeScript module: your imports and module-level helpers are carried over, and the workflow becomes a state machine object. Write it to a `.ts` file (`premier compile in.cell.ts -o out.compiled.ts`). The `premier` command also compiles `.js`, `.mjs` and `.jsx` files; the output is TypeScript either way.
+The compiler writes a complete TypeScript module: your imports and module-level helpers are carried over, and the workflow becomes a state machine object. Write it to a `.ts`, `.mts` or `.tsx` file (`premier compile in.cell.ts -o out.compiled.ts`). Relative imports (including template-literal and `+`-prefixed dynamic `import()` paths) are rebased to the output directory; fully computed dynamic imports, `new URL(..., import.meta.url)`, and `import.meta.resolve(...)` resolve against the compiled output file. The `premier` command also compiles `.js`, `.mjs` and `.jsx` files; the output is TypeScript either way.
 
 ## Operations
 
@@ -92,7 +92,7 @@ A step must return its effect on the workflow. Assigning to, or mutating, a vari
 
 ## Errors
 
-An error thrown by the handler's own code and caught in the same handler, with no `finally` block between the `throw` and the `catch`, is the object that was thrown: same class, same fields, same identity.
+An error thrown by the handler's own code and caught in the same handler, with no `finally` block between the `throw` and the `catch`, is the object that was thrown (same class, same fields, same identity) only until the next `await` of a `ctx` operation. Once the `catch` block crosses a checkpoint, the caught variable holds the stored form (`Error` with `name`, `message` and `code` as text), so read any custom fields you need into local variables before awaiting.
 
 An error from a failed step, and one that passes through a `finally` block or a checkpoint on its way to the `catch`, arrives in its stored form: an `Error` with the original `name`, `message` and `code`. The `code` is stored as text, so a thrown numeric code such as `404` arrives as `"404"`. Its `cause`, if any, is a plain object, not an `Error`. To get `instanceof` back for a stored error, register the class:
 

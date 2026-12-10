@@ -31,6 +31,22 @@ const usage = (problem: string): never => {
 if (args.length === 0) usage("No command given.");
 if (!COMMANDS.includes(args[0])) usage(`Unknown command: ${args[0]}`);
 if (args[1] === undefined || args[1].startsWith("-")) usage(`${args[0]} needs a file.`);
+// The compiler ignores what it does not know, so `--diff` with no value, `--diff=<prev>` or `--dif <prev>` would print OK having compared nothing.
+for (let i = 2; i < args.length; i++) {
+  const opt = args[i];
+  const takesValue = ["--diff", "-o", "--out"].includes(opt);
+  if (!takesValue && opt !== "--json") usage(`Unexpected argument: ${opt}`);
+  if (takesValue) {
+    const val = args[++i];
+    if (!val || val.startsWith("-")) {
+      usage(
+        opt === "--diff"
+          ? "--diff needs the previous file. On a first deploy, with no previous build to compare against, leave --diff out."
+          : `${opt} needs an output file.`,
+      );
+    }
+  }
+}
 
 interface InspectedFunction {
   exportName: string;

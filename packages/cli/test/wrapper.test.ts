@@ -42,6 +42,7 @@ test("a result larger than 1 MiB comes back whole", () => {
   const printed = premier(COMPILER, "compile", file);
   assert.equal(printed.status, 0, printed.stderr);
   assert.match(printed.stdout, /switch \(\$f\.\$pc\)/);
+  assert.doesNotMatch(printed.stdout, /\[premier-compile/);
 });
 
 test("output past the stated bound is refused by size, not as a compiler that could not run", () => {
@@ -84,6 +85,25 @@ test("a compiler that starts and dies is reported with its path, its exit status
   assert.equal(res.stdout, "");
   assert.ok(res.stderr.includes(process.execPath), res.stderr);
   assert.match(res.stderr, windows ? /0xC0000135/ : /SIGKILL/);
+});
+
+test("a compiler at a path of 260 characters or more still runs on Windows", () => {
+  // A file that is not there is still reported as that, on every platform.
+  const missing = path.join(TMP, "no-such-compiler");
+  assert.throws(() => runCompiler(["check", "x.cell.ts"], missing), (e: Error) => e.message.includes(`Could not run the Premier compiler at ${missing}`) && /ENOENT/.test(e.message));
+
+  if (process.platform !== "win32") return;
+  const dir = path.join(TMP, ...Array.from({ length: 6 }, (_, i) => `${i}`.padEnd(50, "d")));
+  fs.mkdirSync(dir, { recursive: true });
+  const far = path.join(dir, "premier-compile.exe");
+  assert.ok(far.length >= 260);
+  fs.copyFileSync(COMPILER, far);
+  const file = cell("short.cell.ts", "  return 1;");
+  const ran = runCompiler(["check", file, "--json"], far);
+  assert.equal(ran.exitCode, 0, ran.stderr);
+  assert.equal(JSON.parse(ran.stdout).ok, true);
+  const res = premier(far, "check", file);
+  assert.equal(res.status, 0, res.stderr);
 });
 
 test("each diagnostic is printed once", () => {

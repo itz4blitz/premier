@@ -81,7 +81,8 @@ function compilerDied(bin: string, how: string, stderr: string): Error {
 /** Runs the compiler and hands back what it printed. Throws when it could not run, died, or printed more than 64 MiB. */
 export function runCompiler(args: string[], bin: string = resolveCompilerBinary()): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
   // Both streams are captured: an inherited stderr would reach the terminal once here and once from the caller.
-  const res = spawnSync(bin, args, { encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
+  // toNamespacedPath adds the \\?\ prefix on Windows so binaries at paths of 260+ characters still start (no-op elsewhere).
+  const res = spawnSync(path.toNamespacedPath(bin), args, { encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
   if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") {
     throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premier/cli does not read. Split the file into smaller cell files.`);
   }
@@ -122,7 +123,8 @@ export function compileFile(filePath: string, outPath?: string): CompilerEnvelop
 
 export function inspectFile(filePath: string, diffPath: string | null = null): CompilerEnvelope {
   const args = ["inspect", filePath, "--json"];
-  if (diffPath) args.push("--diff", diffPath);
+  // An empty path is passed on, so the compiler refuses it: dropped, the result would read as a comparison that passed.
+  if (diffPath !== null) args.push("--diff", diffPath);
   return envelope(args);
 }
 
@@ -131,8 +133,15 @@ export function inspectFile(filePath: string, diffPath: string | null = null): C
  * `previousPath` left in flight? `changes` says what differs (which checkpoints moved or hold other slots).
  * The runtime blocks such executions with PREMIER_E_VERSION_MISMATCH; this is the same check ahead of time.
  * On the command line: `premier inspect <file> --diff <previous>` exits 1 on a breaking change.
+ * Throws when `previousPath` is empty or missing. On a first deploy there is no previous build: do not call it.
  */
 export function checkDeploy(filePath: string, previousPath: string): { compatible: boolean; changes: string[] } {
+  if (typeof previousPath !== "string" || previousPath === "") {
+    throw new TypeError(
+      `checkDeploy needs the path of the previous build and got ${JSON.stringify(previousPath)}, so nothing would be compared. ` +
+        `On a first deploy, with no previous build to compare against, skip this check.`,
+    );
+  }
   const env = inspectFile(filePath, previousPath);
   return { compatible: env.ok, changes: env.diagnostics.map((d) => d.message) };
 }

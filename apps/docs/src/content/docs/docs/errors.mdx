@@ -63,8 +63,9 @@ The [compiler examples](/playground) show the exact output of the compiler for s
 | `PREMIER_E110` | `ctx.sleep` or `ctx.waitEvent` inside `ctx.all`, `ctx.race` or `ctx.map`. |
 | `PREMIER_E111` | A compensation that cannot be lifted out of the workflow: it uses `ctx`, or assigns to a captured variable. |
 | `PREMIER_E112` | A durable operation that is not awaited where it is made: written as a statement with no `await` (it would never run), kept in a variable, passed to a function, or made in a callback. Also an `async` function used as a branch of `ctx.all` or `ctx.race`, or as the `ctx.map` callback. Fix: `await ctx.step(...)`. To run several at once write them inline: `await ctx.all([ctx.step(...), ctx.step(...)])` or `await ctx.map(items, (item) => ctx.step("label", () => work(item)))`. For several steps per item use a `for (const item of items)` loop. `return ctx.step(...)` from the handler is allowed. |
-| `PREMIER_E113` | A function captures a variable that is declared inside a loop and changes, in a shape the compiler cannot give each pass its own copy of. Fix: declare the variable before the loop and reset it at the top of the loop body, or copy the value into a `const` inside the loop and use that in the function. |
-| `PREMIER_E114` | A name the compiled state machine uses for itself, as a binding or a reference in a handler: `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg`, `$cctx`. Fix: rename it. Also `arguments` in the handler: use the named parameters `(ctx, input)`. |
+| `PREMIER_E113` | A function in a loop body refers to a variable declared later in the loop body, or captures a loop variable that changes in a shape the compiler cannot isolate per pass. Fix: declare the variable above the function in the loop body, move it before the loop, or copy the value into a `const` inside the loop. |
+| `PREMIER_E114` | A name the compiled state machine uses for itself (`$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg`, `$cctx`) used in a handler. Private parameters and locals of nested callbacks are allowed except `$f` (reserved everywhere) and `$c` (reserved inside compensation handlers). Also `arguments` in the handler: use the named parameters `(ctx, input)`. |
+| `PREMIER_E115` | A JavaScript expression such as `a < b > (c)` in a `.js`/`.mjs`/`.jsx` file parses as TypeScript type arguments in the compiled `.ts` output. Fix: parenthesise the comparison, e.g. `(a < b) > (c)`. |
 | `PREMIER_E204` | `this` in a workflow body, including inside an arrow function such as a step callback. A function expression or a class in between has its own `this` and is accepted. |
 | `PREMIER_E211` | `for await` in a workflow body. |
 | `PREMIER_E231` | `return`, `break` or `continue` out of a `finally` block. (The same code is used for the lint below.) |
@@ -101,6 +102,7 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | `PREMIER_E_AI_BUDGET_EXCEEDED` | A `durableGenerate` reservation would take the execution over its AI budget. |
 | `PREMIER_E_UNCOMPILED_COMPENSATION` | A step was given a compensation function that the compiler did not lift. |
 | `PREMIER_E_UNCOMPILED_FRAME` | A `ctx` operation was awaited in code that was not compiled. |
+| `PREMIER_E_OP_NOT_AWAITED` | A durable operation was created (for example through an alias or helper) and never awaited or returned from `ctx.all`/`ctx.race`/`ctx.map`, or a non-operation value was passed as a fan-out branch. |
 | `PREMIER_E_PENDING_COMPENSATIONS` | `ctx.continueAsNew` was called while compensations were pending. |
 | `PREMIER_E_CDE_*` | A value could not be encoded or decoded. For example `PREMIER_E_CDE_UNSUPPORTED_TYPE` for a class instance, `PREMIER_E_CDE_SECRET_FORBIDDEN` for a `Secret`. |
 

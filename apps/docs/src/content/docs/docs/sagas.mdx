@@ -98,7 +98,7 @@ try {
 
 A `finally` block that runs during an unwind can sleep, wait for an event and retry with backoff, and the unwind continues afterwards. A `return` inside `finally` would replace a pending error, so the compiler refuses `return`, `break` and `continue` out of `finally` (`PREMIER_E231`).
 
-A cancellation requested while the workflow is waiting takes effect on its next turn. One requested while a rollback is already running, or after the execution ended, does nothing. Once a rollback has started it cannot be cancelled.
+A cancellation requested while the workflow is waiting takes effect on its next turn. One requested while an earlier cancellation is still running `finally` blocks, while a rollback is already running, or after the execution ended, does nothing. Once a rollback has started it cannot be cancelled. (A first cancellation that arrives while a normally entered `finally` block is running unwinds from that point like a throw.)
 
 ## Failure during a rollback
 

@@ -114,12 +114,12 @@ A call with an `idempotencyKey` runs once per cell for 24 hours. `premier.start`
 - A retry that arrives while the first call is still running waits for it and gets the same answer.
 - A call that threw is recorded too: the retry gets the same error and the method does not run again.
 - Built-in calls refused before they did anything are not recorded: bad arguments, an unknown method or workflow, an execution id that exists or is not found. A retry of one of those runs normally.
-- The same key with a different method or different arguments is refused with `PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED`.
+- The same key with a different method or different arguments is refused with `PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED`. Keyed call arguments are fingerprinted with CDE canonical encoding, so they must be CDE-encodable (no `__proto__`, `constructor`, or `prototype` keys, and depth at most 64); otherwise the call is refused with `PREMIER_E_RPC_ARGS` before running.
 - If the cell is evicted between a method's effect and the recording of its result, a retry runs the method again.
 
 ## Batches
 
-A batch holds at most 100 calls. The client splits a larger queue into several requests. A request that carries more is refused with `PREMIER_E_RPC_BATCH_TOO_LARGE` and none of its calls run.
+A batch holds at most 100 calls. The client splits a larger queue (or one whose UTF-8 JSON body exceeds `maxBodyBytes`, default 1 MiB) into sequential requests in call order. A request that carries more than 100 calls is refused with `PREMIER_E_RPC_BATCH_TOO_LARGE` and none of its calls run.
 
 A request body over 1 MiB (`maxRpcBodyBytes`) is refused with status 413 and `PREMIER_E_RPC_BODY_TOO_LARGE`.
 
@@ -134,7 +134,8 @@ A request body over 1 MiB (`maxRpcBodyBytes`) is refused with status 413 and `PR
 | `baseUrl` | `""` | Origin of the Worker. Requests go to `<baseUrl>/_premier/rpc`. |
 | `headers` | none | An object, or a function `(req) => headers` called with `{ method: "POST", pathname, body }`. May be async. |
 | `fetch` | global `fetch` | Replace it in tests. |
-| `batching` | `true` | Calls made in the same tick are sent as one request, at most 100 per request. |
+| `batching` | `true` | Calls made in the same tick are sent as one request, at most 100 calls and `maxBodyBytes` per request, sequentially in call order. |
+| `maxBodyBytes` | `1048576` (1 MiB) | Largest UTF-8 JSON batch body the client packs into one request (matches `maxRpcBodyBytes` on the cell). |
 
 `call(method, [input], options)` takes at most one argument in the array. Options:
 

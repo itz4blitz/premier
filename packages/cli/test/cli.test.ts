@@ -72,6 +72,50 @@ test("check, compile, inspect --diff and lock-verify run the compiler and pass i
   assert.equal(premier("lock-verify", good).status, 1, "a cell file is not a lock file");
 });
 
+test("inspect --diff with no previous file, or an argument the command does not know, is a usage error and not an OK", () => {
+  const good = cell("prev.cell.ts", `  const a = await ctx.step("a", () => input.n + 1);\n  return a;`);
+  const breaking = cell("next.cell.ts", `  const b = await ctx.step("first", () => input.n + 1);\n  return b;`);
+  assert.equal(premier("inspect", breaking, "--diff", good).status, 1, "the pair is a breaking change");
+
+  // An unset $PREV in a deploy script, unquoted and quoted, and --diff followed by another option.
+  for (const args of [["--diff"], ["--diff", ""], ["--diff", "--json"], ["--json", "--diff"]]) {
+    const res = premier("inspect", breaking, ...args);
+    assert.equal(res.status, 2, `premier inspect <file> ${args.join(" ")}\n${res.stdout}`);
+    assert.match(res.stderr, /--diff needs the previous file/);
+    assert.match(res.stderr, /first deploy/);
+    assert.equal(res.stdout, "");
+  }
+  // Spellings the compiler would ignore, which made the check pass without comparing.
+  for (const args of [[`--diff=${good}`], ["--dif", good], [good]]) {
+    const res = premier("inspect", breaking, ...args);
+    assert.equal(res.status, 2, `premier inspect <file> ${args.join(" ")}\n${res.stdout}`);
+    assert.ok(res.stderr.startsWith(`Unexpected argument: ${args[0]}\n`), res.stderr);
+    assert.equal(res.stdout, "");
+  }
+  // Missing or flag value for -o / --out is also a usage error.
+  for (const args of [["-o"], ["-o", ""], ["-o", "--json"], ["--out"], ["--out", ""], ["--out", "--json"]]) {
+    const res = premier("compile", good, ...args);
+    assert.equal(res.status, 2, `premier compile <file> ${args.join(" ")}\n${res.stdout}`);
+    assert.match(res.stderr, /needs an output file/);
+    assert.equal(res.stdout, "");
+  }
+  assert.equal(premier("check", good, "--verbose").status, 2);
+  // What worked before still does: --json before or after, -o and --out with a value.
+  assert.equal(premier("inspect", good, "--json", "--diff", good).status, 0);
+  assert.equal(premier("compile", good, "--out", path.join(TMP, "generated", "out.ts"), "--json").status, 0);
+});
+
+test("the release workflow gives npm tarball paths it reads as files and sets --tag for prereleases", () => {
+  const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
+  // `tarballs/x.tgz` is a GitHub repository to npm; only a leading `./` or `/` makes it a file.
+  const published = [...release.matchAll(/npm publish (\S+)/g)].map((m) => m[1]);
+  assert.ok(published.length > 0);
+  for (const arg of published) assert.match(arg, /^"\.\//, `npm publish ${arg}`);
+  // Prerelease versions must get --tag next while stable versions (even scoped/hyphenated names) get --tag latest.
+  assert.match(release, /case "\$\{id##\*@\}" in \*-\*\) tag=next ;; \*\) tag=latest ;; esac/);
+  assert.match(release, /npm publish "\.\/\$1" --access public --provenance --tag "\$tag"/);
+});
+
 test("PREMIER_COMPILE_BIN is looked at first", () => {
   const fake = path.join(TMP, "my-compiler");
   fs.writeFileSync(fake, "");

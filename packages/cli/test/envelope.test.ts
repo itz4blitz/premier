@@ -42,6 +42,19 @@ test("a file that cannot be read is an envelope with exit code 2 and an IO diagn
   assert.equal(verdict.changes.length, 1);
 });
 
+test("checkDeploy without a previous build is an error, never a pass that compared nothing", () => {
+  const good = write("prev.cell.ts", `  return await ctx.step("a", () => input.n + 1);`);
+  const breaking = write("next.cell.ts", `  const x = await ctx.step("first", () => input.n + 1);\n  return await ctx.step("second", () => x);`);
+  assert.equal(checkDeploy(breaking, good).compatible, false, "the pair is a breaking change");
+  // What an unset variable in a build script hands over: process.env.PREVIOUS_BUILD, or `${PREVIOUS_BUILD ?? ""}`.
+  for (const none of ["", undefined, null]) {
+    assert.throws(() => checkDeploy(breaking, none as unknown as string), (e: Error) => e instanceof TypeError && /previous build/.test(e.message) && /first deploy/.test(e.message), `checkDeploy(file, ${JSON.stringify(none)})`);
+  }
+  // inspectFile takes no previous file by design, but an empty one that was passed is not the same as none.
+  assert.equal(inspectFile(breaking, "").ok, false);
+  assert.equal(inspectFile(breaking).ok, true);
+});
+
 test("runCompiler reports the exit code and keeps stdout when the compiler fails", () => {
   const res = runCompiler(["frobnicate", "--json"]);
   assert.equal(res.ok, false);

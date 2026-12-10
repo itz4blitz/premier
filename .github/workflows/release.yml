@@ -160,7 +160,8 @@ jobs:
             if npm view "$id" version > /dev/null 2>&1; then
               echo "$id is already published"
             else
-              npm publish "$1" --access public --provenance
+              case "${id##*@}" in *-*) tag=next ;; *) tag=latest ;; esac
+              npm publish "./$1" --access public --provenance --tag "$tag"
             fi
           }
           # The compiler packages first, so @premier/cli never points at one that is not there yet.
