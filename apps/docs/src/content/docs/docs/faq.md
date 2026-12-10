@@ -1,6 +1,6 @@
 ---
 title: FAQ
-description: Answers to common questions about what Premier does today and what it does not do yet.
+description: Answers to common questions about Premier's replay-free architecture, provider-agnostic SQLite runtime, Cloudflare Durable Objects flagship target, and v0.1 status.
 ---
 
 ## 1. Can I install it from npm?
@@ -39,9 +39,9 @@ No. `durableGenerate` from `@premierdev/ai` wraps a model call that you provide 
 
 ## 8. Does each workflow get its own database?
 
-Each cell does. A cell is one Durable Object with one SQLite database, and it can hold many executions. Which cell a request goes to is your choice: the Worker routes by the `x-premier-cell` header, or by a function you pass. `ctx.mutate` lets a workflow read and write tables in its cell's database in the same transaction as its checkpoint.
+Each cell does. A cell is an isolated runtime instance with one SQLite database and one alarm—on the flagship Cloudflare Durable Objects target, one Durable Object—and it can hold many executions. Which cell a request goes to is your choice: `createPremierWorkerHandler` routes by the `x-premier-cell` header, or by a function you pass. `ctx.mutate` lets a workflow read and write tables in its cell's database in the same transaction as its checkpoint.
 
-A cell runs on one thread. Each execution runs one turn at a time. Different executions can be in a turn at once, interleaving while their steps wait on I/O. A cell keeps every finished execution, so its storage grows. It is subject to Cloudflare's limits for a Durable Object. The project has not measured throughput or cost.
+A cell runs on one thread. Each execution runs one turn at a time. Different executions can be in a turn at once, interleaving while their steps wait on I/O. A cell keeps every finished execution, so its storage grows. When running on Cloudflare Durable Objects, it is subject to Cloudflare's limits for a Durable Object. The project has not measured throughput or cost.
 
 ## 9. Can I query across cells?
 
@@ -49,14 +49,18 @@ No. There is no cross-cell query, no export pipeline and no analytics integratio
 
 ## 10. Am I tied to Cloudflare?
 
-For production, today, yes: a SQLite Durable Object is the only target. The runtime reaches storage through one interface, and the test harness implements it on `node:sqlite`, but no adapter exists for another production host. Self-hosting is described in a design document and has no code. See [Where does it run?](/docs/where-it-runs).
+Architecturally, no — in v0.1 out of the box, **Cloudflare Durable Objects** is the flagship and only built-in production target.
+
+The Rust compiler (`@premierdev/cli`) emits plain TypeScript with zero Cloudflare imports, and `PremierCellRuntime` talks to storage exclusively through the minimal `DoStorageAdapter` interface in `packages/runtime/src/schema.ts` (SQLite + KV + `transactionSync` + `setAlarm`). Two implementations ship in v0.1: `createWorkerdStorageAdapter` / `createPremierCellClass` for Cloudflare Durable Objects, and the in-memory `node:sqlite` adapter in `@premierdev/testing` for local Node tests.
+
+No built-in adapters ship in v0.1 for Postgres, AWS, Fly, or self-hosted clusters (self-hosting is described in a design document with no code). If you want another host today, you would need to implement `DoStorageAdapter` and supply single-writer routing and wake alarms yourself. See [Where does it run?](/docs/where-it-runs).
 
 ## 11. What exists today and what is planned?
 
-**Exists:** the compiler (`check`, `compile`, `inspect`, `lock-verify`), the runtime with checkpoints, steps, waits, fan-out and compensations, the signed RPC route and client, the test harness, the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a scaffolder.
+**Exists:** the compiler (`@premierdev/cli`: `check`, `compile`, `inspect`, `lock-verify`), the provider-agnostic SQLite runtime (`PremierCellRuntime` + `DoStorageAdapter`) with checkpoints, steps, waits, fan-out and compensations, the flagship Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), the signed RPC route and client, the Node `node:sqlite` test harness (`@premierdev/testing`), the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a scaffolder.
 
 **Partly:** lints for determinism, secrets and SQL, with stated limits; WebSocket channel helpers that no route serves; a minimal language server.
 
-**Planned, with no code:** a type oracle, state migrations, self-hosting, streaming RPC, schedules as a primitive, search, webhooks, uploads, authentication, observability, compression and spillover of large values.
+**Planned, with no code:** built-in production adapters outside Cloudflare (Postgres, AWS, Fly, self-hosted clusters), a type oracle, state migrations, streaming RPC, schedules as a primitive, search, webhooks, uploads, authentication, observability, compression and spillover of large values.
 
 The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) has the table.

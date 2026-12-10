@@ -1,6 +1,8 @@
 # Premier
 
-Premier is a compiler and a runtime for long-running TypeScript functions. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The compiler (Rust, built on the Oxc parser) turns it into a state machine, and the runtime (TypeScript) stores that machine's live variables in the SQLite database of a Cloudflare Durable Object at each checkpoint. After a crash, a restart or a seven-day wait, the function continues from the last checkpoint instead of running again from the top. Steps can carry a `compensate` function, and the runtime runs those in reverse order when a later step fails.
+Premier is a provider-agnostic, replay-free durable execution compiler and SQLite runtime for TypeScript. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The compiler (Rust, `@premierdev/cli`, built on the Oxc parser) lowers it into a plain TypeScript state machine, and the runtime (`@premierdev/runtime`) stores that machine's live variables in SQLite at each checkpoint through a minimal pluggable `DoStorageAdapter` interface (SQLite + KV + single alarm). After a crash, a restart or a seven-day wait, the function continues directly from the last checkpoint instead of replaying from the top. Steps can carry a `compensate` function, and the runtime runs those in reverse order when a later step fails.
+
+**Cloudflare Durable Objects** is Premier's flagship first-class production target (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), and `@premierdev/testing` runs the exact same runtime locally in Node on `node:sqlite`.
 
 ```ts
 import { premier } from "@premierdev/core";
@@ -37,11 +39,11 @@ Early v0.1. Read this before anything else:
 | --- | --- |
 | Compiler | `premier check`, `compile`, `inspect` and `lock-verify`. Compiles `const X = premier.durable({ name: "x" }, async (ctx, input) => { ... })` into a TypeScript module that holds a `switch ($f.$pc)` state machine, including loops, `try`/`catch`/`finally` and functions that capture the handler's variables. A construct it cannot compile is refused with a diagnostic and no output is written. |
 | Durable operations | `ctx.step` (with `compensate`, `retry` and `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent` (with a timeout), `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
-| Runtime (`@premierdev/runtime`) | Checkpoints in SQLite, written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
+| Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` built on the minimal `DoStorageAdapter` interface (`packages/runtime/src/schema.ts`: SQLite + KV + `transactionSync` + `setAlarm`). Checkpoints are written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame without replay. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
 | Rollback | Compensations run in reverse order when a workflow fails or is cancelled. The rollback itself is stored, so it continues after a restart. |
-| Cloudflare layer | `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. Given the same key ring, the Worker handler refuses an unsigned request before any Durable Object is reached. |
+| Cloudflare Durable Objects adapter (flagship target) | `createWorkerdStorageAdapter`, `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object as a first-class host for `PremierCellRuntime`. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. Given the same key ring, the Worker handler refuses an unsigned request before any Durable Object is reached. |
 | Client (`@premierdev/client`) | `createPremierClient().call(method, [input], options)` with request batching, idempotency keys and Standard Schema validation. |
-| Test harness (`@premierdev/testing`) | `createTestRuntime` runs compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
+| Test harness (`@premierdev/testing`) | `createTestRuntime` implements `DoStorageAdapter` on in-memory `node:sqlite` to run compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
 | Codec (`@premierdev/cde`) | Deterministic CBOR `encode` and `decode` with three profiles. Used for every checkpoint. |
 | Secrets & signing | `ctx.secret(name)` stores the name, not the value. The value is only readable inside a step. `sealRef` and `verifySealedRef` make and check HMAC-SHA256 tokens (signed, not encrypted; the payload is readable by anyone who holds it). `generateSigningKeyPair`, `signManifest`, and `verifyManifest` provide native WebCrypto `ML-DSA-65` (NIST FIPS 204) post-quantum manifest signing. |
 | AI ledger (`@premierdev/ai`) | `durableGenerate` stores the output of a model call once and books its cost against a per-execution budget. You pass the function that calls the model. Premier does not call a model itself. |
@@ -70,7 +72,7 @@ These appear in the design documents and have no code in this repository:
 - A type oracle and any check that needs TypeScript types.
 - `types.lock` generation, state migrations and `premier.upgrade`.
 - `premier dev`, `premier deploy`, `premier serve`, `premier replay`, `premier doctor` and `premier.config.ts`.
-- Self-hosting outside Cloudflare.
+- Built-in adapters for other production hosts (Postgres, AWS, Fly, etc.) and self-hosted clustering outside Cloudflare. The compiler and runtime core are provider-agnostic via `DoStorageAdapter`, so custom adapters can be implemented, but only the Cloudflare Durable Objects adapter and the Node `node:sqlite` test harness ship in v0.1.
 - Streaming RPC, and channels reachable from the client.
 - Checkpoint compression and spillover of large values to object storage.
 - Outbox and inbox tables, facets and containers.

@@ -1,12 +1,12 @@
 ---
 title: How It Works
-description: What the compiler emits, what the runtime stores at each checkpoint, how a turn runs and how a restart continues from it.
+description: "How Premier's provider-agnostic compiler and SQLite runtime work: emitted state machines, the DoStorageAdapter boundary, checkpoint turns, and replay-free restarts."
 ---
 
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
 import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
 
-Premier has two halves. A compiler turns a `premier.durable` function into a state machine. A runtime runs that state machine inside a cell and stores its state in SQLite after every checkpoint.
+Premier has two halves, both decoupled from any single cloud provider. A Rust compiler (`@premierdev/cli`) turns a `premier.durable` function into a plain TypeScript state machine. A runtime (`@premierdev/runtime`) runs that state machine inside a cell and stores its state in SQLite after every checkpoint through the minimal `DoStorageAdapter` interface (`packages/runtime/src/schema.ts`). **Cloudflare Durable Objects** is the flagship first-class host (`createWorkerdStorageAdapter` / `createPremierCellClass`), and `@premierdev/testing` runs the same runtime in Node on `node:sqlite`.
 
 ## 1. What the compiler emits
 
@@ -58,6 +58,8 @@ The animation shows the order of events for one step, and for a crash during a s
 
 ## 3. What is stored
 
+`PremierCellRuntime` never calls cloud-provider storage APIs directly. All persistence goes through `DoStorageAdapter` (`packages/runtime/src/schema.ts`: SQLite `exec`/`run`/`get`/`all`, a small KV store for the schema watermark, `transactionSync`, and `setAlarm`). On the flagship Cloudflare Durable Objects target, `createWorkerdStorageAdapter` bridges `ctx.storage.sql` and `ctx.storage.kv` into `DoStorageAdapter`; in tests, `@premierdev/testing` backs the same interface with `node:sqlite`.
+
 Everything lives in the cell's SQLite database, in tables whose names start with `_premier_`. Schema version 5 creates 13 of them (`RUNTIME_CORE_DDL` in `packages/runtime/src/schema.ts`):
 
 | Table | Holds |
@@ -80,7 +82,7 @@ The design documents describe a larger 21-table schema. The code has the 13 abov
 
 ## 4. A restart
 
-When the Durable Object is evicted or the process dies, everything in memory is gone and nothing else is lost. On the next request or alarm:
+When the cell's host is evicted (for example, a Cloudflare Durable Object going idle) or the process dies, everything in memory is gone and nothing else is lost. On the next request or alarm:
 
 1. The cell is constructed again and sets its alarm from the stored wake times.
 2. For each execution that is due, the runtime checks that the registered workflow's replay hash matches the one stored with the execution. If not, the execution becomes `BLOCKED` and nothing runs.
@@ -97,6 +99,6 @@ No earlier step is visited, and there is no history to replay.
 
 ## 6. What exists and what does not
 
-**In the code:** the compiler and its four commands, the runtime described on this page, compensations, the signed RPC route, the client, the test harness, the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a project scaffolder.
+**In the code:** the compiler (`@premierdev/cli`) and its four commands, the provider-agnostic runtime (`PremierCellRuntime` + `DoStorageAdapter`) described on this page, the flagship Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter` / `createPremierCellClass` / `createPremierWorkerHandler`), compensations, the signed RPC route, the client, the Node `node:sqlite` test harness, the codec, cron and rate-limit functions, the AI ledger, a Vite plugin and a project scaffolder.
 
-**Only in design documents:** a type oracle, state migrations, self-hosting, streaming RPC, channels reachable from the client, compression and spillover of large values, schedules, search, webhooks, uploads, authentication, and observability. The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) keeps the list.
+**Only in design documents:** built-in adapters for other production hosts (Postgres, AWS, Fly, etc.) and self-hosted clustering, a type oracle, state migrations, streaming RPC, channels reachable from the client, compression and spillover of large values, schedules, search, webhooks, uploads, authentication, and observability. The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) keeps the list.

@@ -1,26 +1,28 @@
 # Premier (premier.dev)
 
-> A compiler (Rust) and runtime (TypeScript) that turn async TypeScript functions into resumable state machines stored in the SQLite database of a Cloudflare Durable Object. Early v0.1. Not published to npm. Not run in production. MIT OR Apache-2.0.
+> Provider-agnostic, replay-free TypeScript durable execution compiler (Rust) and SQLite runtime (TypeScript). Compiles async TypeScript functions into resumable state machines backed by a minimal pluggable DoStorageAdapter interface (SQLite + KV + single alarm). Cloudflare Durable Objects is the flagship first-class production target; Node node:sqlite powers local tests. Early v0.1. Not published to npm. Not run in production. MIT OR Apache-2.0.
 
 ## Status
 - Nothing is on npm. `npx create-premier` and `npm install @premierdev/*` do not work yet. Run it from a clone: see the quickstart.
-- Tested in Node on node:sqlite and in workerd through miniflare. `cf dev` and `cf deploy` are not run by the project's tests.
+- Shipped adapters in v0.1: the first-class Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter` / `createPremierCellClass` / `createPremierWorkerHandler`, tested in workerd through miniflare) and the in-memory `node:sqlite` test harness (`@premierdev/testing`). `cf dev` and `cf deploy` are not run by the project's tests.
+- Built-in production adapters for Postgres, AWS, Fly, or self-hosted clusters do not ship in v0.1. The compiler emits plain TypeScript and `PremierCellRuntime` talks only to `DoStorageAdapter` (`packages/runtime/src/schema.ts`), so custom hosts are possible, but only Cloudflare Durable Objects ships as a production target today.
 - The documents under docs/adr and docs/specs in the repository are design documents. Each starts with a banner that says how much of it is implemented.
 
 ## Packages in the repository (version 0.1.0, unpublished)
 - `@premierdev/core`: `premier.durable`, `premier.error`, `Secret`, `SecretRef`, `SealedRef`, the `DurableContext` type
 - `@premierdev/cde`: deterministic CBOR codec, `encode(value, profile)` and `decode(bytes, profile)`
-- `@premierdev/runtime`: `PremierCellRuntime`, `createPremierCellClass`, `createPremierWorkerHandler`, `sealRef`/`verifySealedRef` (signed, not encrypted), `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
+- `@premierdev/runtime`: provider-agnostic `PremierCellRuntime` and `DoStorageAdapter` contract (`packages/runtime/src/schema.ts`), flagship Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), `sealRef`/`verifySealedRef` (signed, not encrypted), `signRpcRequest`/`verifyRpcRequest`, `parseCron`/`nextCronFireUtcMs`, `evaluateGcra`
 - `@premierdev/ai`: `durableGenerate` (stores a model call's output once and books its cost; you supply the function that calls the model)
 - `@premierdev/client`: `createPremierClient().call` (batched JSON RPC to `POST /_premier/rpc`, idempotency keys, Standard Schema validation). No channel or stream API.
-- `@premierdev/testing`: `createTestRuntime`, `verifyCrashSafety`, `createMockCloudflareDoState`
+- `@premierdev/testing`: `createTestRuntime` (implements `DoStorageAdapter` on in-memory `node:sqlite`), `verifyCrashSafety`, `createMockCloudflareDoState`
 - `@premierdev/cli`: the `premier` command (`check`, `compile`, `inspect`, `lock-verify`)
 - `@premierdev/vite`: compiles `*.cell.ts` and `*.durable.ts` in Vite server builds
 - `create-premier`: project scaffolder
 
 ## Not implemented (design documents only)
+- Built-in adapters for Postgres, AWS, Fly, or self-hosted clusters (custom `DoStorageAdapter` hosts are up to the user today; self-hosted clustering is a design document only)
 - Type oracle, `types.lock` generation, state migrations, `premier.upgrade`
-- `premier dev`, `premier deploy`, `premier serve`, self-hosting
+- `premier dev`, `premier deploy`, `premier serve`
 - Streaming RPC, WebSocket channels reachable from the client
 - Schedules and limiters as workflow primitives, webhooks, uploads, search, authentication, observability
 

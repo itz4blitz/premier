@@ -1,6 +1,6 @@
 ---
 title: Why Premier?
-description: How resuming from a compiled checkpoint differs from a job queue and from replay, what Premier does today, and when not to use it.
+description: How Premier's provider-agnostic, replay-free compiled checkpoint model differs from job queues and replay engines, what ships in v0.1, and when not to use it.
 ---
 
 import ReplayVsBookmark from "../../../components/ReplayVsBookmark.astro";
@@ -35,6 +35,7 @@ What does not follow automatically:
 2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime runs the compensations of finished steps in reverse order, and the rollback itself survives a restart. See [Undo and rollback](/docs/sagas).
 3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` crashes a workflow at three points around each step you name and checks that it still ends with the same result. See [Testing](/docs/testing).
 4. **A deploy check.** `premier inspect <new> --diff <previous>` reports whether a new build can resume what the previous one stored. At run time an execution that does not match its build is blocked instead of run.
+5. **A provider-agnostic compiler and storage boundary.** `@premierdev/cli` emits plain TypeScript with zero cloud imports, and `PremierCellRuntime` talks to storage solely through the minimal `DoStorageAdapter` interface in `packages/runtime/src/schema.ts`. Cloudflare Durable Objects is the flagship first-class production target (`createWorkerdStorageAdapter` / `createPremierCellClass`), and `@premierdev/testing` runs the same runtime on `node:sqlite`.
 
 ## Comparison of the approaches
 
@@ -47,6 +48,7 @@ This table compares designs, not products. The Premier column lists only what is
 | **Your data and the flow's progress** | Committed separately unless you build it | Committed separately | `ctx.mutate` commits both in one transaction, for data in the cell's SQLite |
 | **Changing code while flows wait** | You handle it | Version markers in workflow code | Replay hash; mismatched executions are blocked, no migration |
 | **Undo** | Hand-written | Hand-written or a saga helper | `compensate` on a step, reverse order |
+| **Runtime & host boundary** | Your queue and database | Dedicated engine cluster or hosted service | Provider-agnostic compiler + `DoStorageAdapter` (SQLite); Cloudflare Durable Objects is the flagship v0.1 production adapter, Node `node:sqlite` for tests |
 | **Languages** | Any | Depends on the engine | TypeScript only |
 | **Maturity** | Established | Established | Early v0.1, not published |
 
@@ -55,6 +57,6 @@ This table compares designs, not products. The Premier column lists only what is
 - **You need something that runs in production today.** Premier is early and unpublished. Use an established engine.
 - **Your services are not TypeScript.** Premier compiles TypeScript only.
 - **You only need fire-and-forget jobs.** One webhook or one image resize with no state between steps is simpler on a plain queue.
-- **You cannot run on Cloudflare.** Durable Objects are the only production target. Self-hosting is a design document, not code.
+- **You need a built-in production adapter outside Cloudflare today.** Although the compiler and runtime core are provider-agnostic via `DoStorageAdapter`, Cloudflare Durable Objects is the only production adapter shipped in v0.1 (Postgres, AWS, Fly, and self-hosted clusters do not ship yet). Running on another host today requires writing and operating your own `DoStorageAdapter` host.
 - **Your workflow data must live in a shared relational database.** Premier keeps state per cell. `ctx.mutate` covers the cell's own SQLite, not an external database.
-- **You need long CPU-heavy jobs.** A step runs inside a Durable Object and is bound by its limits. Call out to a service built for that work from a step.
+- **You need long CPU-heavy jobs.** A step runs inside the cell's host (on the flagship Cloudflare Durable Objects target, it is bound by Durable Object CPU limits). Call out to a service built for that work from a step.
