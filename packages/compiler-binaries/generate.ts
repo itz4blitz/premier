@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Writes the per-platform compiler packages (`@premier/compiler-<os>-<cpu>`) next to this file. Each one holds only
 // the native `premier-compile` binary, which the release workflow (or scripts/pack-smoke.ts) puts in place before
-// packing; the binary itself is never committed. `@premier/cli` lists them all as optionalDependencies, so an install
+// packing, and the two licence texts; the binary itself is never committed. `@premier/cli` lists them all as optionalDependencies, so an install
 // brings the one whose `os` and `cpu` match.
 // Run it after changing TARGETS or the version: node packages/compiler-binaries/generate.ts
 
@@ -33,9 +33,10 @@ export function platformPackageFiles(): Record<string, string> {
       homepage: "https://premier.dev",
       os: [os],
       cpu: [cpu],
-      // shortcut: the Linux binaries are built against glibc only, add musl packages when Alpine support is needed
-      ...(os === "linux" ? { libc: ["glibc"] } : {}),
-      files: [binaryName(os)],
+      // No "libc": the release workflow links the Linux binaries statically against musl, so one runs on glibc and on Alpine.
+      files: [binaryName(os), "LICENSE-MIT", "LICENSE-APACHE"],
+      // The licence texts are copied in for the pack and removed after it, as in every other package.
+      scripts: { prepack: "node ../../../scripts/pack-licences.ts", postpack: "node ../../../scripts/pack-licences.ts --remove" },
       publishConfig: { access: "public" },
     };
     files[`${target}/package.json`] = JSON.stringify(manifest, null, 2) + "\n";

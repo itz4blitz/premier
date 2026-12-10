@@ -70,18 +70,21 @@ export async function riskModel(opts: { prompt?: string }) {
 }
 `;
 
-const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type CompiledWorkflow } from "@premier/runtime";
+const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type CompiledWorkflow, type KeyRing } from "@premier/runtime";
 import { RefundAgent } from "./generated/refund.compiled.ts";
+
+const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
+  typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined;
 
 // The Durable Object that runs the workflow. Callers of POST /_premier/rpc must sign their requests with
 // PREMIER_RPC_KEY (see signRpcRequest in @premier/runtime); until that secret is set, every call is answered 401.
 export const RefundCell = createPremierCellClass({
   workflows: [RefundAgent as unknown as CompiledWorkflow], // the compiled module is not typed as one yet
-  rpcKeyRing: (env) => (typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined),
+  rpcKeyRing,
 });
 
-// The Worker: forwards each request to the cell named by its x-premier-cell header ("default" without one).
-export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL" });
+// The Worker: checks the signature, then forwards the request to the cell named by its x-premier-cell header.
+export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcKeyRing });
 `;
 
 const TEST = `import assert from "node:assert/strict";

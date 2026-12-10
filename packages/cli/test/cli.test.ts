@@ -94,9 +94,15 @@ test("the platform compiler packages on disk are what the generator writes, and 
   assert.deepEqual(Object.keys(cli.optionalDependencies).sort(), TARGETS.map((t) => `@premier/compiler-${t}`).sort());
   const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
   assert.deepEqual([...release.matchAll(/\{ target: ([a-z0-9-]+),/g)].map((m) => m[1]).sort(), [...TARGETS].sort(), "the release workflow builds a binary for every platform package");
+  // Only the last job, publish, can read the npm token or ask for an OIDC token, and it installs and builds nothing.
+  const [building, publishing] = release.replace(/^\s*#.*$/gm, "").split(/^  publish:$/m);
+  assert.ok(publishing, "the release workflow has a publish job");
+  assert.doesNotMatch(building, /secrets\.|id-token|NPM_TOKEN|NODE_AUTH_TOKEN/);
+  assert.match(publishing, /id-token: write/);
+  assert.doesNotMatch(publishing, /pnpm|actions\/checkout|npm (install|ci)|cargo/);
   for (const target of TARGETS) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, target, "package.json"), "utf8")) as { os: string[]; cpu: string[]; files: string[] };
     assert.deepEqual([pkg.os.join(), pkg.cpu.join()], target.split("-"));
-    assert.deepEqual(pkg.files, [pkg.os[0] === "win32" ? "premier-compile.exe" : "premier-compile"]);
+    assert.deepEqual(pkg.files, [pkg.os[0] === "win32" ? "premier-compile.exe" : "premier-compile", "LICENSE-MIT", "LICENSE-APACHE"]);
   }
 });

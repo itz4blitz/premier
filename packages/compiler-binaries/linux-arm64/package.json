@@ -15,12 +15,15 @@
   "cpu": [
     "arm64"
   ],
-  "libc": [
-    "glibc"
-  ],
   "files": [
-    "premier-compile"
+    "premier-compile",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
+  "scripts": {
+    "prepack": "node ../../../scripts/pack-licences.ts",
+    "postpack": "node ../../../scripts/pack-licences.ts --remove"
+  },
   "publishConfig": {
     "access": "public"
   }

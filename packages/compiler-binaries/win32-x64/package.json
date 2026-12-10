@@ -16,8 +16,14 @@
     "x64"
   ],
   "files": [
-    "premier-compile.exe"
+    "premier-compile.exe",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
+  "scripts": {
+    "prepack": "node ../../../scripts/pack-licences.ts",
+    "postpack": "node ../../../scripts/pack-licences.ts --remove"
+  },
   "publishConfig": {
     "access": "public"
   }

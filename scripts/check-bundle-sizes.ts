@@ -32,8 +32,9 @@ const GATES: Gate[] = [
   { name: "@premier/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
   { name: "@premier/runtime", dir: "runtime", platform: "node", maxGzipBytes: 24_300, forbid: ["PRAGMA user_version"] },
   { name: "@premier/testing", dir: "testing", platform: "node", maxGzipBytes: 20_000, forbid: ["PRAGMA user_version"] },
-  { name: "@premier/cli", dir: "cli", platform: "node", maxGzipBytes: 1_800, forbid: NO_EVAL },
-  { name: "@premier/vite", dir: "vite", platform: "node", maxGzipBytes: 1_350, forbid: NO_EVAL },
+  // Measured again after the wrapper learned to report a compiler that dies or prints too much: cli 2023, vite 1630.
+  { name: "@premier/cli", dir: "cli", platform: "node", maxGzipBytes: 2_300, forbid: NO_EVAL },
+  { name: "@premier/vite", dir: "vite", platform: "node", maxGzipBytes: 1_850, forbid: NO_EVAL },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
 ];
 

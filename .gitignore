@@ -21,3 +21,7 @@ target/
 Thumbs.db
 *.swp
 *.swo
+
+# Licence copies made by prepack, removed by postpack
+packages/**/LICENSE-MIT
+packages/**/LICENSE-APACHE

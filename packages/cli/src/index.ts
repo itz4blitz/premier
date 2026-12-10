@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premier/cli - Programmatic bridge to native Rust `premier-compile` + wrangler.jsonc emitter (ADR-0019)
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -65,41 +65,65 @@ export function resolveCompilerBinary(): string {
   );
 }
 
-export function runCompiler(args: string[]): { ok: boolean; exitCode: number; stdout: string; stderr?: string } {
+// The most the compiler may print for one file. Its JSON result is about 16 times the size of workflow source,
+// so this is some megabytes of source in one file; Node's default of 1 MiB was passed by about 1,500 lines.
+const MAX_OUTPUT_MIB = 64;
+
+function compilerDied(bin: string, how: string, stderr: string): Error {
+  return new Error(
+    `The Premier compiler at ${bin} ${how}.\n` +
+      (stderr.trim() ? `${stderr.trim()}\n` : "") +
+      `The binary does not run on this machine, or it crashed. Reinstall @premier/cli so that the compiler package for ` +
+      `this platform is installed, or set PREMIER_COMPILE_BIN to a premier-compile binary that runs here.`,
+  );
+}
+
+/** Runs the compiler and hands back what it printed. Throws when it could not run, died, or printed more than 64 MiB. */
+export function runCompiler(args: string[], bin: string = resolveCompilerBinary()): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
+  // Both streams are captured: an inherited stderr would reach the terminal once here and once from the caller.
+  const res = spawnSync(bin, args, { encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
+  if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") {
+    throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premier/cli does not read. Split the file into smaller cell files.`);
+  }
+  // An error here means the binary never started (missing, not executable, wrong platform).
+  if (res.error) throw new Error(`Could not run the Premier compiler at ${bin}: ${res.error.message}`);
+  // The compiler exits 0, 1 or 2, and on 1 or 2 it prints why. A signal, any other status, or a failure with
+  // nothing printed is the loader or a crash.
+  if (res.status === null) throw compilerDied(bin, `was stopped by ${res.signal}`, res.stderr);
+  const silent = res.status !== 0 && !res.stdout && !res.stderr;
+  if (res.status > 2 || silent) {
+    // Windows reports a failed start as a 32-bit status, which only reads as one in hex.
+    const hex = res.status > 255 ? ` (0x${res.status.toString(16).toUpperCase()}${res.status === 0xc0000135 ? ": Windows could not find a DLL it needs" : ""})` : "";
+    throw compilerDied(bin, `exited with status ${res.status}${hex}${silent ? " and printed nothing" : ""}`, res.stderr);
+  }
+  return { ok: res.status === 0, exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
+function envelope(args: string[]): CompilerEnvelope {
   const bin = resolveCompilerBinary();
+  const res = runCompiler(args, bin);
   try {
-    const stdout = execFileSync(bin, args, { encoding: "utf8" });
-    return { ok: true, exitCode: 0, stdout };
-  } catch (err) {
-    const e = err as { status?: number | null; stdout?: unknown; stderr?: unknown; code?: unknown; message?: string };
-    // No exit status means the binary never ran (missing, not executable, wrong platform).
-    if (typeof e.status !== "number") throw new Error(`Could not run the Premier compiler at ${bin}: ${e.message ?? String(e.code)}`);
-    return {
-      ok: false,
-      exitCode: e.status ?? 1,
-      stdout: String(e.stdout ?? ""),
-      stderr: String(e.stderr ?? ""),
-    };
+    return JSON.parse(res.stdout) as CompilerEnvelope;
+  } catch {
+    // With --json the compiler always prints an envelope, so anything else means it died before it could.
+    throw compilerDied(bin, `exited with status ${res.exitCode} without printing a result`, res.stderr);
   }
 }
 
 export function checkFile(filePath: string): CompilerEnvelope {
-  const res = runCompiler(["check", filePath, "--json"]);
-  return JSON.parse(res.stdout) as CompilerEnvelope;
+  return envelope(["check", filePath, "--json"]);
 }
 
 export function compileFile(filePath: string, outPath?: string): CompilerEnvelope {
   const args = ["compile", filePath, "--json"];
   if (outPath) args.push("-o", outPath);
-  const res = runCompiler(args);
-  return JSON.parse(res.stdout) as CompilerEnvelope;
+  return envelope(args);
 }
 
 export function inspectFile(filePath: string, diffPath: string | null = null): CompilerEnvelope {
   const args = ["inspect", filePath, "--json"];
   if (diffPath) args.push("--diff", diffPath);
-  const res = runCompiler(args);
-  return JSON.parse(res.stdout) as CompilerEnvelope;
+  return envelope(args);
 }
 
 /**

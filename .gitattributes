@@ -1,0 +1,5 @@
+# Every text file is checked out with LF on every platform: tests compare generated files byte for byte,
+# and a shebang line ending in CR does not run. This overrides a machine's core.autocrlf.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
