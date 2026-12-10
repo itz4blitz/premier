@@ -1,0 +1,75 @@
+---
+title: Where Does It Run?
+description: "Can you only use Premier with Cloudflare? An honest breakdown of local Node, production hosting, calling from any stack, and self-hosting."
+---
+
+**Short answer: No, you do not have to move your whole app to Cloudflare, and local development needs zero Cloudflare account. For managed production today (`v0.1`), Premier deploys to Cloudflare Durable Objects because it is the only platform that gives every workflow its own zero-ops SQLite database and `$0` idle sleep.**
+
+Here is the honest breakdown of how Premier runs in development, in production today, and with your existing stack.
+
+## 1. Local Development & CI: Pure Node.js (Zero Cloud Account)
+
+You do not need a Cloudflare account, Docker Compose, or Redis to build and test Premier workflows.
+
+`@premier/testing` runs your compiled workflows directly on Node's built-in `node:sqlite` in under 20 ms, with a virtual clock and crash simulator included:
+
+```ts title="test/local.test.ts"
+import { createTestRuntime } from "@premier/testing";
+import { Onboarding } from "../src/generated/onboarding.compiled.ts";
+
+// Runs 100% locally in Node.js with zero cloud credentials
+const rt = await createTestRuntime();
+const handle = await rt.start(Onboarding, { userId: "u_1", email: "dev@example.com" });
+await rt.clock.advance("14d");
+await handle.result();
+rt.close();
+```
+
+## 2. Calling From Any App (Next.js, Vercel, Railway, Mobile)
+
+You do **not** have to host your website, API, or main database on Cloudflare to use Premier.
+
+Host your frontend on Vercel, your Postgres on Supabase or Neon, or your API on Railway/Fly.io, and trigger Premier workflows over standard HTTP or WebSockets using `@premier/client`:
+
+```ts title="your-nextjs-or-express-app.ts"
+import { createPremierClient } from "@premier/client";
+
+const workflows = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: { authorization: `Bearer ${process.env.PREMIER_TOKEN}` },
+});
+
+// Start a durable workflow from any backend or browser (returns immediately)
+await workflows.call(
+  "premier.start",
+  [{ executionId: "checkout:ord_42", workflow: "checkout", input: { orderId: "ord_42" } }],
+  { idempotencyKey: "checkout:ord_42" },
+);
+```
+
+## 3. Managed Production Today (`v0.1`): Cloudflare Workers + Durable Objects
+
+When you deploy Premier itself (`npx cf deploy`), `v0.1` runs each Cell on a Cloudflare SQLite Durable Object.
+
+Why Cloudflare first?
+
+- **Zero cluster ops:** No Kubernetes, no Postgres connection pools, no Redis failover to manage.
+- **True `$0` idle sleep:** A workflow paused for 30 days costs nothing while waiting.
+- **Single-writer SQLite built in:** Cloudflare guarantees only one instance of `order:42` runs at a time, eliminating distributed locking bugs automatically.
+- **Free edge WebSockets:** Open WebSockets hibernate at `$0` compute while answering `ping`/`pong` heartbeats at the edge.
+
+## 4. Portability & Self-Hosting Roadmap (No Proprietary Lock-In)
+
+Your workflow code never imports Cloudflare-specific workflow SDKs. The compiler outputs standard JavaScript targeting standard Fetch + SQLite, which also runs on Cloudflare's open-source `workerd` runtime.
+
+We want to be completely transparent about self-hosting:
+
+- **Today (`v0.1`):** Local testing and dev run on pure Node + `node:sqlite` (and open-source `workerd`). Production managed hosting targets Cloudflare Workers + Durable Objects.
+- **Post-`v0.1` roadmap:** A self-hosted Kubernetes runner (`celld`) that brings single-writer Cell routing and object-storage SQLite replication to your own AWS, GCP, or bare-metal cluster. (Note that `$0` hibernating WebSockets on self-hosted Kubernetes require running a small edge gateway rather than coming free from Cloudflare's network.)
+
+| Environment | Status | What You Need |
+| :--- | :--- | :--- |
+| **Local dev & CI tests** | Ready now (`v0.1`) | Node.js only (`node:sqlite`, zero cloud account) |
+| **Calling from Next.js / Express / React / Mobile** | Ready now (`v0.1`) | `@premier/client` over standard HTTP / WebSockets |
+| **Zero-ops production hosting** | Ready now (`v0.1`) | Cloudflare Workers + SQLite Durable Objects (`cf deploy`) |
+| **Self-hosted Kubernetes (`celld`)** | On roadmap (post-`v0.1`) | Kubernetes + S3-compatible object storage |

@@ -1,0 +1,98 @@
+---
+title: Calling From Your App
+description: Start workflows, deliver webhooks or approvals to paused runs, and read live status from Next.js, Express, Hono, or React.
+---
+
+You do not need to move your frontend or main API into Premier. Keep Next.js, Express, Hono, or your mobile app where it lives today, and talk to Premier over standard HTTP using `@premier/client`.
+
+Every workflow lifecycle comes down to three calls: **start**, **deliver an event**, and **check status**.
+
+## 1. Start a Workflow (Returns Immediately)
+
+Starting a workflow does **not** hold your HTTP request open for 14 days. Premier runs up to the first pause point (`ctx.sleep`, `ctx.waitEvent`, or async step), saves the bookmark, and returns immediately:
+
+```ts title="app/api/signup/route.ts"
+import { createPremierClient } from "@premier/client";
+
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: { authorization: `Bearer ${process.env.PREMIER_TOKEN}` },
+});
+
+export async function POST(req: Request) {
+  const { userId, email } = await req.json();
+
+  // Returns immediately after saving the first pause point
+  await premier.call(
+    "premier.start",
+    [
+      {
+        executionId: `onboard:${userId}`,
+        workflow: "onboarding",
+        input: { id: userId, email },
+      },
+    ],
+    {
+      idempotencyKey: `onboard:${userId}`,
+      signal: AbortSignal.timeout(5000),
+    },
+  );
+
+  return Response.json({ started: true, executionId: `onboard:${userId}` });
+}
+```
+
+Passing an `idempotencyKey` guarantees that if the user double-clicks or a network retry fires, the workflow only starts once.
+
+## 2. Wake a Paused Workflow From a Webhook or Button
+
+When a workflow is paused at `await ctx.waitEvent("await-mgr", "manager-approval", { timeout: "7d" })`, wake it up from your Stripe webhook, Slack action, or admin dashboard by sending `premier.deliverEvent`:
+
+```ts title="app/api/approvals/route.ts"
+import { createPremierClient } from "@premier/client";
+
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: { authorization: `Bearer ${process.env.PREMIER_TOKEN}` },
+});
+
+export async function POST(req: Request) {
+  const { executionId, approved } = await req.json();
+
+  await premier.call("premier.deliverEvent", [
+    {
+      executionId,
+      eventName: "manager-approval",
+      payload: { approved },
+    },
+  ]);
+
+  return Response.json({ delivered: true });
+}
+```
+
+Premier wakes the sleeping workflow in under a millisecond, hands `{ approved }` directly to the `waitEvent` call, and continues on the next line.
+
+## 3. Check Live Progress for Your UI
+
+Poll `premier.status` from your backend or frontend whenever you want to display whether a workflow is still waiting, completed, or rolled back:
+
+```ts title="app/api/orders/[id]/status/route.ts"
+import { createPremierClient } from "@premier/client";
+
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+});
+
+export async function GET(
+  _req: Request,
+  { params }: { params: { id: string } },
+) {
+  const state = await premier.call("premier.status", [
+    { executionId: `order:${params.id}` },
+  ]);
+  return Response.json(state);
+}
+```
+
+Need real-time push updates instead of polling? Connect a live WebSocket to `/_premier/channel/:name` (see [WebSockets, Schedules & AI](/docs/primitives)).

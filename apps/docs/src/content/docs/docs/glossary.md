@@ -14,6 +14,6 @@ Plain-English definitions for the main terms you will see in Premier.
 - **`Premier-CDE` (`@premier/cde`):** Premier's tiny built-in serializer that saves rich JavaScript values (`Date`, `BigInt`, `Map`, `Set`, `URL`, `Uint8Array`, circular objects, and custom errors) without manual JSON conversion.
 - **Rate Limiter (`evaluateGcra`):** Built-in per-user request limiter that caps request rate and short bursts without writing to the database when traffic is rejected. See [WebSockets, Cron & AI](/docs/primitives).
 - **`SealedRef`:** A short-lived, cryptographically signed token (like an upload ticket) locked to a specific customer and purpose. See [Secrets & Security](/docs/security).
-- **`SecretRef` (`ctx.secret`):** A safe handle to an API key that only stores the key's name. You pass it freely across pauses and call `.reveal()` only inside the `ctx.step` that needs it. See [Secrets & Security](/docs/security).
+- **`SecretRef` (`ctx.secret`):** A safe handle to an API key that only stores the key's name. You pass it freely across pauses and unwrap it only inside the `ctx.step` that needs it via `secret(ref).expose()`. See [Secrets & Security](/docs/security).
 - **`types.lock`:** A committed lockfile that checks every deploy for breaking workflow changes so paused workflows in production never crash when you ship new code. See [Deploy](/docs/deploy).
 - **`verifyCrashSafety`:** A local test helper that crashes your workflow before and after every step to verify recovery always produces the exact same result. See [Testing](/docs/testing).

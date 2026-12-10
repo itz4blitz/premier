@@ -25,7 +25,7 @@ Premier checks your build against `types.lock` before you ship. Safe edits updat
 
 ## 6. How does Premier keep secrets safe?
 
-Secrets are tracked at build time (`PREMIER_E301`). You pass around a safe `ctx.secret("KEY")` reference and only call `.reveal()` inside the `ctx.step` that makes the API call. Premier also scrubs revealed keys out of error messages before saving anything to disk.
+Secrets are tracked at build time (`PREMIER_E301`). You pass around a safe `ctx.secret("KEY")` reference and only unwrap it inside the `ctx.step` that makes the API call via `secret(ref).expose()`. Premier also scrubs revealed keys out of error messages before saving anything to disk.
 
 ## 7. How does Premier stop runaway AI agent loops from burning money?
 

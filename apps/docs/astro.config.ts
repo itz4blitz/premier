@@ -60,24 +60,30 @@ export default defineConfig({
         {
           label: "Start Here",
           items: [
+            { label: "What is Premier?", slug: "docs/what-is-premier" },
+            { label: "Why Premier?", slug: "docs/why-premier" },
             { label: "Quickstart", slug: "docs/quickstart" },
-            { label: "How It Works", slug: "docs/architecture" },
+            { label: "Where Does It Run?", slug: "docs/where-it-runs" },
           ],
         },
         {
-          label: "Core Concepts",
+          label: "Guides",
           items: [
+            { label: "Calling From Your App", slug: "docs/calling-from-your-app" },
+            { label: "Real-World Recipes", slug: "docs/recipes" },
             { label: "Workflows", slug: "docs/workflows" },
             { label: "Undo & Rollback", slug: "docs/sagas" },
-            { label: "WebSockets, Cron & AI", slug: "docs/primitives" },
+            { label: "WebSockets, Schedules & AI", slug: "docs/primitives" },
             { label: "Secrets & Security", slug: "docs/security" },
             { label: "Testing", slug: "docs/testing" },
             { label: "Deploy", slug: "docs/deploy" },
           ],
         },
         {
-          label: "Reference",
+          label: "Deep Dive & Reference",
           items: [
+            { label: "How It Works", slug: "docs/architecture" },
+            { label: "API Reference", slug: "docs/api-reference" },
             { label: "Error Codes", slug: "docs/errors" },
             { label: "FAQ", slug: "docs/faq" },
             { label: "Glossary", slug: "docs/glossary" },

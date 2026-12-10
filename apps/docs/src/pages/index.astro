@@ -18,95 +18,98 @@ const codeTheme = {
 
 const tabs = [
   {
-    id: "workflow",
-    label: "refund.cell.ts",
+    id: "onboarding",
+    label: "onboarding.cell.ts",
     lang: "ts" as const,
     code: `import { premier, type DurableContext } from "@premier/core";
 
-export const refund = premier.durable(
-  { name: "refund" },
-  async (ctx: DurableContext, req: { id: string; cents: number }) => {
-    const key = ctx.secret("STRIPE_KEY");
+// Replaces cron jobs, Redis queues, and onboarding_step DB columns
+export const onboarding = premier.durable(
+  { name: "onboarding" },
+  async (ctx: DurableContext, user: { id: string; email: string }) => {
+    await ctx.step("welcome", () => sendWelcomeEmail(user.email));
 
-    const hold = await ctx.step("hold", {
-      run: async () => stripe.hold(await key.reveal(), req.id, req.cents),
-      compensate: async (h) => stripe.release(await key.reveal(), h.id),
-    });
+    // Pauses for 3 days at $0 compute, then picks up right here
+    await ctx.sleep("day-3", "3d");
 
-    // Hibernates at $0 idle for up to 7 days
-    const ok = await ctx.waitEvent<boolean>("approval", { timeout: "7d" });
-    if (!ok) throw new Error("declined");
+    const active = await ctx.step("check", () => hasCreatedProject(user.id));
+    if (!active) {
+      await ctx.step("nudge", () => sendSetupNudge(user.email));
+    }
 
-    await ctx.step("capture", async () =>
-      stripe.capture(await key.reveal(), hold.id),
-    );
-    return { ok: true, holdId: hold.id };
+    await ctx.sleep("trial-end", "11d");
+    await ctx.step("upgrade", () => sendUpgradePrompt(user.email));
   },
 );`,
   },
   {
-    id: "compiled",
-    label: "refund.compiled.ts",
+    id: "checkout",
+    label: "checkout.cell.ts",
     lang: "ts" as const,
-    code: `// Emitted by Premier's Rust compiler (premier_lower)
-// Replay-free switch($f.$pc) state machine with dead-slot collection
-export const Refund = Object.freeze({
-  $kind: "premier.compiled",
-  name: "refund",
-  step($f, ctx, $resumeVal, $hasResume) {
-    while (true) {
-      switch ($f.$pc) {
-        case 0: // Bind SecretRef, suspend ctx.step("hold") -> PC 1
-        case 1: // delete $f.s.req (dead slot); hibernate waitEvent -> PC 2
-        case 2: // Branch on approval; throw triggers LIFO rollback of "hold"
-        case 3: // Suspend ctx.step("capture") -> PC 4
-        case 4:
-          return { kind: "RETURN", value: { ok: true, holdId: $f.s.hold.id } };
-      }
-    }
+    code: `import { premier, type DurableContext } from "@premier/core";
+
+export const checkout = premier.durable(
+  { name: "checkout" },
+  async (ctx: DurableContext, order: { id: string; sku: string; cents: number }) => {
+    const stripeKey = ctx.secret("STRIPE_KEY");
+
+    const hold = await ctx.step("hold-card", {
+      run: ({ secret }) => stripe.hold(secret(stripeKey), order.id, order.cents),
+      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.id),
+    });
+
+    const stock = await ctx.step("reserve-item", {
+      run: () => inventory.reserve(order.sku),
+      compensate: (s) => inventory.release(s.reservationId),
+    });
+
+    // If shipping fails, inventory and the card hold undo automatically
+    await ctx.step("ship", () => carrier.createLabel(order.id, stock.reservationId));
+    await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.id));
   },
-});`,
+);`,
+  },
+  {
+    id: "client",
+    label: "app/api/signup/route.ts",
+    lang: "ts" as const,
+    code: `import { createPremierClient } from "@premier/client";
+
+// Keep Next.js, Express, or Hono and call Premier over standard HTTP
+const premier = createPremierClient({ baseUrl: process.env.PREMIER_URL! });
+
+export async function POST(req: Request) {
+  const { id, email } = await req.json();
+
+  // Returns immediately after saving the first pause (never hangs for 14 days)
+  await premier.call(
+    "premier.start",
+    [{ executionId: \`onboard:\${id}\`, workflow: "onboarding", input: { id, email } }],
+    { idempotencyKey: \`onboard:\${id}\` },
+  );
+
+  return Response.json({ started: true });
+}`,
   },
   {
     id: "test",
-    label: "refund.test.ts",
+    label: "onboarding.test.ts",
     lang: "ts" as const,
     code: `import test from "node:test";
-import assert from "node:assert/strict";
 import { createTestRuntime } from "@premier/testing";
-import { Refund } from "../src/generated/refund.compiled.ts";
+import { Onboarding } from "../src/generated/onboarding.compiled.ts";
 
-test("survives eviction and 7-day timeout in < 20 ms", async () => {
-  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test" } });
+// Pure Node.js + local SQLite: zero Cloudflare account, zero Docker
+test("14-day onboarding survives a crash in under 20 ms", async () => {
+  const rt = await createTestRuntime();
 
-  const handle = await rt.start(Refund, { id: "ord_9", cents: 4200 });
-  await rt.simulateEviction(handle); // Wipe isolate RAM completely
-  await rt.clock.advance("7d");
-  await rt.clock.advance("1s");
+  const handle = await rt.start(Onboarding, { id: "u_1", email: "dev@co.io" });
+  await rt.simulateEviction(handle); // Wipe server memory mid-workflow
+  await rt.clock.advance("3d");
+  await rt.clock.advance("11d");
 
-  await assert.rejects(() => handle.result());
-  assert.equal(rt.metrics(handle).intermediateAlarmPolls, 0);
+  await handle.result();
   rt.close();
-});`,
-  },
-  {
-    id: "deploy",
-    label: "cloudflare.config.ts",
-    lang: "ts" as const,
-    code: `import { defineConfig, bindings, exports } from "cf/config";
-import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
-
-export default defineConfig({
-  name: "premier-refund-agent",
-  compatibilityDate: "2026-12-08",
-  compatibilityFlags: ["nodejs_compat", "nodejs_als"],
-  entrypoint,
-  exports: {
-    RefundCell: exports.durableObject({ storage: "sqlite" }),
-  },
-  bindings: {
-    REFUND_CELL: bindings.durableObject({ className: "RefundCell" }),
-  },
 });`,
   },
 ];
@@ -244,12 +247,20 @@ export default defineConfig({
         padding-bottom: 64px;
       }
       h1 {
-        font-size: clamp(36px, 4.8vw, 54px);
+        font-size: clamp(34px, 4.4vw, 50px);
         font-weight: 600;
         letter-spacing: -0.04em;
-        line-height: 1.06;
-        margin-bottom: 20px;
+        line-height: 1.08;
+        margin-bottom: 18px;
         color: var(--fg);
+      }
+      .eyebrow {
+        display: inline-block;
+        font-family: var(--mono);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        color: var(--accent-bright);
+        margin-bottom: 12px;
       }
       .lead {
         font-size: 16.5px;
@@ -520,8 +531,9 @@ export default defineConfig({
           <span>premier</span>
         </a>
         <nav>
-          <a href="/docs/quickstart">Docs</a>
-          <a href="/docs/architecture">How It Works</a>
+          <a href="/docs/what-is-premier">Docs</a>
+          <a href="/docs/why-premier">Why Premier</a>
+          <a href="/docs/recipes">Recipes</a>
           <a href="/playground">Playground</a>
           <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
@@ -530,11 +542,12 @@ export default defineConfig({
       <main>
         <section class="hero">
           <div>
-            <h1>Durable TypeScript.</h1>
+            <span class="eyebrow">Durable TypeScript</span>
+            <h1>Async TypeScript that never loses its place.</h1>
             <p class="lead">
-              Write normal async TypeScript that survives server crashes, pauses for
-              weeks at $0, and rolls back failed steps automatically. No job queues,
-              no Redis, and no separate workflow server to run.
+              Write background jobs, multi-day drips, checkouts, and AI agents as plain
+              async functions. Pause for weeks at $0, pick up on the exact line after a
+              crash, and automatically undo failed steps. Keep your existing app and database.
             </p>
             <div class="cta-row">
               <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
@@ -556,20 +569,20 @@ export default defineConfig({
 
         <section class="metrics" aria-label="Key metrics">
           <div class="metric">
-            <strong>0 replays</strong>
-            <span>Picks up on the exact paused line</span>
+            <strong>Pause for weeks</strong>
+            <span>Sleeps at $0 while waiting</span>
           </div>
           <div class="metric">
-            <strong>$0 idle</strong>
-            <span>Sleeps automatically while waiting</span>
+            <strong>Exact-line resume</strong>
+            <span>Never re-runs finished steps</span>
           </div>
           <div class="metric">
-            <strong>&lt; 20 ms</strong>
-            <span>Test 7-day flows locally</span>
+            <strong>&lt; 20 ms tests</strong>
+            <span>Fast-forward 14-day flows locally</span>
           </div>
           <div class="metric">
-            <strong>1 codebase</strong>
-            <span>No queues or workflow servers</span>
+            <strong>Keep your stack</strong>
+            <span>Call from Next.js, Node, or mobile</span>
           </div>
         </section>
 
@@ -599,39 +612,40 @@ export default defineConfig({
 
         <section class="pillars" aria-label="Core capabilities">
           <div class="pillar">
-            <h2>Picks up right where it paused.</h2>
+            <h2>No replay bugs. Jumps straight to the paused line.</h2>
             <p>
-              If a server restarts mid-function or a job waits a week for human approval,
-              Premier saves a bookmark of your local variables and jumps straight back to
-              that line instead of re-running from the top.
+              Other workflow engines wake up by re-running your function from line 1,
+              which breaks when code changes mid-flight. Premier compiles your function
+              into bookmarks so it resumes directly on the exact line it stopped.
             </p>
-            <a href="/docs/architecture">How it works &rarr;</a>
+            <a href="/docs/why-premier">Why Premier? &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Automatic undo when steps fail.</h2>
+            <h2>Automatic undo when a later step fails.</h2>
             <p>
-              Attach a cleanup function right next to any external action. If a later step
-              throws or cancels, Premier automatically undoes everything before it in
-              reverse order, even after a crash.
+              Attach a cleanup function right next to any external action. If step 3
+              throws or cancels, Premier automatically undoes steps 2 and 1 in reverse
+              order, even if the server crashed in between.
             </p>
             <a href="/docs/sagas">Undo &amp; Rollback &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Secrets never leak to storage.</h2>
+            <h2>Plugs into your existing app and database.</h2>
             <p>
-              Hold safe secret references across long sleeps and reveal API keys only
-              inside the step that needs them. Accidental leaks fail the build before your
-              code ever deploys.
+              Keep Next.js, React, Express, and Postgres. Call Premier over HTTP whenever
+              you need multi-day drips, payment dunning, checkout rollbacks, or AI agents
+              with hard spending caps.
             </p>
-            <a href="/docs/security">Secrets &amp; Security &rarr;</a>
+            <a href="/docs/recipes">Real-World Recipes &rarr;</a>
           </div>
           <div class="pillar">
-            <h2>Test 7-day flows in milliseconds.</h2>
+            <h2>Keep Next.js on Vercel or AWS.</h2>
             <p>
-              Fast-forward multi-week timers, simulate crashes at every step, and verify
-              exact recovery locally in under 20 ms with zero Docker containers.
+              You do not have to move your frontend or database. Develop and test locally
+              in Node with zero cloud account, and deploy durable functions zero-ops to
+              Cloudflare (with self-hosted Kubernetes on the roadmap).
             </p>
-            <a href="/docs/testing">Testing &rarr;</a>
+            <a href="/docs/where-it-runs">Where Does It Run? &rarr;</a>
           </div>
         </section>
       </main>
@@ -639,10 +653,10 @@ export default defineConfig({
       <footer>
         <span>MIT / Apache-2.0 &middot; Open Source</span>
         <div class="flinks">
-          <a href="/docs/quickstart">Quickstart</a>
-          <a href="/docs/primitives">WebSockets &amp; AI</a>
+          <a href="/docs/what-is-premier">What is Premier?</a>
+          <a href="/docs/why-premier">Why Premier?</a>
+          <a href="/docs/where-it-runs">Where It Runs</a>
           <a href="/docs/faq">FAQ</a>
-          <a href="/llms.txt">llms.txt</a>
           <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
         </div>
       </footer>

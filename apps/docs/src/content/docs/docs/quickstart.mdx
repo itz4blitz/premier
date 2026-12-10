@@ -63,21 +63,22 @@ Go from an empty folder to a working, crash-tested TypeScript workflow in about 
        const stripeKey = ctx.secret("STRIPE_KEY");
 
        const hold = await ctx.step("hold", {
-         run: async () =>
-           chargeHold(await stripeKey.reveal(), input.orderId, input.amountCents),
-         compensate: async (h) =>
-           releaseHold(await stripeKey.reveal(), h.id),
+         run: ({ secret }) =>
+           chargeHold(secret(stripeKey), input.orderId, input.amountCents),
+         compensate: (h, { secret }) =>
+           releaseHold(secret(stripeKey), h.id),
        });
 
        // Pauses at $0 while waiting up to 7 days for approval
        const decision = await ctx.waitEvent<{ approved: boolean }>(
+         "await-approval",
          "approval",
          { timeout: "7d" },
        );
        if (!decision.approved) throw new Error("Declined");
 
-       await ctx.step("capture", async () =>
-         captureHold(await stripeKey.reveal(), hold.id),
+       await ctx.step("capture", ({ secret }) =>
+         captureHold(secret(stripeKey), hold.id),
        );
        return { ok: true, holdId: hold.id };
      },

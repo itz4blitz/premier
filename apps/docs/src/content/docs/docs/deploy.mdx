@@ -37,11 +37,11 @@ import {
 import { Refund } from "./generated/refund.compiled.ts";
 
 export const RefundCell = createPremierCellClass({
-  workflows: { refund: Refund },
+  workflows: [Refund],
 });
 
 export default createPremierWorkerHandler({
-  cellBinding: "REFUND_CELL",
+  cellBindingName: "REFUND_CELL",
 });
 ```
 

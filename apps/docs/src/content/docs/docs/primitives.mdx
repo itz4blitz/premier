@@ -79,8 +79,14 @@ import { createPremierClient } from "@premier/client";
 const client = createPremierClient({ baseUrl: "https://api.example.com" });
 
 const res = await client.call(
-  "refund.start",
-  [{ orderId: "ord_1", amountCents: 4200 }],
+  "premier.start",
+  [
+    {
+      executionId: "refund:ord_1",
+      workflow: "refund",
+      input: { orderId: "ord_1", amountCents: 4200 },
+    },
+  ],
   {
     idempotencyKey: "refund-ord_1",
     signal: AbortSignal.timeout(5000),

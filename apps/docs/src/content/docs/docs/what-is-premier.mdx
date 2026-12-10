@@ -1,0 +1,89 @@
+---
+title: What is Premier?
+description: A 90-second plain-English guide to what Premier is, what problem it solves, and how it fits alongside your existing app.
+---
+
+import StackBeforeAfter from "../../../components/StackBeforeAfter.astro";
+
+**Premier lets you write background jobs, multi-day email flows, checkouts, and AI agents as plain `async` TypeScript functions that never lose their place.**
+
+You can `await ctx.sleep("wait", "7d")` or wait for a webhook right in the middle of a function. Premier saves a bookmark of your local variables, shuts down so you pay `$0` while waiting, and wakes up on the exact next line when the timer or event arrives. If step 4 fails, it automatically runs your undo logic for steps 3, 2, and 1 in reverse order.
+
+## The Problem It Solves
+
+Toggle between how teams usually build multi-step backend flows and how they look with Premier:
+
+<StackBeforeAfter />
+
+## Keep Your Existing App and Database
+
+Premier does **not** force you to rewrite your frontend, replace Next.js, or migrate off Postgres. Think of Premier as the durable backend engine you call over HTTP whenever a feature spans multiple API calls, needs retries and rollbacks, or pauses for hours or days.
+
+Here is how a normal Next.js or Express route starts a workflow in 5 lines:
+
+```ts title="app/api/signup/route.ts"
+import { createPremierClient } from "@premier/client";
+
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+});
+
+export async function POST(req: Request) {
+  const { userId, email } = await req.json();
+
+  // Returns immediately after saving the first pause (deduplicated by userId)
+  await premier.call(
+    "premier.start",
+    [
+      {
+        executionId: `onboard:${userId}`,
+        workflow: "onboarding",
+        input: { userId, email },
+      },
+    ],
+    { idempotencyKey: `onboard:${userId}` },
+  );
+
+  return Response.json({ ok: true });
+}
+```
+
+And here is the workflow it triggers:
+
+```ts title="src/onboarding.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const onboarding = premier.durable(
+  { name: "onboarding" },
+  async (ctx: DurableContext, user: { userId: string; email: string }) => {
+    await ctx.step("welcome-email", () => sendWelcomeEmail(user.email));
+
+    // Pauses at $0 for 3 days, then picks up right here
+    await ctx.sleep("day-3-wait", "3d");
+
+    const activated = await ctx.step("check-setup", () =>
+      hasCompletedSetup(user.userId),
+    );
+    if (!activated) {
+      await ctx.step("nudge-email", () => sendSetupNudge(user.email));
+    }
+
+    await ctx.sleep("trial-end", "11d");
+    await ctx.step("upgrade-prompt", () => sendUpgradePrompt(user.email));
+  },
+);
+```
+
+No cron job scanning your database. No `onboarding_step` column in Postgres. No Redis queue to babysit.
+
+## What Premier Actually Is at Runtime
+
+1. **At build time:** A fast Rust compiler reads your `premier.durable(...)` functions, turns every `await ctx.*` into a resumable bookmark, and checks for bugs (like accidentally saving an API key to disk) before you deploy.
+2. **At runtime:** Each running workflow lives inside its own isolated **Cell** (a tiny unit with private SQLite storage and timers). While sleeping or waiting for a webhook, it uses zero compute (`$0`).
+3. **In tests:** Everything runs locally on Node's built-in SQLite in under 20 ms with a virtual clock, so you can test a 14-day workflow and simulate server crashes in one unit test.
+
+## Where to Go Next
+
+- Want to know what makes Premier different from Temporal, Inngest, or BullMQ? Read [Why Premier?](/docs/why-premier).
+- Wondering if you can only use Cloudflare? Read [Where Does It Run?](/docs/where-it-runs).
+- Ready to build one in 60 seconds? Jump into the [Quickstart](/docs/quickstart).

@@ -42,7 +42,7 @@ items = await ctx.step("add", () => [...items, "a"]);
 | `PREMIER_E231` | A step, mutation, or undo handler tried to mutate a variable declared outside it. | Return the updated value from `ctx.step` and assign it in the workflow body. |
 | `PREMIER_E240` | Used `eval`, `new Function`, or `with` inside a durable workflow. | Remove dynamic code execution from durable functions. |
 | `PREMIER_E243` | Called `Date.now()`, `new Date()`, `Math.random()`, or `crypto.randomUUID()` directly inside a workflow. | Use `ctx.now()` or `ctx.uuid()`, or move the call inside `ctx.step`. |
-| `PREMIER_E301` | A revealed secret, open stream/socket, or function tried to cross a pause point. | Keep a `ctx.secret("KEY")` reference across pauses and call `.reveal()` only inside `ctx.step`. |
+| `PREMIER_E301` | A revealed secret, open stream/socket, or function tried to cross a pause point. | Keep a `ctx.secret("KEY")` reference across pauses and read it only inside `ctx.step` via `secret(ref).expose()`. |
 | `PREMIER_E303` | A tenant-scoped database query is missing its `tenant_id` filter. | Add the required `tenant_id` check to the SQL query. |
 | `PREMIER_E402` | You changed saved state fields in a deploy without providing an upgrade function. | Add a `premier.upgrade` function to migrate existing paused workflows. |
 | `PREMIER_E403` | You removed or reordered pause steps without acknowledging a breaking version bump. | Keep existing step names or mark the version bump so in-flight runs finish safely. |

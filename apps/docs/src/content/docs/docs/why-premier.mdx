@@ -1,0 +1,51 @@
+---
+title: Why Premier?
+description: What Premier does that queues and replay-based workflow engines cannot, plus an honest comparison and trade-offs.
+---
+
+import ReplayVsBookmark from "../../../components/ReplayVsBookmark.astro";
+
+Most developers trying to make backend flows reliable end up choosing between two painful options:
+
+1. **Job queues (BullMQ, SQS, Redis):** Great for simple one-off background jobs, but multi-step flows turn into a maze of database status columns, cron pollers, and manual cleanup scripts.
+2. **Replay-based workflow engines (Temporal, Inngest, Cloudflare Workflows):** Let you write workflows in code, but wake up by re-running your function from line 1 and replaying cached history on every step.
+
+Premier takes a third path: **compile your TypeScript at build time so it resumes directly from a saved bookmark, with zero replay.**
+
+## Bookmark Resume vs. Event-Sourced Replay
+
+Click **Simulate Wakeup** to see what happens when a workflow resumes at Step 50:
+
+<ReplayVsBookmark />
+
+Because replay engines re-run your function from the top on every wakeup, an accidental `Date.now()` or a code edit shipped while workflows are paused can break production runs with runtime determinism errors.
+
+Premier compiles your `async` function into a flat state machine at build time. When it wakes up, it loads only the saved variables still needed and jumps straight to Step 50 in one step. Unused variables from Steps 1 to 49 are already dropped, and breaking code changes are caught at build time before you deploy.
+
+## Four Things No Other Single TypeScript Tool Combines
+
+1. **Zero-replay bookmarks + private SQLite in one unit:** Your workflow state and your entity's SQLite tables commit together atomically inside one Cell. No keeping Postgres, Redis, and a workflow cluster in sync.
+2. **Build-time guards for deploys and secrets:** `types.lock` catches breaking workflow changes before they hit production, and secret tracking stops API keys from ever landing in saved checkpoints or error logs.
+3. **Automatic reverse-order undo + sub-20 ms crash fuzzing:** Attach `compensate` right next to any step, and run `verifyCrashSafety` in CI to automatically crash your workflow before and after every step in under 20 ms.
+4. **Batteries included for stateful apps:** Built-in `$0` idle WebSockets, timezone-safe schedules, rate limiting, and hard AI spending caps live in the same runtime instead of across four glued services.
+
+## Honest Side-by-Side Comparison
+
+| Feature | Queues (BullMQ + Redis) | Replay Engines (Temporal, Inngest, CF Workflows) | Premier |
+| :--- | :--- | :--- | :--- |
+| **How it resumes** | Stateless job handlers; you build state machines by hand | Re-runs your function from line 1 using a history log | Jumps straight to the paused line from a saved bookmark |
+| **Long workflows** | No durable call stack | History grows with every step; hits history limits | Constant-time resume; unused variables dropped automatically |
+| **Database consistency** | Separate DB; you handle locks and races | Separate DB; workflow and app state commit separately | Private SQLite per Cell; workflow + app rows commit together |
+| **Safe deploys** | Manual | Requires manual version flags (`patched()`) to avoid replay crashes | Build-time `types.lock` checks before deploy |
+| **Secret protection** | Manual discipline | Manual discipline or custom encryption codecs | Build-time secret boundary + automatic error scrubbing |
+| **Local crash testing** | Requires Redis + manual mocks | Slow emulators or cloud dev servers | Under 20 ms in-memory SQLite + automatic crash fuzzer |
+| **Built-in extras** | Basic retries & rate limits | Timers & retries (WebSockets, Sagas, AI caps are DIY) | Reverse-order Sagas, `$0` WebSockets, cron, rate limits, AI budget caps |
+
+## When You Should NOT Use Premier
+
+Be pragmatic and pick the right tool:
+
+- **You use Go, Python, or Java:** Premier is TypeScript-first. Temporal or Restate is a better fit for polyglot fleets.
+- **You only need simple fire-and-forget jobs:** If you just send one webhook or resize one image with no multi-step state, a plain queue (BullMQ / SQS) is simpler.
+- **You need one giant shared Postgres database for ad-hoc BI `JOIN`s:** Premier isolates state per workflow/customer. Keep Postgres for relational reporting, and use Premier for durable orchestration alongside it.
+- **You run multi-hour heavy video/ML containers:** Trigger.dev or dedicated GPU/container workers are built for long raw CPU jobs (though Premier can orchestrate and call them as steps).

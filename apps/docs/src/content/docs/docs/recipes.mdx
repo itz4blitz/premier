@@ -1,0 +1,159 @@
+---
+title: Real-World Recipes
+description: "Four everyday backend workflows built in plain TypeScript with Premier: onboarding drips, payment dunning, provisioning rollbacks, and AI agents."
+---
+
+See how everyday multi-step features that normally take cron jobs, Redis queues, and webhook tables collapse into one readable TypeScript file.
+
+## 1. 14-Day SaaS Onboarding & Trial Drip
+
+Replace cron jobs and `onboarding_step` database columns with one readable function that sleeps at `$0` between emails:
+
+```ts title="src/onboarding.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const onboarding = premier.durable(
+  { name: "onboarding" },
+  async (ctx: DurableContext, user: { id: string; email: string }) => {
+    const resendKey = ctx.secret("RESEND_KEY");
+
+    await ctx.step("welcome", ({ secret }) =>
+      sendEmail(secret(resendKey), user.email, "welcome"),
+    );
+
+    // Sleeps for 3 days at $0 compute
+    await ctx.sleep("wait-day-3", "3d");
+
+    const hasProject = await ctx.step("check-activated", () =>
+      db.userHasProject(user.id),
+    );
+    if (!hasProject) {
+      await ctx.step("nudge", ({ secret }) =>
+        sendEmail(secret(resendKey), user.email, "need-help"),
+      );
+    }
+
+    await ctx.sleep("wait-trial-end", "11d");
+
+    const upgraded = await ctx.step("check-paid", () => db.isPaidUser(user.id));
+    if (!upgraded) {
+      await ctx.step("trial-ended", ({ secret }) =>
+        sendEmail(secret(resendKey), user.email, "trial-ended"),
+      );
+    }
+  },
+);
+```
+
+## 2. Failed Payment Recovery (Stripe Dunning)
+
+Trigger this when Stripe sends `invoice.payment_failed`. Wait for a `payment-succeeded` webhook, send reminders on day 3 and day 6, and pause the workspace only if they never pay:
+
+```ts title="src/dunning.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const paymentDunning = premier.durable(
+  { name: "payment-dunning" },
+  async (ctx: DurableContext, sub: { orgId: string; email: string }) => {
+    await ctx.step("warn-1", () => sendBillingAlert(sub.email, "Card failed"));
+
+    // Wait up to 3 days for Stripe's invoice.paid webhook
+    try {
+      await ctx.waitEvent("wait-paid-1", "payment-succeeded", { timeout: "3d" });
+      return { recovered: true };
+    } catch {
+      await ctx.step("warn-2", () =>
+        sendBillingAlert(sub.email, "Final notice: 3 days left"),
+      );
+    }
+
+    try {
+      await ctx.waitEvent("wait-paid-2", "payment-succeeded", { timeout: "3d" });
+      return { recovered: true };
+    } catch {
+      await ctx.step("pause-org", () => pauseWorkspace(sub.orgId));
+      return { recovered: false };
+    }
+  },
+);
+```
+
+## 3. Workspace Provisioning With Automatic Undo
+
+Create a Stripe customer, provision a workspace, and invite the team. If any step fails, Premier automatically rolls back the earlier steps in reverse order so you never leave behind half-created zombie accounts:
+
+```ts title="src/provision.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const provisionWorkspace = premier.durable(
+  { name: "provision-workspace" },
+  async (ctx: DurableContext, req: { orgName: string; ownerEmail: string }) => {
+    const stripeKey = ctx.secret("STRIPE_KEY");
+
+    const customer = await ctx.step("create-stripe-customer", {
+      run: ({ secret }) => stripe.createCustomer(secret(stripeKey), req.ownerEmail),
+      compensate: (c, { secret }) => stripe.deleteCustomer(secret(stripeKey), c.id),
+    });
+
+    const workspace = await ctx.step("create-workspace", {
+      run: () => workspaces.create(req.orgName, customer.id),
+      compensate: (w) => workspaces.destroy(w.id),
+    });
+
+    // If inviting the owner fails, Premier automatically destroys the workspace
+    // and deletes the Stripe customer in reverse order.
+    await ctx.step("send-invite", {
+      retry: { maxAttempts: 3, backoffMs: 500 },
+      run: () => mailer.sendOwnerInvite(req.ownerEmail, workspace.url),
+    });
+
+    return { workspaceId: workspace.id, customerId: customer.id };
+  },
+);
+```
+
+## 4. Human-in-the-Loop AI Agent With Hard Budget Cap
+
+Score a refund request with an LLM (capped at `$0.25` max spend), place a hold, pause up to 7 days for a human to click Approve in Slack, and release the hold automatically if rejected:
+
+```ts title="src/refund-agent.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+import { durableGenerate } from "@premier/ai";
+
+export const refundAgent = premier.durable(
+  { name: "refund-agent" },
+  async (ctx: DurableContext, req: { orderId: string; amountCents: number }) => {
+    const stripeKey = ctx.secret("STRIPE_KEY");
+
+    // Hard $0.25 pre-call spending cap enforced before the LLM call runs
+    const risk = await durableGenerate<{ score: number; summary: string }>(
+      ctx,
+      "assess-risk",
+      {
+        model: "claude-sonnet-4-5",
+        prompt: `Score refund risk for order ${req.orderId} ($${req.amountCents / 100})`,
+        maxCostNanos: 250_000_000n,
+      },
+    );
+
+    const hold = await ctx.step("hold-funds", {
+      run: ({ idempotencyKey, secret }) =>
+        stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
+      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.holdId),
+    });
+
+    // Sleeps at $0 until a human approves or declines (up to 7 days)
+    const decision = await ctx.waitEvent<{ approved: boolean }>(
+      "await-manager",
+      "manager-approval",
+      { timeout: "7d" },
+    );
+    if (!decision.approved) throw new Error("Manager declined");
+
+    await ctx.step("capture", ({ secret }) =>
+      stripe.capture(secret(stripeKey), hold.holdId),
+    );
+    return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
+  },
+);
+```

@@ -1,0 +1,224 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Interactive "Without Premier vs With Premier" stack comparison for /docs/what-is-premier
+---
+
+<div class="pm-compare not-content" data-before-after>
+  <div class="pm-ba-tabs" role="tablist">
+    <button type="button" role="tab" class="pm-ba-tab active" data-ba="before" aria-selected="true">
+      Without Premier (6 moving parts)
+    </button>
+    <button type="button" role="tab" class="pm-ba-tab" data-ba="after" aria-selected="false">
+      With Premier (1 async function)
+    </button>
+  </div>
+
+  <div class="pm-ba-panel active" data-ba-panel="before">
+    <p class="pm-ba-intro">
+      To build a 14-day onboarding flow or multi-step checkout today, you usually glue together six separate systems and pray nothing crashes between them:
+    </p>
+    <div class="pm-ba-grid">
+      <div class="pm-ba-item">
+        <strong>1. API Route</strong>
+        <span>Starts the flow and writes <code>status = "pending"</code> to Postgres.</span>
+      </div>
+      <div class="pm-ba-item">
+        <strong>2. Redis + Job Queue</strong>
+        <span>Runs retries and background workers in a separate fleet.</span>
+      </div>
+      <div class="pm-ba-item">
+        <strong>3. Cron Job Poller</strong>
+        <span>Scans the database every 5 minutes for users whose 3-day wait expired.</span>
+      </div>
+      <div class="pm-ba-item">
+        <strong>4. Webhook Table</strong>
+        <span>Matches incoming Stripe/Slack callbacks back to half-finished rows.</span>
+      </div>
+      <div class="pm-ba-item">
+        <strong>5. Manual Undo Script</strong>
+        <span>Cleans up zombie accounts or uncaptured holds when step 4 fails.</span>
+      </div>
+      <div class="pm-ba-item">
+        <strong>6. Slow E2E Tests</strong>
+        <span>Needs Docker, Redis, and mock clocks just to test a retry.</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="pm-ba-panel" data-ba-panel="after">
+    <p class="pm-ba-intro">
+      With Premier, you keep your existing frontend and main database, and replace all six pieces of glue with one plain TypeScript function:
+    </p>
+    <div class="pm-ba-flow">
+      <div class="pm-ba-step">
+        <span class="pm-ba-num">1</span>
+        <div>
+          <strong>Your existing app triggers it over HTTP</strong>
+          <span><code>client.call("premier.start", [&#123; executionId, workflow, input &#125;])</code> from Next.js, Express, or Hono.</span>
+        </div>
+      </div>
+      <div class="pm-ba-step">
+        <span class="pm-ba-num">2</span>
+        <div>
+          <strong>One readable async function owns the whole flow</strong>
+          <span>Steps, <code>await ctx.sleep("3d")</code>, webhooks, and <code>compensate</code> undo live together in order.</span>
+        </div>
+      </div>
+      <div class="pm-ba-step">
+        <span class="pm-ba-num">3</span>
+        <div>
+          <strong>Sleeps at $0, wakes on the exact paused line</strong>
+          <span>Private SQLite saves your bookmark automatically. Test the full 14-day flow locally in under 20 ms.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  function bindBeforeAfter() {
+    document.querySelectorAll<HTMLElement>("[data-before-after]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const tabs = root.querySelectorAll<HTMLButtonElement>("[data-ba]");
+      const panels = root.querySelectorAll<HTMLElement>("[data-ba-panel]");
+      tabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const target = tab.dataset.ba;
+          tabs.forEach((t) => {
+            const on = t.dataset.ba === target;
+            t.classList.toggle("active", on);
+            t.setAttribute("aria-selected", on ? "true" : "false");
+          });
+          panels.forEach((p) => p.classList.toggle("active", p.dataset.baPanel === target));
+        });
+      });
+    });
+  }
+  bindBeforeAfter();
+  document.addEventListener("astro:page-load", bindBeforeAfter);
+</script>
+
+<style>
+  .pm-compare {
+    margin: 1.5rem 0;
+    border-radius: 12px;
+    background: #0d0d12;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .pm-ba-tabs {
+    display: flex;
+    background: #111117;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 0 12px;
+    gap: 6px;
+  }
+  .pm-ba-tab {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 11px 12px 9px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #8b8b96;
+    cursor: pointer;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .pm-ba-tab:hover {
+    color: #e4e4e7;
+  }
+  .pm-ba-tab.active {
+    color: #fafafa;
+    border-bottom-color: #7c6bff;
+  }
+  .pm-ba-panel {
+    display: none;
+    padding: 18px 20px 20px;
+  }
+  .pm-ba-panel.active {
+    display: block;
+  }
+  .pm-ba-intro {
+    margin: 0 0 14px;
+    font-size: 13.5px;
+    line-height: 1.6;
+    color: #a1a1aa;
+  }
+  .pm-ba-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 680px) {
+    .pm-ba-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .pm-ba-item {
+    padding: 11px 13px;
+    border-radius: 8px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .pm-ba-item strong {
+    display: block;
+    font-size: 13px;
+    color: #fafafa;
+    margin-bottom: 3px;
+  }
+  .pm-ba-item span {
+    display: block;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #a1a1aa;
+  }
+  .pm-ba-flow {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pm-ba-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    background: rgba(124, 107, 255, 0.07);
+    border: 1px solid rgba(124, 107, 255, 0.24);
+  }
+  .pm-ba-num {
+    width: 22px;
+    height: 22px;
+    border-radius: 99px;
+    background: #7c6bff;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .pm-ba-step strong {
+    display: block;
+    font-size: 13.5px;
+    color: #fafafa;
+    margin-bottom: 2px;
+  }
+  .pm-ba-step span {
+    display: block;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: #d4d4d8;
+  }
+  .pm-compare code {
+    font-family: var(--sl-font-mono);
+    font-size: 11.5px;
+    color: #c4b5fd;
+    background: rgba(124, 107, 255, 0.14);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+</style>

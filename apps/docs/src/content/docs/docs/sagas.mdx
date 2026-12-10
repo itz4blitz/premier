@@ -48,7 +48,7 @@ try {
     run: () => cloud.boot(),
     compensate: (vm) => cloud.destroy(vm.id),
   });
-  await ctx.waitEvent("ready", { timeout: "1h" });
+  await ctx.waitEvent("await-ready", "ready", { timeout: "1h" });
 } catch (err) {
   // Skipped when canceled so cancellation is never swallowed
 } finally {

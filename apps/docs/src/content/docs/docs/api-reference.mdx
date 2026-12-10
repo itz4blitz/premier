@@ -1,0 +1,99 @@
+---
+title: API Reference
+description: Scannable TypeScript signature reference for @premier/core, @premier/client, @premier/ai, @premier/runtime, and @premier/testing.
+---
+
+Exact TypeScript signatures shipped in Premier `v0.1`.
+
+## `@premier/core`
+
+Define durable workflows and typed errors.
+
+```ts title="Defining a workflow"
+import { premier, type DurableContext } from "@premier/core";
+
+export const MyFlow = premier.durable(
+  { name: "my-flow" },
+  async (ctx: DurableContext, input: { id: string }) => {
+    // ...
+  },
+);
+```
+
+### `DurableContext` Methods
+
+| Method | Signature | What It Does |
+| :--- | :--- | :--- |
+| `ctx.step` | `ctx.step(label, (stepCtx) => Promise<T> \| T)` | Runs an external call once and saves the result. |
+| `ctx.step` (options) | `ctx.step(label, { run, compensate?, retry?, timeoutMs?, idempotencyKey? })` | Runs with retries (`{ maxAttempts, backoffMs }`) and automatic undo (`compensate`). |
+| `ctx.sleep` | `ctx.sleep(label, duration)` | Pauses at `$0` (`"30s"`, `"15m"`, `"7d"`, or milliseconds). |
+| `ctx.waitEvent` | `ctx.waitEvent<T>(label, eventName, { timeout? })` | Pauses at `$0` until `premier.deliverEvent` arrives or times out. |
+| `ctx.mutate` | `ctx.mutate(label, (sql, args) => T, args?)` | Runs an atomic SQLite read/write inside the workflow's Cell. |
+| `ctx.onRollback` | `ctx.onRollback(label, fn, args?)` | Registers an extra cleanup handler if the workflow later fails or cancels. |
+| `ctx.secret` | `ctx.secret(keyName)` | Returns a safe `SecretRef`. Read raw values inside `ctx.step` via `secret(ref).expose()`. |
+| `ctx.now` | `await ctx.now()` | Crash-safe current timestamp in milliseconds. |
+| `ctx.uuid` | `ctx.uuid()` | Crash-safe UUID string. |
+| `ctx.random` | `ctx.random()` | Crash-safe deterministic number in `[0, 1)`. |
+| `ctx.all` | `ctx.all([op1, op2])` | Runs durable operations in parallel; fails fast and cancels siblings on error. |
+| `ctx.race` | `ctx.race([op1, op2])` | Returns the first finished operation and cancels the losers. |
+| `ctx.map` | `ctx.map(items, (item, i) => op, { concurrency? })` | Maps an array with optional bounded concurrency. |
+| `ctx.continueAsNew` | `ctx.continueAsNew(nextInput)` | Cleanly restarts an infinite loop workflow in a fresh run. |
+
+### `stepCtx` (Passed into `ctx.step` `run` callback)
+
+- `stepCtx.idempotencyKey: string` (pass straight to Stripe or payment APIs)
+- `stepCtx.attempt: number` (current retry attempt)
+- `stepCtx.signal: AbortSignal` (fires if the step times out or cancels)
+- `stepCtx.secret(ref: SecretRef): Secret<string>` (call `.expose()` to read the raw string)
+
+## `@premier/client`
+
+Browser- and Node-safe HTTP Batch RPC client (`<= 15 kB` gzipped).
+
+```ts title="Creating a client"
+import { createPremierClient } from "@premier/client";
+
+const client = createPremierClient({
+  baseUrl: "https://api.example.com",
+  headers: () => ({ authorization: `Bearer ${getToken()}` }),
+});
+```
+
+Built-in RPC methods via `client.call(method, [args], opts?)`:
+
+- `"premier.start"`: `[{ executionId, workflow, input }]`
+- `"premier.deliverEvent"`: `[{ executionId, eventName, payload }]`
+- `"premier.status"`: `[{ executionId }]`
+
+Optional call options: `{ idempotencyKey?, signal?, inputSchema?, outputSchema? }`.
+
+## `@premier/ai`
+
+```ts title="Hard-capped AI calls"
+import { durableGenerate } from "@premier/ai";
+
+const result = await durableGenerate(ctx, "step-label", {
+  model: "claude-sonnet-4-5",
+  prompt: "Summarize order #42",
+  maxCostNanos: 250_000_000n, // $0.25 cap
+});
+```
+
+## `@premier/runtime`
+
+Wire compiled workflows into a Cloudflare Durable Object and Worker:
+
+- `createPremierCellClass({ workflows: [MyFlow], secrets?, maxBudgetNanos?, methods? })`
+- `createPremierWorkerHandler({ cellBindingName: "MY_CELL", resolveCellKey? })`
+- `parseCron(expr)` / `nextCronFireUtcMs(schedule, fromMs, timeZone, policy)`
+- `evaluateGcra({ nowMs, tatMs, emissionIntervalMs, burstToleranceMs })`
+- `sealRef(payload, keyRing, aad)` / `verifySealedRef(token, keyRing, expectedAad)`
+- `signRpcRequest(opts)` / `verifyRpcRequest(opts)`
+
+## `@premier/testing`
+
+Run fast local crash and time-travel tests on `node:sqlite`:
+
+- `createTestRuntime({ secrets?, maxBudgetNanos? })` -> `{ start, deliverEvent, simulateEviction, clock, metrics, close }`
+- `verifyCrashSafety({ workflow, input, stepLabels, secrets?, onResetSideEffects? })`
+- `createMockCloudflareDoState()`

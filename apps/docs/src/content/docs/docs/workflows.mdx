@@ -14,6 +14,7 @@ export const billingCycle = premier.durable(
   { name: "billing-cycle" },
   async (ctx: DurableContext, sub: { customerId: string; cents: number }) => {
     const invoiceId = ctx.uuid(); // Same ID even if the server restarts
+    const chargedAt = await ctx.now(); // Crash-safe timestamp
 
     // Runs your external API call once and saves the result
     await ctx.step("charge", () =>
@@ -25,7 +26,7 @@ export const billingCycle = premier.durable(
       "record-invoice",
       (sql, row) =>
         sql.run("INSERT INTO invoices VALUES (?, ?)", [row.id, row.at]),
-      { id: invoiceId, at: ctx.now() },
+      { id: invoiceId, at: chargedAt },
     );
 
     // Sleeps at $0 for 30 days, then starts next month's cycle cleanly
@@ -46,7 +47,7 @@ export const DeclinedError = premier.error("DeclinedError");
 
 const charge = await ctx.step("charge", {
   run: () => stripe.charge(req.id, req.cents),
-  retry: { maxAttempts: 4, initialDelay: "500ms", backoff: 2 },
+  retry: { maxAttempts: 4, backoffMs: 500 },
   compensate: (c) => stripe.refund(c.id),
 });
 ```
@@ -57,25 +58,22 @@ Run multiple tasks at the same time, cap how many run concurrently, or race prov
 
 ```ts title="src/parallel.cell.ts"
 // Run in parallel; if one fails, cancel the other and undo what succeeded
-const [flight, hotel] = await ctx.all("book-trip", [
-  (c) =>
-    c.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
-  (c) =>
-    c.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
+const [flight, hotel] = await ctx.all([
+  ctx.step("flight", { run: () => bookFlight(req), compensate: cancelFlight }),
+  ctx.step("hotel", { run: () => bookHotel(req), compensate: cancelHotel }),
 ]);
 
 // Process a list with at most 5 running at once
 const receipts = await ctx.map(
-  "notify",
   users,
-  async (c, user) => c.step(`send-${user.id}`, () => sendEmail(user)),
+  (user) => ctx.step(`send-${user.id}`, () => sendEmail(user)),
   { concurrency: 5 },
 );
 
 // Take the first response and cancel the rest
-const fastest = await ctx.race("quote", [
-  (c) => c.step("vendor-a", () => quoteA(req)),
-  (c) => c.step("vendor-b", () => quoteB(req)),
+const fastest = await ctx.race([
+  ctx.step("vendor-a", () => quoteA(req)),
+  ctx.step("vendor-b", () => quoteB(req)),
 ]);
 ```
 
@@ -93,7 +91,7 @@ You do not need a special DSL or JSON graph. Write regular TypeScript around you
 Premier catches these mistakes before your code ever runs:
 
 - **Wrap async calls in `ctx.step` (`PREMIER_E101`):** Don't call raw `await fetch(...)` directly inside a durable function.
-- **Use `ctx.now()` and `ctx.uuid()` (`PREMIER_E243`):** Don't call `Date.now()` or `Math.random()` directly outside a step.
+- **Use `await ctx.now()` and `ctx.uuid()` (`PREMIER_E243`):** Don't call `Date.now()` or `Math.random()` directly outside a step.
 - **Return new values from steps (`PREMIER_E231`):** Instead of mutating an outer array inside `ctx.step`, return the updated value and assign it.
 
 See [Error Codes](/docs/errors) for quick before-and-after fixes.

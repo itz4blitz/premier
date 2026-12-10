@@ -7,19 +7,19 @@ Because durable workflows save your local variables to disk when they pause, an 
 
 ## 1. Keep Secrets Out of Saved State
 
-`ctx.secret("KEY")` gives you a safe reference that only stores the key's name. Call `.reveal()` inside `ctx.step(...)` right where you need the raw value. If you try to hold a revealed secret across a pause, your build fails immediately (`PREMIER_E301`):
+`ctx.secret("KEY")` gives you a safe reference that only stores the key's name. Inside `ctx.step(...)`, call `secret(keyRef)` to read the raw value. If you try to hold a revealed secret across a pause, your build fails immediately (`PREMIER_E301`):
 
 ```ts title="src/secret-boundary.cell.ts"
 // BAD (fails at build time): raw secret would be saved during the 1h sleep
-const raw = await ctx.secret("STRIPE_KEY").reveal();
+const raw = ctx.secret("STRIPE_KEY").expose("oops");
 await ctx.sleep("wait", "1h");
 await ctx.step("charge", () => fetchStripe(raw));
 
-// GOOD: keep the reference across the sleep, reveal only inside the step
+// GOOD: keep the reference across the sleep, read it only inside the step
 const keyRef = ctx.secret("STRIPE_KEY");
 await ctx.sleep("wait", "1h");
-await ctx.step("charge", async () => {
-  return fetchStripe(await keyRef.reveal());
+await ctx.step("charge", ({ secret }) => {
+  return fetchStripe(secret(keyRef).expose("stripe-charge"));
 });
 ```
 

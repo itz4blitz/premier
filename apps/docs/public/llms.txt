@@ -12,11 +12,17 @@
 - `@premier/cli`, `@premier/vite`, `create-premier`: compiler bridge, Vite Environment API plugin, project scaffolder
 
 ## Docs
+- What is Premier?: https://premier.dev/docs/what-is-premier
+- Why Premier?: https://premier.dev/docs/why-premier
 - Quickstart: https://premier.dev/docs/quickstart
+- Where Does It Run?: https://premier.dev/docs/where-it-runs
+- Calling From Your App: https://premier.dev/docs/calling-from-your-app
+- Real-World Recipes: https://premier.dev/docs/recipes
 - How It Works: https://premier.dev/docs/architecture
+- API Reference: https://premier.dev/docs/api-reference
 - Workflows: https://premier.dev/docs/workflows
 - Undo & Rollback: https://premier.dev/docs/sagas
-- WebSockets, Cron & AI: https://premier.dev/docs/primitives
+- WebSockets, Schedules & AI: https://premier.dev/docs/primitives
 - Secrets & Security: https://premier.dev/docs/security
 - Testing: https://premier.dev/docs/testing
 - Deploy: https://premier.dev/docs/deploy
