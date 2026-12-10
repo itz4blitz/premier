@@ -16,7 +16,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
+use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
@@ -41,9 +41,16 @@ pub struct LineIndex {
 
 impl LineIndex {
     pub fn new(source: &str) -> Self {
-        let mut line_starts = vec![0u32];
-        for (idx, b) in source.bytes().enumerate() {
-            if b == b'\n' {
+        let bytes = source.as_bytes();
+        // A byte order mark is not a character of line 1: editors do not count it as a column.
+        let mut line_starts = vec![if source.starts_with('\u{feff}') {
+            3
+        } else {
+            0u32
+        }];
+        for (idx, &b) in bytes.iter().enumerate() {
+            // `\n`, `\r\n` and a lone `\r` each end a line.
+            if b == b'\n' || (b == b'\r' && bytes.get(idx + 1) != Some(&b'\n')) {
                 line_starts.push((idx + 1) as u32);
             }
         }
@@ -57,7 +64,7 @@ impl LineIndex {
             Err(i) => i.saturating_sub(1),
         };
         let line_start = self.line_starts[line_idx] as usize;
-        let slice = &source[line_start..(clamped as usize)];
+        let slice = &source[line_start.min(clamped as usize)..(clamped as usize)];
         let col_utf16 = slice.encode_utf16().count() as u32;
         LineCol {
             line: line_idx as u32,
@@ -109,6 +116,11 @@ pub fn durable_op_name<'b>(expr: &'b Expression<'_>, ctx_name: &str) -> Option<&
     let Expression::CallExpression(call) = expr else {
         return None;
     };
+    durable_call_name(call, ctx_name)
+}
+
+/// Name of the durable op the call `call` makes, if it makes one.
+pub fn durable_call_name<'b>(call: &'b CallExpression<'_>, ctx_name: &str) -> Option<&'b str> {
     match &call.callee {
         Expression::StaticMemberExpression(m) => {
             let name = m.property.name.as_str();
@@ -315,6 +327,8 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         durable_depth: 0,
         step_depth: 0,
         finally_depth: 0,
+        own_this_depth: 0,
+        handler_fn: None,
         targets_since_finally: Vec::new(),
         durable_functions_found: 0,
         ctx_name: "ctx".to_owned(),
@@ -722,6 +736,10 @@ struct Tier1Visitor<'a> {
     durable_depth: usize,
     step_depth: usize,
     finally_depth: usize,
+    /// Functions and classes entered inside the durable handler that have a `this` of their own.
+    own_this_depth: usize,
+    /// The durable handler itself, when it is a function expression.
+    handler_fn: Option<Span>,
     /// Per enclosing `finally`: the loops, switches and labels opened inside it, which a jump may land on without leaving it.
     targets_since_finally: Vec<Vec<JumpTarget>>,
     durable_functions_found: usize,
@@ -1148,10 +1166,14 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                     self.ctx_name.clone()
                 }
             };
+            let saved_this = (std::mem::take(&mut self.own_this_depth), self.handler_fn);
             for arg in &call.arguments {
                 let params = match arg {
                     Argument::ArrowFunctionExpression(arrow) => Some(&arrow.params),
-                    Argument::FunctionExpression(func) => Some(&func.params),
+                    Argument::FunctionExpression(func) => {
+                        self.handler_fn = Some(func.span);
+                        Some(&func.params)
+                    }
                     _ => None,
                 };
                 for p in params.iter().flat_map(|p| &p.items) {
@@ -1159,6 +1181,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 }
                 self.visit_argument(arg);
             }
+            (self.own_this_depth, self.handler_fn) = saved_this;
             self.ctx_name = saved_ctx;
             self.durable_local_symbols = saved_locals;
             self.durable_depth -= 1;
@@ -1305,7 +1328,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                                 "Higher-order `.{}()` callback cannot suspend on `ctx.*`; closures passed to array helpers are not CPS-lowered",
                                 m.property.name
                             ),
-                            Some("Use `await ctx.map(items, async (item) => ...)` or a `for (const item of items)` loop"),
+                            Some("Use `await ctx.map(items, (item) => ctx.step(\"label\", () => work(item)))` (one operation per item) or a `for (const item of items)` loop"),
                         );
                     }
                 }
@@ -1447,8 +1470,20 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         walk::walk_member_expression(self, expr);
     }
 
+    fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {
+        let own_this = self.durable_depth > 0 && self.handler_fn != Some(func.span);
+        self.own_this_depth += usize::from(own_this);
+        // A `return` in a function made inside a `finally` leaves that function, not the block.
+        let saved_finally = std::mem::take(&mut self.finally_depth);
+        walk::walk_function(self, func, flags);
+        self.finally_depth = saved_finally;
+        self.own_this_depth -= usize::from(own_this);
+    }
+
     fn visit_this_expression(&mut self, expr: &oxc_ast::ast::ThisExpression) {
-        if self.in_durable_orchestrator() {
+        // In a step callback too, unless a function or class in between has its own `this`: an
+        // arrow there would see the compiled workflow object, not what the source sees.
+        if self.in_durable_orchestrator() || (self.durable_depth > 0 && self.own_this_depth == 0) {
             self.push_error(
                 "PREMIER_E204",
                 expr.span,
@@ -1631,18 +1666,19 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 }
             }
         }
+        let own_this = self.durable_depth > 0;
+        self.own_this_depth += usize::from(own_this);
         walk::walk_class(self, class);
+        self.own_this_depth -= usize::from(own_this);
     }
 
     fn visit_arrow_function_expression(
         &mut self,
         arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
     ) {
-        // Keep fn-body walking clean; nested arrow functions inside `finally` have their own return scope.
-        let saved_finally = self.finally_depth;
-        if self.in_step_inside_durable() {
-            self.finally_depth = 0;
-        }
+        // An arrow function made inside a `finally` has its own return scope (the handler itself
+        // is entered with the depth at zero).
+        let saved_finally = std::mem::take(&mut self.finally_depth);
         match &arrow.body {
             ArrowFunctionBody::FunctionBody(body) => self.visit_function_body(body),
             other => {
@@ -1691,6 +1727,23 @@ mod tests {
                 col_utf16: 13
             }
         );
+    }
+
+    #[test]
+    fn line_index_skips_a_byte_order_mark_and_ends_a_line_at_a_lone_carriage_return() {
+        let at = |src: &str, needle: &str| {
+            let pos = src.find(needle).unwrap() as u32;
+            let LineCol { line, col_utf16 } = LineIndex::new(src).line_col(src, pos);
+            (line, col_utf16)
+        };
+        assert_eq!(at("\u{feff}const a = 1;", "a"), (0, 6));
+        for src in [
+            "x;\ry;\rconst b = 1;",
+            "x;\r\ny;\r\nconst b = 1;",
+            "x;\ny;\nconst b = 1;",
+        ] {
+            assert_eq!(at(src, "b"), (2, 6), "{src:?}");
+        }
     }
 
     #[test]

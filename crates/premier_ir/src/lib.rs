@@ -14,11 +14,11 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
+use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use premier_oxc::{
     DURABLE_CTX_OPS, DURABLE_FREE_OPS, DiagnosticSeverity, LineCol, LineIndex, PremierDiagnostic,
-    durable_ctx_name, durable_op_name, is_premier_durable_call,
+    durable_call_name, durable_ctx_name, durable_op_name, is_premier_durable_call,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -147,6 +147,14 @@ pub struct CfgBlock {
     pub term: CfgTerminator,
     pub live_in: Vec<String>,
     pub live_out: Vec<String>,
+    /// Slots that can be in the frame when the block starts and that nothing reads again: the
+    /// block deletes them first. A slot a closure may still read is not among them.
+    #[serde(default)]
+    pub dead_in: Vec<String>,
+    /// Slots that can be in the frame when the block ends and are not live after it: deleted
+    /// before the runtime gets the frame back.
+    #[serde(default)]
+    pub dead_out: Vec<String>,
     pub source_pos: Option<LineCol>,
 }
 
@@ -625,8 +633,12 @@ fn lower_durable_decl(
         return Err(Vec::new()); // destructured context parameter: Tier 1 already reported E107
     };
 
-    let durable_name =
-        extract_config_name(call).unwrap_or_else(|| export_id.name.as_str().to_owned());
+    let Some(durable_name) = extract_config_name(call) else {
+        return refuse(
+            call.arguments.first().map_or(call.span, GetSpan::span),
+            "the config's `name` must be a string literal written in the call, because the workflow is started and stored under it",
+        );
+    };
     let mut builder = CfgBuilder::new(
         cx.source,
         cx.scoping,
@@ -635,6 +647,7 @@ fn lower_durable_decl(
         durable_name,
         ctx_name.to_owned(),
     );
+    builder.check_names_and_operations(params, &body);
     if let Some(param) = params.items.get(1) {
         builder.lower_input_param(param);
     }
@@ -729,18 +742,205 @@ impl<'a> Visit<'a> for UnloweredDurableFinder<'_> {
     }
 }
 
+/// The workflow's name: what the inline config object's `name` is, when that is a string written
+/// in the source. The compiled module carries the name as a constant, so `None` (the name is only
+/// known once the config is evaluated) must be refused, never replaced by a guess.
 fn extract_config_name(call: &CallExpression<'_>) -> Option<String> {
-    if let Some(Argument::ObjectExpression(obj)) = call.arguments.first() {
-        for prop in &obj.properties {
-            if let ObjectPropertyKind::ObjectProperty(p) = prop
-                && matches!(&p.key, PropertyKey::StaticIdentifier(id) if id.name == "name")
-                && let Expression::StringLiteral(s) = &p.value
-            {
-                return s.value.as_str().map(str::to_owned);
+    let Some(Argument::ObjectExpression(obj)) = call.arguments.first() else {
+        return None;
+    };
+    let mut name = None;
+    for prop in &obj.properties {
+        match prop {
+            ObjectPropertyKind::ObjectProperty(p) if p.key.is_specific_static_name("name") => {
+                name = Some(match &p.value {
+                    Expression::StringLiteral(s) => s.value.as_str()?.to_owned(),
+                    Expression::TemplateLiteral(t) if t.expressions.is_empty() => t
+                        .quasis
+                        .first()?
+                        .value
+                        .cooked
+                        .as_ref()?
+                        .as_str()?
+                        .to_owned(),
+                    _ => return None,
+                });
             }
+            // A spread after the name may replace it.
+            ObjectPropertyKind::SpreadProperty(_) => name = None,
+            _ => {}
         }
     }
-    None
+    name
+}
+
+/// Names the emitted `step` function and the lifted compensations declare for themselves. A
+/// handler that used one of them would read the state machine's value, not its own.
+const RESERVED_NAMES: &[&str] = &[
+    "$f",
+    "$op",
+    "$ret",
+    "$resumeVal",
+    "$hasResume",
+    "$c",
+    "$arg",
+    "$cctx",
+];
+
+/// Finds identifiers in a handler that the compiled function would give another meaning:
+/// `RESERVED_NAMES`, and `arguments` (the compiled function is called with other arguments).
+struct ReservedNameFinder {
+    /// Functions entered that have an `arguments` of their own.
+    own_arguments: u32,
+    found: Vec<(Span, String)>,
+}
+
+impl<'a> Visit<'a> for ReservedNameFinder {
+    fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if RESERVED_NAMES.contains(&id.name.as_str()) {
+            self.found.push((id.span, id.name.to_string()));
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        if RESERVED_NAMES.contains(&id.name.as_str())
+            || (id.name == "arguments" && self.own_arguments == 0)
+        {
+            self.found.push((id.span, id.name.to_string()));
+        }
+    }
+
+    fn visit_function(&mut self, func: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+        self.own_arguments += 1;
+        walk::walk_function(self, func, flags);
+        self.own_arguments -= 1;
+    }
+}
+
+/// Why a durable operation call is refused where it stands.
+#[derive(Clone, Copy)]
+enum Misplaced {
+    /// A whole statement: nothing awaits it, so it would never run.
+    Discarded,
+    /// An `async` function as a fan-out branch or `map` callback.
+    AsyncBranch,
+    /// Kept in a variable, passed along, or created in a callback.
+    Held,
+}
+
+/// Finds durable operations that are not awaited where they are created. One that nothing awaits
+/// never runs; one kept in a variable is an object in the frame that no checkpoint can store.
+struct OpPlacement<'c> {
+    ctx: &'c str,
+    /// Functions entered since the handler.
+    fn_depth: u32,
+    /// Inside the arguments of a consumed `all` / `race` / `map`: an operation here is a branch.
+    branch: bool,
+    /// Start of each operation call its parent consumes (`await`, a handler-level `return`).
+    consumed: FxHashSet<u32>,
+    /// Start of each operation call that is a whole statement.
+    discarded: FxHashSet<u32>,
+    /// Inside a function already reported: one diagnostic for it, not one more per operation.
+    quiet: bool,
+    found: Vec<(Span, Misplaced)>,
+}
+
+impl OpPlacement<'_> {
+    /// Enter a function: one that is `async` cannot be a branch, and nothing in it is one.
+    fn enter_fn(&mut self, is_async: bool, span: Span) -> (bool, bool) {
+        let saved = (self.branch, self.quiet);
+        if self.branch && is_async {
+            if !self.quiet {
+                self.found.push((span, Misplaced::AsyncBranch));
+            }
+            (self.branch, self.quiet) = (false, true);
+        }
+        self.fn_depth += 1;
+        saved
+    }
+
+    fn leave_fn(&mut self, saved: (bool, bool)) {
+        self.fn_depth -= 1;
+        (self.branch, self.quiet) = saved;
+    }
+}
+
+impl<'a> Visit<'a> for OpPlacement<'_> {
+    fn visit_expression_statement(&mut self, stmt: &oxc_ast::ast::ExpressionStatement<'a>) {
+        let mut expr = &stmt.expression;
+        loop {
+            expr = match expr {
+                Expression::ParenthesizedExpression(p) => &p.expression,
+                Expression::UnaryExpression(u)
+                    if matches!(u.operator, oxc_ast::ast::UnaryOperator::Void) =>
+                {
+                    &u.argument
+                }
+                _ => break,
+            };
+        }
+        if durable_op_name(expr, self.ctx).is_some() {
+            self.discarded.insert(expr.span().start);
+        }
+        walk::walk_expression_statement(self, stmt);
+    }
+
+    fn visit_await_expression(&mut self, aw: &oxc_ast::ast::AwaitExpression<'a>) {
+        if self.fn_depth == 0 && durable_op_name(&aw.argument, self.ctx).is_some() {
+            self.consumed.insert(aw.argument.span().start);
+        }
+        walk::walk_await_expression(self, aw);
+    }
+
+    fn visit_return_statement(&mut self, ret: &oxc_ast::ast::ReturnStatement<'a>) {
+        if let Some(arg) = &ret.argument
+            && self.fn_depth == 0
+            && durable_op_name(arg, self.ctx).is_some()
+        {
+            self.consumed.insert(arg.span().start);
+        }
+        walk::walk_return_statement(self, ret);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let Some(name) = durable_call_name(call, self.ctx) else {
+            walk::walk_call_expression(self, call);
+            return;
+        };
+        let start = call.span.start;
+        let discarded = self.discarded.contains(&start);
+        let consumed = self.consumed.contains(&start) || (self.branch && !discarded);
+        if !consumed && !self.quiet {
+            let why = if discarded {
+                Misplaced::Discarded
+            } else {
+                Misplaced::Held
+            };
+            self.found.push((call.span, why));
+        }
+        // The callbacks of any other operation run under the runtime: nothing in them is a branch.
+        let saved = self.branch;
+        self.branch = consumed && matches!(name, "all" | "race" | "map");
+        for arg in &call.arguments {
+            self.visit_argument(arg);
+        }
+        self.branch = saved;
+    }
+
+    fn visit_function(&mut self, func: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+        let saved = self.enter_fn(func.r#async, func.span);
+        walk::walk_function(self, func, flags);
+        self.leave_fn(saved);
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        let saved = self.enter_fn(arrow.r#async, arrow.span);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.leave_fn(saved);
+    }
 }
 
 /// JS for an expression plus the slots it reads.
@@ -748,28 +948,6 @@ type Lowered = (String, Vec<String>);
 
 /// A sub-expression that was lowered separately: its source span and what replaces it.
 type Replaced = (Span, String, Vec<String>);
-
-/// Copy `expr`'s source text, rewriting free identifier references to their slots (Oxc
-/// `SymbolId` -> unique slot name, strictly respecting AST boundaries and shadowing) and
-/// splicing in the `replaced` sub-expressions.
-fn rewrite_expr_with_slots(
-    source: &str,
-    expr: &Expression<'_>,
-    scoping: &Scoping,
-    sym_to_slot: &FxHashMap<SymbolId, String>,
-    replaced: Vec<Replaced>,
-) -> Lowered {
-    let mut collector = FreeSlotCollector {
-        scoping,
-        sym_to_slot,
-        lift: None,
-        hits: Vec::new(),
-        captures: Vec::new(),
-        problems: Vec::new(),
-    };
-    collector.visit_expression(expr);
-    splice(source, expr, replaced, collector.hits)
-}
 
 /// `expr`'s source text with `replaced` and the identifier `hits` applied and TypeScript
 /// assertions dropped, plus the slots the applied edits read.
@@ -852,21 +1030,111 @@ struct FreeSlotCollector<'a> {
     captures: Vec<Capture>,
     /// What makes the handler impossible to lift.
     problems: Vec<(Span, String)>,
+    /// Set when rewriting handler code: the context name and the loop bindings, so that the
+    /// functions the expression makes are told apart from the code that runs now.
+    closures: Option<(&'a str, &'a LoopBindings)>,
+    /// Sub-expressions lowered on their own: their text is replaced, so nothing in them counts.
+    skip: Vec<Span>,
+    /// Inside a call on the context: its callbacks run while the frame is parked at that call.
+    in_op: u32,
+    /// The outermost function being walked.
+    closure: Option<Span>,
+    /// The loop bindings that function gets by value so far: (name as written, slot).
+    by_value: Vec<(String, String)>,
+    /// Slots a function reads from the frame whenever it is called.
+    captured: Vec<String>,
+    /// The by-value wrappers, as zero-width edits before and after each function.
+    wraps: Vec<Replaced>,
+    /// Functions that capture a loop binding which cannot be passed by value: (function, name).
+    bad: Vec<(Span, String)>,
+    /// Bindings whose slot holds a cell `{ v }` (see `LoopBindings::cells`).
+    cells: &'a FxHashSet<SymbolId>,
 }
 
 impl<'a> FreeSlotCollector<'a> {
-    fn prefix(&self) -> &'static str {
-        if self.lift.is_some() { "$c." } else { "$f.s." }
+    fn new(
+        scoping: &'a Scoping,
+        sym_to_slot: &'a FxHashMap<SymbolId, String>,
+        cells: &'a FxHashSet<SymbolId>,
+    ) -> Self {
+        Self {
+            scoping,
+            sym_to_slot,
+            cells,
+            lift: None,
+            hits: Vec::new(),
+            captures: Vec::new(),
+            problems: Vec::new(),
+            closures: None,
+            skip: Vec::new(),
+            in_op: 0,
+            closure: None,
+            by_value: Vec::new(),
+            captured: Vec::new(),
+            wraps: Vec::new(),
+            bad: Vec::new(),
+        }
+    }
+
+    /// A handler binding read inside a function the handler makes. `false` when the function
+    /// gets the binding by value, so the name stays as written.
+    ///
+    /// A binding declared in a loop is a new variable on every pass, and a function keeps the
+    /// one of the pass that made it; the frame has one slot for all of them. Passing the value
+    /// in when the function is made is the same thing as long as nothing assigns to the binding
+    /// afterwards (a `for` head's own update runs on the next pass's copy, so it may). A binding
+    /// that is assigned to lives in a cell instead, and the function is passed the cell.
+    fn capture(&mut self, sym: SymbolId, name: &str, slot: &str) -> bool {
+        let (Some((_, loops)), Some(closure)) = (self.closures, self.closure) else {
+            return true;
+        };
+        let Some(&(declared_end, head)) = loops.declared.get(&sym) else {
+            self.captured.push(slot.to_owned());
+            return true;
+        };
+        let within =
+            |outer: Span, inner: Span| outer.start <= inner.start && inner.end <= outer.end;
+        let writes = loops.writes.get(&sym).map_or(&[][..], Vec::as_slice);
+        let fixed = closure.start >= declared_end
+            && (self.cells.contains(&sym)
+                || match head {
+                    Some(head) if within(head, closure) => writes.is_empty(),
+                    Some(head) => writes.iter().all(|w| within(head, *w)),
+                    None => writes.is_empty(),
+                });
+        if !fixed {
+            if !self.bad.iter().any(|(at, n)| *at == closure && n == name) {
+                self.bad.push((closure, name.to_owned()));
+            }
+            return true;
+        }
+        if !self.by_value.iter().any(|(_, s)| s == slot) {
+            self.by_value.push((name.to_owned(), slot.to_owned()));
+        }
+        false
     }
 
     /// By symbol, never by name: a callback's own parameter, local or catch parameter that
     /// shares a handler variable's name is a different binding and stays as written.
-    fn resolve_slot(&mut self, id: &oxc_ast::ast::IdentifierReference<'_>) -> Option<String> {
+    /// Gives what to write in place of the name, and the slot that reads.
+    fn resolve_slot(
+        &mut self,
+        id: &oxc_ast::ast::IdentifierReference<'_>,
+    ) -> Option<(String, String)> {
         let reference = self.scoping.get_reference(id.reference_id.get()?);
         let sym = reference.symbol_id()?;
         let slot = self.sym_to_slot.get(&sym).cloned();
+        let cell = if self.cells.contains(&sym) { ".v" } else { "" };
         let Some((lifted, ctx)) = self.lift else {
-            return slot;
+            let slot = slot?;
+            let text = if self.capture(sym, id.name.as_str(), &slot) {
+                format!("$f.s.{slot}{cell}")
+            } else if cell.is_empty() {
+                return None; // the wrapper's parameter has this name and this value
+            } else {
+                format!("{}{cell}", id.name) // the wrapper's parameter is the cell
+            };
+            return Some((text, slot));
         };
         let is_slot = slot.is_some();
         let name = match slot {
@@ -897,29 +1165,81 @@ impl<'a> FreeSlotCollector<'a> {
         }
         if !self.captures.iter().any(|(n, ..)| *n == name) {
             let at_site = if is_slot {
-                format!("$f.s.{name}")
+                format!("$f.s.{name}{cell}")
             } else {
                 name.clone()
             };
             self.captures
                 .push((name.clone(), at_site, is_slot.then_some(sym)));
         }
-        Some(name)
+        Some((format!("$c.{name}"), name))
     }
 }
 
 impl<'a> Visit<'a> for FreeSlotCollector<'a> {
+    fn visit_expression(&mut self, expr: &Expression<'a>) {
+        let span = expr.span();
+        if self
+            .skip
+            .iter()
+            .any(|s| s.start <= span.start && span.end <= s.end)
+        {
+            return;
+        }
+        let makes_function = match expr {
+            Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ClassExpression(_) => true,
+            Expression::ObjectExpression(obj) => obj
+                .properties
+                .iter()
+                .any(|p| matches!(p, ObjectPropertyKind::MethodProperty(_))),
+            _ => false,
+        };
+        if !makes_function || self.closures.is_none() || self.closure.is_some() || self.in_op > 0 {
+            walk::walk_expression(self, expr);
+            return;
+        }
+        self.closure = Some(span);
+        walk::walk_expression(self, expr);
+        self.closure = None;
+        let by_value = std::mem::take(&mut self.by_value);
+        if by_value.is_empty() {
+            return;
+        }
+        let names: Vec<String> = by_value.iter().map(|(n, _)| format!("{n}: any")).collect();
+        let slots: Vec<String> = by_value.into_iter().map(|(_, slot)| slot).collect();
+        let values: Vec<String> = slots.iter().map(|s| format!("$f.s.{s}")).collect();
+        self.wraps.push((
+            Span::new(span.start, span.start),
+            format!("(({}) => (", names.join(", ")),
+            Vec::new(),
+        ));
+        self.wraps.push((
+            Span::new(span.end, span.end),
+            format!("))({})", values.join(", ")),
+            slots,
+        ));
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let on_ctx = self.closures.is_some_and(|(ctx, _)| {
+            durable_call_name(call, ctx).is_some()
+                || matches!(&call.callee, Expression::StaticMemberExpression(m)
+                    if matches!(&m.object, Expression::Identifier(id) if id.name == ctx))
+        });
+        self.in_op += u32::from(on_ctx);
+        walk::walk_call_expression(self, call);
+        self.in_op -= u32::from(on_ctx);
+    }
+
     fn visit_object_property(&mut self, prop: &oxc_ast::ast::ObjectProperty<'a>) {
         if prop.shorthand
             && let Expression::Identifier(id) = &prop.value
-            && let Some(slot) = self.resolve_slot(id)
+            && let Some((text, slot)) = self.resolve_slot(id)
         {
-            let prop_name = id.name.as_str();
-            self.hits.push((
-                id.span,
-                format!("{prop_name}: {}{slot}", self.prefix()),
-                slot,
-            ));
+            self.hits
+                .push((id.span, format!("{}: {text}", id.name), slot));
             return;
         }
         if !matches!(
@@ -932,9 +1252,8 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
     }
 
     fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
-        if let Some(slot) = self.resolve_slot(id) {
-            self.hits
-                .push((id.span, format!("{}{slot}", self.prefix()), slot));
+        if let Some((text, slot)) = self.resolve_slot(id) {
+            self.hits.push((id.span, text, slot));
         }
     }
 
@@ -943,13 +1262,10 @@ impl<'a> Visit<'a> for FreeSlotCollector<'a> {
         prop: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
     ) {
         // `({ a } = v)`: a shorthand target must stay a property name, so spell out `a: <slot>`.
-        if let Some(slot) = self.resolve_slot(&prop.binding) {
+        if let Some((text, slot)) = self.resolve_slot(&prop.binding) {
             let name = prop.binding.name.as_str();
-            self.hits.push((
-                prop.binding.span,
-                format!("{name}: {}{slot}", self.prefix()),
-                slot,
-            ));
+            self.hits
+                .push((prop.binding.span, format!("{name}: {text}"), slot));
         }
         if let Some(init) = &prop.init {
             self.visit_expression(init);
@@ -977,6 +1293,7 @@ struct CompSiteFinder<'s> {
     source: &'s str,
     scoping: &'s Scoping,
     sym_to_slot: &'s FxHashMap<SymbolId, String>,
+    cells: &'s FxHashSet<SymbolId>,
     ctx: &'s str,
     sites: Vec<CompSite>,
 }
@@ -997,12 +1314,8 @@ impl CompSiteFinder<'_> {
             _ => {}
         }
         let mut collector = FreeSlotCollector {
-            scoping: self.scoping,
-            sym_to_slot: self.sym_to_slot,
             lift: Some((handler.span(), self.ctx)),
-            hits: Vec::new(),
-            captures: Vec::new(),
-            problems: Vec::new(),
+            ..FreeSlotCollector::new(self.scoping, self.sym_to_slot, self.cells)
         };
         // Anything else is evaluated when the rollback runs, where it may no longer be a function.
         if !matches!(
@@ -1127,6 +1440,8 @@ struct OperandScan<'c> {
     in_op: u32,
     awaits: usize,
     effects: bool,
+    /// It makes a durable operation that it does not await itself (a branch of a group).
+    holds_op: bool,
 }
 
 impl<'a> Visit<'a> for OperandScan<'_> {
@@ -1159,6 +1474,10 @@ impl<'a> Visit<'a> for OperandScan<'_> {
 
     fn visit_call_expression(&mut self, expr: &CallExpression<'a>) {
         self.effects = true;
+        // An awaited operation never gets here: `visit_await_expression` walks its arguments only.
+        if self.fn_depth == 0 && self.in_op == 0 && durable_call_name(expr, self.ctx).is_some() {
+            self.holds_op = true;
+        }
         walk::walk_call_expression(self, expr);
     }
 
@@ -1383,8 +1702,68 @@ struct CfgBuilder<'a> {
     compensations: Vec<(String, String, Vec<String>)>,
     /// Handler ids already given out, by where the handler expression starts.
     lifted: FxHashMap<u32, String>,
+    loops: LoopBindings,
+    /// Slots a closure reads when it is called, not when it is made (see `finish`).
+    captured: FxHashSet<String>,
     current_pc: usize,
     current_terminated: bool,
+}
+
+/// What the builder knows about the handler's `let` / `const` bindings declared inside a loop.
+/// JavaScript gives each pass of the loop its own copy of such a binding; the frame has one slot.
+#[derive(Default)]
+struct LoopBindings {
+    /// By binding: where its declarator ends, and the `for (...)` head it is declared in, if any
+    /// (the head's test and update run on the next pass's copy).
+    declared: FxHashMap<SymbolId, (u32, Option<Span>)>,
+    /// Every assignment to a handler binding, by binding.
+    writes: FxHashMap<SymbolId, Vec<Span>>,
+    /// `let x` statements in a loop body: the ones a cell can stand in for.
+    plain_lets: FxHashSet<SymbolId>,
+    /// Bindings a function reads that are assigned to after their declaration. Each pass of the
+    /// loop makes a new cell `{ v }` for one and puts it in the slot; every use is `.v` of it,
+    /// and a function is passed the cell, so it keeps the variable of the pass that made it.
+    cells: FxHashSet<SymbolId>,
+}
+
+/// Collects every write reference in a handler body, and what its nested functions refer to.
+struct WriteFinder<'s> {
+    scoping: &'s Scoping,
+    fn_depth: u32,
+    writes: FxHashMap<SymbolId, Vec<Span>>,
+    in_functions: FxHashSet<SymbolId>,
+}
+
+impl<'a> Visit<'a> for WriteFinder<'_> {
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        let Some(reference) = id.reference_id.get().map(|r| self.scoping.get_reference(r)) else {
+            return;
+        };
+        let Some(sym) = reference.symbol_id() else {
+            return;
+        };
+        if reference.is_write() {
+            self.writes.entry(sym).or_default().push(id.span);
+        }
+        if self.fn_depth > 0 {
+            self.in_functions.insert(sym);
+        }
+    }
+
+    fn visit_function(&mut self, func: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+        self.fn_depth += 1;
+        walk::walk_function(self, func, flags);
+        self.fn_depth -= 1;
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        self.fn_depth += 1;
+        walk::walk_arrow_function_expression(self, arrow);
+        self.fn_depth -= 1;
+    }
 }
 
 impl<'a> CfgBuilder<'a> {
@@ -1405,6 +1784,8 @@ impl<'a> CfgBuilder<'a> {
             },
             live_in: Vec::new(),
             live_out: Vec::new(),
+            dead_in: Vec::new(),
+            dead_out: Vec::new(),
             source_pos: None,
         };
         Self {
@@ -1416,7 +1797,26 @@ impl<'a> CfgBuilder<'a> {
             param_ctx,
             param_input: None,
             slots_order: Vec::new(),
-            slots_set: FxHashSet::default(),
+            // A slot is a property of a plain object, so these names would reach its prototype
+            // (or be refused by the checkpoint codec): taken, they make `unique_slot` rename.
+            slots_set: [
+                "__proto__",
+                "constructor",
+                "prototype",
+                "hasOwnProperty",
+                "isPrototypeOf",
+                "propertyIsEnumerable",
+                "toLocaleString",
+                "toString",
+                "valueOf",
+                "__defineGetter__",
+                "__defineSetter__",
+                "__lookupGetter__",
+                "__lookupSetter__",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
             sym_to_slot: FxHashMap::default(),
             temp_counter: 0,
             diagnostics: Vec::new(),
@@ -1431,6 +1831,8 @@ impl<'a> CfgBuilder<'a> {
             branch_ops: FxHashMap::default(),
             compensations: Vec::new(),
             lifted: FxHashMap::default(),
+            loops: LoopBindings::default(),
+            captured: FxHashSet::default(),
             current_pc: 0,
             current_terminated: false,
         }
@@ -1441,7 +1843,7 @@ impl<'a> CfgBuilder<'a> {
         let slot = match &param.pattern {
             BindingPattern::BindingIdentifier(id) => self.declare_binding_ident(id),
             pat => {
-                self.register_pattern_symbols(pat);
+                self.register_pattern_symbols(pat, None);
                 self.alloc_temp("input")
             }
         };
@@ -1506,90 +1908,116 @@ impl<'a> CfgBuilder<'a> {
         self.declare_raw_slot(id.name.as_str())
     }
 
-    fn register_pattern_symbols(&mut self, pat: &BindingPattern<'_>) {
+    /// `per_pass`: set for a binding that is a new variable on every pass of a loop (see
+    /// `LoopBindings::declared`).
+    fn register_pattern_symbols(
+        &mut self,
+        pat: &BindingPattern<'_>,
+        per_pass: Option<(u32, Option<Span>)>,
+    ) {
         match pat {
             BindingPattern::BindingIdentifier(id) => {
                 self.declare_binding_ident(id);
+                if let (Some(info), Some(sym)) = (per_pass, id.symbol_id.get()) {
+                    self.loops.declared.insert(sym, info);
+                }
             }
             BindingPattern::ObjectPattern(obj) => {
                 for prop in &obj.properties {
-                    self.register_pattern_symbols(&prop.value);
+                    self.register_pattern_symbols(&prop.value, per_pass);
                 }
                 if let Some(ref rest) = obj.rest {
-                    self.register_pattern_symbols(&rest.argument);
+                    self.register_pattern_symbols(&rest.argument, per_pass);
                 }
             }
             BindingPattern::ArrayPattern(arr) => {
                 for elem in &arr.elements {
                     if let Some(inner) = elem.as_binding_pattern() {
-                        self.register_pattern_symbols(inner);
+                        self.register_pattern_symbols(inner, per_pass);
                     }
                 }
                 if let Some(ref rest) = arr.rest {
-                    self.register_pattern_symbols(&rest.argument);
+                    self.register_pattern_symbols(&rest.argument, per_pass);
                 }
             }
             BindingPattern::AssignmentPattern(ap) => {
-                self.register_pattern_symbols(&ap.left);
+                self.register_pattern_symbols(&ap.left, per_pass);
             }
         }
     }
 
-    fn scan_and_register_symbols(&mut self, stmts: &[Statement<'_>]) {
+    /// `in_loop`: the statements run once per pass of an enclosing loop.
+    fn scan_and_register_symbols(&mut self, stmts: &[Statement<'_>], in_loop: bool) {
+        // `var` is one variable for the whole handler wherever it is written.
+        let block_scoped = |vd: &oxc_ast::ast::VariableDeclaration<'_>| {
+            !matches!(vd.kind, oxc_ast::ast::VariableDeclarationKind::Var)
+        };
         for stmt in stmts {
             match stmt {
                 Statement::VariableDeclaration(vd) => {
                     for decl in &vd.declarations {
-                        self.register_pattern_symbols(&decl.id);
+                        let per_pass =
+                            (in_loop && block_scoped(vd)).then_some((decl.span.end, None));
+                        self.register_pattern_symbols(&decl.id, per_pass);
+                        if let (Some(_), BindingPattern::BindingIdentifier(id)) =
+                            (per_pass, &decl.id)
+                            && let Some(sym) = id.symbol_id.get()
+                        {
+                            self.loops.plain_lets.insert(sym);
+                        }
                     }
                 }
                 Statement::IfStatement(ifs) => {
-                    self.scan_and_register_symbols(std::slice::from_ref(&ifs.consequent));
+                    self.scan_and_register_symbols(std::slice::from_ref(&ifs.consequent), in_loop);
                     if let Some(ref alt) = ifs.alternate {
-                        self.scan_and_register_symbols(std::slice::from_ref(alt));
+                        self.scan_and_register_symbols(std::slice::from_ref(alt), in_loop);
                     }
                 }
                 Statement::WhileStatement(wh) => {
-                    self.scan_and_register_symbols(std::slice::from_ref(&wh.body));
+                    self.scan_and_register_symbols(std::slice::from_ref(&wh.body), true);
                 }
                 Statement::DoWhileStatement(dw) => {
-                    self.scan_and_register_symbols(std::slice::from_ref(&dw.body));
+                    self.scan_and_register_symbols(std::slice::from_ref(&dw.body), true);
                 }
                 Statement::ForStatement(fs) => {
                     if let Some(ForStatementInit::VariableDeclaration(vd)) = &fs.init {
+                        let head = Span::new(fs.span.start, fs.body.span().start);
                         for decl in &vd.declarations {
-                            self.register_pattern_symbols(&decl.id);
+                            let per_pass = block_scoped(vd).then_some((decl.span.end, Some(head)));
+                            self.register_pattern_symbols(&decl.id, per_pass);
                         }
                     }
-                    self.scan_and_register_symbols(std::slice::from_ref(&fs.body));
+                    self.scan_and_register_symbols(std::slice::from_ref(&fs.body), true);
                 }
                 Statement::ForOfStatement(fo) => {
                     if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(vd) = &fo.left {
                         for decl in &vd.declarations {
-                            self.register_pattern_symbols(&decl.id);
+                            let per_pass = block_scoped(vd).then_some((decl.span.end, None));
+                            self.register_pattern_symbols(&decl.id, per_pass);
                         }
                     }
-                    self.scan_and_register_symbols(std::slice::from_ref(&fo.body));
+                    self.scan_and_register_symbols(std::slice::from_ref(&fo.body), true);
                 }
                 Statement::SwitchStatement(sw) => {
                     for case in &sw.cases {
-                        self.scan_and_register_symbols(&case.consequent);
+                        self.scan_and_register_symbols(&case.consequent, in_loop);
                     }
                 }
                 Statement::LabeledStatement(ls) => {
-                    self.scan_and_register_symbols(std::slice::from_ref(&ls.body));
+                    self.scan_and_register_symbols(std::slice::from_ref(&ls.body), in_loop);
                 }
-                Statement::BlockStatement(bs) => self.scan_and_register_symbols(&bs.body),
+                Statement::BlockStatement(bs) => self.scan_and_register_symbols(&bs.body, in_loop),
                 Statement::TryStatement(ts) => {
-                    self.scan_and_register_symbols(&ts.block.body);
+                    self.scan_and_register_symbols(&ts.block.body, in_loop);
                     if let Some(ref h) = ts.handler {
                         if let Some(ref p) = h.param {
-                            self.register_pattern_symbols(&p.pattern);
+                            let per_pass = in_loop.then_some((p.span.end, None));
+                            self.register_pattern_symbols(&p.pattern, per_pass);
                         }
-                        self.scan_and_register_symbols(&h.body.body);
+                        self.scan_and_register_symbols(&h.body.body, in_loop);
                     }
                     if let Some(ref f) = ts.finalizer {
-                        self.scan_and_register_symbols(&f.body);
+                        self.scan_and_register_symbols(&f.body, in_loop);
                     }
                 }
                 _ => {}
@@ -1608,6 +2036,8 @@ impl<'a> CfgBuilder<'a> {
             },
             live_in: Vec::new(),
             live_out: Vec::new(),
+            dead_in: Vec::new(),
+            dead_out: Vec::new(),
             source_pos: None,
         });
         pc
@@ -1622,7 +2052,30 @@ impl<'a> CfgBuilder<'a> {
 
     fn rewrite(&mut self, expr: &Expression<'_>, mut replaced: Vec<Replaced>) -> Lowered {
         replaced.extend(self.lift_compensations(expr));
-        rewrite_expr_with_slots(self.source, expr, self.scoping, &self.sym_to_slot, replaced)
+        let mut collector = FreeSlotCollector {
+            closures: Some((&self.param_ctx, &self.loops)),
+            skip: replaced.iter().map(|(span, ..)| *span).collect(),
+            ..FreeSlotCollector::new(self.scoping, &self.sym_to_slot, &self.loops.cells)
+        };
+        collector.visit_expression(expr);
+        let FreeSlotCollector {
+            hits,
+            captured,
+            wraps,
+            bad,
+            ..
+        } = collector;
+        self.captured.extend(captured);
+        for (span, name) in bad {
+            self.refuse(
+                "PREMIER_E113",
+                span,
+                &format!("This function captures `{name}`, which is declared inside a loop and changes: JavaScript gives each pass of the loop its own `{name}`, a compiled workflow keeps one"),
+                &format!("Declare `{name}` before the loop and reset it at the top of the loop body, or copy the value into a `const` inside the loop and use that in the function"),
+            );
+        }
+        replaced.extend(wraps);
+        splice(self.source, expr, replaced, hits)
     }
 
     /// Lift the compensation handlers in `expr` out of the frame. A closure lives only in the
@@ -1635,6 +2088,7 @@ impl<'a> CfgBuilder<'a> {
             source: self.source,
             scoping: self.scoping,
             sym_to_slot: &self.sym_to_slot,
+            cells: &self.loops.cells,
             ctx: &self.param_ctx,
             sites: Vec::new(),
         };
@@ -1716,7 +2170,22 @@ impl<'a> CfgBuilder<'a> {
     }
 
     fn lower_body(&mut self, body: &FunctionBody<'_>) {
-        self.scan_and_register_symbols(&body.statements);
+        self.scan_and_register_symbols(&body.statements, false);
+        let mut finder = WriteFinder {
+            scoping: self.scoping,
+            fn_depth: 0,
+            writes: FxHashMap::default(),
+            in_functions: FxHashSet::default(),
+        };
+        finder.visit_function_body(body);
+        self.loops.cells = self
+            .loops
+            .plain_lets
+            .iter()
+            .copied()
+            .filter(|s| finder.writes.contains_key(s) && finder.in_functions.contains(s))
+            .collect();
+        self.loops.writes = finder.writes;
         self.lower_stmts(&body.statements);
     }
 
@@ -1751,17 +2220,95 @@ impl<'a> CfgBuilder<'a> {
         Some((kind, label))
     }
 
-    /// (durable awaits, has effects) of `expr`; see `OperandScan`.
-    fn scan(&self, expr: &Expression<'_>) -> (usize, bool) {
+    /// (durable awaits, has effects, makes an operation it does not await) of `expr`; see
+    /// `OperandScan`.
+    fn scan_all(&self, expr: &Expression<'_>) -> (usize, bool, bool) {
         let mut scan = OperandScan {
             ctx: &self.param_ctx,
             fn_depth: 0,
             in_op: 0,
             awaits: 0,
             effects: false,
+            holds_op: false,
         };
         scan.visit_expression(expr);
-        (scan.awaits, scan.effects)
+        (scan.awaits, scan.effects, scan.holds_op)
+    }
+
+    fn scan(&self, expr: &Expression<'_>) -> (usize, bool) {
+        let (awaits, effects, _) = self.scan_all(expr);
+        (awaits, effects)
+    }
+
+    /// Refuse what the emitted function would give another meaning (E114), and durable
+    /// operations that are not awaited where they are made (E112).
+    fn check_names_and_operations(
+        &mut self,
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        body: &Result<&FunctionBody<'_>, &Expression<'_>>,
+    ) {
+        let ctx = self.param_ctx.clone();
+        let mut names = ReservedNameFinder {
+            own_arguments: 0,
+            found: Vec::new(),
+        };
+        let mut ops = OpPlacement {
+            ctx: &ctx,
+            fn_depth: 0,
+            branch: false,
+            consumed: FxHashSet::default(),
+            discarded: FxHashSet::default(),
+            quiet: false,
+            found: Vec::new(),
+        };
+        names.visit_formal_parameters(params);
+        match body {
+            Ok(body) => {
+                names.visit_function_body(body);
+                ops.visit_function_body(body);
+            }
+            Err(expr) => {
+                names.visit_expression(expr);
+                // `async (ctx) => ctx.step(...)` returns the operation, like `return ctx.step(...)`.
+                if durable_op_name(expr, &ctx).is_some() {
+                    ops.consumed.insert(expr.span().start);
+                }
+                ops.visit_expression(expr);
+            }
+        }
+        for (span, name) in names.found {
+            let (message, fix) = if name == "arguments" {
+                (
+                    "`arguments` is not the handler's arguments once compiled: the state machine is called with its own".to_owned(),
+                    "Use the handler's named parameters `(ctx, input)`".to_owned(),
+                )
+            } else {
+                (
+                    format!(
+                        "`{name}` is a name the compiled state machine uses for itself, so it cannot be used in a durable handler"
+                    ),
+                    format!("Rename `{name}` (any name that does not start with `$` is free)"),
+                )
+            };
+            self.refuse("PREMIER_E114", span, &message, &fix);
+        }
+        for (span, why) in ops.found {
+            let (message, fix) = match why {
+                Misplaced::Discarded => (
+                    "This durable operation is never awaited, so it would not run".to_owned(),
+                    format!("Write `await {ctx}.step(...)`; an operation only runs when it is awaited"),
+                ),
+                Misplaced::AsyncBranch => (
+                    format!("An `async` function cannot be a branch of `{ctx}.all`, `{ctx}.race` or `{ctx}.map`: each branch must be one durable operation, and an `await` inside the function has no checkpoint"),
+                    format!("Drop `async` and return the operation: `await {ctx}.map(items, (item) => {ctx}.step(\"label\", () => work(item)))`; for several steps per item use a `for (const item of items)` loop"),
+                ),
+                Misplaced::Held => (
+                    "A durable operation must be awaited where it is created: one kept in a variable, passed along or made in a callback is not in any checkpoint".to_owned(),
+                    format!("Write `await {ctx}.step(...)`; to run several at once put them inline: `await {ctx}.all([{ctx}.step(...), {ctx}.step(...)])` or `await {ctx}.map(items, (item) => {ctx}.step(...))`"),
+                ),
+            };
+            self.refuse("PREMIER_E112", span, &message, &fix);
+        }
     }
 
     fn has_durable_await(&self, expr: &Expression<'_>) -> bool {
@@ -1773,6 +2320,14 @@ impl<'a> CfgBuilder<'a> {
             .get()
             .and_then(|r| self.scoping.get_reference(r).symbol_id())
             .and_then(|s| self.sym_to_slot.get(&s).cloned())
+    }
+
+    /// Whether the binding `id` names is kept in a cell (see `LoopBindings::cells`).
+    fn in_cell(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+        id.reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            .is_some_and(|s| self.loops.cells.contains(&s))
     }
 
     /// End the current block by suspending on the durable op call `op`; lowering continues in
@@ -1900,6 +2455,16 @@ impl<'a> CfgBuilder<'a> {
             )
         {
             return Some((js, used)); // already just a read of its own temp slot
+        }
+        if self.scan_all(expr).2 {
+            // Parked in a temp slot it would be in the checkpoint the later `await` takes.
+            self.refuse(
+                "PREMIER_E105",
+                expr.span(),
+                "A durable operation cannot be held across a later `await` of another one",
+                "Await the later value into a `const` before this expression, so every operation here is created after it",
+            );
+            return Some((js, used));
         }
         if !spillable {
             self.refuse(
@@ -2110,6 +2675,7 @@ impl<'a> CfgBuilder<'a> {
         }
         let (target_js, mut used) = match (&assign.left, parts.as_slice()) {
             (AssignmentTarget::AssignmentTargetIdentifier(id), _) => match self.slot_of(id) {
+                Some(slot) if self.in_cell(id) => (format!("$f.s.{slot}.v"), vec![slot]),
                 Some(slot) => (format!("$f.s.{slot}"), vec![slot]),
                 None => (id.name.as_str().to_owned(), Vec::new()),
             },
@@ -2312,11 +2878,20 @@ impl<'a> CfgBuilder<'a> {
                 // Explicitly reset uninitialized `let x;` to `undefined` so loop iterations never leak prior values!
                 if let BindingPattern::BindingIdentifier(id) = &decl.id {
                     let slot = self.declare_binding_ident(id);
+                    let cell = id
+                        .symbol_id
+                        .get()
+                        .is_some_and(|s| self.loops.cells.contains(&s));
                     self.blocks[self.current_pc]
                         .instrs
                         .push(CfgInstr::BindSlot {
                             slot,
-                            expr_js: "undefined".into(),
+                            expr_js: if cell {
+                                "{ v: undefined }"
+                            } else {
+                                "undefined"
+                            }
+                            .into(),
                             used_slots: Vec::new(),
                         });
                 }
@@ -2324,13 +2899,21 @@ impl<'a> CfgBuilder<'a> {
             };
             if let BindingPattern::BindingIdentifier(id) = &decl.id {
                 let slot = self.declare_binding_ident(id);
-                if let Expression::AwaitExpression(aw) = init
+                let cell = id
+                    .symbol_id
+                    .get()
+                    .is_some_and(|s| self.loops.cells.contains(&s));
+                if !cell
+                    && let Expression::AwaitExpression(aw) = init
                     && let Some((kind, label)) = self.classify_suspend(&aw.argument)
                 {
                     self.lower_suspend(&aw.argument, decl.span, kind, label, Some(slot));
                     continue;
                 }
-                let (expr_js, used) = self.lower_expr_to_js(init);
+                let (mut expr_js, used) = self.lower_expr_to_js(init);
+                if cell {
+                    expr_js = format!("{{ v: ({expr_js}) }}");
+                }
                 self.set_pos(decl.span);
                 self.blocks[self.current_pc]
                     .instrs
@@ -2423,6 +3006,7 @@ impl<'a> CfgBuilder<'a> {
                     && assign.operator == oxc_ast::ast::AssignmentOperator::Assign
                     && self.has_durable_await(&assign.right)
                     && let AssignmentTarget::AssignmentTargetIdentifier(id) = &assign.left
+                    && !self.in_cell(id)
                     && let Some(target_slot) = self.slot_of(id)
                 {
                     let (rhs_js, rhs_used) = self.lower_expr_to_js(&assign.right);
@@ -2717,6 +3301,10 @@ impl<'a> CfgBuilder<'a> {
                     oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(id) => {
                         let item_js = format!("$f.s.{cur_item_slot}");
                         let instr = match self.slot_of(id) {
+                            Some(slot) if self.in_cell(id) => CfgInstr::ExecExpr {
+                                expr_js: format!("$f.s.{slot}.v = {item_js}"),
+                                used_slots: vec![slot, cur_item_slot],
+                            },
                             Some(slot) => CfgInstr::BindSlot {
                                 slot,
                                 expr_js: item_js,
@@ -3162,6 +3750,8 @@ impl<'a> CfgBuilder<'a> {
 
         let mut uses: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
         let mut defs: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
+        // Every slot a block reads or writes, whatever the order.
+        let mut touched: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
         let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
         // Exception edges: (handler pc, the catch parameter the runtime binds on the way in).
         let mut unwind: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new(); n];
@@ -3185,12 +3775,14 @@ impl<'a> CfgBuilder<'a> {
             let mut blk_def: FxHashSet<usize> =
                 resume_def.get(&b.pc).copied().into_iter().collect();
             let mut blk_use = FxHashSet::default();
+            let mut blk_read = FxHashSet::default();
             let mut read = |used_slots: &[String], blk_def: &FxHashSet<usize>| {
                 for u in used_slots {
-                    if let Some(&idx) = slot_to_idx.get(u)
-                        && !blk_def.contains(&idx)
-                    {
-                        blk_use.insert(idx);
+                    if let Some(&idx) = slot_to_idx.get(u) {
+                        blk_read.insert(idx);
+                        if !blk_def.contains(&idx) {
+                            blk_use.insert(idx);
+                        }
                     }
                 }
             };
@@ -3257,6 +3849,8 @@ impl<'a> CfgBuilder<'a> {
                     unwind[b.pc].push((fpc, None));
                 }
             }
+            blk_read.extend(&blk_def);
+            touched[b.pc] = blk_read;
             uses[b.pc] = blk_use;
             defs[b.pc] = blk_def;
         }
@@ -3291,6 +3885,86 @@ impl<'a> CfgBuilder<'a> {
                     live_out[pc] = new_out;
                     live_in[pc] = new_in;
                     changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Liveness sees a function's read of a variable where the function is made, not where
+        // it is called. So a slot a function captures is kept ("pinned") from every block that
+        // uses it onwards. No function outlives a checkpoint (it cannot be stored), so the pin
+        // ends at the next suspend.
+        let captured: FxHashSet<usize> = self
+            .captured
+            .iter()
+            .filter_map(|s| slot_to_idx.get(s).copied())
+            .collect();
+        let mut pinned_in: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
+        // What can be in the frame when a block starts: only that ever needs deleting.
+        let mut present_in: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
+        present_in[0].extend(self.param_input.as_ref().and_then(|s| slot_to_idx.get(s)));
+        // A block first deletes what is in the frame and neither read again nor pinned. (The
+        // entry block keeps the input; a resume block keeps the result it was resumed with.)
+        let stays = |pc: usize, slot: usize, pinned: &FxHashSet<usize>| {
+            pc == 0
+                || live_in[pc].contains(&slot)
+                || pinned.contains(&slot)
+                || resume_def.get(&pc) == Some(&slot)
+        };
+        // The frame once a block has done that and run.
+        let frame_after = |pc: usize, present: &FxHashSet<usize>, pinned: &FxHashSet<usize>| {
+            let mut frame: FxHashSet<usize> = present
+                .iter()
+                .copied()
+                .filter(|s| stays(pc, *s, pinned))
+                .collect();
+            frame.extend(&touched[pc]);
+            frame
+        };
+        loop {
+            let mut changed = false;
+            for pc in 0..n {
+                let frame = frame_after(pc, &present_in[pc], &pinned_in[pc]);
+                let mut pins = pinned_in[pc].clone();
+                pins.extend(touched[pc].intersection(&captured));
+                // A suspend hands the frame to the runtime: what is dead is deleted first, except
+                // what the operation's callbacks read, and the result is written before resuming.
+                let parked: Option<Vec<usize>> = match &self.blocks[pc].term {
+                    CfgTerminator::Suspend {
+                        used_slots,
+                        result_slot,
+                        ..
+                    } => Some(
+                        used_slots
+                            .iter()
+                            .chain(result_slot)
+                            .filter_map(|s| slot_to_idx.get(s).copied())
+                            .collect(),
+                    ),
+                    _ => None,
+                };
+                for &s in &succs[pc] {
+                    let before = (present_in[s].len(), pinned_in[s].len());
+                    match &parked {
+                        Some(kept) => {
+                            present_in[s].extend(frame.intersection(&live_out[pc]));
+                            present_in[s].extend(kept);
+                        }
+                        None => {
+                            present_in[s].extend(&frame);
+                            pinned_in[s].extend(&pins);
+                        }
+                    }
+                    changed |= before != (present_in[s].len(), pinned_in[s].len());
+                }
+                for &(handler, caught) in &unwind[pc] {
+                    let before = (present_in[handler].len(), pinned_in[handler].len());
+                    present_in[handler].extend(&frame);
+                    present_in[handler].extend(caught);
+                    pinned_in[handler].extend(&pins);
+                    changed |= before != (present_in[handler].len(), pinned_in[handler].len());
                 }
             }
             if !changed {
@@ -3373,6 +4047,33 @@ impl<'a> CfgBuilder<'a> {
             lo.sort();
             b.live_in = li;
             b.live_out = lo;
+
+            let names = |slots: &mut dyn Iterator<Item = usize>| {
+                let mut names: Vec<String> = slots.map(|i| self.slots_order[i].clone()).collect();
+                names.sort();
+                names
+            };
+            let frame = frame_after(b.pc, &present_in[b.pc], &pinned_in[b.pc]);
+            b.dead_in = names(
+                &mut present_in[b.pc]
+                    .iter()
+                    .copied()
+                    .filter(|s| !stays(b.pc, *s, &pinned_in[b.pc])),
+            );
+            // Only these terminators give the frame back to the runtime.
+            if matches!(
+                b.term,
+                CfgTerminator::Suspend { .. }
+                    | CfgTerminator::Return { .. }
+                    | CfgTerminator::EndFinally { .. }
+            ) {
+                b.dead_out = names(
+                    &mut frame
+                        .iter()
+                        .copied()
+                        .filter(|s| !live_out[b.pc].contains(s)),
+                );
+            }
 
             let (kind_str, lbl_opt) = match &b.term {
                 CfgTerminator::Suspend {
@@ -3527,6 +4228,78 @@ mod tests {
         ] {
             let module = build_cfg_module("w.ts", fine);
             assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        }
+    }
+
+    #[test]
+    fn a_slot_a_function_captures_is_not_deleted_while_the_function_can_run() {
+        let module = build_cfg_module(
+            "w.ts",
+            r#"export const W = premier.durable({ name: "w" }, async (ctx, input) => {
+                const rate = input.rate;
+                const price = (n: number) => n * rate;
+                let total = 0;
+                if (input.n > 0) { total = price(input.n); }
+                await ctx.step("x", () => 1);
+                return total;
+            });"#,
+        );
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let f = &module.functions[0];
+        // `rate` is read for the last time where `price` is made, as far as liveness can tell.
+        assert!(
+            f.blocks
+                .iter()
+                .all(|b| !b.dead_in.contains(&"rate".to_owned()))
+        );
+        let suspend = f
+            .blocks
+            .iter()
+            .find(|b| matches!(b.term, CfgTerminator::Suspend { .. }))
+            .unwrap();
+        // It goes when the frame is handed back: no function is left that could read it.
+        assert!(suspend.dead_out.contains(&"rate".to_owned()), "{suspend:?}");
+    }
+
+    #[test]
+    fn misplaced_operations_reserved_names_and_computed_workflow_names_are_refused() {
+        let codes = |body: &str, config: &str| -> Vec<String> {
+            let src = format!(
+                "export const W = premier.durable({config}, async (ctx, input) => {{\n{body}\n}});"
+            );
+            build_cfg_module("w.ts", &src)
+                .diagnostics
+                .into_iter()
+                .map(|d| d.code)
+                .collect()
+        };
+        let named = r#"{ name: "w" }"#;
+        for (body, code) in [
+            (r#"ctx.step("a", () => 1); return 1;"#, "PREMIER_E112"),
+            (
+                r#"const p = ctx.step("a", () => 1); return await p;"#,
+                "PREMIER_E112",
+            ),
+            (
+                r#"return await ctx.map(input.xs, async (x) => await ctx.step("a", () => x));"#,
+                "PREMIER_E112",
+            ),
+            (
+                r#"const f = []; for (let x of input.xs) { x += 1; f.push(() => x); } return f.length;"#,
+                "PREMIER_E113",
+            ),
+            ("const $ret = 1; return $ret;", "PREMIER_E114"),
+        ] {
+            assert!(codes(body, named).iter().any(|c| c == code), "{body}");
+        }
+        assert_eq!(codes("return 1;", "{ name: NAME }"), ["PREMIER_E104"]);
+        assert_eq!(codes("return 1;", "CONFIG"), ["PREMIER_E104"]);
+        for fine in [
+            r#"return await ctx.all([ctx.step("a", () => 1), ctx.step("b", () => 2)]);"#,
+            r#"return ctx.step("a", () => 1);"#,
+            r#"const f = []; for (const x of input.xs) { let y = x; y += 1; f.push(() => y); } return f.length;"#,
+        ] {
+            assert_eq!(codes(fine, named), [] as [&str; 0], "{fine}");
         }
     }
 

@@ -134,11 +134,17 @@ impl<'a> Visit<'a> for EmittedScan {
             AstKind::ImportDeclaration(d) => self.specifier(&d.source),
             AstKind::ExportAllDeclaration(d) => self.specifier(&d.source),
             AstKind::ExportFromDeclaration(d) => self.specifier(&d.source),
-            AstKind::ImportExpression(e) => {
-                if let oxc_ast::ast::Expression::StringLiteral(source) = &e.source {
-                    self.specifier(source);
+            AstKind::TSImportType(t) => self.specifier(&t.source),
+            AstKind::ImportExpression(e) => match &e.source {
+                oxc_ast::ast::Expression::StringLiteral(source) => self.specifier(source),
+                // `import(`./x.ts`)`: a template with nothing substituted is a plain string.
+                oxc_ast::ast::Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                    if let Some(text) = t.quasis.first().and_then(|q| q.value.cooked?.as_str()) {
+                        self.specifiers.push((t.span, text.to_owned()));
+                    }
                 }
-            }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -160,7 +166,10 @@ impl<'a> Visit<'a> for EmittedScan {
 fn check_and_rebase(filename: &str, out_path: Option<&str>, code: &str) -> Result<String, String> {
     let line_of = |offset: u32| code[..offset as usize].matches('\n').count() + 1;
     let allocator = Allocator::default();
-    let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
+    // The output is TypeScript whatever the input was (`.js` gives `.ts`, `.jsx` gives `.tsx`).
+    let source_type = SourceType::from_path(filename)
+        .unwrap_or_else(|_| SourceType::ts())
+        .with_typescript(true);
     let parsed = Parser::new(&allocator, code, source_type).parse();
     if let Some(error) = parsed.diagnostics.first() {
         let line = error
@@ -181,7 +190,7 @@ fn check_and_rebase(filename: &str, out_path: Option<&str>, code: &str) -> Resul
     let dir_of = |file: &str| lexical_parts(Path::new(file).parent().unwrap_or(Path::new("")));
     let from = dir_of(filename);
     let to = out_path.map_or_else(|| from.clone(), dir_of);
-    if from == to {
+    if from.len() == to.len() && from.iter().zip(&to).all(|(a, b)| same_part(a, b)) {
         return Ok(code.to_owned());
     }
     let mut out = String::with_capacity(code.len() + 64);
@@ -216,6 +225,12 @@ fn lexical_parts(path: &Path) -> Vec<String> {
     parts
 }
 
+/// Whether two path components name the same entry: Windows paths do not depend on letter case
+/// (`c:\app` and `C:\App` are one directory).
+fn same_part(a: &str, b: &str) -> bool {
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
+}
+
 /// The specifier that reaches, from directory `to`, what `spec` reaches from directory `from`.
 fn rebase_specifier(spec: &str, from: &[String], to: &[String]) -> String {
     let mut target: Vec<&str> = from.iter().map(String::as_str).collect();
@@ -231,7 +246,7 @@ fn rebase_specifier(spec: &str, from: &[String], to: &[String]) -> String {
     let common = target
         .iter()
         .zip(to)
-        .take_while(|(a, b)| **a == b.as_str())
+        .take_while(|(a, b)| same_part(a, b))
         .count();
     if common == 0 && to.first().is_some_and(|root| root.ends_with(':')) {
         return format!("file:///{}", target.join("/")); // another Windows drive: no relative path exists
@@ -248,7 +263,15 @@ fn rebase_specifier(spec: &str, from: &[String], to: &[String]) -> String {
 
 fn emit_function(f: &CfgFunction, out: &mut String) {
     let ex_json = serde_json::to_string(&f.ex_table).unwrap();
-    let cp_json = serde_json::to_string(&f.checkpoints).unwrap();
+    // Without each checkpoint's live slots: with n checkpoints those lists add up to n * n names,
+    // and nothing reads them from the module (the compiler's JSON report carries them).
+    let mut checkpoints = serde_json::to_value(&f.checkpoints).unwrap();
+    for checkpoint in checkpoints.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = checkpoint.as_object_mut() {
+            fields.remove("live_slots");
+        }
+    }
+    let cp_json = checkpoints.to_string();
     let pc_map_json = serde_json::to_string(&f.pc_map).unwrap();
     let slots_json = serde_json::to_string(&f.slots).unwrap();
 
@@ -300,46 +323,37 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
     let _ = writeln!(out, "      $f.s[$f.$resSlot] = $resumeVal;");
     let _ = writeln!(out, "      $f.$resSlot = null;");
     let _ = writeln!(out, "    }}");
+    // A throw from the handler's own code goes straight to its `catch` block here, so the block
+    // gets the thrown value itself. Everything else (a throw that has a `finally` to run first,
+    // a failed step) goes through the runtime, which stores the error on the way.
+    let caught: Vec<String> = f
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let (catch_pc, slot) = catch_in_step(f, b.pc)?;
+            let slot = slot.map_or("null".to_owned(), |s| serde_json::to_string(s).unwrap());
+            Some(format!("{}: [{catch_pc}, {slot}]", b.pc))
+        })
+        .collect();
     let _ = writeln!(out, "    while (true) {{");
-    let _ = writeln!(out, "      switch ($f.$pc) {{");
-
-    let mut incoming_res_slots: std::collections::HashMap<usize, String> =
-        std::collections::HashMap::new();
-    for b in &f.blocks {
-        if let CfgTerminator::Suspend {
-            result_slot: Some(rs),
-            resume_pc,
-            ..
-        } = &b.term
-        {
-            incoming_res_slots.insert(*resume_pc, rs.clone());
-        }
+    if !caught.is_empty() {
+        let _ = writeln!(out, "      try {{");
     }
+    let _ = writeln!(out, "      switch ($f.$pc) {{");
 
     for blk in &f.blocks {
         let _ = writeln!(out, "        case {}: {{", blk.pc);
-        // Null dead slots strictly at block entry (AFTER previous step/suspend has completed!)
-        let res_slot = incoming_res_slots.get(&blk.pc);
-        if blk.pc > 0 {
-            for slot in &f.slots {
-                if !blk.live_in.contains(slot) && res_slot != Some(slot) {
-                    let _ = writeln!(out, "          delete $f.s.{slot};");
-                }
-            }
+        // Drop what can be in the frame here and is not read again (after the previous suspend
+        // has completed: its callbacks read their slots until then).
+        for slot in &blk.dead_in {
+            let _ = writeln!(out, "          delete $f.s.{slot};");
         }
-        // The runtime encodes the whole frame as soon as the block suspends, returns, throws or
-        // ends a finally, so what the block leaves behind unread must be gone by then. A
-        // suspend's operation is the exception: its callbacks read their slots after that.
+        // The runtime encodes the whole frame as soon as the block suspends, returns or ends a
+        // finally, so what the block leaves behind unread must be gone by then. A suspend's
+        // operation is the exception: its callbacks read their slots after that.
         let drop_dead = |out: &mut String, indent: &str, still_read: &[String]| {
-            for slot in &f.slots {
-                let present = blk.live_in.contains(slot)
-                    || res_slot == Some(slot)
-                    || blk.instrs.iter().any(
-                        |i| matches!(i, CfgInstr::BindSlot { slot: bound, .. } if bound == slot),
-                    );
-                if present && !blk.live_out.contains(slot) && !still_read.contains(slot) {
-                    let _ = writeln!(out, "{indent}delete $f.s.{slot};");
-                }
+            for slot in blk.dead_out.iter().filter(|s| !still_read.contains(s)) {
+                let _ = writeln!(out, "{indent}delete $f.s.{slot};");
             }
         };
         for instr in &blk.instrs {
@@ -416,9 +430,9 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
                 );
             }
             CfgTerminator::Throw { expr_js, .. } => {
-                let _ = writeln!(out, "          const $err = ({expr_js});");
-                drop_dead(out, "          ", &[]);
-                let _ = writeln!(out, "          throw $err;");
+                // Nothing is dropped here: a `catch` in this function may still call a closure
+                // made in this block, and whoever handles the throw prunes the frame.
+                let _ = writeln!(out, "          throw ({expr_js});");
             }
             CfgTerminator::ContinueAsNew { input_js, .. } => {
                 let _ = writeln!(
@@ -447,9 +461,49 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
         "        default: throw new Error(`Invalid Premier PC: ${{$f.$pc}}`);"
     );
     let _ = writeln!(out, "      }}");
+    if !caught.is_empty() {
+        let _ = writeln!(out, "      }} catch ($e) {{");
+        let _ = writeln!(
+            out,
+            "        const $h: [number, string | null] | undefined = ({{ {} }} as Record<number, [number, string | null]>)[$f.$pc];",
+            caught.join(", ")
+        );
+        let _ = writeln!(out, "        if (!$h) throw $e;");
+        let _ = writeln!(out, "        if ($h[1] !== null) $f.s[$h[1]] = $e;");
+        let _ = writeln!(out, "        $f.$pc = $h[0];");
+        let _ = writeln!(out, "      }}");
+    }
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "  }},");
     let _ = writeln!(out, "}});");
+}
+
+/// Where a throw from block `pc` is caught inside `step` itself: (catch block, catch parameter
+/// slot). `None` when the runtime has to handle it, because a `finally` runs first or because
+/// the throw leaves a `finally` whose own pending exit the runtime is holding.
+fn catch_in_step(f: &CfgFunction, pc: usize) -> Option<(usize, Option<&String>)> {
+    let within = |lo: usize, hi: usize| pc >= lo && pc <= hi;
+    // Innermost region first, as the runtime's own unwind reads the table.
+    for region in &f.ex_table {
+        if within(region.try_start_pc, region.try_end_pc) {
+            return region.catch_pc.map(|c| (c, region.catch_slot.as_ref()));
+        }
+        if let (Some(start), Some(end)) = (region.catch_pc, region.catch_end_pc)
+            && within(start, end)
+        {
+            if region.finally_pc.is_some() {
+                return None;
+            }
+            continue; // a throw in a `catch` with no `finally` goes on to the next region out
+        }
+        if region
+            .finally_pc
+            .is_some_and(|start| pc >= start && pc < region.after_finally_pc)
+        {
+            return None;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -491,6 +545,13 @@ await top();
             rebase_specifier("./lib.ts", &src, &parts("D:/out")),
             "file:///C:/app/src/lib.ts"
         );
+        // Windows does not tell `c:\App` from `C:\app`; elsewhere they are two directories.
+        let other_case = rebase_specifier("./lib.ts", &src, &parts("c:/App/dist"));
+        if cfg!(windows) {
+            assert_eq!(other_case, "../src/lib.ts");
+        } else {
+            assert_eq!(other_case, "../../../C:/app/src/lib.ts");
+        }
     }
     use premier_ir::build_cfg_module;
 

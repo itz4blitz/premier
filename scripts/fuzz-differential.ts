@@ -137,6 +137,32 @@ function genProgram(seed: number): string {
         ])();
       },
     ],
+    // Functions the handler makes itself. They read and write its variables when they are called,
+    // which is after the statement that made them; each is done with before the next checkpoint.
+    [
+      1.5,
+      () => {
+        const n = ++id;
+        const v = pick(VARS);
+        const w = pick(VARS);
+        return pick([
+          () => [`const h${n} = (x: number) => x * 2 + ${w};`, `if (${pureCond()}) ${v} = (${v} + h${n}(${num()})) % 1000;`, bump(v, `h${n}(1)`)],
+          () => [
+            `const fs${n}: Array<() => number> = [];`,
+            `for (let i${n} = 0; i${n} < 3; i${n}++) fs${n}.push(() => i${n} * 10 + ${w});`,
+            `${w}++;`,
+            bump(v, `fs${n}.reduce((s, f) => s + f(), 0)`),
+          ],
+          () => [`const inc${n} = (d: number) => { ${v} = (${v} + d) % 1000; };`, `for (const o${n} of [1, ${num()}]) inc${n}(o${n});`, `inc${n}(${w});`],
+          () => [
+            `const g${n}: Array<() => number> = [];`,
+            `for (const o${n} of [${num()}, ${num()}]) { const d${n} = o${n} + 1; g${n}.push(() => d${n} + ${w}); }`,
+            bump(v, `g${n}[0]!() - g${n}[1]!()`),
+          ],
+          () => [`const box${n} = { get: () => ${w}, twice() { return ${w} * 2; } };`, `${w} = (${w} + 1) % 1000;`, bump(v, `box${n}.get() + box${n}.twice()`)],
+        ])();
+      },
+    ],
     [0.8, () => [`await ctx.sleep("z${++id}", "${1 + int(5)}s");`]],
     [0.6, () => [`const w${++id} = await ctx.waitEvent("w${id}", "go");`, bump(pick(VARS), `w${id}.v`)]],
     [0.8, () => [`ctx.onRollback("r${++id}", (x) => { T("r${id}:" + x); }, ${num()});`]],

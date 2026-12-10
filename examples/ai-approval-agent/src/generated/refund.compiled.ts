@@ -13,7 +13,7 @@ export interface RefundRequest {
 export const RefundAgent = Object.freeze({
   $kind: "premier.compiled",
   name: "refund-agent",
-  bundleHash: "sha256:2763037d3d051657fdd7f1aba6043e12e3e5fe495961f87f8c854ea0dd49f6e4",
+  bundleHash: "sha256:cc99f2a10b74dbe8c58b3c3ba1e77392347e37428e053cd6eda4b6498343072e",
   replayPlanHash: "rplan:56d05f13278f760f52569a45cd08abc0",
   inputSlot: "req",
   exTable: [],
@@ -21,7 +21,7 @@ export const RefundAgent = Object.freeze({
     "compensate:hold-funds": ($c: any, $arg: any, $cctx: any) => ((h, { secret }) => stripe.release(secret($c.stripeKey), h.holdId))($arg, $cctx),
     "onRollback:audit-rollback": ($c: any, $arg: any, $cctx: any) => (refundRepo.record)($arg, $cctx),
   },
-  meta: { checkpoints: [{"pc":0,"resume_pc":1,"kind":"DurableGenerate","label":"assess-risk","live_slots":["req","stripeKey","txId"],"result_slot":"risk","branch_ops":[]},{"pc":1,"resume_pc":2,"kind":"Step","label":"hold-funds","live_slots":["req","risk","stripeKey","txId"],"result_slot":"hold","branch_ops":[]},{"pc":2,"resume_pc":3,"kind":"WaitEvent","label":"await-mgr","live_slots":["hold","req","risk","stripeKey","txId"],"result_slot":"decision","branch_ops":[]},{"pc":7,"resume_pc":10,"kind":"Sleep","label":"cooling-off","live_slots":["hold","risk","stripeKey","txId"],"result_slot":null,"branch_ops":[]},{"pc":9,"resume_pc":11,"kind":"Step","label":"capture","live_slots":["hold","risk","txId"],"result_slot":null,"branch_ops":[]},{"pc":11,"resume_pc":12,"kind":"Mutate","label":"audit-refund","live_slots":["hold","risk","txId"],"result_slot":null,"branch_ops":[]}], pcMap: [{"pc":0,"line":20,"col_utf16":10,"kind":"DurableGenerate","label":"assess-risk"},{"pc":1,"line":27,"col_utf16":10,"kind":"Step","label":"hold-funds"},{"pc":2,"line":33,"col_utf16":4,"kind":"WaitEvent","label":"await-mgr"},{"pc":3,"line":39,"col_utf16":4,"kind":"Branch","label":null},{"pc":4,"line":39,"col_utf16":28,"kind":"Throw","label":null},{"pc":6,"line":41,"col_utf16":4,"kind":"Branch","label":null},{"pc":7,"line":41,"col_utf16":26,"kind":"Sleep","label":"cooling-off"},{"pc":9,"line":42,"col_utf16":4,"kind":"Step","label":"capture"},{"pc":11,"line":43,"col_utf16":4,"kind":"Mutate","label":"audit-refund"},{"pc":12,"line":48,"col_utf16":4,"kind":"Return","label":null}], slots: ["req","txId","stripeKey","risk","hold","decision"] },
+  meta: { checkpoints: [{"branch_ops":[],"kind":"DurableGenerate","label":"assess-risk","pc":0,"result_slot":"risk","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"hold-funds","pc":1,"result_slot":"hold","resume_pc":2},{"branch_ops":[],"kind":"WaitEvent","label":"await-mgr","pc":2,"result_slot":"decision","resume_pc":3},{"branch_ops":[],"kind":"Sleep","label":"cooling-off","pc":7,"result_slot":null,"resume_pc":10},{"branch_ops":[],"kind":"Step","label":"capture","pc":9,"result_slot":null,"resume_pc":11},{"branch_ops":[],"kind":"Mutate","label":"audit-refund","pc":11,"result_slot":null,"resume_pc":12}], pcMap: [{"pc":0,"line":20,"col_utf16":10,"kind":"DurableGenerate","label":"assess-risk"},{"pc":1,"line":27,"col_utf16":10,"kind":"Step","label":"hold-funds"},{"pc":2,"line":33,"col_utf16":4,"kind":"WaitEvent","label":"await-mgr"},{"pc":3,"line":39,"col_utf16":4,"kind":"Branch","label":null},{"pc":4,"line":39,"col_utf16":28,"kind":"Throw","label":null},{"pc":6,"line":41,"col_utf16":4,"kind":"Branch","label":null},{"pc":7,"line":41,"col_utf16":26,"kind":"Sleep","label":"cooling-off"},{"pc":9,"line":42,"col_utf16":4,"kind":"Step","label":"capture"},{"pc":11,"line":43,"col_utf16":4,"kind":"Mutate","label":"audit-refund"},{"pc":12,"line":48,"col_utf16":4,"kind":"Return","label":null}], slots: ["req","txId","stripeKey","risk","hold","decision"] },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premier/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {
       $f.s[$f.$resSlot] = $resumeVal;
@@ -42,8 +42,6 @@ export const RefundAgent = Object.freeze({
           return { kind: "SUSPEND" as const, suspendKind: "DurableGenerate", label: "assess-risk", op: $op, nextPc: 1 };
         }
         case 1: {
-          delete $f.s.hold;
-          delete $f.s.decision;
           const $op = (ctx.step("hold-funds", {
       retry: { maxAttempts: 3 },
       run: ({ idempotencyKey, secret }) =>
@@ -55,7 +53,6 @@ export const RefundAgent = Object.freeze({
           return { kind: "SUSPEND" as const, suspendKind: "Step", label: "hold-funds", op: $op, nextPc: 2 };
         }
         case 2: {
-          delete $f.s.decision;
           (ctx.onRollback("audit-rollback", { $handler: "onRollback:audit-rollback", $captures: {  } } as never, {
       id: $f.s.txId,
       status: "rolled_back",
@@ -71,14 +68,13 @@ export const RefundAgent = Object.freeze({
           continue;
         }
         case 4: {
-          delete $f.s.req;
-          delete $f.s.txId;
-          delete $f.s.stripeKey;
-          delete $f.s.risk;
-          delete $f.s.hold;
           delete $f.s.decision;
-          const $err = (new Error("Manager declined"));
-          throw $err;
+          delete $f.s.hold;
+          delete $f.s.req;
+          delete $f.s.risk;
+          delete $f.s.stripeKey;
+          delete $f.s.txId;
+          throw (new Error("Manager declined"));
         }
         case 5: {
           delete $f.s.decision;
@@ -86,12 +82,10 @@ export const RefundAgent = Object.freeze({
           continue;
         }
         case 6: {
-          delete $f.s.decision;
           $f.$pc = ($f.s.req.coolingOffMs) ? 7 : 8;
           continue;
         }
         case 7: {
-          delete $f.s.decision;
           const $op = (ctx.sleep("cooling-off", $f.s.req.coolingOffMs));
           $f.$pc = 10;
           $f.$resSlot = null;
@@ -99,13 +93,10 @@ export const RefundAgent = Object.freeze({
         }
         case 8: {
           delete $f.s.req;
-          delete $f.s.decision;
           $f.$pc = 9;
           continue;
         }
         case 9: {
-          delete $f.s.req;
-          delete $f.s.decision;
           const $op = (ctx.step("capture", ({ secret }) => stripe.capture(secret($f.s.stripeKey), $f.s.hold.holdId)));
           $f.$pc = 11;
           $f.$resSlot = null;
@@ -113,14 +104,11 @@ export const RefundAgent = Object.freeze({
         }
         case 10: {
           delete $f.s.req;
-          delete $f.s.decision;
           $f.$pc = 9;
           continue;
         }
         case 11: {
-          delete $f.s.req;
           delete $f.s.stripeKey;
-          delete $f.s.decision;
           const $op = (ctx.mutate("audit-refund", refundRepo.record, {
       id: $f.s.txId,
       status: "refunded",
@@ -131,13 +119,10 @@ export const RefundAgent = Object.freeze({
           return { kind: "SUSPEND" as const, suspendKind: "Mutate", label: "audit-refund", op: $op, nextPc: 12 };
         }
         case 12: {
-          delete $f.s.req;
-          delete $f.s.stripeKey;
-          delete $f.s.decision;
           const $ret = ({ status: "refunded", txId: $f.s.txId, holdId: $f.s.hold.holdId, riskScore: $f.s.risk.score });
-          delete $f.s.txId;
-          delete $f.s.risk;
           delete $f.s.hold;
+          delete $f.s.risk;
+          delete $f.s.txId;
           return { kind: "RETURN" as const, value: $ret };
         }
         default: throw new Error(`Invalid Premier PC: ${$f.$pc}`);

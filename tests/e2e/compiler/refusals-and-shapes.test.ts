@@ -230,8 +230,13 @@ test("deep nesting: what fits compiles and runs, what does not is a diagnostic, 
   // 1,500 nested blocks overflowed the compiler's main-thread stack before it ran on a big one.
   const depth = 1500;
   const nested = handler(`let v = 0;\n${"{".repeat(depth)} v = await ctx.step("a", () => input.n); ${"}".repeat(depth)}\n  return v + 1;`);
-  const native = await assertSameAsNative(nested, { n: 9 });
-  assert.deepEqual(native, { ok: true, value: 10, steps: ["a"] });
+  // Only the compiled module is loaded: it is flat, while the source itself would overflow
+  // Node's own parser stack on a small one, which is not what this checks.
+  const { envelope, mod } = await compileSource(nested);
+  assert.equal(envelope.ok, true, JSON.stringify(envelope.diagnostics));
+  for (const evict of [false, true]) {
+    assert.deepEqual(await runCompiled(mod!.W!, { n: 9 }, { evict }), { ok: true, value: 10, steps: ["a"] });
+  }
 
   const tooDeep: Record<string, string> = {
     brackets: handler(`return ${"[".repeat(100_000)}input.n${"]".repeat(100_000)};`),

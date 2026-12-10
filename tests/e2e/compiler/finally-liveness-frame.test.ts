@@ -201,8 +201,10 @@ test("liveness: a suspend result is defined by the resume, so it is not kept bef
       return n;`);
   const out = await assertSameAsNative(src, { ids: [1, 2] });
   assert.deepEqual(out, { ok: true, value: 2, steps: ["fetch", "fetch"] });
-  const { mod } = await compileSource(src);
-  const live = Object.fromEntries((mod!.W.meta as { checkpoints: { label: string; live_slots: string[] }[] }).checkpoints.map((c) => [c.label, c.live_slots]));
+  // The compiler's report lists what each checkpoint keeps; the compiled module does not carry it.
+  const { envelope } = await compileSource(src);
+  const report = envelope.data as { functions: { checkpoints: { label: string; live_slots: string[] }[] }[] };
+  const live = Object.fromEntries(report.functions[0]!.checkpoints.map((c) => [c.label, c.live_slots]));
   assert.equal(live.pause.includes("big"), false, `big is dead at the sleep: ${live.pause}`);
   assert.equal(live.fetch.includes("big"), false, `big does not exist before its own step: ${live.fetch}`);
   assert.equal(live.pause.includes("n"), true);
