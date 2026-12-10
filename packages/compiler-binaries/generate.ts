@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Writes the per-platform compiler packages (`@premier/compiler-<os>-<cpu>`) next to this file. Each one holds only
+// Writes the per-platform compiler packages (`@premierdev/compiler-<os>-<cpu>`) next to this file. Each one holds only
 // the native `premier-compile` binary, which the release workflow (or scripts/pack-smoke.ts) puts in place before
-// packing, and the two licence texts; the binary itself is never committed. `@premier/cli` lists them all as optionalDependencies, so an install
+// packing, and the two licence texts; the binary itself is never committed. `@premierdev/cli` lists them all as optionalDependencies, so an install
 // brings the one whose `os` and `cpu` match.
 // Run it after changing TARGETS or the version: node packages/compiler-binaries/generate.ts
 
@@ -22,8 +22,8 @@ export function platformPackageFiles(): Record<string, string> {
   const files: Record<string, string> = {};
   for (const target of TARGETS) {
     const [os, cpu] = target.split("-");
-    const name = `@premier/compiler-${target}`;
-    const description = `The Premier compiler binary for ${os} ${cpu}. Installed by @premier/cli.`;
+    const name = `@premierdev/compiler-${target}`;
+    const description = `The Premier compiler binary for ${os} ${cpu}. Installed by @premierdev/cli.`;
     const manifest = {
       name,
       version,
@@ -41,7 +41,7 @@ export function platformPackageFiles(): Record<string, string> {
     };
     files[`${target}/package.json`] = JSON.stringify(manifest, null, 2) + "\n";
     files[`${target}/README.md`] =
-      `# ${name}\n\n${description}\n\nDo not depend on this package directly: install \`@premier/cli\`, which picks the package for your platform.\n\n` +
+      `# ${name}\n\n${description}\n\nDo not depend on this package directly: install \`@premierdev/cli\`, which picks the package for your platform.\n\n` +
       `Part of [Premier](https://github.com/itz4blitz/premier). Licensed under MIT OR Apache-2.0.\n`;
   }
   return files;

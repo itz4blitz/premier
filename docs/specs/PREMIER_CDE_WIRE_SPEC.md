@@ -1,21 +1,21 @@
 # `Premier-CDE` Binary Wire & Checkpoint Codec Specification
 
-> **Status: design document, partly implemented.** See the **Implemented today** line below for the sections `@premier/cde` implements. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** See the **Implemented today** line below for the sections `@premierdev/cde` implements. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
 > **Not in the codebase:** checkpoint compression and R2 spillover.
 
 - **Document Path:** `docs/specs/PREMIER_CDE_WIRE_SPEC.md`
 - **Status:** Normative - Premier v3 Architecture
-- **Scope:** Wire format, checkpoint serialization, R2 spillover framing, and security invariants for `@premier/cde` (pure TypeScript, about 5 kB gzip, zero `eval`/`new Function`).
-- **Implemented today:** §1.1, §1.2, §1.4, §2 and the vectors in §5 are what `@premier/cde` does and what `packages/cde/test` executes. The compression and spillover pipeline (§1.3, §4), the RFC 8746 typed-array tags and the AES-GCM `SealedRef` layout are design only: nothing in `packages/` performs them yet. §3 describes the designed `Error.cause` coercion; `@premier/core` ships a simpler `coerceErrorCause` (`name`, `message`, `code`, `status`, `cause`, `errors`, depth 5).
+- **Scope:** Wire format, checkpoint serialization, R2 spillover framing, and security invariants for `@premierdev/cde` (pure TypeScript, about 5 kB gzip, zero `eval`/`new Function`).
+- **Implemented today:** §1.1, §1.2, §1.4, §2 and the vectors in §5 are what `@premierdev/cde` does and what `packages/cde/test` executes. The compression and spillover pipeline (§1.3, §4), the RFC 8746 typed-array tags and the AES-GCM `SealedRef` layout are design only: nothing in `packages/` performs them yet. §3 describes the designed `Error.cause` coercion; `@premierdev/core` ships a simpler `coerceErrorCause` (`name`, `message`, `code`, `status`, `cause`, `errors`, depth 5).
 - **Normative References:** ADR-0007, ADR-0013, ADR-0015, ADR-0021, RFC 8949 §4.2 (CBOR Core Deterministic Encoding), RFC 8746 (CBOR Typed Arrays), RFC 1951 (Raw DEFLATE), RFC 5869 (HKDF), NIST SP 800-38D (AES-256-GCM).
 
 ---
 
 ## 0. Architectural Rationale & Parity Contract
 
-1. **Zero-JIT Cloudflare Workers Constraint:** Third-party codecs (`cbor-x`, `msgpackr`) invoke `new Function` for dynamic schema compilation, which throws `EvalError` in Cloudflare Workers isolates, and lack deterministic canonical map ordering and bounded cycle preservation. `@premier/cde` MUST be implemented in pure, allocation-bounded TypeScript/JavaScript with zero `eval`, `new Function`, or WASM requirement.
-2. **One Reference Implementation:** `@premier/cde` is the only implementation. Any second implementation MUST emit the same bytes for the wire profiles and MUST pass the vectors in §5.
+1. **Zero-JIT Cloudflare Workers Constraint:** Third-party codecs (`cbor-x`, `msgpackr`) invoke `new Function` for dynamic schema compilation, which throws `EvalError` in Cloudflare Workers isolates, and lack deterministic canonical map ordering and bounded cycle preservation. `@premierdev/cde` MUST be implemented in pure, allocation-bounded TypeScript/JavaScript with zero `eval`, `new Function`, or WASM requirement.
+2. **One Reference Implementation:** `@premierdev/cde` is the only implementation. Any second implementation MUST emit the same bytes for the wire profiles and MUST pass the vectors in §5.
 3. **Profiles:** `encode(value, profile)` and `decode(bytes, profile)` (called `strictDecode` in the rules below) take the same profile name, and `encode` enforces at write time every limit and gate `decode` enforces, with the same error codes, so the encoder never produces bytes its own decoder refuses.
    - `WIRE_EXTERNAL` and `WIRE_SANDBOX` (untrusted wire): canonical. Map keys and `Set` elements are sorted (§2.1), a value that appears twice is written twice, and a true cycle fails with `PREMIER_E_CDE_CYCLES_FORBIDDEN`.
    - `STORAGE_LOCAL` (trusted storage, the checkpoint profile): object keys, `Map` entries and `Set` elements are written in insertion order and shared values use `Tag 28`/`Tag 29` (§2.3), so a restored value iterates exactly as the saved one did and keeps object identity.
@@ -54,7 +54,7 @@ The encoder derives every flag from the payload; callers cannot set them.
 
 ### 1.3 Deterministic Threshold & Pipeline Order (ADR-0007 + ADR-0021)
 
-> **Status: design, not implemented.** `@premier/cde` `encode` performs step (1) only and always returns an uncompressed inline payload; no shipped code compresses or spills a checkpoint, so the largest checkpoint is the 4 MiB `STORAGE_LOCAL` limit of §2.4. `decode` accepts `FLAG_COMPRESSED_DEFLATE_RAW` when the caller supplies an inflater (§1.4).
+> **Status: design, not implemented.** `@premierdev/cde` `encode` performs step (1) only and always returns an uncompressed inline payload; no shipped code compresses or spills a checkpoint, so the largest checkpoint is the 4 MiB `STORAGE_LOCAL` limit of §2.4. `decode` accepts `FLAG_COMPRESSED_DEFLATE_RAW` when the caller supplies an inflater (§1.4).
 
 The designed pipeline, in exact order:
 
@@ -152,9 +152,9 @@ All CBOR items inside Premier-CDE MUST obey RFC 8949 §4.2 Core Deterministic En
 | `ArrayBuffer`, `DataView`, typed arrays other than `Uint8Array` | none | - | **Not representable in v1.** The encoder fails with `PREMIER_E_CDE_UNSUPPORTED_TYPE`; copy the bytes into a `Uint8Array` first. The RFC 8746 tags (`64`-`87`) are reserved for a later version and rejected on decode (`PREMIER_E_CDE_UNSUPPORTED_TAG`). |
 | `Set` | **Tag 40960** (`0xd9 a0 00`) | `0xd9 a0 00` | MT 4 definite-length array of the elements, ordered per §2.1 rule 4 (insertion order in `STORAGE_LOCAL`, sorted by encoded bytes in the wire profiles). Duplicate elements rejected (`PREMIER_E_CDE_DUPLICATE_KEY`). |
 | `Map` | **Tag 40961** (`0xd9 a0 01`) | `0xd9 a0 01` | MT 5 definite-length map supporting arbitrary Storable keys (string or non-string), ordered per §2.1 rule 4. |
-| `RegisteredError` | **Tag 40962** (`0xd9 a0 02`) | `0xd9 a0 02` | MT 5 map (anything else is `PREMIER_E_CDE_BAD_TAG_PAYLOAD`). `@premier/cde` writes every JS `Error` as `{ code, name, message, cause?: { name, message } }` (`code` falls back to `name`; own extra fields and `stack` are not written). On decode the map's `code`, `name`, `message` and `cause` go to the caller's `resolveError`; without one the value is an opaque `Tagged`. The richer `{ tag, cause, stack, message, payload }` layout of TV-09 and §3 is the designed shape: it decodes like any map but is not what the encoder writes today. |
+| `RegisteredError` | **Tag 40962** (`0xd9 a0 02`) | `0xd9 a0 02` | MT 5 map (anything else is `PREMIER_E_CDE_BAD_TAG_PAYLOAD`). `@premierdev/cde` writes every JS `Error` as `{ code, name, message, cause?: { name, message } }` (`code` falls back to `name`; own extra fields and `stack` are not written). On decode the map's `code`, `name`, `message` and `cause` go to the caller's `resolveError`; without one the value is an opaque `Tagged`. The richer `{ tag, cause, stack, message, payload }` layout of TV-09 and §3 is the designed shape: it decodes like any map but is not what the encoder writes today. |
 | `InternalDurableRef` | **Tag 40963** (`0xd9 a0 03`) | `0xd9 a0 03` | MT 5 map `{ kind: tstr, cellId: tstr, namespace: tstr, jurisdiction?: tstr }` (canonical key order: `kind`, `cellId`, `namespace`, `jurisdiction`). `jurisdiction` omitted when global. |
-| `SealedRef` | **Tag 40964** (`0xd9 a0 04`) | `0xd9 a0 04` | Designed payload: MT 5 map `{ v: 1, iv: bstr(12), alg: "AES-256-GCM", keyId: tstr, ciphertext: bstr(>=16) }` (canonical key order: `v`, `iv`, `alg`, `keyId`, `ciphertext`). The codec does not check it. Today `@premier/runtime` `sealRef` writes `{ token: tstr }`, where the token is an HMAC-SHA256-signed, **unencrypted** CDE body: integrity-protected, readable by whoever holds the ref. |
+| `SealedRef` | **Tag 40964** (`0xd9 a0 04`) | `0xd9 a0 04` | Designed payload: MT 5 map `{ v: 1, iv: bstr(12), alg: "AES-256-GCM", keyId: tstr, ciphertext: bstr(>=16) }` (canonical key order: `v`, `iv`, `alg`, `keyId`, `ciphertext`). The codec does not check it. Today `@premierdev/runtime` `sealRef` writes `{ token: tstr }`, where the token is an HMAC-SHA256-signed, **unencrypted** CDE body: integrity-protected, readable by whoever holds the ref. |
 | `SecretRef` | **Tag 40965** (`0xd9 a0 05`) | `0xd9 a0 05` | MT 5 map of length **exactly 1**: `{ keyName: tstr }`. **NEVER stores secret values.** Any other payload, including an extra key, MUST fail at encode and decode (`PREMIER_E_CDE_BAD_TAG_PAYLOAD`), with one exception: a bare `tstr` key name, which is what builds before this layout checkpointed, is still accepted so existing checkpoints stay readable. |
 | `R2SpilloverPointer` | **Tag 40966** (`0xd9 a0 06`) | `0xd9 a0 06` | MT 5 map of length **exactly 8**: `{ v: 1, iv: bstr(12), alg: "AES-256-GCM", key: tstr, bucket: tstr, sha256: bstr(32), rawBytes: uint(>4096), compressedBytes: uint(>0) }` (canonical key order: `v`, `iv`, `alg`, `key`, `bucket`, `sha256`, `rawBytes`, `compressedBytes`). Valid **ONLY** at envelope root, with `FLAG_R2_SPILLOVER === 1` (`PREMIER_E_CDE_FLAG_MISMATCH` otherwise); nested occurrence rejected (`PREMIER_E_CDE_FORBIDDEN_NESTED_SPILLOVER`). The codec enforces the position and the flag, not the map's fields. |
 | `DurableFnRef` | **Tag 40967** (`0xd9 a0 07`) | `0xd9 a0 07` | MT 4 2-element array `[fnId: tstr, fnHash: tstr]`. **`trusted-storage` ONLY**: hard-rejected on `untrusted-wire` (ADR-0007, ADR-0013). |
@@ -168,7 +168,7 @@ All CBOR items inside Premier-CDE MUST obey RFC 8949 §4.2 Core Deterministic En
 
 **Tagged Values in JavaScript (the brand):**
 - Tags `1`, `2`, `3`, `28`, `29`, `35`, `40960`, `40961` and `40968` are produced and consumed by the codec itself from the built-in types above; `40962` from any `Error`.
-- Tags `40962`-`40967` can also be carried as opaque values. The encoder writes an object as one of these tags only if the object has a method under the symbol `Symbol.for("premier.cde.tag")` (`CDE_TAG` in `@premier/cde`, `PREMIER_CDE_TAG` in `@premier/core`) returning `[tag, payload]`. `SecretRef` and `SealedRef` in `@premier/core` have it, and so does `Tagged`, the class `decode` returns for these tags. `tagOf(value)` reads it.
+- Tags `40962`-`40967` can also be carried as opaque values. The encoder writes an object as one of these tags only if the object has a method under the symbol `Symbol.for("premier.cde.tag")` (`CDE_TAG` in `@premierdev/cde`, `PREMIER_CDE_TAG` in `@premierdev/core`) returning `[tag, payload]`. `SecretRef` and `SealedRef` in `@premierdev/core` have it, and so does `Tagged`, the class `decode` returns for these tags. `tagOf(value)` reads it.
 - A symbol key cannot arrive through JSON or through decoded bytes, so data cannot forge a tagged value: a plain object such as `{ "$tag": 40965, "payload": ... }` is an ordinary map and comes back as the same plain object. Class names are never consulted, so minified bundles behave the same.
 - The payload under a tag goes through the same checks as any other value (forbidden keys, accessors, proxies, `Secret` instances, limits).
 
@@ -204,7 +204,7 @@ Applies to `STORAGE_LOCAL` only. In the wire profiles the encoder writes a value
 - **Fail-Closed Encoding:** `encode` refuses what it cannot restore exactly: any object that is not a plain object, array, `Map`, `Set`, `Uint8Array`, `Date`, `RegExp`, `URL`, `Error` or branded tagged value (`PREMIER_E_CDE_UNSUPPORTED_TYPE`: class instances, `ArrayBuffer`, other typed arrays, `WeakMap`, `Promise`, boxed primitives, functions, symbols, objects with symbol-keyed properties), accessor properties (`PREMIER_E_CDE_ACCESSOR_FORBIDDEN`), proxies when the caller supplies `isProxy` (`PREMIER_E_CDE_PROXY_FORBIDDEN`), `Secret` instances (`PREMIER_E_CDE_SECRET_FORBIDDEN`) and ill-formed strings (`PREMIER_E_CDE_INVALID_UTF8`).
 - **Prototype-Pollution Defense (Plain Objects, Untagged MT 5):**
   1. Keys `"__proto__"`, `"constructor"`, and `"prototype"` are **strictly forbidden** in untagged MT 5 maps (`PREMIER_E_CDE_FORBIDDEN_KEY`) at BOTH encode and decode time. Keys of untagged MT 5 maps MUST be text strings (`PREMIER_E_CDE_NON_STRING_OBJECT_KEY`), so a key such as the array `["__proto__"]` cannot be coerced into one.
-  2. Even for allowed keys, `@premier/cde` MUST define properties on decoded plain objects using `Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true })` (never `obj[key] = value` assignment) so prototype setters can never be triggered.
+  2. Even for allowed keys, `@premierdev/cde` MUST define properties on decoded plain objects using `Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true })` (never `obj[key] = value` assignment) so prototype setters can never be triggered.
   3. `Map` (`Tag 40961`) stores entries via `Map.prototype.set`, which cannot pollute `Object.prototype`, so string keys like `"constructor"` remain permitted inside `Map` instances.
 
 ### 2.5 Normative Error Code Registry
@@ -253,7 +253,7 @@ Reserved for the spillover design of §4 (raised by no shipped code): `PREMIER_E
 
 ## 3. Exact `Error.cause` Lossy Safe-Coercion Algorithm
 
-> **Status: design.** `@premier/core` `coerceErrorCause` is a simpler function with the same goals (never throws, depth 5, cycle-safe): it keeps `name`, `message`, `code`, `status`, `cause` and up to 8 `errors`. `@premier/cde` itself writes only `{ name, message }` of an `Error`'s `cause` (§2.2).
+> **Status: design.** `@premierdev/core` `coerceErrorCause` is a simpler function with the same goals (never throws, depth 5, cycle-safe): it keeps `name`, `message`, `code`, `status`, `cause` and up to 8 `errors`. `@premierdev/cde` itself writes only `{ name, message }` of an `Error`'s `cause` (§2.2).
 
 When encoding a `RegisteredError` (or any JS `Error` coerced to `Tag 40962`), arbitrary user/runtime values attached to `err.cause` (such as `Response`, `Request`, `AbortSignal`, `ReadableStream`, `WebSocket`, `Function`, `Symbol`, circular error chains, or throwing `Proxy` getters) MUST NEVER cause checkpoint serialization to fail.
 
@@ -506,7 +506,7 @@ The **Additional Authenticated Data (`AAD`)** binds **ONLY immutable envelope id
 
 ## 5. Normative Hex Test Vectors
 
-`@premier/cde` MUST decode all 12 vectors below and re-encode each to the same bytes: all of them in `STORAGE_LOCAL`, and all but the storage-only ones (the cycle vector, `SecretRef`, `R2SpilloverPointer`) in the wire profiles too. `packages/cde/test/cde.test.ts` parses them out of this file. All hex bytes are shown in exact wire order including the 4-byte `"PC"` envelope header.
+`@premierdev/cde` MUST decode all 12 vectors below and re-encode each to the same bytes: all of them in `STORAGE_LOCAL`, and all but the storage-only ones (the cycle vector, `SecretRef`, `R2SpilloverPointer`) in the wire profiles too. `packages/cde/test/cde.test.ts` parses them out of this file. All hex bytes are shown in exact wire order including the 4-byte `"PC"` envelope header.
 
 ### TV-01: Primitives Tuple
 - **Input:** `[null, undefined, true, false, 0, -1, 42, "ok"]`
@@ -685,7 +685,7 @@ The **Additional Authenticated Data (`AAD`)** binds **ONLY immutable envelope id
 
 ## 6. Adversarial Fuzz & Security Test Corpus (10 Mandatory Reject Vectors)
 
-CI MUST execute the reject vectors below and assert the exact error code and zero side effects (no prototype mutation, no OOM, no R2 fetch on scope violation). AV-01 to AV-08 run against `@premier/cde` in `packages/cde/test/hardening.test.ts`, together with the further reject cases of §2 (non-string keys, non-canonical floats, unsafe integers, bad tag payloads, unknown tags, inconsistent flags). AV-09 and AV-10 belong to the spillover design of §4 and have no shipped code to run against.
+CI MUST execute the reject vectors below and assert the exact error code and zero side effects (no prototype mutation, no OOM, no R2 fetch on scope violation). AV-01 to AV-08 run against `@premierdev/cde` in `packages/cde/test/hardening.test.ts`, together with the further reject cases of §2 (non-string keys, non-canonical floats, unsafe integers, bad tag payloads, unknown tags, inconsistent flags). AV-09 and AV-10 belong to the spillover design of §4 and have no shipped code to run against.
 
 | ID | Attack Vector | Wire Input / Deterministic Construction | Expected Error Code |
 | :--- | :--- | :--- | :--- |

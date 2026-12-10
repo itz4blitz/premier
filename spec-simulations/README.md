@@ -26,7 +26,7 @@ Documentation checks: passed. Checks of shipped code: 7 of 7 passed. Simulations
 
 | Script | Runs | Checks |
 | :--- | :--- | :--- |
-| `shipped_cde_vectors.ts` | `@premier/cde` | The twelve `TV` vectors of `docs/specs/PREMIER_CDE_WIRE_SPEC.md` decode and re-encode, eight are produced from plain JS values, key order on the wire does not depend on insertion order, and reject vectors `AV-01` to `AV-08` fail with the code the spec names. |
+| `shipped_cde_vectors.ts` | `@premierdev/cde` | The twelve `TV` vectors of `docs/specs/PREMIER_CDE_WIRE_SPEC.md` decode and re-encode, eight are produced from plain JS values, key order on the wire does not depend on insertion order, and reject vectors `AV-01` to `AV-08` fail with the code the spec names. |
 | `shipped_sqlite_schema.ts` | `packages/runtime/src/schema.ts` | The schema the runtime really creates: every migration step applied, a second run changes nothing, no table near Cloudflare's 100-column limit, compensations ordered newest first. |
 | `shipped_cron_dst.ts` | `nextCronFireUtcMs` | Ten clock changes (skipped and repeated wall times, 30 and 45 minute offsets, the day Apia skipped) under both policies. |
 | `shipped_runtime_primitives.ts` | `evaluateGcra`, `IsolateMemoryLeaseTable` | Burst and retry-after arithmetic, a bound on admissions per second, and the per-object and per-isolate memory lease caps. |

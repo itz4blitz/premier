@@ -1,7 +1,7 @@
 {
-  "name": "@premier/compiler-linux-x64",
+  "name": "@premierdev/compiler-linux-x64",
   "version": "0.1.0",
-  "description": "The Premier compiler binary for linux x64. Installed by @premier/cli.",
+  "description": "The Premier compiler binary for linux x64. Installed by @premierdev/cli.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

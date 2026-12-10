@@ -43,17 +43,17 @@ pnpm premier deploy
     "test": "vitest run"
   },
   "dependencies": {
-    "@premier/ai": "^0.1.0",
-    "@premier/client": "^0.1.0",
-    "@premier/core": "^0.1.0",
-    "@premier/react": "^0.1.0",
+    "@premierdev/ai": "^0.1.0",
+    "@premierdev/client": "^0.1.0",
+    "@premierdev/core": "^0.1.0",
+    "@premierdev/react": "^0.1.0",
     "drizzle-orm": ">=0.44.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@premier/testing": "^0.1.0",
-    "@premier/vite": "^0.1.0",
+    "@premierdev/testing": "^0.1.0",
+    "@premierdev/vite": "^0.1.0",
     "typescript": "^5.8.0",
     "vite": "^8.0.0",
     "vitest": "^3.1.0"
@@ -66,7 +66,7 @@ pnpm premier deploy
 ## 2. `premier.config.ts` (+ Generated `.premier/wrangler.jsonc`)
 
 ```ts
-import { defineConfig } from "@premier/core/config";
+import { defineConfig } from "@premierdev/core/config";
 
 export default defineConfig({
   name: "refund-starter",
@@ -133,7 +133,7 @@ export const refunds = sqliteTable("refunds", {
 ```ts
 // src/db/refunds.repo.ts
 import { and, eq } from "drizzle-orm";
-import { premier } from "@premier/core";
+import { premier } from "@premierdev/core";
 import { refunds } from "./schema";
 
 type RefundStatus = (typeof refunds.$inferSelect)["status"];
@@ -167,8 +167,8 @@ export const refundsRepo = premier.repo(
 The 55-line Durable AI Refund Agent: zero-DO-buffering R2 receipt upload (`UploadHandle`), off-DO split-plane AI triage with exact integer `usd_nanos` 2-phase Reserve→Settle budget, `$0` hibernating sleep + 7-day approval wait, retry-safe `idempotencyKey` + LIFO Saga compensation, and zero-DO-wake Stripe inbound webhook gate.
 
 ```ts
-import { premier, type UploadHandle } from "@premier/core";
-import { generateText } from "@premier/ai";
+import { premier, type UploadHandle } from "@premierdev/core";
+import { generateText } from "@premierdev/ai";
 import { refundsRepo } from "../db/refunds.repo";
 
 export const receiptUpload = premier.upload.policy({
@@ -266,12 +266,12 @@ export type AppCells = { refundAgent: typeof refundAgent; receiptUpload: typeof 
 
 ## 5. `src/client/App.tsx`
 
-Uses `@premier/client` (`<= 15 kB` min+gzip) + `@premier/react` (`<= 4 kB` min+gzip): zero-DO-buffering presigned R2 upload returning a `Storable` `UploadHandle`, end-to-end typed Cap'n Web RPC, and live hibernatable WebSocket `channel` updates.
+Uses `@premierdev/client` (`<= 15 kB` min+gzip) + `@premierdev/react` (`<= 4 kB` min+gzip): zero-DO-buffering presigned R2 upload returning a `Storable` `UploadHandle`, end-to-end typed Cap'n Web RPC, and live hibernatable WebSocket `channel` updates.
 
 ```tsx
 import { useState } from "react";
-import { createClient } from "@premier/client";
-import { useChannel } from "@premier/react";
+import { createClient } from "@premierdev/client";
+import { useChannel } from "@premierdev/react";
 import type { AppCells } from "../cells/refund-agent";
 
 const api = createClient<AppCells>({ baseUrl: "/__premier" });
@@ -314,7 +314,7 @@ Runs in **`< 20 ms`** in Vitest with an in-memory SQLite Durable Object and `Vir
 
 ```ts
 import { describe, expect, it } from "vitest";
-import { createTestHarness, VirtualClock } from "@premier/testing";
+import { createTestHarness, VirtualClock } from "@premierdev/testing";
 import { receiptUpload, refundAgent } from "../src/cells/refund-agent";
 
 describe("refundAgent durable saga", () => {

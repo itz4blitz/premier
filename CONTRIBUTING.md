@@ -18,7 +18,7 @@ Seven crates, listed in the root `Cargo.toml`. Edition 2024, Rust 1.88 or newer.
 | `premier_lower` | Emits the compiled module: a `switch ($f.$pc)` state machine per durable function, with its metadata. |
 | `premier_lock` | Checks the integrity hash of a `types.lock` file (RFC 8785 canonical JSON, SHA-256). It does not generate lock files. |
 | `premier_lsp` | The `premier-lsp` binary: a small language server that reports the compiler's diagnostics and offers quick-fixes. |
-| `premier_compiler_cli` | The `premier-compile` binary: `check`, `compile`, `inspect` and `lock-verify`. `@premier/cli` runs it. |
+| `premier_compiler_cli` | The `premier-compile` binary: `check`, `compile`, `inspect` and `lock-verify`. `@premierdev/cli` runs it. |
 
 ### TypeScript packages (`packages/`)
 
@@ -26,16 +26,16 @@ All are at version 0.1.0 and unpublished. Each has a README.
 
 | Package | What it does |
 | --- | --- |
-| `@premier/core` | The authoring API and types: `premier.durable`, the durable context, `Secret`. |
-| `@premier/cde` | The checkpoint codec: encodes and decodes workflow state. |
-| `@premier/runtime` | Runs compiled workflows on Cloudflare Durable Objects with SQLite storage. Also holds the cron and rate-limit functions and the signing helpers. |
-| `@premier/client` | A small RPC client for cells, with no dependencies. |
-| `@premier/ai` | `durableGenerate`: a model call that is stored as a step and charged to a cost ledger. |
-| `@premier/testing` | An in-memory test runtime: virtual clock, eviction and crash injection. |
-| `@premier/cli` | The `premier` command. It finds the compiler binary and runs it. |
-| `@premier/vite` | A Vite plugin that compiles cell files in server builds and keeps them out of client bundles. |
+| `@premierdev/core` | The authoring API and types: `premier.durable`, the durable context, `Secret`. |
+| `@premierdev/cde` | The checkpoint codec: encodes and decodes workflow state. |
+| `@premierdev/runtime` | Runs compiled workflows on Cloudflare Durable Objects with SQLite storage. Also holds the cron and rate-limit functions and the signing helpers. |
+| `@premierdev/client` | A small RPC client for cells, with no dependencies. |
+| `@premierdev/ai` | `durableGenerate`: a model call that is stored as a step and charged to a cost ledger. |
+| `@premierdev/testing` | An in-memory test runtime: virtual clock, eviction and crash injection. |
+| `@premierdev/cli` | The `premier` command. It finds the compiler binary and runs it. |
+| `@premierdev/vite` | A Vite plugin that compiles cell files in server builds and keeps them out of client bundles. |
 | `create-premier` | Writes a starter project. |
-| `@premier/compiler-<os>-<cpu>` | Five packages under `packages/compiler-binaries/`, one per platform. Each holds only the `premier-compile` binary, which is put in place at release time and never committed. `packages/compiler-binaries/generate.ts` writes them. |
+| `@premierdev/compiler-<os>-<cpu>` | Five packages under `packages/compiler-binaries/`, one per platform. Each holds only the `premier-compile` binary, which is put in place at release time and never committed. `packages/compiler-binaries/generate.ts` writes them. |
 
 ### Everything else
 
@@ -87,7 +87,7 @@ These are the scripts in the root `package.json`.
 | `pnpm time:loop` | `scripts/time-local-loop.ts`: times scaffold, check, compile and one crash test on your machine and prints the result. It has no budget and is not part of `pnpm test`. |
 | `pnpm test` | Every script above except `build` and `time:loop`. |
 
-The docs site has its own build: `pnpm --filter @premier/docs build`.
+The docs site has its own build: `pnpm --filter @premierdev/docs build`.
 
 ## Before you open a pull request
 
@@ -96,7 +96,7 @@ Run these. CI runs the Rust and TypeScript suites on Linux, macOS and Windows (`
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
 pnpm test
-pnpm --filter @premier/docs build   # if you touched apps/docs
+pnpm --filter @premierdev/docs build   # if you touched apps/docs
 ```
 
 `scripts/check-invariants.ts` fails the build when:

@@ -23,7 +23,7 @@ const EXAMPLES: Example[] = [
     title: "Refund workflow",
     blurb: "Two steps around a wait for a manager. Compiles to a state machine with one case per checkpoint.",
     expect: "ok",
-    source: `import { premier } from "@premier/core";
+    source: `import { premier } from "@premierdev/core";
 import { stripe } from "./lib.ts";
 
 export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id: string; cents: number }) => {
@@ -44,7 +44,7 @@ export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id:
     title: "Secret held across a sleep",
     blurb: "An exposed secret value would have to be written into the checkpoint, so the compiler refuses it.",
     expect: "PREMIER_E301",
-    source: `import { premier } from "@premier/core";
+    source: `import { premier } from "@premierdev/core";
 
 export const BadSecret = premier.durable({ name: "bad-secret" }, async (ctx) => {
   const raw = ctx.secret("STRIPE_KEY").expose("oops");
@@ -58,7 +58,7 @@ export const BadSecret = premier.durable({ name: "bad-secret" }, async (ctx) => 
     title: "Step that mutates an outer variable",
     blurb: "A step's effect on workflow state has to be its return value, because only that is checkpointed.",
     expect: "PREMIER_E231",
-    source: `import { premier } from "@premier/core";
+    source: `import { premier } from "@premierdev/core";
 
 export const BadMutate = premier.durable({ name: "bad-mutate" }, async (ctx) => {
   const items: number[] = [];
@@ -75,7 +75,7 @@ export const BadMutate = premier.durable({ name: "bad-mutate" }, async (ctx) => 
     title: "SQL statement outside the allowed set",
     blurb: "Constant SQL inside a ctx.mutate callback is parsed. Only a single SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, CREATE INDEX or DROP INDEX passes.",
     expect: "PREMIER_E506",
-    source: `import { premier } from "@premier/core";
+    source: `import { premier } from "@premierdev/core";
 
 export const BadSql = premier.durable({ name: "bad-sql" }, async (ctx) => {
   await ctx.mutate("bump", (db) => db.exec("PRAGMA user_version = 7"));
@@ -88,7 +88,7 @@ export const BadSql = premier.durable({ name: "bad-sql" }, async (ctx) => {
     title: "Sleep inside ctx.all",
     blurb: "Branches of ctx.all, ctx.race and ctx.map cannot sleep or wait for an event.",
     expect: "PREMIER_E110",
-    source: `import { premier } from "@premier/core";
+    source: `import { premier } from "@premierdev/core";
 
 export const BadBranch = premier.durable({ name: "bad-branch" }, async (ctx) => {
   await ctx.all([ctx.sleep("nap", "1m"), ctx.step("work", () => 1)]);
@@ -101,7 +101,7 @@ export const BadBranch = premier.durable({ name: "bad-branch" }, async (ctx) => 
     title: "Date.now() in a workflow",
     blurb: "The wall clock gives a different answer after a restart. Use await ctx.now(), which is recorded once.",
     expect: "PREMIER_E243",
-    source: `import { premier } from "@premier/core";
+    source: `import { premier } from "@premierdev/core";
 
 export const BadClock = premier.durable({ name: "bad-clock" }, async (ctx) => {
   const startedAt = Date.now();

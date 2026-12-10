@@ -7,10 +7,10 @@ This page covers four things that ship in the packages: cron arithmetic, a rate-
 
 ## Cron: next fire time
 
-`@premier/runtime` exports two functions for cron expressions. They compute times. They do not schedule anything.
+`@premierdev/runtime` exports two functions for cron expressions. They compute times. They do not schedule anything.
 
 ```ts title="src/cron.ts"
-import { parseCron, nextCronFireUtcMs } from "@premier/runtime";
+import { parseCron, nextCronFireUtcMs } from "@premierdev/runtime";
 
 const schedule = parseCron("30 2 * * *"); // minute hour day-of-month month day-of-week
 
@@ -27,8 +27,8 @@ const nextUtcMs = nextCronFireUtcMs(schedule, fromUtcMs, "America/New_York", "ad
 There is no schedule runner: nothing starts a workflow from a cron expression. To run something on a schedule today, write a workflow that sleeps until the next fire time and then continues as new:
 
 ```ts title="src/nightly.cell.ts"
-import { premier } from "@premier/core";
-import { nextCronFireUtcMs } from "@premier/runtime";
+import { premier } from "@premierdev/core";
+import { nextCronFireUtcMs } from "@premierdev/runtime";
 import { runReport } from "./lib.ts";
 
 export const nightly = premier.durable({ name: "nightly-report" }, async (ctx, cfg: { timeZone: string }) => {
@@ -46,7 +46,7 @@ export const nightly = premier.durable({ name: "nightly-report" }, async (ctx, c
 `evaluateGcra` is the Generic Cell Rate Algorithm as a pure function. You keep its one number of state, `tatMs`, wherever you like:
 
 ```ts title="src/limit.ts"
-import { evaluateGcra } from "@premier/runtime";
+import { evaluateGcra } from "@premierdev/runtime";
 
 // One request per second on average, with bursts of up to five
 const decision = evaluateGcra({ tatMs: storedTatMs, nowMs, emissionMs: 1000, burst: 5 });
@@ -63,11 +63,11 @@ Nothing in Premier stores `tatMs` for you or applies a limit to incoming request
 
 ## AI calls: `durableGenerate`
 
-`durableGenerate` from `@premier/ai` wraps one model call so that its output is stored once and its cost is counted against a budget. Premier does not call a model itself. You pass a `provider` function that does:
+`durableGenerate` from `@premierdev/ai` wraps one model call so that its output is stored once and its cost is counted against a budget. Premier does not call a model itself. You pass a `provider` function that does:
 
 ```ts title="src/agent.cell.ts"
-import { premier } from "@premier/core";
-import { durableGenerate } from "@premier/ai";
+import { premier } from "@premierdev/core";
+import { durableGenerate } from "@premierdev/ai";
 import { callModel } from "./lib.ts";
 
 export const assess = premier.durable({ name: "assess" }, async (ctx, input: { orderId: string }) => {
@@ -99,12 +99,12 @@ Options: `prompt`, `model`, `schema`, `maxCostNanos` (default `500_000_000n`) an
 
 Without a `provider` (or a `mockAi` entry in tests) the call fails. MCP integration and tool calling from the design documents are not implemented.
 
-## The codec: `@premier/cde`
+## The codec: `@premierdev/cde`
 
-Checkpoints, step results and events are encoded with `@premier/cde`, a deterministic CBOR codec. You can use it directly:
+Checkpoints, step results and events are encoded with `@premierdev/cde`, a deterministic CBOR codec. You can use it directly:
 
 ```ts title="src/codec.ts"
-import { encode, decode } from "@premier/cde";
+import { encode, decode } from "@premierdev/cde";
 
 const bytes = encode({ created: new Date(), ids: new Set(["a", "b"]), amount: 42n }, "STORAGE_LOCAL");
 const value = decode(bytes, "STORAGE_LOCAL");
@@ -133,4 +133,4 @@ The class returned by `createPremierCellClass` has two helper methods:
 - `acceptChannelSocket(ws, channelName, attachment?, afterSeq?)` accepts a hibernatable WebSocket for a channel and, when `afterSeq` is given, sends the stored messages after that sequence number.
 - `publishChannel(channelName, payload)` stores a message with the next sequence number and sends it to the channel's connected sockets.
 
-That is all there is. The cell serves no WebSocket route, so nothing calls these methods unless you subclass the cell and add a route yourself. `@premier/client` has no channel or stream API, and connecting sockets are not authenticated by Premier. Treat channels as unfinished.
+That is all there is. The cell serves no WebSocket route, so nothing calls these methods unless you subclass the cell and add a route yourself. `@premierdev/client` has no channel or stream API, and connecting sockets are not authenticated by Premier. Treat channels as unfinished.

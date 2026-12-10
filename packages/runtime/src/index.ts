@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/runtime - Replay-Free 3-Phase DO SQLite Actor Runtime
+// @premierdev/runtime - Replay-Free 3-Phase DO SQLite Actor Runtime
 // (ADR-0004, ADR-0005, ADR-0010, ADR-0014, ADR-0015, ADR-0021)
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -12,8 +12,8 @@ import {
   SecretRef,
   coerceErrorCause,
   getRegisteredError,
-} from "@premier/core";
-import { decode as cdeDecode, encode as cdeEncode, tagOf } from "@premier/cde";
+} from "@premierdev/core";
+import { decode as cdeDecode, encode as cdeEncode, tagOf } from "@premierdev/cde";
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 
 export { ensureRuntimeSchema, MIGRATIONS, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter, type Migration } from "./schema.ts";

@@ -25,8 +25,8 @@ A flow that spans several API calls and a multi-day wait usually ends up as a st
 Premier does not replace your web framework or your database. Your server starts a workflow and delivers events to it with signed HTTP requests:
 
 ```ts title="app/api/signup/route.ts"
-import { createPremierClient } from "@premier/client";
-import { signRpcRequest } from "@premier/runtime";
+import { createPremierClient } from "@premierdev/client";
+import { signRpcRequest } from "@premierdev/runtime";
 
 const premier = createPremierClient({
   baseUrl: process.env.PREMIER_URL!,
@@ -59,7 +59,7 @@ export async function POST(req: Request) {
 And the workflow it starts:
 
 ```ts title="src/onboarding.cell.ts"
-import { premier, type DurableContext } from "@premier/core";
+import { premier, type DurableContext } from "@premierdev/core";
 import { sendEmail } from "./lib/mailer.ts";
 import { hasCompletedSetup } from "./lib/projects.ts";
 
@@ -87,8 +87,8 @@ Your cell files import your normal application modules (`./lib/mailer.ts`, `./li
 ## The three parts
 
 1. **Compiler.** A Rust binary (`premier check`, `premier compile`, `premier inspect`). It reads `premier.durable(...)` declarations, turns each `await ctx.*` into a checkpoint, and reports a set of lints, for example a secret value held across a wait. What it cannot compile it refuses with a diagnostic.
-2. **Runtime.** `@premier/runtime` runs the compiled state machine inside a cell: one Cloudflare Durable Object with its own SQLite database and one alarm. Checkpoints, step results, pending compensations and timers are rows in that database.
-3. **Test harness.** `@premier/testing` runs the same runtime in Node on `node:sqlite`, with a clock you advance by hand and hooks that simulate a crash or a cold start.
+2. **Runtime.** `@premierdev/runtime` runs the compiled state machine inside a cell: one Cloudflare Durable Object with its own SQLite database and one alarm. Checkpoints, step results, pending compensations and timers are rows in that database.
+3. **Test harness.** `@premierdev/testing` runs the same runtime in Node on `node:sqlite`, with a clock you advance by hand and hooks that simulate a crash or a cold start.
 
 ## What is not there yet
 

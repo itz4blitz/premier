@@ -8,7 +8,7 @@ A step can carry a `compensate` function that undoes it. When the workflow fails
 ## Writing compensations
 
 ```ts title="src/checkout.cell.ts"
-import { premier } from "@premier/core";
+import { premier } from "@premierdev/core";
 import { carrier, inventory, payments } from "./lib.ts";
 
 export const checkout = premier.durable(

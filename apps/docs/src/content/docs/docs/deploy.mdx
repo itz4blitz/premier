@@ -38,12 +38,12 @@ export default defineConfig({
 - `exports.RefundCell` declares the Durable Object class that `src/worker.ts` exports, with SQLite storage.
 - `env.REFUND_CELL` is the binding the Worker uses to reach it. Its name is what you pass to `createPremierWorkerHandler`.
 
-`emitCloudflareConfig` from `@premier/cli` generates a file of this shape from `{ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? }`. There is no `premier.config.ts`.
+`emitCloudflareConfig` from `@premierdev/cli` generates a file of this shape from `{ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? }`. There is no `premier.config.ts`.
 
 ## 2. The Worker and the cell
 
 ```ts title="src/worker.ts"
-import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premier/runtime";
+import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premierdev/runtime";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 
 // The key callers sign with. The Worker and the cell both check it.
@@ -129,8 +129,8 @@ An execution that is waiting has a stored frame: a program counter and some vari
 premier inspect src/refund.cell.ts --diff previous/refund.cell.ts
 ```
 
-It exits 1 when the new build cannot resume the old one's executions, and lists the checkpoints that changed. From a build script, `checkDeploy(file, previous)` in `@premier/cli` returns `{ compatible, changes }`.
+It exits 1 when the new build cannot resume the old one's executions, and lists the checkpoints that changed. From a build script, `checkDeploy(file, previous)` in `@premierdev/cli` returns `{ compatible, changes }`.
 
 This is a command you have to run. Nothing runs it for you, and nothing stops a deploy.
 
-**What does not exist.** There is no migration of stored state from one layout to another, no way to keep an old version running beside a new one, and no `types.lock` file in the deploy path. `premier.upgrade` is an inert placeholder in `@premier/core`; nothing reads it. If you must change the checkpoints of a workflow that has executions waiting, let them finish on the old build first, or give the changed workflow a new `name` and start new executions on it while the old name stays registered.
+**What does not exist.** There is no migration of stored state from one layout to another, no way to keep an old version running beside a new one, and no `types.lock` file in the deploy path. `premier.upgrade` is an inert placeholder in `@premierdev/core`; nothing reads it. If you must change the checkpoints of a workflow that has executions waiting, let them finish on the old build first, or give the changed workflow a new `name` and start new executions on it while the old name stays registered.

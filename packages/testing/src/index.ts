@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/testing - Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
+// @premierdev/testing - Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
 
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import {
@@ -8,8 +8,8 @@ import {
   type CompiledWorkflow,
   type DoStorageAdapter,
   type ExecutionSnapshot,
-} from "@premier/runtime";
-import { validateStandardSchema, type StandardSchemaV1 } from "@premier/client";
+} from "@premierdev/runtime";
+import { validateStandardSchema, type StandardSchemaV1 } from "@premierdev/client";
 
 class InMemoryDoStorage implements DoStorageAdapter {
   readonly db = new DatabaseSync(":memory:");

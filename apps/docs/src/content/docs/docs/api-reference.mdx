@@ -5,10 +5,10 @@ description: The exported functions and types of the Premier packages as they ar
 
 Everything on this page is exported by the source under `packages/*/src` on the current branch. The packages are at version 0.1.0 and are not published to npm. The API can change.
 
-## `@premier/core`
+## `@premierdev/core`
 
 ```ts
-import { premier, type DurableContext } from "@premier/core";
+import { premier, type DurableContext } from "@premierdev/core";
 
 export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableContext, input: { id: string }) => {
   // ...
@@ -55,10 +55,10 @@ What a step's `run` function receives:
 - `signal: AbortSignal`
 - `secret(ref: SecretRef): Secret<string>`
 
-## `@premier/client`
+## `@premierdev/client`
 
 ```ts
-import { createPremierClient, PremierRpcError } from "@premier/client";
+import { createPremierClient, PremierRpcError } from "@premierdev/client";
 
 const client = createPremierClient({ baseUrl, headers, fetch, batching });
 const result = await client.call<T>(method, [input], { idempotencyKey, signal, inputSchema, outputSchema });
@@ -72,7 +72,7 @@ const result = await client.call<T>(method, [input], { idempotencyKey, signal, i
 
 Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }`, `"premier.deliverEvent"` with `{ executionId, eventName, payload }`, `"premier.status"` with `{ executionId }`, and whatever you pass as `methods`. See [Calling from your app](/docs/calling-from-your-app).
 
-## `@premier/runtime`
+## `@premierdev/runtime`
 
 ### Cloudflare
 
@@ -118,7 +118,7 @@ Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultip
 
 `ExecutionSnapshot` is `{ executionId, durableName, status, activeGeneration, wakeCount, result, error, pc, waitKind, wakeAtMs }`.
 
-## `@premier/ai`
+## `@premierdev/ai`
 
 ```ts
 durableGenerate<T>(ctx, label, {
@@ -129,7 +129,7 @@ durableGenerate<T>(ctx, label, {
 
 `provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
 
-## `@premier/cde`
+## `@premierdev/cde`
 
 - `encode(value, profile, options?): Uint8Array`
 - `decode(bytes, profile, options?): unknown`
@@ -137,7 +137,7 @@ durableGenerate<T>(ctx, label, {
 - `CdeError` has a `code` that starts with `PREMIER_E_CDE_`.
 - Also exported: `PROFILES`, `Tagged`, `tagOf`, `CDE_TAG`, `MAGIC`, `compareCdeKeyBytes`.
 
-## `@premier/testing`
+## `@premierdev/testing`
 
 - `createTestRuntime({ secrets?, mockAi?, handlers?, clockStartMs?, maxBudgetNanos? })`
 - `verifyCrashSafety({ workflow, input, stepLabels, secrets?, mockAi?, handlers?, onResetSideEffects? }): Promise<{ schedulesTested, goldenResult }>`
@@ -145,7 +145,7 @@ durableGenerate<T>(ctx, label, {
 
 See [Testing](/docs/testing).
 
-## `@premier/cli`
+## `@premierdev/cli`
 
 The `premier` command wraps the compiler binary:
 
@@ -168,10 +168,10 @@ The same from code:
 - `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope. They throw when the compiler cannot be run, when it dies (a signal, an exit status other than 0, 1 or 2, or no result printed), or when it prints more than 64 MiB for one file. The message names the binary, its exit status and what to do.
 - `runCompiler(args, bin?)` runs the binary and returns `{ ok, exitCode, stdout, stderr }` with both streams captured. It throws in the same cases.
 - `checkDeploy(file, previous)` returns `{ compatible, changes }`.
-- `resolveCompilerBinary()` returns the path of the compiler binary. It looks at `PREMIER_COMPILE_BIN`, then the platform package `@premier/compiler-<os>-<cpu>`, then, inside a clone of the repository, cargo's build output.
+- `resolveCompilerBinary()` returns the path of the compiler binary. It looks at `PREMIER_COMPILE_BIN`, then the platform package `@premierdev/compiler-<os>-<cpu>`, then, inside a clone of the repository, cargo's build output.
 - `emitCloudflareConfig({ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? })` returns the text of a `cloudflare.config.ts`.
 
-## `@premier/vite`
+## `@premierdev/vite`
 
 `premierVitePlugin()` takes no options. In server environments it compiles files named `*.cell.ts` and `*.durable.ts`. In client environments it replaces them with stubs that export only each workflow's `{ name }`, so workflow code and its imports stay out of browser bundles. It is tested with Vite 6 production builds. It does not generate a typed client.
 

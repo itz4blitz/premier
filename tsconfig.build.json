@@ -9,7 +9,7 @@
     "types": ["node"],
     // A sibling package is read as its built declarations, so each package emits only its own src (build order matters).
     "paths": {
-      "@premier/*": ["./packages/*/dist/index.d.ts"]
+      "@premierdev/*": ["./packages/*/dist/index.d.ts"]
     }
   }
 }

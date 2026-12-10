@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Hero Demo App - Durable AI Refund Agent (V0_1_IMPLEMENTATION_BLUEPRINT §4.1)
 
-import { premier } from "@premier/core";
-import { durableGenerate } from "@premier/ai";
+import { premier } from "@premierdev/core";
+import { durableGenerate } from "@premierdev/ai";
 import { refundRepo, riskModel, stripe } from "./lib.ts";
 
 export interface RefundRequest {

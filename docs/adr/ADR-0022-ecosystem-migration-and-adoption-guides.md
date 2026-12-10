@@ -17,7 +17,7 @@ Teams evaluating Premier rarely have the luxury of a greenfield rewrite. Most al
 
 **Core Principle - Zero Big-Bang Rewrite:** Premier is designed to be adopted **one Cell or workflow at a time** in under 5 minutes without replacing the host router, bundler, auth stack, or existing workflow engine:
 
-1. **In-App Adoption (Vite 8 Environment API):** Add `premier.config.ts` and register the framework plugin (`@premier/astro`, `@premier/tanstack`, or `@premier/vite`). Premier compiles `client | worker | cell | container` environments while the host app calls Cells over typed `capnweb` HTTP Batch RPC.
+1. **In-App Adoption (Vite 8 Environment API):** Add `premier.config.ts` and register the framework plugin (`@premierdev/astro`, `@premierdev/tanstack`, or `@premierdev/vite`). Premier compiles `client | worker | cell | container` environments while the host app calls Cells over typed `capnweb` HTTP Batch RPC.
 2. **Sidecar / Strangler Adoption (Service Binding Worker):** Deploy a standalone Premier Worker alongside an existing Cloudflare Worker, Cloudflare Workflow, or Next.js deployment. Existing callers invoke Premier Cells over a zero-latency Cloudflare **Service Binding** (or HTTPS `capnweb` batch endpoint) and migrate workflows incrementally.
 3. **Zero Lock-In Exit Ramp:** Every Cell and `premier.config.ts` runs identically on Cloudflare Workers + Durable Objects SQLite (`$0` idle billing) or self-hosted via `premier serve` (`workerd` + `celld`, ADR-0011).
 
@@ -34,7 +34,7 @@ Existing App (Astro / Hono / TanStack Start / Next.js)
 
 ## 2. Side-by-Side Concept Mapping & Code Migrations
 
-All Premier v3 examples below follow the **decorator-free** `@premier/core` API (ADR-0016), enforce **Repository-mediated co-transactional `ctx.mutate(...)`** (ADR-0008/0010/0017 - never raw `ctx.storage.sql` inside durable bodies, preventing `PREMIER_E303`), resolve **`ctx.secret("KEY")` strictly inside `ctx.step(...)`** (preventing `PREMIER_E301`), and accept any **Standard Schema v1.1** validator (`premier.schema<T>()`, Zod, Valibot, ArkType, TypeBox).
+All Premier v3 examples below follow the **decorator-free** `@premierdev/core` API (ADR-0016), enforce **Repository-mediated co-transactional `ctx.mutate(...)`** (ADR-0008/0010/0017 - never raw `ctx.storage.sql` inside durable bodies, preventing `PREMIER_E303`), resolve **`ctx.secret("KEY")` strictly inside `ctx.step(...)`** (preventing `PREMIER_E301`), and accept any **Standard Schema v1.1** validator (`premier.schema<T>()`, Zod, Valibot, ArkType, TypeBox).
 
 ### 2.1 Temporal (`@temporalio/workflow`) → Premier
 
@@ -43,7 +43,7 @@ All Premier v3 examples below follow the **decorator-free** `@premier/core` API 
 - **Eliminates Temporal Server ops cost:** No Temporal Frontend/History/Matching clusters, Cassandra/Postgres/Elasticsearch, or always-on polling workers. Premier bills `$0` idle on DO SQLite (or self-hosts via `premier serve` on `workerd`+`celld`).
 - **Safe upgrades without `patched()` accumulation:** `types.lock` classifies changes into **Class A** (auto-upgrade), **Class B** (pure `premier.upgrade(...)` forward lens), and **Class C** (pinned on Tiered Dynamic Workers until active frames drain).
 
-| Temporal (`@temporalio/*`) | Premier v3 (`@premier/core`) | Notes |
+| Temporal (`@temporalio/*`) | Premier v3 (`@premierdev/core`) | Notes |
 |---|---|---|
 | Workflow + Worker + Task Queue | `premier.durable(...)` / `premier.cell(...)` | Single cohesive unit; state + durable execution + RPC |
 | `proxyActivities<typeof acts>()` | `ctx.step(label, { run, retry, timeout })` | No separate activity worker or stub boilerplate |
@@ -93,7 +93,7 @@ export async function orderWorkflow(order: { id: string; amount: number; seq?: n
 
 #### After (Premier v3)
 ```ts
-import { premier } from "@premier/core";
+import { premier } from "@premierdev/core";
 import { orderRepo } from "./order.repo";
 
 export const OrderWorkflow = premier.durable(
@@ -143,7 +143,7 @@ export const OrderWorkflow = premier.durable(
 
 Cloudflare Workflows lack co-located transactional Drizzle SQLite (`ctx.mutate`), hibernatable WebSocket `channel` push (`setWebSocketAutoResponse`), structured `ctx.race` cancellation, compiler-native LIFO Saga `compensate`, and build-time `types.lock` deploy safety.
 
-| Cloudflare Workflows | Premier v3 (`@premier/core`) | Upgrade Gained |
+| Cloudflare Workflows | Premier v3 (`@premierdev/core`) | Upgrade Gained |
 |---|---|---|
 | `class X extends WorkflowEntrypoint` | `premier.durable(...)` / `premier.cell(...)` | Co-located SQLite + RPC + hibernatable WS |
 | `step.do("name", cfg, fn)` | `ctx.step("name", { run, compensate, retry, timeout })` | Co-transactional SQLite + durable LIFO Saga |
@@ -156,7 +156,7 @@ Cloudflare Workflows lack co-located transactional Drizzle SQLite (`ctx.mutate`)
 During migration, an existing `WorkflowEntrypoint` delegates a stateful/real-time sub-flow to a Premier Cell via a Cloudflare Service Binding (`wrangler.jsonc` `services`):
 ```ts
 import { WorkflowEntrypoint, WorkflowEvent, WorkflowStep } from "cloudflare:workers";
-import { createServiceClient } from "@premier/client";
+import { createServiceClient } from "@premierdev/client";
 import type { VideoIngest } from "../premier/video-ingest";
 
 export class LegacyCheckoutWorkflow extends WorkflowEntrypoint<{ PREMIER: Fetcher }, { videoId: string; sourceUrl: string }> {
@@ -187,16 +187,16 @@ Inngest orchestrates every `step.run` via **external WAN HTTP webhook ping-pong*
 
 ## 3. Full-Stack Framework Drop-In Recipes (`<= 4 kB` Adapters)
 
-Every framework adapter layers cleanly onto **`@premier/client` (`<= 15 kB` min+gzip, native `capnweb` JSON - zero CBOR/deflate by default)** and enforces a hard CI budget of **`<= 4 kB` min+gzip** per adapter.
+Every framework adapter layers cleanly onto **`@premierdev/client` (`<= 15 kB` min+gzip, native `capnweb` JSON - zero CBOR/deflate by default)** and enforces a hard CI budget of **`<= 4 kB` min+gzip** per adapter.
 
-### 3.1 Astro (`@premier/astro`) - Strategic Tier-1 Integration
+### 3.1 Astro (`@premierdev/astro`) - Strategic Tier-1 Integration
 
-Because Cloudflare acquired Astro with first-class Vite 8 + Cloudflare adapter support, `@premier/astro` integrates directly into Astro SSR, Actions, and Islands:
+Because Cloudflare acquired Astro with first-class Vite 8 + Cloudflare adapter support, `@premierdev/astro` integrates directly into Astro SSR, Actions, and Islands:
 ```js
 // astro.config.mjs
 import { defineConfig } from "astro/config";
 import cloudflare from "@astrojs/cloudflare";
-import premier from "@premier/astro";
+import premier from "@premierdev/astro";
 
 export default defineConfig({
   output: "server",
@@ -207,13 +207,13 @@ export default defineConfig({
 - **Astro Actions:** Call `getPremier(context.locals)` to invoke Cells via zero-hop Service Binding / `capnweb` batching.
 - **SSR Prefetch + Island Zero-Gap Hydration:** SSR fetches `{ snapshot, cursor }` over `capnweb` HTTP Batch; the hydrated Island opens a hibernatable DO WebSocket `channel` with `?sinceCursor=<cursor>` (ADR-0016/0019), replaying any gap events seamlessly at `$0` idle cost.
 
-### 3.2 Hono (`@premier/hono`)
+### 3.2 Hono (`@premierdev/hono`)
 
 Mount Premier's `capnweb` RPC, `premier.mcp` v2 endpoint (RFC 9728 OAuth metadata + auto Code Mode `>=16` tools, ADR-0020), and hibernatable WS `channel` handler inside an existing Hono Worker sharing existing JWT/Better Auth middleware:
 ```ts
 import { Hono } from "hono";
 import { jwt } from "hono/jwt";
-import { premierHandler } from "@premier/hono";
+import { premierHandler } from "@premierdev/hono";
 import { OrderWorkflow, OrderMcp } from "./orders";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -234,15 +234,15 @@ app.all(
 export default app;
 ```
 
-### 3.3 TanStack Start & React (`@premier/tanstack`, `@premier/react`)
+### 3.3 TanStack Start & React (`@premierdev/tanstack`, `@premierdev/react`)
 
 - `premierQueryOptions(OrderCell.get(id).getStatus)` handles SSR prefetch and TanStack Query dehydration over 1-RTT `capnweb` HTTP Batch.
 - `useChannelPatch(OrderCell.get(id).channel("updates"), queryKey, (draft, msg) => ...)` patches TanStack Query caches live over hibernatable WebSockets (auto-falling back to credit-based SSE `stream` behind restrictive enterprise proxies).
-- Plain React SPAs import `useWorkflow`, `useChannel`, `useStream`, and `useAction` directly from `@premier/react` (`<= 4 kB`).
+- Plain React SPAs import `useWorkflow`, `useChannel`, `useStream`, and `useAction` directly from `@premierdev/react` (`<= 4 kB`).
 
 ### 3.4 Next.js / Vinext
 
-Next.js (Webpack/Turbopack) and Vinext apps avoid all server-bundler conflicts by importing **type-only** Cell contracts (`import type`) and connecting over a Cloudflare Service Binding (Vinext/OpenNext) or HTTPS `capnweb` HTTP Batch (`@premier/client`), automatically coalescing parallel Server Component `Promise.all` RPCs into a single HTTP request.
+Next.js (Webpack/Turbopack) and Vinext apps avoid all server-bundler conflicts by importing **type-only** Cell contracts (`import type`) and connecting over a Cloudflare Service Binding (Vinext/OpenNext) or HTTPS `capnweb` HTTP Batch (`@premierdev/client`), automatically coalescing parallel Server Component `Promise.all` RPCs into a single HTTP request.
 
 ---
 
@@ -259,8 +259,8 @@ premier migrate --from <temporal|cf-workflows|vercel-wdk|inngest> [--dry-run] [-
 
 ## 5. Consequences & Adoption Risk Mitigations
 
-- **Positive:** Sub-5-minute adoption via Strangler Bridge or `@premier/hono`/`@premier/astro`; immediate TCO and tail-latency win replacing Temporal clusters or Inngest HTTP ping-pong; authentic zero-lock-in exit ramp via `premier serve` (`workerd`+`celld`).
+- **Positive:** Sub-5-minute adoption via Strangler Bridge or `@premierdev/hono`/`@premierdev/astro`; immediate TCO and tail-latency win replacing Temporal clusters or Inngest HTTP ping-pong; authentic zero-lock-in exit ramp via `premier serve` (`workerd`+`celld`).
 - **Risks & Mitigations:**
   - *In-flight legacy runs during cutover:* Route new execution IDs to Premier while legacy engines drain existing runs (or delegate sub-flows via Service Binding).
-  - *Enterprise proxies blocking WebSockets:* `@premier/client` automatically downgrades `stream`/`channel` subscriptions to credit-based HTTP SSE with zero app code changes.
-  - *Client bundle creep:* CI hard-enforces `@premier/client <= 15 kB` and `@premier/{astro,hono,tanstack,react} <= 4 kB` min+gzip on every PR.
+  - *Enterprise proxies blocking WebSockets:* `@premierdev/client` automatically downgrades `stream`/`channel` subscriptions to credit-based HTTP SSE with zero app code changes.
+  - *Client bundle creep:* CI hard-enforces `@premierdev/client <= 15 kB` and `@premierdev/{astro,hono,tanstack,react} <= 4 kB` min+gzip on every PR.

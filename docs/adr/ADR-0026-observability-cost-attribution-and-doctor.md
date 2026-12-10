@@ -14,7 +14,7 @@
 
 ## 1. Context
 
-Multi-tenant SaaS and AI-agent apps running on Premier (Cloudflare Workers + DO SQLite Cells + R2 + Containers + `@premier/ai`) need three Day-2 capabilities:
+Multi-tenant SaaS and AI-agent apps running on Premier (Cloudflare Workers + DO SQLite Cells + R2 + Containers + `@premierdev/ai`) need three Day-2 capabilities:
 1. **Affordable Multi-Day Tracing:** Standard parent-child spans shatter across multi-day hibernations and blow past Cloudflare Workers Observability's **50 GB/month free tier** (`$0.25 / GB` ingest above 50 GB, live Dec 1, 2026) when exported at 100% sampling.
 2. **Real-Time Per-Tenant Unit Economics:** Combining DO SQLite `rowsWritten`/`rowsRead`, DO active duration GB-s, R2 spillover PUTs/GB, Container vCPU-s, Dynamic Workers, and `_premier_ai_ledger.settled_usd_nanos` into idempotent per-tenant usage records for Stripe Billing Meters, Lago, Orb, or in-app gross-margin dashboards - at **zero extra SQLite writes per step**.
 3. **Shift-Left Deploy & Live Health Checks (`premier doctor [--live] [--json]`):** Catching silent production footguns (missing `nodejs_als`, Smart Placement on multi-jurisdiction Ingress, missing EU/FedRAMP R2 bindings, `max_instances` on DO-scheduled Containers, secrets bound to `PREMIER_UNTRUSTED_EXECUTOR`, banned `PRAGMA user_version`, stale `types.lock`, expired `backup-verify` drills) deterministically before deploy and continuously in prod.
@@ -68,7 +68,7 @@ Follows ADR-0019 structured exit codes with highest-severity precedence (`4 > 3 
 | **`DOC-07`** | Static | `4` | Deploy-pinned `ML-DSA-65` (FIPS 204) bundle public keys valid, dual-key `kid` rotation healthy, zero private keys in repo/config. |
 | **`DOC-08`** | Static / `--live` | `2` | R2 spillover & bundle buckets configured with `>= 31d` soft-delete/versioning (`pitrSafeMode: true`, ADR-0025) AND `1d` lifecycle rules for `*/staging/*` + `AbortIncompleteMultipartUpload` (ADR-0028); when `runtime: "self-hosted"`, verifies native `celld` Rust egress proxy is active (ADR-0027). |
 | **`DOC-09`** | Static | `2` | Zero `kv_namespaces` or `queues` in portable core when `selfHostPortable: true` (ADR-0011). |
-| **`DOC-10`** | Static | `2` | `@premier/client <= 15 kB` (zero CBOR/deflate symbols!) and framework adapters `<= 4 kB` min+gzip (ADR-0021). |
+| **`DOC-10`** | Static | `2` | `@premierdev/client <= 15 kB` (zero CBOR/deflate symbols!) and framework adapters `<= 4 kB` min+gzip (ADR-0021). |
 | **`DOC-11`** | `--live` (RO) | `1` | Live `PremierVersionRegistry` & SQLite parity check: zero draining bundles stuck past grace window, zero Cells stuck in `RESTORED_PAUSED > 30m`, live `_premier_webhooks`/`_premier_blob_refs` schema parity, zero DLQ spike. |
 | **`DOC-12`** | `--live` (RO) | `4` | Live `TenantKeyRegistry` health + latest automated `backup-verify` restore drill succeeded `< 36h` ago (ADR-0025). |
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Bundle size check. For each package this builds what a user's bundler would: the package entry with everything it
-// imports (other @premier packages included; node: built-ins and peer dependencies left out), as one minified ES
+// imports (other @premierdev packages included; node: built-ins and peer dependencies left out), as one minified ES
 // module, and measures it gzipped at level 9. A limit is the size measured when it was last set plus about 15%
 // headroom, so it catches growth nobody decided on. To accept a new size, raise the limit in the same change.
 import path from "node:path";
@@ -25,16 +25,16 @@ interface Gate {
 const NO_EVAL = ["eval(", "new Function"];
 const GATES: Gate[] = [
   // Measured 2026-12-10: core 1238, cde 4275, client 1303, ai 951, runtime 21117, testing 17358, cli 1563, vite 1165, create-premier 2983.
-  { name: "@premier/core", dir: "core", platform: "browser", maxGzipBytes: 1_450, forbid: NO_EVAL },
-  { name: "@premier/cde", dir: "cde", platform: "browser", maxGzipBytes: 4_900, forbid: NO_EVAL },
+  { name: "@premierdev/core", dir: "core", platform: "browser", maxGzipBytes: 1_450, forbid: NO_EVAL },
+  { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 4_900, forbid: NO_EVAL },
   // The client stays free of the binary codec: it speaks JSON.
-  { name: "@premier/client", dir: "client", platform: "browser", maxGzipBytes: 1_700, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
-  { name: "@premier/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
+  { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 1_700, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
+  { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
   // Measured 2026-12-10 after ML-DSA-65 manifest signing and runtime/RPC hardening: client 1456, runtime 26236, testing 20241, cli 2272.
-  { name: "@premier/runtime", dir: "runtime", platform: "node", maxGzipBytes: 30_200, forbid: ["PRAGMA user_version"] },
-  { name: "@premier/testing", dir: "testing", platform: "node", maxGzipBytes: 23_300, forbid: ["PRAGMA user_version"] },
-  { name: "@premier/cli", dir: "cli", platform: "node", maxGzipBytes: 2_650, forbid: NO_EVAL },
-  { name: "@premier/vite", dir: "vite", platform: "node", maxGzipBytes: 1_850, forbid: NO_EVAL },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 30_200, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 23_300, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 2_650, forbid: NO_EVAL },
+  { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 1_850, forbid: NO_EVAL },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
 ];
 

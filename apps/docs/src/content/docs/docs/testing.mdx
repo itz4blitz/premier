@@ -1,16 +1,16 @@
 ---
 title: Testing
-description: Run compiled workflows in Node with a simulated clock, simulated cold starts and injected crashes, using @premier/testing.
+description: Run compiled workflows in Node with a simulated clock, simulated cold starts and injected crashes, using @premierdev/testing.
 ---
 
-`@premier/testing` runs the real runtime in a Node process on an in-memory `node:sqlite` database. Time is a clock you advance by hand, so a seven-day wait takes one call. Nothing in it talks to Cloudflare.
+`@premierdev/testing` runs the real runtime in a Node process on an in-memory `node:sqlite` database. Time is a clock you advance by hand, so a seven-day wait takes one call. Nothing in it talks to Cloudflare.
 
 ## A test with a wait and a cold start
 
 ```ts title="test/refund.test.ts"
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTestRuntime } from "@premier/testing";
+import { createTestRuntime } from "@premierdev/testing";
 import { RefundAgent } from "../src/generated/refund.compiled.ts";
 
 test("the refund fails when nobody approves within seven days", async () => {
@@ -92,7 +92,7 @@ A crash at `after-run` is the interesting one: the step's function ran, but its 
 `verifyCrashSafety` runs a workflow once without crashes, then once per crash point for each label you list, at `before-step`, `after-run` and `after-step`. Each run crashes there, cold-starts and continues. It throws if a run ends with a different status or a different result than the first one.
 
 ```ts title="test/crash.test.ts"
-import { verifyCrashSafety } from "@premier/testing";
+import { verifyCrashSafety } from "@premierdev/testing";
 
 const report = await verifyCrashSafety({
   workflow: Checkout,
@@ -119,7 +119,7 @@ Other options: `mockAi` and `handlers`, as for `createTestRuntime`.
 `createMockCloudflareDoState(name = "default")` returns an object shaped like the `state` a Durable Object receives: in-memory storage, an `id`, `acceptWebSocket`, `getWebSockets` and `setWebSocketAutoResponse`. Use it to construct a class made by `createPremierCellClass` in a Node test:
 
 ```ts title="test/cell.test.ts"
-import { createMockCloudflareDoState } from "@premier/testing";
+import { createMockCloudflareDoState } from "@premierdev/testing";
 
 const state = createMockCloudflareDoState("default");
 const cell = new RefundCell(state, { PREMIER_RPC_KEY: "test-key", STRIPE_KEY: "sk_test_example" });

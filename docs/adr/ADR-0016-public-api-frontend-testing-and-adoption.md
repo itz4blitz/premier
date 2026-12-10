@@ -1,6 +1,6 @@
-# ADR-0016: Public TypeScript API (`@premier/core`), Frontend Integration (`@premier/client`), Local Testing (`@premier/testing`) & Incremental Adoption
+# ADR-0016: Public TypeScript API (`@premierdev/core`), Frontend Integration (`@premierdev/client`), Local Testing (`@premierdev/testing`) & Incremental Adoption
 
-> **Status: design document, partly implemented.** In the code: `@premier/core`, `@premier/testing` and `@premier/client`. Size and timing budgets here are targets; the checks that exist are `scripts/check-bundle-sizes.ts` and the timing assertions in `tests/e2e/vertical-slice/vs01-to-vs10.test.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** In the code: `@premierdev/core`, `@premierdev/testing` and `@premierdev/client`. Size and timing budgets here are targets; the checks that exist are `scripts/check-bundle-sizes.ts` and the timing assertions in `tests/e2e/vertical-slice/vs01-to-vs10.test.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
 > **Not in the codebase:** Rolldown integration; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
 
@@ -28,18 +28,18 @@ To achieve Bun/Vite-grade developer love and viral open-source adoption, Premier
 
 | Package | Responsibility |
 | :--- | :--- |
-| **`@premier/core`** | `premier` namespace (`schema`, `error`, `topic`, `worker`, `cell`, `container`, `mcp`, `durable`, `durable.fn`, `upgrade`), `Storable`/`Wire`/`Secret`/`SecretRef`/`Redacted`/`SealedRef`/`InternalDurableRef` types |
-| **`@premier/client`** | Framework-agnostic typed RPC client (**≤ 15 kB min+gzip**, zero CBOR/deflate by default!), `capnweb` HTTP batch pipelining, `stream` & hibernatable `channel` clients |
-| **`@premier/astro`** (v3) | **≤ 4 kB min+gzip**: Cloudflare Tier-1 Astro Vite 8 plugin, Actions/SSR prefetch + Island live `channel` hydration (ADR-0021, ADR-0022) |
-| **`@premier/react`** | **≤ 4 kB min+gzip**: `useWorkflow`, `useChannel`, `useStream`, `useAction`, `<PremierProvider>` |
-| **`@premier/tanstack`** | **≤ 4 kB min+gzip**: `premierQueryOptions`, `useChannelPatch` (live hibernatable DO WS → `QueryClient` cache patching), TanStack Start SSR hydration |
-| **`@premier/vue` / `@premier/solid` / `@premier/svelte`** | **≤ 4 kB min+gzip**: Thin ~80-LOC reactive adapters over `@premier/client` |
-| **`@premier/hono`** | **≤ 4 kB min+gzip**: `premierHandler`, `premierValidator` drop-in Hono v4+ middleware + `premier.mcp` mounting (ADR-0022) |
-| **`@premier/ai`** (v5) | Split-plane durable LLM steps, integer `usd_nanos` 2-phase Reserve→Settle budget ledger, `needsApproval` → `ctx.waitEvent` (ADR-0020) |
-| **`@premier/vite`** | Vite 8 Environment API plugin (`client \| worker \| cell \| container`, `sharedDuringBuild: true`) + Rolldown Rust-side Hook Filters + `.premier/versions/` type generation |
-| **`@premier/testing`** | Vitest `<20 ms` virtual clock, real in-memory SQLite + `@premier/cde`, eviction/crash fault injection, `testUpgrade()` |
+| **`@premierdev/core`** | `premier` namespace (`schema`, `error`, `topic`, `worker`, `cell`, `container`, `mcp`, `durable`, `durable.fn`, `upgrade`), `Storable`/`Wire`/`Secret`/`SecretRef`/`Redacted`/`SealedRef`/`InternalDurableRef` types |
+| **`@premierdev/client`** | Framework-agnostic typed RPC client (**≤ 15 kB min+gzip**, zero CBOR/deflate by default!), `capnweb` HTTP batch pipelining, `stream` & hibernatable `channel` clients |
+| **`@premierdev/astro`** (v3) | **≤ 4 kB min+gzip**: Cloudflare Tier-1 Astro Vite 8 plugin, Actions/SSR prefetch + Island live `channel` hydration (ADR-0021, ADR-0022) |
+| **`@premierdev/react`** | **≤ 4 kB min+gzip**: `useWorkflow`, `useChannel`, `useStream`, `useAction`, `<PremierProvider>` |
+| **`@premierdev/tanstack`** | **≤ 4 kB min+gzip**: `premierQueryOptions`, `useChannelPatch` (live hibernatable DO WS → `QueryClient` cache patching), TanStack Start SSR hydration |
+| **`@premierdev/vue` / `@premierdev/solid` / `@premierdev/svelte`** | **≤ 4 kB min+gzip**: Thin ~80-LOC reactive adapters over `@premierdev/client` |
+| **`@premierdev/hono`** | **≤ 4 kB min+gzip**: `premierHandler`, `premierValidator` drop-in Hono v4+ middleware + `premier.mcp` mounting (ADR-0022) |
+| **`@premierdev/ai`** (v5) | Split-plane durable LLM steps, integer `usd_nanos` 2-phase Reserve→Settle budget ledger, `needsApproval` → `ctx.waitEvent` (ADR-0020) |
+| **`@premierdev/vite`** | Vite 8 Environment API plugin (`client \| worker \| cell \| container`, `sharedDuringBuild: true`) + Rolldown Rust-side Hook Filters + `.premier/versions/` type generation |
+| **`@premierdev/testing`** | Vitest `<20 ms` virtual clock, real in-memory SQLite + `@premierdev/cde`, eviction/crash fault injection, `testUpgrade()` |
 
-### 2.2 Canonical `@premier/core` Public API
+### 2.2 Canonical `@premierdev/core` Public API
 
 ```ts
 export declare const premier: {
@@ -89,7 +89,7 @@ export declare const premier: {
 - **Typed Events, MCP & Progress:** Declared directly on `premier.durable({ events: { decision: premier.schema<...>() }, progress: premier.schema<...>(), placement: "per-execution", limits: { maxSteps: 500 }, pinVersion?: { since, reason } })` and `premier.mcp(...)` (ADR-0020), giving 100% end-to-end autocomplete across `ctx.waitEvent("decision")`, `handle.send("decision", payload)`, `ctx.publish(progress)`, and `useWorkflow(Def, id)`.
 - **Handle-First Uniformity:** `.start(input, opts?)`, `.run(input, opts?)`, `.get(id)` / `.forTenant(auth, id)`, `.ref(id)` across `cell`, `container`, and `durable`.
 
-### 2.3 Frontend Transport Transparency & SSR Cursor Gap Replay (`@premier/client` + `@premier/tanstack`)
+### 2.3 Frontend Transport Transparency & SSR Cursor Gap Replay (`@premierdev/client` + `@premierdev/tanstack`)
 
 | Frontend Call | Underlying Transport (ADR-0006) | Idle DO Billing | Key Behavior |
 | :--- | :--- | :---: | :--- |
@@ -98,11 +98,11 @@ export declare const premier: {
 | `useChannel(handle)` / `useWorkflow(Def, id)` | Native **DO Hibernatable WebSocket** (`ctx.acceptWebSocket`) | **$0** | Multiplexes hooks to 1 socket/actor; auto-reconnects with `?sinceCursor=` |
 
 - **SSR → Hydration Zero-Gap Contract:** During SSR (TanStack Start, Astro, React Router), `useWorkflow` / `useChannel` never open sockets; loaders call `.status()` / Repository queries over HTTP Batch and pass `{ snapshot, cursor }`. On client mount, the hook renders `snapshot` immediately (zero spinner flash) and opens the Hibernatable WebSocket with `?sinceCursor=<cursor>` to replay any events emitted during the SSR→hydration gap.
-- **`@premier/tanstack`:** `premierQueryOptions(ExpenseLedger.get(id).listPending)` + `useChannelPatch(ledger.channel("updates"), queryKey, (draft, msg) => ...)` patches TanStack Query caches live over hibernatable WebSockets.
+- **`@premierdev/tanstack`:** `premierQueryOptions(ExpenseLedger.get(id).listPending)` + `useChannelPatch(ledger.channel("updates"), queryKey, (draft, msg) => ...)` patches TanStack Query caches live over hibernatable WebSockets.
 
-### 2.4 Local Testing Harness (`@premier/testing` + Vitest - <20 ms Multi-Week Tests)
+### 2.4 Local Testing Harness (`@premierdev/testing` + Vitest - <20 ms Multi-Week Tests)
 
-Uses **real in-memory SQLite + real `@premier/cde` serialization** (not fake JS mocks) so non-`Storable` leaks, SQLite migration errors, and lens bugs fail loudly in local unit tests:
+Uses **real in-memory SQLite + real `@premierdev/cde` serialization** (not fake JS mocks) so non-`Storable` leaks, SQLite migration errors, and lens bugs fail loudly in local unit tests:
 
 ```ts
 await using rt = await createTestRuntime({ startTime: "2026-06-01T09:00:00Z", seed: 42 });
@@ -124,7 +124,7 @@ const upgraded = await rt.testUpgrade(ApproveExpense, v1WaitingFixture, upgradeA
 ### 2.5 Zero-Rewrite Incremental Adoption Ladder
 
 Teams NEVER need a big-bang rewrite to adopt Premier:
-- **Level 0 (2 minutes - Zero Runtime Lock-In):** Add `@premier/vite`, replace Zod with `premier.schema<T>()` inside existing Hono (`sValidator`), TanStack Router (`validateSearch`), Vercel AI SDK v6 (`tool({ inputSchema })`), or MCP Server v2 (`registerTool`). Instant bundle size & speed win.
+- **Level 0 (2 minutes - Zero Runtime Lock-In):** Add `@premierdev/vite`, replace Zod with `premier.schema<T>()` inside existing Hono (`sValidator`), TanStack Router (`validateSearch`), Vercel AI SDK v6 (`tool({ inputSchema })`), or MCP Server v2 (`registerTool`). Instant bundle size & speed win.
 - **Level 1 (5 minutes - Drop-In Durable Workflows):** Mount `app.all("/_premier/*", premierHandler({ workflows: [TrialOnboarding] }))` on an existing Hono / Cloudflare Workers app and trigger `await TrialOnboarding.start(...)` from existing routes & webhooks.
 - **Level 2 (Full 4-Tier Distributed TypeScript):** Adopt `premier.cell` Repositories, Hibernatable `channel`s, `premier.container` sandboxes, and `types.lock` CI gates across the whole codebase.
 

@@ -10,7 +10,7 @@ Four multi-step flows, each as one workflow. Every example passes `premier check
 Three emails over fourteen days, two of them conditional. The position in the sequence is the workflow's stored frame, not a column you maintain:
 
 ```ts title="src/onboarding.cell.ts"
-import { premier, type DurableContext } from "@premier/core";
+import { premier, type DurableContext } from "@premierdev/core";
 
 export const onboarding = premier.durable(
   { name: "onboarding" },
@@ -50,7 +50,7 @@ export const onboarding = premier.durable(
 Start this when your payment provider reports a failed invoice. Your webhook handler delivers a `payment-succeeded` event with `premier.deliverEvent` when the customer pays. A `ctx.waitEvent` whose timeout passes throws, and the workflow catches that to move on:
 
 ```ts title="src/dunning.cell.ts"
-import { premier, type DurableContext } from "@premier/core";
+import { premier, type DurableContext } from "@premierdev/core";
 
 export const paymentDunning = premier.durable(
   { name: "payment-dunning" },
@@ -83,7 +83,7 @@ export const paymentDunning = premier.durable(
 Create a customer, create a workspace, send an invitation. If a later step fails for good, the compensations of the earlier ones run in reverse order:
 
 ```ts title="src/provision.cell.ts"
-import { premier, type DurableContext } from "@premier/core";
+import { premier, type DurableContext } from "@premierdev/core";
 
 export const provisionWorkspace = premier.durable(
   { name: "provision-workspace" },
@@ -116,8 +116,8 @@ export const provisionWorkspace = premier.durable(
 Score a refund request with a model call, place a hold, wait up to seven days for a person to approve, and release the hold if they decline or nobody answers. `callModel` is your function that calls the model: Premier stores its output and counts its reported cost, and does not call a model itself.
 
 ```ts title="src/refund-agent.cell.ts"
-import { premier, type DurableContext } from "@premier/core";
-import { durableGenerate } from "@premier/ai";
+import { premier, type DurableContext } from "@premierdev/core";
+import { durableGenerate } from "@premierdev/ai";
 import { callModel, stripe } from "./lib.ts";
 
 export const refundAgent = premier.durable(

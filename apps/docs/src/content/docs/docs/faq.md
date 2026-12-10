@@ -35,7 +35,7 @@ The limits: the raw string from `.expose()` is an ordinary string, and if your s
 
 ## 7. Does Premier call AI models?
 
-No. `durableGenerate` from `@premier/ai` wraps a model call that you provide as a function. It stores the output once, so a resumed workflow does not make the call again, and it counts the cost you report against a per-execution budget. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
+No. `durableGenerate` from `@premierdev/ai` wraps a model call that you provide as a function. It stores the output once, so a resumed workflow does not make the call again, and it counts the cost you report against a per-execution budget. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
 
 ## 8. Does each workflow get its own database?
 

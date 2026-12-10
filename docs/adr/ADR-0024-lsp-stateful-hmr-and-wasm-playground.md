@@ -2,7 +2,7 @@
 
 > **Status: design document, partly implemented.** In the code: `premier-lsp` (diagnostics, and three quick-fixes for `PREMIER_E243`). No inlay hints, HMR or WASM build. The site's compiler examples page is generated ahead of time by `apps/docs/scripts/generate-playground.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premier/cde`); `premier_native` and `napi-rs` bindings; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
+> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premierdev/cde`); `premier_native` and `napi-rs` bindings; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
 
 - **Status:** Proposed (v3 - Developer Tooling Specification)
 - **Date:** 2026-12-09
@@ -54,7 +54,7 @@ Distributed TypeScript compilers succeed or fail on their inner developer loop. 
 ### 2.2 Stateful `premier dev` HMR (Zero Lost DO SQLite State)
 
 - **Persistent Local State:** Local DO SQLite databases live under gitignored `.premier/state/v3/do/<ns>/<id>.sqlite` (WAL mode) alongside `.premier/state/v3/dev-lock.json` and `.premier/state/v3/bundles/<hash>/cell.mjs`: NEVER wiped on save (opt-in reset only via `premier dev --reset-state`).
-- **Stateless vs. Stateful Reloads (`@premier/vite` Vite 8 Environment API, `sharedDuringBuild: true`):**
+- **Stateless vs. Stateful Reloads (`@premierdev/vite` Vite 8 Environment API, `sharedDuringBuild: true`):**
   - Edits to `client` or `worker` files hot-swap in `<50 ms` without touching DO SQLite handles.
   - Edits to `cell` / `durable` files run in-process `premier_lock::diff(&active_dev_lock, &next_lock)` (`<2 ms`):
     - **Class A:** Hot-swaps `workerd` cell module; sleeping frames & alarms resume seamlessly on the new code.
@@ -73,8 +73,8 @@ Distributed TypeScript compilers succeed or fail on their inner developer loop. 
 - **Two-Phase Batched `TypeScriptCompilerApiOracle` (No `SharedArrayBuffer` / COOP-COEP needed):**
   1. Compiler Web Worker runs `premier_oxc` inside WASM for instant `<5 ms` Tier 1 diagnostics and emits `Vec<TypeQuery>`.
   2. In-worker pruned `ts.LanguageServiceHost` resolves the entire batch in one pass and hands `TypeFactTable` back into WASM for full lowering, `types.lock` diffing, and `PC\x01` encoding (`<35 ms` warm).
-- **Zero-Server Interactive Proof:** Sandbox Web Worker runs browser-compiled `@premier/testing` + in-memory SQLite WASM + `VirtualClock`. Visitors edit the 45-line Durable AI Refund Agent, click **`Fast-Forward +6 Days`** and **`Simulate Crash`** (literally calling `worker.terminate()` mid-run and re-attaching persisted SQLite bytes!), and inspect lowered JS + color-coded `PC\x01` hex frames + live `types.lock` diffs at **$0 server cost**.
-- **Hard CI Brotli Budget (`<= 1,800 KiB` Premier Core Bundle):** `premier_wasm.wasm` (`~520 KiB`) + SQLite WASM/`@premier/testing` (`~320 KiB`, background worker) + CodeMirror 6 UI (`~240 KiB`) + glue/CSS (`~100 KiB`) = **`~1,180 KiB`** (hard cap `<= 1,800 KiB`, excluding the lazily-loaded, CDN-cached `typescript.js` Web Worker fetched asynchronously in the background for Tier 2 full typechecking). Tier 1 syntax/CFG/lowering interactive in `<400 ms`.
+- **Zero-Server Interactive Proof:** Sandbox Web Worker runs browser-compiled `@premierdev/testing` + in-memory SQLite WASM + `VirtualClock`. Visitors edit the 45-line Durable AI Refund Agent, click **`Fast-Forward +6 Days`** and **`Simulate Crash`** (literally calling `worker.terminate()` mid-run and re-attaching persisted SQLite bytes!), and inspect lowered JS + color-coded `PC\x01` hex frames + live `types.lock` diffs at **$0 server cost**.
+- **Hard CI Brotli Budget (`<= 1,800 KiB` Premier Core Bundle):** `premier_wasm.wasm` (`~520 KiB`) + SQLite WASM/`@premierdev/testing` (`~320 KiB`, background worker) + CodeMirror 6 UI (`~240 KiB`) + glue/CSS (`~100 KiB`) = **`~1,180 KiB`** (hard cap `<= 1,800 KiB`, excluding the lazily-loaded, CDN-cached `typescript.js` Web Worker fetched asynchronously in the background for Tier 2 full typechecking). Tier 1 syntax/CFG/lowering interactive in `<400 ms`.
 
 ---
 

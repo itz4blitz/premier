@@ -139,7 +139,7 @@ test("the platform compiler packages on disk are what the generator writes, and 
     );
   }
   const cli = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")) as { optionalDependencies: Record<string, string> };
-  assert.deepEqual(Object.keys(cli.optionalDependencies).sort(), TARGETS.map((t) => `@premier/compiler-${t}`).sort());
+  assert.deepEqual(Object.keys(cli.optionalDependencies).sort(), TARGETS.map((t) => `@premierdev/compiler-${t}`).sort());
   const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
   assert.deepEqual([...release.matchAll(/\{ target: ([a-z0-9-]+),/g)].map((m) => m[1]).sort(), [...TARGETS].sort(), "the release workflow builds a binary for every platform package");
   // Only the last job, publish, can read the npm token or ask for an OIDC token, and it installs and builds nothing.

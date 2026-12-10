@@ -10,7 +10,7 @@ description: The terms used on this site, with a note on each one that is only p
 - **`continueAsNew`:** Ends a run and starts the same workflow again with a new input and an empty frame. See [Workflows](/docs/workflows).
 - **Execution:** One run of a workflow, identified by the `executionId` you chose. Its status is `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`.
 - **Frame:** What is stored at a checkpoint: a program counter and the variables that are still live.
-- **`Premier-CDE` (`@premier/cde`):** The deterministic CBOR codec used for everything the runtime stores. See [The codec](/docs/primitives#the-codec-premiercde).
+- **`Premier-CDE` (`@premierdev/cde`):** The deterministic CBOR codec used for everything the runtime stores. See [The codec](/docs/primitives#the-codec-premiercde).
 - **Replay hash:** A hash of a compiled workflow's checkpoint layout. Two builds with the same hash can resume each other's executions. See [Deploy](/docs/deploy).
 - **`SealedRef`:** A signed token made by `sealRef`. Its payload is readable; it is signed, not encrypted. See [Secrets and security](/docs/security).
 - **`SecretRef` (`ctx.secret`):** A reference to a secret by name. Safe to keep across a wait. The value is read inside a step with `secret(ref)`.

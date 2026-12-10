@@ -502,7 +502,7 @@ fn emit_function(f: &CfgFunction, out: &mut String) {
     // The output is TypeScript, so it is typed: a consumer's strict tsc reads it. Slots have no static type.
     let _ = writeln!(
         out,
-        "  step($f: {{ $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }}, {}: import(\"@premier/core\").DurableContext, $resumeVal: unknown, $hasResume: boolean) {{",
+        "  step($f: {{ $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }}, {}: import(\"@premierdev/core\").DurableContext, $resumeVal: unknown, $hasResume: boolean) {{",
         f.param_ctx
     );
     let _ = writeln!(out, "    if ($hasResume && $f.$resSlot) {{");

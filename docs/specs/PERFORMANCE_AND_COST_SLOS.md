@@ -42,7 +42,7 @@ All latency budgets, cost models, memory proofs, and CI regression gates in this
    - **Partial secondary indexes** (`WHERE status = 'SUSPENDED_TIMER'`), **folded wake transitions**, **in-RAM `cachedAlarmMs` watermark**, **`WITHOUT ROWID`** small lookup/dedup tables, and **durable `0→1` / `1→0` SQLite→outbox version-presence transitions**.
 3. **Storage Compression & Spillover Thresholds:** Inline `deflate-raw` above **`4 KiB`** raw; R2 spillover ONLY above **`512 KiB` compressed OR `4 MiB` raw**.
 4. **Shared-Isolate Memory & Placement Caps:** **`8 MiB / DO`** Alarm Pump cap + **`32 MiB`** isolate-wide (`instanceEpoch`-tagged Isolate Memory Lease Table, `decompressedBytes * 2`), **`4 MiB`** in-DO streaming `maxDecompressedBytes`, **`<= 2 KiB`** WS attachment cap, **`placement: { mode: "off" }`** on multi-jurisdiction Ingress Workers.
-5. **Client & Compiler Budgets:** `@premier/client <= 15 kB` min+gzip (native `capnweb` JSON; 0 CBOR/deflate); framework adapters (`@premier/astro`, `@premier/react`, `@premier/tanstack`, `@premier/hono`) **`<= 4 kB`** min+gzip each; Oxc `0.160.x` + Rolldown + single-flight `DashMap` `PremierCompilerSession` (`sharedDuringBuild: true` across `client | worker | cell | container`).
+5. **Client & Compiler Budgets:** `@premierdev/client <= 15 kB` min+gzip (native `capnweb` JSON; 0 CBOR/deflate); framework adapters (`@premierdev/astro`, `@premierdev/react`, `@premierdev/tanstack`, `@premierdev/hono`) **`<= 4 kB`** min+gzip each; Oxc `0.160.x` + Rolldown + single-flight `DashMap` `PremierCompilerSession` (`sharedDuringBuild: true` across `client | worker | cell | container`).
 
 ---
 
@@ -77,9 +77,9 @@ All latency budgets, cost models, memory proofs, and CI regression gates in this
 
 ### 1.3 Local Testing & Client Bundle SLOs
 
-- **`@premier/testing` 30-day sleep + eviction Vitest run:** p50 `7 ms` · p95 `14 ms` · p99 **`< 20 ms`** (HARD CI FAIL if `>= 20 ms`).
-- **`@premier/client`:** `<= 15.0 kB` min+gzip (native `capnweb` JSON only; 0 CBOR/deflate).
-- **Framework adapters (`@premier/astro`, `@premier/react`, `@premier/tanstack`, `@premier/hono`):** `<= 4.0 kB` min+gzip each.
+- **`@premierdev/testing` 30-day sleep + eviction Vitest run:** p50 `7 ms` · p95 `14 ms` · p99 **`< 20 ms`** (HARD CI FAIL if `>= 20 ms`).
+- **`@premierdev/client`:** `<= 15.0 kB` min+gzip (native `capnweb` JSON only; 0 CBOR/deflate).
+- **Framework adapters (`@premierdev/astro`, `@premierdev/react`, `@premierdev/tanstack`, `@premierdev/hono`):** `<= 4.0 kB` min+gzip each.
 
 ---
 
@@ -135,4 +135,4 @@ Without the `instanceEpoch`-tagged Isolate Memory Lease Table, 16 DOs hitting `8
   2. **SQLite Write Amplification:** `+1` extra `rowsWritten` on sequential 1-phase (`> 1W`) or 2-phase (`> 2W`) `ctx.step` fails CI immediately.
   3. **Cold DO Wake Invariant:** `rowsWritten > 0` OR `rowsRead > 1` OR `blockConcurrencyWhile > 0` OR `p99 > 6.0 ms` fails CI.
   4. **Zero-Wake WS & R2 Discipline:** `> 0` DO wakes on `setWebSocketAutoResponse` pings OR `> 0` R2 PUTs below `512 KiB` compressed / `4 MiB` raw fails CI.
-  5. **Memory, Placement & Bundle Ceilings:** Peak RSS `> 96 MiB`, isolate memory lease sum `> 32 MiB`, per-DO pump `> 8 MiB`, WS attachment `> 2 KiB`, `placement.mode !== "off"` on multi-jurisdiction Ingress, `@premier/client > 15 kB` (or any CBOR/deflate import), adapter `> 4 kB`, `@premier/testing` 30-day eviction `p99 >= 20 ms`, or `> 5%` monthly cost model drift all **hard-fail CI**.
+  5. **Memory, Placement & Bundle Ceilings:** Peak RSS `> 96 MiB`, isolate memory lease sum `> 32 MiB`, per-DO pump `> 8 MiB`, WS attachment `> 2 KiB`, `placement.mode !== "off"` on multi-jurisdiction Ingress, `@premierdev/client > 15 kB` (or any CBOR/deflate import), adapter `> 4 kB`, `@premierdev/testing` 30-day eviction `p99 >= 20 ms`, or `> 5%` monthly cost model drift all **hard-fail CI**.

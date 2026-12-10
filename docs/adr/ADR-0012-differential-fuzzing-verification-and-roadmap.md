@@ -54,8 +54,8 @@ Pass requires exact equality on: (1) `Object.is`-exact completion `{ kind, value
 
 - **Strict Permissive Licensing (v3 - ADR-0021):** Every Rust crate and TypeScript package in Premier is dual-licensed **MIT / Apache-2.0** (explicitly forbidding BSL/SSPL).
 - **CI Bundle & Onboarding Gates (v3 - ADR-0021):**
-  - `@premier/client` ≤ **15 kB min+gzip** (no CBOR/deflate by default; uses `capnweb` native JSON).
-  - `@premier/react`, `@premier/tanstack`, **`@premier/astro`**, `@premier/hono` ≤ **4 kB min+gzip** each.
+  - `@premierdev/client` ≤ **15 kB min+gzip** (no CBOR/deflate by default; uses `capnweb` native JSON).
+  - `@premierdev/react`, `@premierdev/tanstack`, **`@premierdev/astro`**, `@premierdev/hono` ≤ **4 kB min+gzip** each.
   - **60-Second Time-to-First-Deploy Gate:** `npx create-premier` → `<20 ms` Vitest test → live Cloudflare Workers deploy in `<= 60 seconds`.
 
 ```text
@@ -70,13 +70,13 @@ Premier/
 │   ├── premier_lsp/           # Standalone `premier lsp` on tower-lsp-server 0.24.x (2-tier + Poison isolation) (ADR-0003)
 │   └── premier_native/        # napi-rs Node addon wrapping Arc<PremierCompilerSession> (sharedDuringBuild, ADR-0002/0018)
 ├── packages/                  # Core + Ecosystem TS packages (MIT/Apache-2.0, ADR-0016/0019/0020/0021)
-│   ├── core/                  # @premier/core (schema, error, topic, worker, cell, container, mcp, durable, durable.fn, upgrade)
-│   ├── cde/                   # @premier/cde zero-dep RFC 8949 §4.2 CBOR + deflate + Tags 28/29 & 40960-40968 + >512KiB R2 spill (ADR-0007)
-│   ├── runtime/               # @premier/runtime (Fiber Tree, KV watermark cold boot, 3-phase DO SQLite, Saga LIFO, Outbox/Inbox, 8 MiB/DO Chunked Alarm Pump, Tiered DW Offload, ADR-0009/0010/0013-0021)
-│   ├── client/                # @premier/client (<=15kB) + @premier/react + @premier/tanstack + @premier/astro + @premier/hono (<=4kB each)
-│   ├── ai/                    # @premier/ai (split-plane durable LLM steps, usd_nanos 2-phase budget ledger, needsApproval -> waitEvent, ADR-0020)
-│   ├── vite/                  # @premier/vite (Vite 8 Env API client|worker|cell|container, Phase 0/1 buildApp, Rolldown Rust hook filters, ADR-0002)
-│   ├── testing/               # @premier/testing (Vitest <20ms virtual clock, real SQLite, eviction/crash faults, testUpgrade, ADR-0016)
+│   ├── core/                  # @premierdev/core (schema, error, topic, worker, cell, container, mcp, durable, durable.fn, upgrade)
+│   ├── cde/                   # @premierdev/cde zero-dep RFC 8949 §4.2 CBOR + deflate + Tags 28/29 & 40960-40968 + >512KiB R2 spill (ADR-0007)
+│   ├── runtime/               # @premierdev/runtime (Fiber Tree, KV watermark cold boot, 3-phase DO SQLite, Saga LIFO, Outbox/Inbox, 8 MiB/DO Chunked Alarm Pump, Tiered DW Offload, ADR-0009/0010/0013-0021)
+│   ├── client/                # @premierdev/client (<=15kB) + @premierdev/react + @premierdev/tanstack + @premierdev/astro + @premierdev/hono (<=4kB each)
+│   ├── ai/                    # @premierdev/ai (split-plane durable LLM steps, usd_nanos 2-phase budget ledger, needsApproval -> waitEvent, ADR-0020)
+│   ├── vite/                  # @premierdev/vite (Vite 8 Env API client|worker|cell|container, Phase 0/1 buildApp, Rolldown Rust hook filters, ADR-0002)
+│   ├── testing/               # @premierdev/testing (Vitest <20ms virtual clock, real SQLite, eviction/crash faults, testUpgrade, ADR-0016)
 │   ├── cli/                   # `premier` CLI (dev, check, diff, build, deploy, serve, inspect, versions, dlq, migrate, lsp, replay - all --json, ADR-0019)
 │   └── compiler-fuzz/         # 10,000-program differential fuzzer + 2,000 negative suite + ADR-0013 red-team security suite
 ├── docs/adr/                  # 22 Architecture Decision Records (v3 Reconciled)
@@ -89,18 +89,18 @@ Premier/
 
 - **Role Split:**
   - *Eng 1 (Rust / Compiler):* `premier_oxc`, `premier_ir`, `premier_lower`, `premier_native`, `compiler-fuzz`.
-  - *Eng 2 (Cloudflare / Distributed Runtime):* `@premier/cde`, `@premier/runtime`, Cap'n Web transport, DO SQLite/Outbox/Facets/Containers, `VersionMultiplexer`, `premier serve`.
-  - *Eng 3 (TypeScript / `TypeOracle` / DX):* `premier_type_oracle`, `premier_analyzer`, `premier_lock`, `premier_lsp`, `@premier/vite`, `@premier/client` + framework adapters, `premier` CLI.
+  - *Eng 2 (Cloudflare / Distributed Runtime):* `@premierdev/cde`, `@premierdev/runtime`, Cap'n Web transport, DO SQLite/Outbox/Facets/Containers, `VersionMultiplexer`, `premier serve`.
+  - *Eng 3 (TypeScript / `TypeOracle` / DX):* `premier_type_oracle`, `premier_analyzer`, `premier_lock`, `premier_lsp`, `@premierdev/vite`, `@premierdev/client` + framework adapters, `premier` CLI.
 
 #### Stage 1 - Months 1-3 (`v0.1`: Initial Public Milestone)
 - *"Durable AI Agents & Human-in-the-Loop Workflows in 40 lines of TypeScript, $0 idle, 1-command deploy."*
 - `premier_oxc` → ANF-Lite → Small CFG IR → `switch ($f.$pc)` core (`if`/`for`/`while`/`switch`/`try/catch/finally` + liveness + Saga LIFO `compensate`); `CorsaIpcOracle` (`tsgo --api`) / `TsrsInProcessOracle` + `Storable`/`Wire`/`Secret` checker.
-- `@premier/vite` (Vite 8 Env API `client`/`worker`/`cell`), `capnweb` HTTP Batch RPC (`@premier/client <= 15 kB`) + Standard Schema v1.1 codegen, `@premier/cde` + DO SQLite (`_premier:schema_watermark` KV boot, 8 MiB/DO Alarm Pump), `ctx.step`/`sleep`/`waitEvent`/`compensate`/`uuid`/`secret`, `@premier/ai`, `<20 ms` `@premier/testing`, `premier inspect`, `npx create-premier` (<=60s deploy gate), and 10,000-program fuzzer at 100% pass.
+- `@premierdev/vite` (Vite 8 Env API `client`/`worker`/`cell`), `capnweb` HTTP Batch RPC (`@premierdev/client <= 15 kB`) + Standard Schema v1.1 codegen, `@premierdev/cde` + DO SQLite (`_premier:schema_watermark` KV boot, 8 MiB/DO Alarm Pump), `ctx.step`/`sleep`/`waitEvent`/`compensate`/`uuid`/`secret`, `@premierdev/ai`, `<20 ms` `@premierdev/testing`, `premier inspect`, `npx create-premier` (<=60s deploy gate), and 10,000-program fuzzer at 100% pass.
 - *Explicitly deferred from v0.1:* Dynamic Worker pinned-version pool, `premier.container`, `using` across suspension, >512 KiB R2 spillover, `premier replay`.
 
 #### Stage 2 - Months 4-6 (`v0.3`: Full-Stack Ecosystem & MCP)
 - Hibernatable WebSocket `channel` (zero-wake `setWebSocketAutoResponse` + `_premier_channel_log` ring buffer, ADR-0019) + credit-based `stream` (SSE fallback).
-- Framework adapters (`<= 4 kB` each): **`@premier/astro`** (strategic bridge into Cloudflare's Astro ecosystem), `@premier/react`, `@premier/tanstack`, `@premier/hono`.
+- Framework adapters (`<= 4 kB` each): **`@premierdev/astro`** (strategic bridge into Cloudflare's Astro ecosystem), `@premierdev/react`, `@premierdev/tanstack`, `@premierdev/hono`.
 - `premier.mcp(...)` v2 + RFC 9728 OAuth metadata + auto Code Mode (`>= 16` tools, ADR-0020); `premier lsp` (VS Code/Cursor instant squiggles + quick-fixes); `ctx.continueAsNew(...)`.
 
 #### Stage 3 - Months 7-10 (`v0.6`: Enterprise Evolution Moat)

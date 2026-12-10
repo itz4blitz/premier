@@ -1,6 +1,6 @@
 # ADR-0006: Wire RPC (`capnweb`), Hibernation Split, Security Hardening & Dual Standard Schema v1.1 Codegen
 
-> **Status: design document, partly implemented.** In the code: a signed JSON batch RPC route (`POST /_premier/rpc`) and Standard Schema validation in `@premier/client`. No promise pipelining, `stream`, `channel` route or lease renewal. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** In the code: a signed JSON batch RPC route (`POST /_premier/rpc`) and Standard Schema validation in `@premierdev/client`. No promise pipelining, `stream`, `channel` route or lease renewal. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
 > **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`).
 
@@ -37,7 +37,7 @@ Key verified December 2026 facts shape this ADR:
 | **Browser ↔ Idle Long-Lived Subscriptions on Hibernatable DO (`cell`)** | Native Cloudflare **Hibernatable WebSockets API** (`ctx.acceptWebSocket` + `serializeAttachment` **≤ 2 KiB**, ADR-0021) with Premier's thin JSON / optional binary framing (ADR-0019) | **Preserves $0 GB-s DO hibernation** and 128 MiB isolate headroom until `workerd#6087` adds native hibernatable capability tables. |
 | **Worker ↔ Cell / Cell ↔ Cell / Dynamic Worker** | Native Cloudflare **Workers RPC** (`DurableObject` / `WorkerEntrypoint` / `RpcTarget` stubs) | Zero JSON overhead inside `workerd`; native zero-copy intra-datacenter RPC. |
 
-- **Wire Format Separation (v3 - ADR-0021):** `capnweb` HTTP Batch and WebSocket RPC strictly use **`capnweb`'s native JSON wire format** so `@premier/client` stays **≤ 15 kB min+gzip** with zero CBOR/deflate code in default browser bundles. `@premier/cde` CBOR (ADR-0007) is used exclusively for DO SQLite checkpoints, `SealedRef` internals, and opt-in binary `channel` frames (`@premier/cde/lite` ≤ 3 kB via native `CompressionStream`).
+- **Wire Format Separation (v3 - ADR-0021):** `capnweb` HTTP Batch and WebSocket RPC strictly use **`capnweb`'s native JSON wire format** so `@premierdev/client` stays **≤ 15 kB min+gzip** with zero CBOR/deflate code in default browser bundles. `@premierdev/cde` CBOR (ADR-0007) is used exclusively for DO SQLite checkpoints, `SealedRef` internals, and opt-in binary `channel` frames (`@premierdev/cde/lite` ≤ 3 kB via native `CompressionStream`).
 
 ### 2.2 Compiler-Enforced `capnweb` Lifetime & Security Hardening
 

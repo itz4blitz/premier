@@ -22,7 +22,7 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
    cargo build -p premier_compiler_cli
    ```
 
-   `cargo build` produces the compiler binary, `premier-compile`. The `premier` command in `@premier/cli` is a thin wrapper around it.
+   `cargo build` produces the compiler binary, `premier-compile`. The `premier` command in `@premierdev/cli` is a thin wrapper around it.
 
 2. **Scaffold a project from the local packages**
 
@@ -52,8 +52,8 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
    `src/refund.cell.ts` holds money, waits up to seven days for a manager, and releases the hold if the manager says no:
 
    ```ts title="src/refund.cell.ts"
-   import { premier } from "@premier/core";
-   import { durableGenerate } from "@premier/ai";
+   import { premier } from "@premierdev/core";
+   import { durableGenerate } from "@premierdev/ai";
    import { riskModel, stripe } from "./lib.ts";
 
    export interface RefundRequest {
@@ -105,7 +105,7 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
    ```ts title="test/refund.test.ts"
    import assert from "node:assert/strict";
    import { test } from "node:test";
-   import { createTestRuntime } from "@premier/testing";
+   import { createTestRuntime } from "@premierdev/testing";
    import { RefundAgent } from "../src/generated/refund.compiled.ts";
    import { holds } from "../src/lib.ts";
 
@@ -133,7 +133,7 @@ You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer
 ## What this does not cover
 
 - **Running on Cloudflare.** The project has `dev` and `deploy` scripts that call `cf dev` and `cf deploy`. Those two commands are not exercised by any test in the repository, so they are not part of this quickstart. See [Deploy](/docs/deploy) for what is and is not verified.
-- **A Vite build.** `@premier/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build. The scaffolded project does not use it.
+- **A Vite build.** `@premierdev/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build. The scaffolded project does not use it.
 
 ## After the packages are published
 

@@ -1,4 +1,4 @@
-# @premier/testing
+# @premierdev/testing
 
 In-memory test runtime for Premier workflows: virtual clock, eviction and crash injection.
 

@@ -1,19 +1,19 @@
 ---
 title: Calling From Your App
-description: Start a workflow, deliver an event to a waiting one and read its status from your own server, using signed requests through @premier/client.
+description: Start a workflow, deliver an event to a waiting one and read its status from your own server, using signed requests through @premierdev/client.
 ---
 
-Your app talks to a cell over HTTP. `@premier/client` sends JSON to one route, `POST /_premier/rpc`, and a cell answers three built-in methods: `premier.start`, `premier.deliverEvent` and `premier.status`.
+Your app talks to a cell over HTTP. `@premierdev/client` sends JSON to one route, `POST /_premier/rpc`, and a cell answers three built-in methods: `premier.start`, `premier.deliverEvent` and `premier.status`.
 
 ## Every request is signed
 
 A cell made by `createPremierCellClass` rejects a request unless it carries an HMAC signature made with a key from the cell's key ring. Without a key ring it answers every request with status 401 and `PREMIER_E_RPC_AUTH_REQUIRED`. There is no bearer-token check and no user login: the signature proves that the caller holds the key, nothing more.
 
-Make one client and reuse it. `signRpcRequest` from `@premier/runtime` produces the headers:
+Make one client and reuse it. `signRpcRequest` from `@premierdev/runtime` produces the headers:
 
 ```ts title="lib/premier.ts"
-import { createPremierClient } from "@premier/client";
-import { signRpcRequest } from "@premier/runtime";
+import { createPremierClient } from "@premierdev/client";
+import { signRpcRequest } from "@premierdev/runtime";
 
 const CELL = "default"; // the cell to call; signRpcRequest sends it as the x-premier-cell header
 
@@ -123,7 +123,7 @@ A batch holds at most 100 calls. The client splits a larger queue (or one whose 
 
 A request body over 1 MiB (`maxRpcBodyBytes`) is refused with status 413 and `PREMIER_E_RPC_BODY_TOO_LARGE`.
 
-`@premier/client` sends JSON. If you send a batch yourself as `application/premier-cde`, the response is limited to 256 KiB: a batch whose combined results pass that fails with `PREMIER_E_RPC_RESPONSE` after the calls ran. Keep results small or batches short.
+`@premierdev/client` sends JSON. If you send a batch yourself as `application/premier-cde`, the response is limited to 256 KiB: a batch whose combined results pass that fails with `PREMIER_E_RPC_RESPONSE` after the calls ran. Keep results small or batches short.
 
 ## Client details
 

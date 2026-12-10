@@ -1,4 +1,4 @@
-# @premier/ai
+# @premierdev/ai
 
 Durable model calls for Premier workflows, with a cost ledger.
 

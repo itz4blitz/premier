@@ -11,8 +11,8 @@
     "cf:deploy": "node src/build-cell.ts && cf deploy"
   },
   "dependencies": {
-    "@premier/ai": "workspace:*",
-    "@premier/core": "workspace:*"
+    "@premierdev/ai": "workspace:*",
+    "@premierdev/core": "workspace:*"
   },
   "devDependencies": {
     "cf": "1.0.0"

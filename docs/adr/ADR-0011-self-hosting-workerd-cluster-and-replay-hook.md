@@ -27,7 +27,7 @@ Additionally, because Premier already routes 100% of external I/O, clock, RNG, R
 
 ## 2. Decisions
 
-### 2.1 Three-Target Unified Deployment Matrix (`@premier/runtime-adapter`)
+### 2.1 Three-Target Unified Deployment Matrix (`@premierdev/runtime-adapter`)
 
 One codebase and one `types.lock` target all three environments seamlessly:
 

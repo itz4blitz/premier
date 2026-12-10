@@ -78,12 +78,12 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
     const name = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0];
     assert.ok(name in declared, `${spec} is imported, so ${name} must be a dependency`);
   }
-  for (const [name, range] of Object.entries(declared)) if (name.startsWith("@premier/")) assert.equal(range, `^${version}`);
+  for (const [name, range] of Object.entries(declared)) if (name.startsWith("@premierdev/")) assert.equal(range, `^${version}`);
 
   // What installing would give it: the Premier packages, here linked from this repo.
-  fs.mkdirSync(path.join(app, "node_modules", "@premier"), { recursive: true });
-  for (const name of Object.keys(declared).filter((n) => n.startsWith("@premier/"))) {
-    fs.symlinkSync(path.join(PACKAGES, name.slice("@premier/".length)), path.join(app, "node_modules", name), "junction");
+  fs.mkdirSync(path.join(app, "node_modules", "@premierdev"), { recursive: true });
+  for (const name of Object.keys(declared).filter((n) => n.startsWith("@premierdev/"))) {
+    fs.symlinkSync(path.join(PACKAGES, name.slice("@premierdev/".length)), path.join(app, "node_modules", name), "junction");
   }
 
   // Its own scripts, with the two bins an install would put on PATH spelled out.

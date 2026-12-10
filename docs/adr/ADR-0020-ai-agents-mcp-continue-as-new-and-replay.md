@@ -60,7 +60,7 @@ Prevents long-horizon agents from hitting `maxSteps = 1_000`, `maxRowsWritten = 
 
 ---
 
-## 3. First-Class Durable LLM & HITL Tool Pattern (`@premier/ai`)
+## 3. First-Class Durable LLM & HITL Tool Pattern (`@premierdev/ai`)
 
 - **Split-Plane Architecture with 2-Phase Reserve → Settle Budget Ledger (Zero DO Pinning & Zero Parallel Overspend!):**
   1. **DO Atomic Reserve (`< 2 ms`, `transactionSync`):** Track costs in exact integer **`usd_nanos`** (`10^-9 USD`, max `$9.2B`, preventing sub-micro truncation on ultra-cheap models; or `ceil()` to `usd_micros`). Before every outbound LLM call (including 10 parallel `ctx.map` calls!), atomically **RESERVE** worst-case `max_tokens` cost against `maxLlmTokens` (500k/gen, 5M lifetime) and `maxUsdEstimate` ($5/gen, $50 lifetime) inside `transactionSync()`: making parallel budget overspend mathematically impossible!

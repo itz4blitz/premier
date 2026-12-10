@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // HMAC-SHA256 SealedRef (Tag 40964) and signed batch RPC; a key ring holds several kids so keys can be rotated.
 
-import { SealedRef } from "@premier/core";
-import { type Tagged, decode as cdeDecode, encode as cdeEncode, tagOf } from "@premier/cde";
+import { SealedRef } from "@premierdev/core";
+import { type Tagged, decode as cdeDecode, encode as cdeEncode, tagOf } from "@premierdev/cde";
 
 const TE = new TextEncoder();
 

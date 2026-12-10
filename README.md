@@ -3,7 +3,7 @@
 Premier is a compiler and a runtime for long-running TypeScript functions. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The compiler (Rust, built on the Oxc parser) turns it into a state machine, and the runtime (TypeScript) stores that machine's live variables in the SQLite database of a Cloudflare Durable Object at each checkpoint. After a crash, a restart or a seven-day wait, the function continues from the last checkpoint instead of running again from the top. Steps can carry a `compensate` function, and the runtime runs those in reverse order when a later step fails.
 
 ```ts
-import { premier } from "@premier/core";
+import { premier } from "@premierdev/core";
 
 export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id: string; cents: number }) => {
   const key = ctx.secret("STRIPE_KEY");
@@ -22,7 +22,7 @@ export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id:
 
 Early v0.1. Read this before anything else:
 
-- **Nothing is published to npm.** The packages build and pack, and `scripts/pack-smoke.ts` installs them from tarballs, but `npm install @premier/core` and `npx create-premier` do not work yet. You try Premier from a clone of this repository.
+- **Nothing is published to npm.** The packages build and pack, and `scripts/pack-smoke.ts` installs them from tarballs, but `npm install @premierdev/core` and `npx create-premier` do not work yet. You try Premier from a clone of this repository.
 - **It has not run in production.** The runtime is tested in Node on `node:sqlite`, and the example Worker is tested in workerd through miniflare. `cf dev` and `cf deploy` are not exercised by any test here.
 - **The design documents describe much more than the code does.** Everything under `docs/adr` and `docs/specs` is a design document. Each one starts with a banner saying how much of it is implemented. The table below is the summary.
 - The API can change without notice until a first release.
@@ -37,17 +37,17 @@ Early v0.1. Read this before anything else:
 | --- | --- |
 | Compiler | `premier check`, `compile`, `inspect` and `lock-verify`. Compiles `const X = premier.durable({ name: "x" }, async (ctx, input) => { ... })` into a TypeScript module that holds a `switch ($f.$pc)` state machine, including loops, `try`/`catch`/`finally` and functions that capture the handler's variables. A construct it cannot compile is refused with a diagnostic and no output is written. |
 | Durable operations | `ctx.step` (with `compensate`, `retry` and `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent` (with a timeout), `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
-| Runtime (`@premier/runtime`) | Checkpoints in SQLite, written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
+| Runtime (`@premierdev/runtime`) | Checkpoints in SQLite, written in the same transaction as the step result. One alarm per cell wakes sleeps, timeouts and retries. A cold start continues from the stored frame. A step's result or final error is stored once: a step that has used up its attempts is not run again. |
 | Rollback | Compensations run in reverse order when a workflow fails or is cancelled. The rollback itself is stored, so it continues after a restart. |
 | Cloudflare layer | `createPremierCellClass` and `createPremierWorkerHandler` wrap a SQLite Durable Object. The cell serves `POST /_premier/rpc` and rejects every request that is not signed with a key from its key ring. Given the same key ring, the Worker handler refuses an unsigned request before any Durable Object is reached. |
-| Client (`@premier/client`) | `createPremierClient().call(method, [input], options)` with request batching, idempotency keys and Standard Schema validation. |
-| Test harness (`@premier/testing`) | `createTestRuntime` runs compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
-| Codec (`@premier/cde`) | Deterministic CBOR `encode` and `decode` with three profiles. Used for every checkpoint. |
+| Client (`@premierdev/client`) | `createPremierClient().call(method, [input], options)` with request batching, idempotency keys and Standard Schema validation. |
+| Test harness (`@premierdev/testing`) | `createTestRuntime` runs compiled workflows in Node with a simulated clock, crash hooks and simulated cold starts. `verifyCrashSafety` crashes a workflow around each step and compares the final result. |
+| Codec (`@premierdev/cde`) | Deterministic CBOR `encode` and `decode` with three profiles. Used for every checkpoint. |
 | Secrets & signing | `ctx.secret(name)` stores the name, not the value. The value is only readable inside a step. `sealRef` and `verifySealedRef` make and check HMAC-SHA256 tokens (signed, not encrypted; the payload is readable by anyone who holds it). `generateSigningKeyPair`, `signManifest`, and `verifyManifest` provide native WebCrypto `ML-DSA-65` (NIST FIPS 204) post-quantum manifest signing. |
-| AI ledger (`@premier/ai`) | `durableGenerate` stores the output of a model call once and books its cost against a per-execution budget. You pass the function that calls the model. Premier does not call a model itself. |
+| AI ledger (`@premierdev/ai`) | `durableGenerate` stores the output of a model call once and books its cost against a per-execution budget. You pass the function that calls the model. Premier does not call a model itself. |
 | Deploy check | Each compiled workflow carries a replay hash. `premier inspect <new> --diff <previous>` exits 1 when the new build cannot resume what the previous one stored. At run time such an execution is set to `BLOCKED` and nothing runs. |
 | Scaffolder (`create-premier`) | `create-premier <directory>` writes a small project with a workflow, a Worker entry and a test. |
-| Vite plugin (`@premier/vite`) | Compiles `*.cell.ts` and `*.durable.ts` in server environments and replaces them with stubs in client environments. Tested with Vite 6 production builds. |
+| Vite plugin (`@premierdev/vite`) | Compiles `*.cell.ts` and `*.durable.ts` in server environments and replaces them with stubs in client environments. Tested with Vite 6 production builds. |
 
 ### Partial
 

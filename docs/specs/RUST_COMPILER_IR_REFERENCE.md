@@ -1830,7 +1830,7 @@ pub struct LoweredMeta {
 
 ---
 
-## 4. Exact `napi-rs` FFI Contract (`premier_native` ↔ `@premier/vite`)
+## 4. Exact `napi-rs` FFI Contract (`premier_native` ↔ `@premierdev/vite`)
 
 ### 4.1 Zero-Copy Multi-Environment Session Architecture (`sharedDuringBuild: true`)
 
@@ -1838,7 +1838,7 @@ Vite 8's Environment API invokes plugin hooks across 4 environments (`client`, `
 
 **Design:**
 - Expose a single opaque `#[napi] pub struct PremierCompilerSession` holding `Arc<SessionInner>`.
-- `@premier/vite` creates ONE `PremierCompilerSession` per Vite server/build (`sharedDuringBuild: true`) and shares it across all 4 environments.
+- `@premierdev/vite` creates ONE `PremierCompilerSession` per Vite server/build (`sharedDuringBuild: true`) and shares it across all 4 environments.
 - Inside `SessionInner`:
   - `phase0: ArcSwap<Phase0State>`: immutable `Arc<TypeArena>`, Corsa type map, RPC/workflow/error registries, computed once in `buildStart` and incrementally invalidated on HMR `file_changed`.
   - `ir_cache: DashMap<(Box<str>, [u8; 32]), Arc<OnceCell<Arc<ModuleIr>>>>`: **single-flight cache** keyed by `(posix_module_id, blake3_source_hash)`. When all 4 Vite environments call `transformModule` concurrently via `Promise.all`, Oxc parsing + semantic analysis + `CfgIr` + liveness runs **EXACTLY ONCE**; each environment then runs only its fast target-specific lowering (`ClientStub` / `WorkerBridge` / `CellStateMachine` / `ContainerEntry`).

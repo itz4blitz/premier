@@ -1,8 +1,8 @@
 # ADR-0007: `Premier-CDE` Deterministic CBOR, Inline Deflate & >512 KiB Multi-Owner R2 Spillover
 
-> **Status: design document, partly implemented.** In the code: the TypeScript codec `@premier/cde` (see the status line in [the wire spec](../specs/PREMIER_CDE_WIRE_SPEC.md)). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** In the code: the TypeScript codec `@premierdev/cde` (see the status line in [the wire spec](../specs/PREMIER_CDE_WIRE_SPEC.md)). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
-> **Not in the codebase:** a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premier/cde`); checkpoint compression and R2 spillover.
+> **Not in the codebase:** a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premierdev/cde`); checkpoint compression and R2 spillover.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09
@@ -23,9 +23,9 @@ Every durable suspension persists live frame variables (keyed by canonical varia
 
 ## 2. Decisions
 
-### 2.1 `@premier/cde`: Zero-Dep, Zero-`eval` RFC 8949 §4.2 Deterministic CBOR
+### 2.1 `@premierdev/cde`: Zero-Dep, Zero-`eval` RFC 8949 §4.2 Deterministic CBOR
 
-Ship **`@premier/cde`** (~3.5 kB pure TypeScript, 0 deps, 0 `eval`/`new Function`, 100% bit-identical to `premier_cde` Rust crate; see normative hex vectors in [PREMIER_CDE_WIRE_SPEC.md](../specs/PREMIER_CDE_WIRE_SPEC.md)):
+Ship **`@premierdev/cde`** (~3.5 kB pure TypeScript, 0 deps, 0 `eval`/`new Function`, 100% bit-identical to `premier_cde` Rust crate; see normative hex vectors in [PREMIER_CDE_WIRE_SPEC.md](../specs/PREMIER_CDE_WIRE_SPEC.md)):
 - **Envelope Header (4 Bytes):** `0x50 0x43` (`"PC"`) + `0x01` (v1) + 1-byte `flags` (`bit 0 = deflate-raw`, `bit 1 = R2 spillover pointer`, `bit 2 = Tag 28/29 cycles present`; `bits 3-7 = 0`).
 - **Inline Deflate Compression:** Any encoded frame `> 4 KiB` is compressed with `deflate-raw` (`bit 0 = 1`); spillover triggers if post-compression `> 512 KiB` OR raw `> 4 MiB` (`bit 1 = 1`, never outer-compressed).
 - **Canonical Determinism Rules:** Definite lengths only; shortest integers & IEEE-754 floats; canonical quiet `NaN` (`0xf97e00`); `-0.0` canonicalized to `+0` (`0x00`); plain object & `Map` keys sorted by RFC 8949 §4.2.1 encoded byte length then unsigned lexicographic bytes; `Set` preserves insertion order.

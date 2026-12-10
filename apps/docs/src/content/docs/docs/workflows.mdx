@@ -13,7 +13,7 @@ Two consequences shape how you write one:
 ## The shape the compiler accepts
 
 ```ts title="src/billing.cell.ts"
-import { premier, type DurableContext } from "@premier/core";
+import { premier, type DurableContext } from "@premierdev/core";
 import { chargeCustomer } from "./lib.ts";
 
 export const billingCycle = premier.durable(
@@ -60,7 +60,7 @@ The compiler writes a complete TypeScript module: your imports and module-level 
 | `await ctx.all([...])`, `await ctx.race([...])`, `await ctx.map(items, fn, { concurrency? })` | Fan-out. See below. |
 | `ctx.onRollback(label, fn, args?)` | Registers a compensation that is not tied to a step. See [Undo and rollback](/docs/sagas). Not awaited. |
 | `return ctx.continueAsNew(nextInput)` | Ends this run and starts the workflow again with a new input and an empty frame. |
-| `await durableGenerate(ctx, label, options)` | A model call with a cost ledger, from `@premier/ai`. See [AI calls](/docs/primitives#ai-calls-durablegenerate). |
+| `await durableGenerate(ctx, label, options)` | A model call with a cost ledger, from `@premierdev/ai`. See [AI calls](/docs/primitives#ai-calls-durablegenerate). |
 
 Any other awaited `ctx.*` call, such as `ctx.allSettled` or `ctx.any`, is refused with `PREMIER_E101`. So is a raw `await` of anything that is not one of these operations: put it inside a step.
 
@@ -97,7 +97,7 @@ An error thrown by the handler's own code and caught in the same handler, with n
 An error from a failed step, and one that passes through a `finally` block or a checkpoint on its way to the `catch`, arrives in its stored form: an `Error` with the original `name`, `message` and `code`. The `code` is stored as text, so a thrown numeric code such as `404` arrives as `"404"`. Its `cause`, if any, is a plain object, not an `Error`. To get `instanceof` back for a stored error, register the class:
 
 ```ts
-import { premier } from "@premier/core";
+import { premier } from "@premierdev/core";
 
 export const DeclinedError = premier.error("DeclinedError");
 

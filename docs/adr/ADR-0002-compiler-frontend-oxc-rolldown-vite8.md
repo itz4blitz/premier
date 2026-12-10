@@ -47,7 +47,7 @@ Define four named Vite 8 environments over one shared TypeScript module graph:
 | `cell` | `'server'` | Cloudflare Durable Object (`workerd`/`celld`) | Compiled DO classes + lowered `switch ($f.$pc)` state machines + Repository contracts |
 | `container` | `'server'` | Node.js / OCI Container (`this.ctx.container`) | Heavy native/FFI container entrypoint + RPC handler |
 
-**Plugin Lifecycle & Hook Strategy (`@premier/vite-plugin`):**
+**Plugin Lifecycle & Hook Strategy (`@premierdev/vite-plugin`):**
 - Enable **`sharedDuringBuild: true`** (with `builder.sharedConfigBuild`) so ONE Rust `Arc<CompilerSession>` (holding parsed ASTs, `PremierTypeIR`, `TypeOracle` snapshot, and `types.lock` accumulator) stays alive across all 4 environment builds - eliminating 4× redundant parsing/type-checking.
 - Orchestrate build order via Vite 8's **`buildApp(builder)`** hook in **two explicit phases** (fixing build-dependency ordering for `types.lock` and cross-cell manifests):
   - **Phase 0 (Whole-Program Analysis & Gate):** Run `TypeOracle` scan across the TS program → discover `\0virtual:premier/cell-registry`, `container-manifest`, `rpc-manifest`, and `repositories` → run `premier_ir` CFG + liveness analysis + cross-tier cycle check (`PREMIER_E401`) → diff against `types.lock` (failing fast on `PREMIER_E402`-`E404` or `PREMIER_E306` security violations before emitting any bundle).
@@ -58,14 +58,14 @@ Define four named Vite 8 environments over one shared TypeScript module graph:
 ### 2.4 Hybrid `napi-rs` Native Bridge + Rolldown Rust-Side Hook Filters
 Because Vite 8 does not load external Rust dynamic-library plugins into Rolldown:
 1. Keep 100% of Premier's compiler (`premier_compiler`) in pure Rust with `rayon` thread-pool parallelism.
-2. Expose a thin **`napi-rs`** native addon (`@premier/compiler-native`, `.node` prebuilt binaries for Win/macOS/Linux x64+arm64) wrapping `Arc<CompilerSession>`.
+2. Expose a thin **`napi-rs`** native addon (`@premierdev/compiler-native`, `.node` prebuilt binaries for Win/macOS/Linux x64+arm64) wrapping `Arc<CompilerSession>`.
 3. Guard per-file AST lowering hooks with **Rolldown Rust-side Hook Filters** broadened to capture ALL Premier & `capnweb` files, while **type-level validation (`PREMIER_E101`, `E102`, `E201`, `E301`, `E305`, `E306`, `E401`) ALWAYS runs in Phase 0's whole-program `TypeOracle` pass** (never bypassed by single-file regexes!):
    ```ts
    transform: {
      filter: {
        id: { include: /\.[cm]?[jt]sx?$/, exclude: /node_modules/ },
        code: {
-         include: /@premier\/|capnweb|RpcTarget|premier\.(durable|cell|worker|container|upgrade|schema|error|topic)\b/,
+         include: /@premierdev\/|capnweb|RpcTarget|premier\.(durable|cell|worker|container|upgrade|schema|error|topic)\b/,
        },
      },
      handler(code, id) {

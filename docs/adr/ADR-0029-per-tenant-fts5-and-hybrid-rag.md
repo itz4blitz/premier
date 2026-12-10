@@ -7,7 +7,7 @@
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09
 - **Target:** Premier v5.3 (`premier.dev`: MIT/Apache-2.0 Rust + TypeScript compiler/runtime for Cloudflare Workers/DO SQLite & self-hosted `workerd` + `celld`)
-- **Depends On:** [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md) (Isolate Memory Lease Table), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md) (`sqlparser 0.64.0` Static SQL Gate), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) (`@premier/ai` Durable Agents)
+- **Depends On:** [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md) (Isolate Memory Lease Table), [ADR-0017](ADR-0017-repository-layer-migrations-and-drizzle.md) (`sqlparser 0.64.0` Static SQL Gate), [ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md) (`@premierdev/ai` Durable Agents)
 
 ## 1. Context
 
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS agent_memory_vec (
 
 ### 2.4 Hybrid BM25 + Vector Reciprocal Rank Fusion (`RRF`, `k = 60`)
 
-`ctx.search.hybrid` runs `FTS5` BM25 and Tier 1/2 vector retrieval (`candidateLimit = min(max(limit * 3, 50), 300)` per leg) and merges 1-based ranks via deterministic Reciprocal Rank Fusion (`score(d) = 1/(k + rank_bm25(d)) + 1/(k + rank_vec(d))`, default `k = 60`, deterministic tie-break **`(rrf_score DESC, doc_id ASC)`**), returning typed `Storable` hits directly into `@premier/ai` (ADR-0020):
+`ctx.search.hybrid` runs `FTS5` BM25 and Tier 1/2 vector retrieval (`candidateLimit = min(max(limit * 3, 50), 300)` per leg) and merges 1-based ranks via deterministic Reciprocal Rank Fusion (`score(d) = 1/(k + rank_bm25(d)) + 1/(k + rank_vec(d))`, default `k = 60`, deterministic tie-break **`(rrf_score DESC, doc_id ASC)`**), returning typed `Storable` hits directly into `@premierdev/ai` (ADR-0020):
 
 ```ts
 const hits = await ctx.search.hybrid(memoryFts, {

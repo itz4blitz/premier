@@ -1,5 +1,5 @@
 {
-  "name": "@premier/core",
+  "name": "@premierdev/core",
   "version": "0.1.0",
   "description": "Authoring API and types for Premier durable workflows: premier.durable, the durable context, Secret.",
   "license": "MIT OR Apache-2.0",

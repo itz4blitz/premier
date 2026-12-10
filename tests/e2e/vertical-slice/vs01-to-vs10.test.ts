@@ -516,7 +516,7 @@ test("O(1) continueAsNew multi-generation handoff & fail-fast PendingCompensatio
   rt2.close();
 });
 
-test("@premier/ai hard usd_nanos budget cap blocks LLM call BEFORE Phase 2", async () => {
+test("@premierdev/ai hard usd_nanos budget cap blocks LLM call BEFORE Phase 2", async () => {
   const { mod } = await compileAndLoad(
     "ai-budget",
     `

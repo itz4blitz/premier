@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// The library functions of @premier/cli: what they hand back when the compiler refuses or cannot read a file,
+// The library functions of @premierdev/cli: what they hand back when the compiler refuses or cannot read a file,
 // and that a PREMIER_COMPILE_BIN pointing at nothing does not stop the compiler from being found.
 
 import test from "node:test";

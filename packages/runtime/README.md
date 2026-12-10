@@ -1,4 +1,4 @@
-# @premier/runtime
+# @premierdev/runtime
 
 Runs compiled Premier workflows on Cloudflare Durable Objects with SQLite storage.
 

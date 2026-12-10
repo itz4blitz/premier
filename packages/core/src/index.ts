@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/core - Zero-dependency decorator-free TypeScript API & Secret<T> / DurableOp guards (ADR-0004, ADR-0013, ADR-0016)
+// @premierdev/core - Zero-dependency decorator-free TypeScript API & Secret<T> / DurableOp guards (ADR-0004, ADR-0013, ADR-0016)
 
 export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
 export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
-/** Same symbol as `CDE_TAG` in @premier/cde: the codec writes a CBOR tag only for objects with a method under it, which data cannot carry. */
+/** Same symbol as `CDE_TAG` in @premierdev/cde: the codec writes a CBOR tag only for objects with a method under it, which data cannot carry. */
 export const PREMIER_CDE_TAG: unique symbol = Symbol.for("premier.cde.tag") as never;
 declare const __durable: unique symbol;
 declare const __durableOnly: unique symbol;

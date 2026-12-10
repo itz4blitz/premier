@@ -1,7 +1,7 @@
-# @premier/compiler-darwin-arm64
+# @premierdev/compiler-darwin-arm64
 
-The Premier compiler binary for darwin arm64. Installed by @premier/cli.
+The Premier compiler binary for darwin arm64. Installed by @premierdev/cli.
 
-Do not depend on this package directly: install `@premier/cli`, which picks the package for your platform.
+Do not depend on this package directly: install `@premierdev/cli`, which picks the package for your platform.
 
 Part of [Premier](https://github.com/itz4blitz/premier). Licensed under MIT OR Apache-2.0.

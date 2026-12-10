@@ -51,7 +51,7 @@ const tarballs = path.join(tmp, "tarballs");
 fs.mkdirSync(tarballs);
 const overrides: Record<string, string> = {};
 const pack = (dir: string, name: string) => {
-  const file = path.join(tarballs, `${name.replace("@premier/", "")}.tgz`);
+  const file = path.join(tarballs, `${name.replace("@premierdev/", "")}.tgz`);
   sh(dir, `pnpm pack --out "${file}"`);
   overrides[name] = `file:${posix(file)}`;
 };
@@ -68,7 +68,7 @@ for (const target of TARGETS) {
     fs.chmodSync(path.join(staged, binaryName(process.platform)), 0o755);
     dir = staged;
   }
-  pack(dir, `@premier/compiler-${target}`);
+  pack(dir, `@premierdev/compiler-${target}`);
 }
 
 // Every tarball carries both licence texts, and the copies made for packing are gone from the repo again.
@@ -91,7 +91,7 @@ const offlinePremier = (dir: string) => {
     path.join(dir, "pnpm-workspace.yaml"),
     `overrides:\n${Object.entries(overrides).map(([name, spec]) => `  ${JSON.stringify(name)}: ${JSON.stringify(spec)}\n`).join("")}`,
   );
-  fs.writeFileSync(path.join(dir, ".npmrc"), "@premier:registry=http://127.0.0.1:9/\n");
+  fs.writeFileSync(path.join(dir, ".npmrc"), "@premierdev:registry=http://127.0.0.1:9/\n");
 };
 
 // 3. An empty project that installs every tarball, imports each package by name, and runs the create-premier bin.
@@ -116,10 +116,10 @@ fs.writeFileSync(
   path.join(empty, "import-all.js"),
   `const names = ${JSON.stringify(PACKAGES.map((p) => readJson(path.join(ROOT, "packages", p, "package.json")).name))};\n` +
     `for (const name of names) console.log(name, Object.keys(await import(name)).length, "exports");\n` +
-    `console.log("compiler:", (await import("@premier/cli")).resolveCompilerBinary());\n`,
+    `console.log("compiler:", (await import("@premierdev/cli")).resolveCompilerBinary());\n`,
 );
 const imported = sh(empty, "node import-all.js");
-assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premier/compiler-${HOST}/`), "the compiler must come from the platform package");
+assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premierdev/compiler-${HOST}/`), "the compiler must come from the platform package");
 
 sh(empty, "pnpm exec premier --help");
 sh(empty, "pnpm exec create-premier ../my-app");

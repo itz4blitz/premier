@@ -37,7 +37,7 @@
   - `_premier_channel_log(seq INTEGER PRIMARY KEY AUTOINCREMENT, channel, scope_hash, created_at_ms, payload_cde, byte_size, authz_tag)` + `idx_pcl_ch_scope_seq(channel, scope_hash, seq)` + `idx_pcl_created(created_at_ms)`.
   - `_premier_channel_watermarks(channel, scope_hash, min_seq, max_seq, event_count, total_bytes, PRIMARY KEY(channel, scope_hash)) WITHOUT ROWID`.
 - **Retention Caps:** `defaultMaxEvents = 256` per scope (`32..10_000`), `defaultTtlMs = 900_000` (15 min), hard per-actor ring ceiling `maxActorRingBytes = 4_194_304` (4 MiB). Written atomically in the same `transactionSync` as the actor mutation; pruned deterministically when exceeding `maxEvents + 32` or 4 MiB.
-- **SSR → Hydration Replay:** On `sub` with `sinceCursor`, replay up to `500` missed events in `s2c.events` before going live; on epoch mismatch, eviction, TTL expiry, or `>500` gap, emit `gap_resync`, causing `@premier/tanstack` to auto-invalidate the query key without dropping the WebSocket.
+- **SSR → Hydration Replay:** On `sub` with `sinceCursor`, replay up to `500` missed events in `s2c.events` before going live; on epoch mismatch, eviction, TTL expiry, or `>500` gap, emit `gap_resync`, causing `@premierdev/tanstack` to auto-invalidate the query key without dropping the WebSocket.
 - **Client `ActorSocketPool`:** 1 physical WebSocket per `(origin, actorKind, actorId, authPartition)`. Logical subscriptions are refcounted with `unsubGraceMs = 500` (eliminating React StrictMode double-mount churn) and `idleCloseMs = 5_000`.
 
 ---

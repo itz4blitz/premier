@@ -32,7 +32,7 @@ try {
 
   await timed("crash test", async () => {
     // What installing the scaffold's dependencies provides: the packages its workflow imports.
-    const scope = path.join(project.targetDir, "node_modules", "@premier");
+    const scope = path.join(project.targetDir, "node_modules", "@premierdev");
     fs.mkdirSync(scope, { recursive: true });
     for (const pkg of ["core", "ai"]) {
       fs.symlinkSync(path.resolve(import.meta.dirname, "..", "packages", pkg), path.join(scope, pkg), "junction");

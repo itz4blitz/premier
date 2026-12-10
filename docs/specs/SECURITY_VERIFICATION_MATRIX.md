@@ -163,14 +163,14 @@ flowchart LR
 ### Suite Organization & CI Gate Policy
 
 - **Directory:** `packages/compiler-fuzz/security/`
-- **Execution Command:** `pnpm --filter @premier/compiler-fuzz test:security` (runs on every PR touching compiler, runtime, crypto, Premier-CDE, container guard, or `premier serve`, and nightly with extended fuzz seeds).
+- **Execution Command:** `pnpm --filter @premierdev/compiler-fuzz test:security` (runs on every PR touching compiler, runtime, crypto, Premier-CDE, container guard, or `premier serve`, and nightly with extended fuzz seeds).
 - **Zero-Skip Policy:** Every `SEC-01`-`SEC-24` test is **release-gating**. Any `.skip`, `.todo`, `xfail`, or suppressed assertion fails the CI security lint check.
 - **Canary Secrets:** Tests seed deterministic canary tokens (`CANARY_SECRET_PRIMARY = "prm_live_canary_9f8a7b6c5d4e3f2a1b0c"`) into `Secret<T>` wrappers and assert zero occurrence of raw, base64, hex, or URL-encoded canary substrings in all outputs, logs, OTel spans, errors, SQLite pages, R2 blobs, and `PRMR`...`RMRP` replay files.
 
 ---
 
 #### `SEC-01`: Unauthenticated Wire Entry, Missing Webhook Verifier & Raw `InternalDurableRef`/`DurableFn` Rejection (`T-01`, `B1`)
-- **Setup:** Compile three fixture modules via `@premier/compiler` and mount an Edge `worker` test harness with a verified webhook route (`StripeWebhook`) and an authenticated RPC route (`BillingCell.charge`).
+- **Setup:** Compile three fixture modules via `@premierdev/compiler` and mount an Edge `worker` test harness with a verified webhook route (`StripeWebhook`) and an authenticated RPC route (`BillingCell.charge`).
 - **Attack Payload:**
   1. Compile fixture A: exported route without `auth` config; fixture B: webhook endpoint without `verifier`; fixture C: RPC return type containing `InternalDurableRef` and `DurableFn`.
   2. Send live HTTP `POST /rpc/BillingCell/charge` with no `Authorization` header and `POST /webhooks/stripe` with tampered `Stripe-Signature` header (`t=1700000000,v1=0000...`).

@@ -18,7 +18,7 @@ ADR-0002 through ADR-0008 established the compiler architecture (`Oxc` + `Rolldo
 1. **Canonical equi-recursive type hashing (`STIR`):** TypeScript supports mutually recursive interfaces (`Node → Edge → Node`) and structurally identical aliases (`A = { x: number, next?: A }` vs `B = { x: number, next?: { x: number, next?: B } }`). Naive DFS hashing loops infinitely or assigns different hashes to semantically identical types, breaking `types.lock` determinism.
 2. **Coinductive structural subtyping (`is_subtype`):** Proving Class A (auto-upgrade) vs Class B (Expand-and-Contract) vs Class C (hard break) on recursive unions/intersections requires Amadio-Cardelli coinductive assumptions **with speculative backtracking** so failed union branches never leave poisoned assumptions in the cache.
 3. **Small CFG IR (`premier_ir`):** The compiler needs a compact, serializable CFG intermediate representation between Oxc AST and JS codegen that natively encodes `EX_TABLE`, `CompRecord`, multi-frame child calls, `Promise.all`/`race` nurseries, `$rng` sequence counters, and LIFO Saga compensation scopes.
-4. **Zero-copy `napi-rs` FFI (`premier_native` ↔ `@premier/vite`):** Vite 8's Environment API invokes plugin hooks concurrently across 4 environments (`client`, `worker`, `cell`, `container`) for the same source file. Copying ASTs or re-parsing 4× per module would destroy HMR speed.
+4. **Zero-copy `napi-rs` FFI (`premier_native` ↔ `@premierdev/vite`):** Vite 8's Environment API invokes plugin hooks concurrently across 4 environments (`client`, `worker`, `cell`, `container`) for the same source file. Copying ASTs or re-parsing 4× per module would destroy HMR speed.
 
 ---
 
@@ -73,9 +73,9 @@ Each durable function lowers to a `DurableFnIr`:
   - `LivenessMap`: exact `BitSet<SlotId>` live-in at each `Pc`, driving dead-slot nulling (`$f.$s[k] = undefined`) and minimal `Frame(V, L)` shape computation.
   - `RngCursor`: tracks `$f.$rng` increments for deterministic `ctx.uuid()` / `ctx.random()` across crashes.
 
-### 2.4 Zero-Copy `napi-rs` FFI (`premier_native` ↔ `@premier/vite`)
+### 2.4 Zero-Copy `napi-rs` FFI (`premier_native` ↔ `@premierdev/vite`)
 
-- **Single Shared Session (`sharedDuringBuild: true`):** `@premier/vite` instantiates ONE `#[napi] pub struct PremierCompilerSession` shared across all 4 Vite 8 environments (`ViteEnvironmentKind::Client | Worker | Cell | Container`).
+- **Single Shared Session (`sharedDuringBuild: true`):** `@premierdev/vite` instantiates ONE `#[napi] pub struct PremierCompilerSession` shared across all 4 Vite 8 environments (`ViteEnvironmentKind::Client | Worker | Cell | Container`).
 - **Single-Flight `ModuleIr` Cache (`DashMap` Shard-Lock Deadlock Guard, v4):** `DashMap<(Box<str>, [u8; 32]), Arc<OnceCell<Arc<ModuleIr>>>>` keyed by `(posix_module_id, blake3_source_hash)`. Lookup clones the `Arc<OnceCell>` and **drops the `DashMap` shard guard immediately BEFORE entering recursive module analysis**, eliminating same-shard deadlocks on cyclic/deep imports. When all 4 Vite environments invoke `transform_module` concurrently, Oxc parsing + Corsa type query + `CfgIr` lowering + liveness run **EXACTLY ONCE**; each environment executes only its fast target codegen pass.
 - **Zero-Copy Buffers:** `source_utf8`, `source_map_bytes`, and `lockfile_bytes` cross N-API via `napi::bindgen_prelude::Buffer` (zero-copy ownership handoff to V8 external memory).
 - **HMR Coherence:** `Phase0AnalyzeResponse.generation: u32` guards `transform_module` against stale HMR races; `invalidate_files(module_ids)` evicts dirty IR entries incrementally.

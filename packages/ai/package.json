@@ -1,5 +1,5 @@
 {
-  "name": "@premier/ai",
+  "name": "@premierdev/ai",
   "version": "0.1.0",
   "description": "Durable model calls for Premier workflows, with a cost ledger.",
   "license": "MIT OR Apache-2.0",
@@ -38,6 +38,6 @@
     }
   },
   "dependencies": {
-    "@premier/core": "workspace:*"
+    "@premierdev/core": "workspace:*"
   }
 }

@@ -7,8 +7,8 @@ import path from "node:path";
 // Every Premier package is released at one version, so the project asks for the version of this package.
 const { version } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8")) as { version: string };
 
-const CELL = `import { premier } from "@premier/core";
-import { durableGenerate } from "@premier/ai";
+const CELL = `import { premier } from "@premierdev/core";
+import { durableGenerate } from "@premierdev/ai";
 import { riskModel, stripe } from "./lib.ts";
 
 // A refund that holds the money, waits up to a week for a manager, and releases the hold if they say no.
@@ -40,7 +40,7 @@ export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx,
 `;
 
 const LIB = `// Stand-ins, so the project runs with no accounts and no keys. Replace each with the real call.
-import type { Secret } from "@premier/core";
+import type { Secret } from "@premierdev/core";
 
 /** Every hold and what became of it. The test reads this. */
 export const holds = new Map<string, "held" | "captured" | "released">();
@@ -70,14 +70,14 @@ export async function riskModel(opts: { prompt?: string }) {
 }
 `;
 
-const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premier/runtime";
+const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premierdev/runtime";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 
 const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
   typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined;
 
 // The Durable Object that runs the workflow. Callers of POST /_premier/rpc must sign their requests with
-// PREMIER_RPC_KEY (see signRpcRequest in @premier/runtime); until that secret is set, every call is answered 401.
+// PREMIER_RPC_KEY (see signRpcRequest in @premierdev/runtime); until that secret is set, every call is answered 401.
 export const RefundCell = createPremierCellClass({
   workflows: [RefundAgent],
   rpcKeyRing,
@@ -89,7 +89,7 @@ export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcK
 
 const TEST = `import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTestRuntime } from "@premier/testing";
+import { createTestRuntime } from "@premierdev/testing";
 import { RefundAgent } from "../src/generated/refund.compiled.ts";
 import { holds } from "../src/lib.ts";
 
@@ -170,13 +170,13 @@ export function scaffoldProject(
       deploy: `${compile} && cf deploy`,
     },
     dependencies: {
-      "@premier/ai": `^${version}`,
-      "@premier/core": `^${version}`,
-      "@premier/runtime": `^${version}`,
+      "@premierdev/ai": `^${version}`,
+      "@premierdev/core": `^${version}`,
+      "@premierdev/runtime": `^${version}`,
     },
     devDependencies: {
-      "@premier/cli": `^${version}`,
-      "@premier/testing": `^${version}`,
+      "@premierdev/cli": `^${version}`,
+      "@premierdev/testing": `^${version}`,
       cf: "^1.0.0",
     },
   };

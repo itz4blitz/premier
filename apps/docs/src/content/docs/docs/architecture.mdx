@@ -74,7 +74,7 @@ Everything lives in the cell's SQLite database, in tables whose names start with
 | `_premier_timers`, `_premier_generations`, `_premier_channel_log` | Named timers, `continueAsNew` generations, channel messages |
 | `_premier_rate_limits` | Nothing yet. The table is created but no code writes to it |
 
-Values are encoded with `@premier/cde`. A new cell creates its tables on the first authenticated request or alarm, not when it is constructed. A cell that already has tables brings them up to date when it is constructed. Nothing deletes the rows of a finished execution. A database written by a newer build than the one running refuses to start (`PREMIER_E_SCHEMA_NEWER`).
+Values are encoded with `@premierdev/cde`. A new cell creates its tables on the first authenticated request or alarm, not when it is constructed. A cell that already has tables brings them up to date when it is constructed. Nothing deletes the rows of a finished execution. A database written by a newer build than the one running refuses to start (`PREMIER_E_SCHEMA_NEWER`).
 
 The design documents describe a larger 21-table schema. The code has the 13 above.
 

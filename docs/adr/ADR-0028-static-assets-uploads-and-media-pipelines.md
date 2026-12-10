@@ -79,7 +79,7 @@ const url = await ctx.uploads.signDownload(handle, {
 
 ### Deterministic Full-Stack Route Precedence
 
-`@premier/vite` (Vite 8 Environment API) and `@premier/astro` (`ADR-0002`/`0016`/`0022`) compile `premier.config.ts` into `wrangler.jsonc` `assets` (`ADR-0019`) with strict 4-tier precedence:
+`@premierdev/vite` (Vite 8 Environment API) and `@premierdev/astro` (`ADR-0002`/`0016`/`0022`) compile `premier.config.ts` into `wrangler.jsonc` `assets` (`ADR-0019`) with strict 4-tier precedence:
 
 | Priority | Route Class | Execution Path | Worker Cost |
 | :--- | :--- | :--- | :--- |

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/client: JSON batch RPC to a cell's `/_premier/rpc`, with Standard Schema validation of input and output.
+// @premierdev/client: JSON batch RPC to a cell's `/_premier/rpc`, with Standard Schema validation of input and output.
 // Browser-safe: no binary codec, no compression library, no server polyfill (ADR-0006, ADR-0016, ADR-0019).
 
 export interface StandardSchemaV1<Output = unknown> {

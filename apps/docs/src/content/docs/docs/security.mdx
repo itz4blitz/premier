@@ -16,7 +16,7 @@ The compiler's determinism, secret and SQL checks are lints on one source file. 
 `ctx.secret("STRIPE_KEY")` returns a `SecretRef`. It holds the name of the secret and nothing else, so it is safe to keep across a wait. Inside a step, `secret(ref)` returns a `Secret` object, and `.expose(reason)` returns the raw value:
 
 ```ts title="src/charge.cell.ts"
-import { premier } from "@premier/core";
+import { premier } from "@premierdev/core";
 import { chargeCard } from "./lib.ts";
 
 export const charge = premier.durable({ name: "charge" }, async (ctx, order: { id: string }) => {
@@ -68,7 +68,7 @@ A `KeyRing` is `{ keys: Record<kid, string | Uint8Array>, activeKid }`. Any key 
 The caller signs with `signRpcRequest`:
 
 ```ts
-import { signRpcRequest } from "@premier/runtime";
+import { signRpcRequest } from "@premierdev/runtime";
 
 const headers = await signRpcRequest({
   method: "POST",
@@ -82,7 +82,7 @@ const headers = await signRpcRequest({
 });
 ```
 
-It returns the headers `x-premier-kid`, `x-premier-cell`, `x-premier-ts`, `x-premier-nonce` and `x-premier-sig`. The signature is HMAC-SHA256 over the method, path, cell id, timestamp, nonce and a hash of the body. `@premier/client` calls it for you through its `headers` option. See [Calling from your app](/docs/calling-from-your-app).
+It returns the headers `x-premier-kid`, `x-premier-cell`, `x-premier-ts`, `x-premier-nonce` and `x-premier-sig`. The signature is HMAC-SHA256 over the method, path, cell id, timestamp, nonce and a hash of the body. `@premierdev/client` calls it for you through its `headers` option. See [Calling from your app](/docs/calling-from-your-app).
 
 The cell checks, in this order of failure codes, all with status 401:
 
@@ -109,8 +109,8 @@ What this is and is not:
 `sealRef` signs a value so that another part of your system can check where it came from and that it has not expired:
 
 ```ts title="src/tokens.ts"
-import { SealedRef } from "@premier/core";
-import { sealRef, verifySealedRef, type KeyRing, type SealedRefAad } from "@premier/runtime";
+import { SealedRef } from "@premierdev/core";
+import { sealRef, verifySealedRef, type KeyRing, type SealedRefAad } from "@premierdev/runtime";
 
 const keyRing: KeyRing = { activeKid: "k1", keys: { k1: process.env.SEAL_KEY! } };
 const aad: SealedRefAad = { tenantId: "tenant_7", workflowId: "upload", executionId: "up_1", stepSeq: 0, purpose: "upload" };

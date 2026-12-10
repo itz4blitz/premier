@@ -112,7 +112,7 @@ Cloudflare native `crons` are capped at 3-5 static UTC triggers; Cloudflare `kv_
 ### 2.4 `types.lock`, `<20 ms` Vitest DST Testing & Self-Hosted Parity
 
 - `premier check` statically validates cron expressions, IANA timezones, default-deny `auth`, and anti-god-object `scope: "sharded"` rules in `types.lock`.
-- `@premier/testing` runs real `_premier_schedules`, `_premier_leases`, and `Intl.DateTimeFormat` under `rt.clock.advance("2026-11-01T01:30:00-05:00")` in **`<20 ms`**, proving fall-back non-duplication, spring-forward shift, crash lease reaping, and debounce coalescing deterministically.
+- `@premierdev/testing` runs real `_premier_schedules`, `_premier_leases`, and `Intl.DateTimeFormat` under `rt.clock.advance("2026-11-01T01:30:00-05:00")` in **`<20 ms`**, proving fall-back non-duplication, spring-forward shift, crash lease reaping, and debounce coalescing deterministically.
 - 100% parity on `premier serve` (`workerd` + `celld`) with zero `kv_namespaces`/`queues`.
 
 ---

@@ -55,11 +55,11 @@ We strictly separate **live transmissible RPC capabilities** from **persistable 
 
 ### 2.3 Canonical `Durable` Declaration & `DurablePromise<T>` Type Trick
 
-A function compiles as `Durable` **if and only if** it is a direct syntactic `async` function/arrow argument to a canonical `@premier/core` binding:
+A function compiles as `Durable` **if and only if** it is a direct syntactic `async` function/arrow argument to a canonical `@premierdev/core` binding:
 - `premier.durable(config, async (ctx, input) => { ... })`
 - `premier.durable.fn(name, async (ctx, ...args) => { ... })`
 
-*(See [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md) for the full unified `@premier/core` public signatures; legacy aliases `premier.durableFn` and `ctx.waitForEvent` are retired.)*
+*(See [ADR-0016](ADR-0016-public-api-frontend-testing-and-adoption.md) for the full unified `@premierdev/core` public signatures; legacy aliases `premier.durableFn` and `ctx.waitForEvent` are retired.)*
 
 To preserve 100% standard TypeScript `await` type inference (`const x = await ctx.step(...)` infers `x: T`) while preventing accidental assignment to `PromiseLike<T>`:
 ```ts
@@ -83,7 +83,7 @@ Because ES2015+ `Promise.all` accepts `readonly unknown[]`, static enforcement +
 | :--- | :--- | :--- | :--- |
 | **`PREMIER_E101`** | Raw `Async` `await` in `Durable` | `await expr` inside `Durable` where `type(expr)` is NOT `DurablePromise<T>` (catches raw `Promise`, `fetch()`, `any`, `unknown`). | Wrap in `await ctx.step("label", () => expr)`. |
 | **`PREMIER_E102`** | `Durable` op in `Async`/`Sync` | Calling a `premier.durable.fn` or `ctx.*` durable method outside a `Durable` body (including inside `ctx.step`). | Call via `wf.start(...)` or lift caller to `premier.durable.fn`. |
-| **`PREMIER_E201`** | `DurableFn` type widening | Widening a durable function/closure to `Function`, `(...args) => Promise<T>`, `any`, or `unknown`. | Keep typed as durable or pass only to `@premier/core` combinators. |
+| **`PREMIER_E201`** | `DurableFn` type widening | Widening a durable function/closure to `Function`, `(...args) => Promise<T>`, `any`, or `unknown`. | Keep typed as durable or pass only to `@premierdev/core` combinators. |
 | **`PREMIER_E202`** | Uncompiled HOF capture | Passing a durable function/closure into any callee outside `ctx.{all,allSettled,race,any,map,retry}`. Explicitly flags `Array.prototype.*`, `Promise.*`, `p-retry`, `setTimeout`, AI SDK `tool({ execute })`. | Replace with `ctx.map` / `ctx.all` / `ctx.retry` or sequential `for..of`. |
 | **`PREMIER_E203`** | `DurableContext` escape | Passing `ctx` to an uncompiled function, capturing `ctx` in an escaping closure, or storing `ctx` on an object/module var. | Pass `ctx` only directly to a statically known `premier.durable.fn`. |
 | **`PREMIER_E204`** | `this` / `super` in `Durable` | Referencing `this` or `super` inside durable scope (permitted only inside a regular function/class inside `ctx.step`). | Pass explicit `Storable` parameters instead of class `this`. |
@@ -91,7 +91,7 @@ Because ES2015+ `Promise.all` accepts `readonly unknown[]`, static enforcement +
 | **`PREMIER_E210`** | Non-Array `for..of` suspension | Suspending inside `for (lhs of iter)` where `type(iter)` is NOT strictly assignable to `readonly unknown[]`. | Materialize: `for (const x of Array.from(iter))`. |
 | **`PREMIER_E211`** | `for await..of` in `Durable` | Any `for await..of` inside a `Durable` body. | Consume stream inside `ctx.step` or paginate via explicit cursor loop. |
 | **`PREMIER_E220`** | Shared mutable `let`/`var` capture | A `let`/`var` inside a `Durable` scope captured by an inner closure AND mutated (including property mutations via `oxc_semantic` AST check), where the closure escapes, runs concurrently, or crosses suspension. | Use `const` bindings or return updated values. |
-| **`PREMIER_E221`** | Outer mutation inside `ctx.step` | Writing (`=`, `+=`, `++`, member assignment, or mutator methods like `arr.push`/`map.set`) to an enclosing `Durable` binding from inside `ctx.step`. **v3 Parity Guard:** Both dev (`@premier/testing`) and production execute `ctx.step` against shallow-frozen / copy-on-capture snapshots of outer live bindings so silent dev-vs-prod mutation divergence is impossible. | Return new value from `ctx.step` and assign in durable body. |
+| **`PREMIER_E221`** | Outer mutation inside `ctx.step` | Writing (`=`, `+=`, `++`, member assignment, or mutator methods like `arr.push`/`map.set`) to an enclosing `Durable` binding from inside `ctx.step`. **v3 Parity Guard:** Both dev (`@premierdev/testing`) and production execute `ctx.step` against shallow-frozen / copy-on-capture snapshots of outer live bindings so silent dev-vs-prod mutation divergence is impossible. | Return new value from `ctx.step` and assign in durable body. |
 | **`PREMIER_E222`** | Block `ctx.retry` wraps single/idempotent `ctx.step` (v4) | Wrapping a single `ctx.step` or any step reading `stepCtx.idempotencyKey` inside block-level `ctx.retry(...)` (which increments `$f.$loop` and would break Stripe/API deduplication on ambiguous timeouts!). | Move `{ retry }` directly onto `ctx.step("label", { retry }, fn)` so `idempotencyKey` stays identical across retries. |
 | **`PREMIER_E230`** | `using`/`await using` across suspension (v0.1) | Lexical `using`/`await using` block enclosing a suspension point in v0.1 (non-suspending block allowed; v0.2 adds `DurableDisposable`). | Scope inside non-suspending block or use `try/finally` with `Storable` lease IDs. |
 | **`PREMIER_E231`** | Abrupt jump in durable `finally` | `return`, `break`, or `continue` inside a durable `finally` block (cannot override `CANCEL`, ADR-0014). | Move control transfer after `finally`. |

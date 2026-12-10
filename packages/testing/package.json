@@ -1,5 +1,5 @@
 {
-  "name": "@premier/testing",
+  "name": "@premierdev/testing",
   "version": "0.1.0",
   "description": "In-memory test runtime for Premier workflows: virtual clock, eviction and crash injection.",
   "license": "MIT OR Apache-2.0",
@@ -38,7 +38,7 @@
     }
   },
   "dependencies": {
-    "@premier/client": "workspace:*",
-    "@premier/runtime": "workspace:*"
+    "@premierdev/client": "workspace:*",
+    "@premierdev/runtime": "workspace:*"
   }
 }

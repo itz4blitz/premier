@@ -203,10 +203,10 @@ importers:
 
   examples/ai-approval-agent:
     dependencies:
-      '@premier/ai':
+      '@premierdev/ai':
         specifier: workspace:*
         version: link:../../packages/ai
-      '@premier/core':
+      '@premierdev/core':
         specifier: workspace:*
         version: link:../../packages/core
     devDependencies:
@@ -216,7 +216,7 @@ importers:
 
   packages/ai:
     dependencies:
-      '@premier/core':
+      '@premierdev/core':
         specifier: workspace:*
         version: link:../core
 
@@ -224,19 +224,19 @@ importers:
 
   packages/cli:
     optionalDependencies:
-      '@premier/compiler-darwin-arm64':
+      '@premierdev/compiler-darwin-arm64':
         specifier: workspace:*
         version: link:../compiler-binaries/darwin-arm64
-      '@premier/compiler-darwin-x64':
+      '@premierdev/compiler-darwin-x64':
         specifier: workspace:*
         version: link:../compiler-binaries/darwin-x64
-      '@premier/compiler-linux-arm64':
+      '@premierdev/compiler-linux-arm64':
         specifier: workspace:*
         version: link:../compiler-binaries/linux-arm64
-      '@premier/compiler-linux-x64':
+      '@premierdev/compiler-linux-x64':
         specifier: workspace:*
         version: link:../compiler-binaries/linux-x64
-      '@premier/compiler-win32-x64':
+      '@premierdev/compiler-win32-x64':
         specifier: workspace:*
         version: link:../compiler-binaries/win32-x64
 
@@ -258,25 +258,25 @@ importers:
 
   packages/runtime:
     dependencies:
-      '@premier/cde':
+      '@premierdev/cde':
         specifier: workspace:*
         version: link:../cde
-      '@premier/core':
+      '@premierdev/core':
         specifier: workspace:*
         version: link:../core
 
   packages/testing:
     dependencies:
-      '@premier/client':
+      '@premierdev/client':
         specifier: workspace:*
         version: link:../client
-      '@premier/runtime':
+      '@premierdev/runtime':
         specifier: workspace:*
         version: link:../runtime
 
   packages/vite:
     dependencies:
-      '@premier/cli':
+      '@premierdev/cli':
         specifier: workspace:*
         version: link:../cli
     devDependencies:

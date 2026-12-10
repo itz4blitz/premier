@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/ai - Split-plane durable LLM steps with exact integer usd_nanos 2-phase Reserve->Settle (ADR-0020)
+// @premierdev/ai - Split-plane durable LLM steps with exact integer usd_nanos 2-phase Reserve->Settle (ADR-0020)
 
-import { DurableOp, type DurableContext, type DurablePromise, type Secret, type SecretRef } from "@premier/core";
+import { DurableOp, type DurableContext, type DurablePromise, type Secret, type SecretRef } from "@premierdev/core";
 
 export interface DurableGenerateProviderContext<T = unknown> extends DurableGenerateOptions<T> {
   secret: (ref: SecretRef) => Secret<string>;

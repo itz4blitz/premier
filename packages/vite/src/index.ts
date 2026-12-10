@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/vite - compiles `*.cell.ts` files in server builds and keeps them out of browser bundles.
+// @premierdev/vite - compiles `*.cell.ts` files in server builds and keeps them out of browser bundles.
 
 import type { Plugin } from "vite";
-import { compileFile } from "@premier/cli";
+import { compileFile } from "@premierdev/cli";
 
 const CELL_FILE_RE = /\.(cell|durable)\.ts$/;
 

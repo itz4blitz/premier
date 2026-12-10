@@ -14,7 +14,7 @@ test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 fs.writeFileSync(
   path.join(TMP, "refund.cell.ts"),
-  `import { premier } from "@premier/core";
+  `import { premier } from "@premierdev/core";
 import { helper } from "./server-helper.ts";
 
 export interface RefundInput { orderId: string }
@@ -41,15 +41,15 @@ async function bundle(options: Parameters<typeof build>[0]): Promise<string> {
 }
 
 test("a client build gets the workflow's name and none of the cell file, nor anything the cell file imports", async () => {
-  const code = await bundle({ build: { write: false, minify: false, rollupOptions: { input: path.join(TMP, "client-entry.ts"), external: [/^@premier\//] } } });
+  const code = await bundle({ build: { write: false, minify: false, rollupOptions: { input: path.join(TMP, "client-entry.ts"), external: [/^@premierdev\//] } } });
   assert.match(code, /refund-agent/, "the client can name the workflow");
-  for (const leaked of ["SERVER_ONLY_MARKER", "HELPER_MARKER", "STRIPE_KEY", "hold-funds", "$pc", "@premier/core"]) {
+  for (const leaked of ["SERVER_ONLY_MARKER", "HELPER_MARKER", "STRIPE_KEY", "hold-funds", "$pc", "@premierdev/core"]) {
     assert.ok(!code.includes(leaked), `"${leaked}" must not be in a browser bundle`);
   }
 });
 
 test("a server build gets the compiled state machine, with the cell file's own imports bundled", async () => {
-  const code = await bundle({ build: { write: false, minify: false, ssr: path.join(TMP, "server-entry.ts"), rollupOptions: { external: [/^@premier\//] } } });
+  const code = await bundle({ build: { write: false, minify: false, ssr: path.join(TMP, "server-entry.ts"), rollupOptions: { external: [/^@premierdev\//] } } });
   assert.match(code, /switch \(\$f\.\$pc\)/);
   for (const kept of ["SERVER_ONLY_MARKER", "HELPER_MARKER", "STRIPE_KEY", "refund-agent"]) assert.ok(code.includes(kept), `"${kept}" belongs in the server bundle`);
   assert.doesNotMatch(code, /interface RefundInput|TAG: string/, "the TypeScript the compiler passes through is stripped by Vite");

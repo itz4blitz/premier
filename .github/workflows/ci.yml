@@ -64,4 +64,4 @@ jobs:
       - name: Shipped-code checks and design simulations
         run: node spec-simulations/run_all.ts
       - name: Build the docs site
-        run: pnpm --filter @premier/docs build
+        run: pnpm --filter @premierdev/docs build

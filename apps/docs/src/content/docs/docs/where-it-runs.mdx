@@ -7,10 +7,10 @@ description: Where Premier runs today (Node for tests, Cloudflare Durable Object
 
 ## Tests: Node
 
-`@premier/testing` runs the runtime in a Node process on an in-memory `node:sqlite` database, with a clock you advance by hand. It needs no Cloudflare account and no other service.
+`@premierdev/testing` runs the runtime in a Node process on an in-memory `node:sqlite` database, with a clock you advance by hand. It needs no Cloudflare account and no other service.
 
 ```ts title="test/local.test.ts"
-import { createTestRuntime } from "@premier/testing";
+import { createTestRuntime } from "@premierdev/testing";
 import { onboarding } from "../src/generated/onboarding.compiled.ts";
 
 const rt = await createTestRuntime();
@@ -24,7 +24,7 @@ This harness is for tests. It is not a way to run Premier in production on Node:
 
 ## Production target: Cloudflare Durable Objects
 
-`createPremierCellClass` from `@premier/runtime` returns a Durable Object class. Each instance, called a cell, owns a SQLite database and one alarm, and runs the compiled workflows you register with it.
+`createPremierCellClass` from `@premierdev/runtime` returns a Durable Object class. Each instance, called a cell, owns a SQLite database and one alarm, and runs the compiled workflows you register with it.
 
 What has been verified:
 
@@ -38,11 +38,11 @@ Why Durable Objects: the runtime needs a database with synchronous transactions,
 
 ## Calling it from your app
 
-Your frontend, API and database stay where they are. A server you control sends signed HTTP requests to the Worker with `@premier/client`:
+Your frontend, API and database stay where they are. A server you control sends signed HTTP requests to the Worker with `@premierdev/client`:
 
 ```ts title="server-side code in your app"
-import { createPremierClient } from "@premier/client";
-import { signRpcRequest } from "@premier/runtime";
+import { createPremierClient } from "@premierdev/client";
+import { signRpcRequest } from "@premierdev/runtime";
 
 const workflows = createPremierClient({
   baseUrl: process.env.PREMIER_URL!,
@@ -68,12 +68,12 @@ The signing key must not reach a browser or a mobile app. Call a cell from your 
 
 ## Other hosts
 
-The runtime reaches storage through one interface, `DoStorageAdapter`: a small key-value store, SQL `exec`/`run`/`get`/`all`, `setAlarm` and a synchronous transaction. Two implementations exist: the `node:sqlite` one in `@premier/testing` and `createWorkerdStorageAdapter` for Durable Objects.
+The runtime reaches storage through one interface, `DoStorageAdapter`: a small key-value store, SQL `exec`/`run`/`get`/`all`, `setAlarm` and a synchronous transaction. Two implementations exist: the `node:sqlite` one in `@premierdev/testing` and `createWorkerdStorageAdapter` for Durable Objects.
 
 No adapter exists for Postgres, DynamoDB, AWS Lambda, Vercel or Kubernetes. A self-hosted mode is described in a design document ([ADR-0011](https://github.com/itz4blitz/premier/blob/main/docs/adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md)) and has no code.
 
 | Host | Status | Storage | One instance per key | Timer |
 | :--- | :--- | :--- | :--- | :--- |
-| Node with `@premier/testing` | Works, for tests only | In-memory `node:sqlite` | Single process | Simulated clock |
+| Node with `@premierdev/testing` | Works, for tests only | In-memory `node:sqlite` | Single process | Simulated clock |
 | Cloudflare Durable Objects | Works in workerd under test; not deployed by the tests | Durable Object SQLite | Provided by Durable Objects | Durable Object alarm |
 | Anything else | Not implemented | | | |

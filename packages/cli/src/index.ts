@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/cli - Programmatic bridge to native Rust `premier-compile` + wrangler.jsonc emitter (ADR-0019)
+// @premierdev/cli - Programmatic bridge to native Rust `premier-compile` + wrangler.jsonc emitter (ADR-0019)
 
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -20,7 +20,7 @@ export interface CompilerEnvelope<T = Record<string, unknown>> {
 }
 
 /**
- * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premier/compiler-<os>-<cpu>`
+ * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premierdev/compiler-<os>-<cpu>`
  * package installed next to this one, then (inside a clone of the Premier repo only) cargo's build output.
  */
 // cargo metadata costs about 70 ms; its answer cannot change while this process lives.
@@ -28,7 +28,7 @@ let cargoTargetDir: string | null | undefined;
 
 export function resolveCompilerBinary(): string {
   const exe = process.platform === "win32" ? "premier-compile.exe" : "premier-compile";
-  const platformPackage = `@premier/compiler-${process.platform}-${process.arch}`;
+  const platformPackage = `@premierdev/compiler-${process.platform}-${process.arch}`;
   const candidates: Array<string | undefined> = [process.env.PREMIER_COMPILE_BIN];
   try {
     candidates.push(path.join(path.dirname(createRequire(import.meta.url).resolve(`${platformPackage}/package.json`)), exe));
@@ -59,7 +59,7 @@ export function resolveCompilerBinary(): string {
     if (viaCargo) return viaCargo;
   }
   throw new Error(
-    `The Premier compiler binary was not found. It ships in ${platformPackage}, an optional dependency of @premier/cli: ` +
+    `The Premier compiler binary was not found. It ships in ${platformPackage}, an optional dependency of @premierdev/cli: ` +
       `reinstall without omitting optional dependencies, or set PREMIER_COMPILE_BIN to a premier-compile binary` +
       (inRepo ? " (in this repo: cargo build -p premier_compiler_cli)." : "."),
   );
@@ -73,7 +73,7 @@ function compilerDied(bin: string, how: string, stderr: string): Error {
   return new Error(
     `The Premier compiler at ${bin} ${how}.\n` +
       (stderr.trim() ? `${stderr.trim()}\n` : "") +
-      `The binary does not run on this machine, or it crashed. Reinstall @premier/cli so that the compiler package for ` +
+      `The binary does not run on this machine, or it crashed. Reinstall @premierdev/cli so that the compiler package for ` +
       `this platform is installed, or set PREMIER_COMPILE_BIN to a premier-compile binary that runs here.`,
   );
 }
@@ -84,7 +84,7 @@ export function runCompiler(args: string[], bin: string = resolveCompilerBinary(
   // toNamespacedPath adds the \\?\ prefix on Windows so binaries at paths of 260+ characters still start (no-op elsewhere).
   const res = spawnSync(path.toNamespacedPath(bin), args, { encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
   if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") {
-    throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premier/cli does not read. Split the file into smaller cell files.`);
+    throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premierdev/cli does not read. Split the file into smaller cell files.`);
   }
   // An error here means the binary never started (missing, not executable, wrong platform).
   if (res.error) throw new Error(`Could not run the Premier compiler at ${bin}: ${res.error.message}`);

@@ -43,7 +43,7 @@ Because durable functions NEVER touch `ctx.storage.sql` directly, the state-owni
    - Host verifies against **deploy-pinned `ML-DSA-65` public key(s)** embedded in code/config (NEVER fetched from R2):
      1. `crypto.subtle.verify({ name: "ML-DSA-65" }, pinnedPubKey, manifest.sig, canonicalCBOR(manifest))` (algorithm-agile envelope verifying `manifest.alg === "ML-DSA-65"`)
      2. `SHA256(mjsBytes) === manifest.codeSha256 === bundleHash`
-     3. `manifest.abiVersion === 1` (self-contained `@premier/runtime` + local 4-layer `$premierFrame` guard bundled inside the archived `.mjs`!).
+     3. `manifest.abiVersion === 1` (self-contained `@premierdev/runtime` + local 4-layer `$premierFrame` guard bundled inside the archived `.mjs`!).
 2. **Host-Mediated `PremierOutboundGuard` (Replaces Raw `globalOutbound: null`):**
    - Pinned legacy Dynamic Workers set `globalOutbound: this.ctx.exports.PremierOutboundGuard({ props: { tenantId, doId, executionId, bundleHash, traceMode, allowedHosts } })` (while untrusted AI workers default to `globalOutbound: null` unless explicitly allowlisted).
    - `PremierOutboundGuard` blocks all ambient `fetch()` outside an active `StepBarrier` token, enforces SSRF/allowlist rules (ADR-0013), and feeds `CapabilityInterceptor` for v1.5 `premier replay` (ADR-0011).

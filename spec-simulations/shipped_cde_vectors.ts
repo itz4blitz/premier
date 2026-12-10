@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Shipped code: @premier/cde against the vectors written in docs/specs/PREMIER_CDE_WIRE_SPEC.md.
+// Shipped code: @premierdev/cde against the vectors written in docs/specs/PREMIER_CDE_WIRE_SPEC.md.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import zlib from "node:zlib";

@@ -1,5 +1,5 @@
 {
-  "name": "@premier/runtime",
+  "name": "@premierdev/runtime",
   "version": "0.1.0",
   "description": "Runs compiled Premier workflows on Cloudflare Durable Objects with SQLite storage.",
   "license": "MIT OR Apache-2.0",
@@ -38,7 +38,7 @@
     }
   },
   "dependencies": {
-    "@premier/cde": "workspace:*",
-    "@premier/core": "workspace:*"
+    "@premierdev/cde": "workspace:*",
+    "@premierdev/core": "workspace:*"
   }
 }

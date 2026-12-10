@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// @premier/client against the real cell class: no fake in between, so the two halves have to speak one protocol.
+// @premierdev/client against the real cell class: no fake in between, so the two halves have to speak one protocol.
 
 import test from "node:test";
 import assert from "node:assert/strict";

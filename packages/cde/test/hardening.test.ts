@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Review-hardening regression tests for @premier/cde (findings F1-F10, M1, M2, M5, M6 of the codec review).
+// Review-hardening regression tests for @premierdev/cde (findings F1-F10, M1, M2, M5, M6 of the codec review).
 import test from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";

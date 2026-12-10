@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// What a caller of @premier/client sees when a request goes wrong, against a fetch the test controls.
+// What a caller of @premierdev/client sees when a request goes wrong, against a fetch the test controls.
 
 import test from "node:test";
 import assert from "node:assert/strict";

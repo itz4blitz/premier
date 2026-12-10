@@ -215,7 +215,7 @@ CREATE TABLE _premier_inbox (
 15. `_premier_channel_log` ([ADR-0019](ADR-0019-wire-protocols-config-and-cli.md)) - bounded hibernatable WebSocket ring buffer (256 msgs / 15m / 4 MiB).
 16. `_premier_channel_watermarks` ([ADR-0019](ADR-0019-wire-protocols-config-and-cli.md)) - generation-agnostic per-channel monotonic sequence counters.
 17. `_premier_generations` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) - 2-phase `ctx.continueAsNew(...)` generation chain (`ACTIVE`/`REAPING`).
-18. `_premier_ai_ledger` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) - 2-phase Reserve→Settle `usd_nanos` & token budget ledger for `@premier/ai`.
+18. `_premier_ai_ledger` ([ADR-0020](ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)) - 2-phase Reserve→Settle `usd_nanos` & token budget ledger for `@premierdev/ai`.
 19. `_premier_schedules` ([ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)) - DST-safe cron schedules, trailing debounce & throttle slots (`WITHOUT ROWID`).
 20. `_premier_leases` ([ADR-0023](ADR-0023-schedules-concurrency-debounce-and-rate-limiting.md)) - concurrency semaphores, weighted fair-queue waiters & GCRA rate-limit buckets (`WITHOUT ROWID`).
 21. `_premier_webhooks` ([ADR-0027](ADR-0027-webhooks-outbound-delivery-and-edge-gate.md)) - per-tenant outbound webhook endpoints, rotating `SecretRef` handles & circuit-breaker state (`WITHOUT ROWID, STRICT`).

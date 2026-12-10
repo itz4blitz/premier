@@ -1,5 +1,5 @@
 {
-  "name": "@premier/cli",
+  "name": "@premierdev/cli",
   "version": "0.1.0",
   "description": "The premier command: check, compile and inspect durable workflows with the native Premier compiler.",
   "license": "MIT OR Apache-2.0",
@@ -44,10 +44,10 @@
     }
   },
   "optionalDependencies": {
-    "@premier/compiler-win32-x64": "workspace:*",
-    "@premier/compiler-linux-x64": "workspace:*",
-    "@premier/compiler-linux-arm64": "workspace:*",
-    "@premier/compiler-darwin-arm64": "workspace:*",
-    "@premier/compiler-darwin-x64": "workspace:*"
+    "@premierdev/compiler-win32-x64": "workspace:*",
+    "@premierdev/compiler-linux-x64": "workspace:*",
+    "@premierdev/compiler-linux-arm64": "workspace:*",
+    "@premierdev/compiler-darwin-arm64": "workspace:*",
+    "@premierdev/compiler-darwin-x64": "workspace:*"
   }
 }

@@ -17,7 +17,7 @@ An architectural design review surfaced four critical production gaps across ear
 1. **Shared 128 MiB DO Isolate Memory Trap:** Multiple DO instances of the same class in one colo share ONE 128 MiB V8 isolate - a 32 MiB per-DO Alarm Pump budget lets 4 co-located DOs OOM-kill the entire isolate and drop every co-located Cell's WebSockets.
 2. **Jurisdictional Residency (`eu`, `fedramp`) & Smart Placement Breaks:** Unpinned `SealedRef`s throw on `.jurisdiction()` namespaces; spilling an EU/FedRAMP Cell to a global R2 bucket or offloading to a global Stateless Executor violates GDPR/FedRAMP; enabling Smart Placement on a multi-region Ingress Worker adds 80-150 ms cross-Atlantic RTT.
 3. **Saga Compensation Ergonomics:** Classic `const rollbacks: (() => Promise<void>)[] = []` is illegal in Premier (closures are non-`Storable`!) and `try/catch` breaks under parent Nursery `CANCEL` (which bypasses `catch`).
-4. **Client Bundle Bloat & 15-Month Cathedral Risk:** Pulling `@premier/cde` into `@premier/client` balloons browser payloads; staying stealth for 15 months risks missing the 2027 durable AI agent wave.
+4. **Client Bundle Bloat & 15-Month Cathedral Risk:** Pulling `@premierdev/cde` into `@premierdev/client` balloons browser payloads; staying stealth for 15 months risks missing the 2027 durable AI agent wave.
 
 ---
 
@@ -31,8 +31,8 @@ An architectural design review surfaced four critical production gaps across ear
    - Cap in-DO streaming `CdeDecodeLimits.maxDecompressedBytes = 4 MiB` (defeating inflate zip-bombs inside 128 MiB RAM) and WS hibernation attachments at Premier's `<= 2 KiB` density budget (well below Cloudflare's `16 KiB` platform hard ceiling).
    - Cold-boot latency target: **~2-6 ms** on already-migrated DO wakes (1 sync `ctx.storage.kv.get("_premier:schema_watermark")`, zero `blockConcurrencyWhile`, ADR-0017).
 2. **Client Bundle CI Gates (Amends ADR-0012 & ADR-0016):**
-   - `@premier/client` (HTTP Batch + WS `channel`/`stream` + typed proxies): **≤ 15 kB min+gzip** (zero CBOR/deflate by default; relies on `capnweb` native JSON wire format; optional `@premier/cde/lite` ≤ 3 kB using browser-native `CompressionStream` only when opting into binary `channel` frames).
-   - `@premier/react` / `@premier/tanstack` / `@premier/astro`: **≤ 4 kB min+gzip** (peer deps only).
+   - `@premierdev/client` (HTTP Batch + WS `channel`/`stream` + typed proxies): **≤ 15 kB min+gzip** (zero CBOR/deflate by default; relies on `capnweb` native JSON wire format; optional `@premierdev/cde/lite` ≤ 3 kB using browser-native `CompressionStream` only when opting into binary `channel` frames).
+   - `@premierdev/react` / `@premierdev/tanstack` / `@premierdev/astro`: **≤ 4 kB min+gzip** (peer deps only).
 
 ### 2.2 Jurisdictional Data Residency (`eu`, `fedramp`) & Smart Placement Policy
 
@@ -82,7 +82,7 @@ await ctx.saga("payment-leg", async () => { /* unhandled throw unwinds ONLY this
 - **Strict Permissive Licensing (Amends ADR-0012):** 100% **MIT / Apache-2.0** across all 8 Rust crates and 8 TS packages (explicitly forbidding BSL/SSPL). Ship `premier inspect <file>` so developers can read the clean generated JS & SQLite DDL anytime.
 - **Hard 60-Second Release Gate:** `npx create-premier` → `<20 ms` Vitest test → live Cloudflare Workers deploy in `<= 60 seconds`.
 - **4-Stage Public Wedge Launches:**
-  - **M3 (`v0.1`: Initial Public Milestone):** Durable Cells + `ctx.step`/`sleep`/`waitEvent`/`compensate` + `capnweb` HTTP Batch + `<20 ms` `@premier/testing` + `@premier/ai`: durable AI agents and human-in-the-loop workflows in plain TypeScript with `$0` idle cost.
-  - **M6 (`v0.3`: Full-Stack Ecosystem):** Hibernatable `channel` + `@premier/react` + `@premier/tanstack` + **`@premier/astro`** (direct strategic bridge into Cloudflare's Astro ecosystem!) + `@premier/hono` + `premier.mcp`.
+  - **M3 (`v0.1`: Initial Public Milestone):** Durable Cells + `ctx.step`/`sleep`/`waitEvent`/`compensate` + `capnweb` HTTP Batch + `<20 ms` `@premierdev/testing` + `@premierdev/ai`: durable AI agents and human-in-the-loop workflows in plain TypeScript with `$0` idle cost.
+  - **M6 (`v0.3`: Full-Stack Ecosystem):** Hibernatable `channel` + `@premierdev/react` + `@premierdev/tanstack` + **`@premierdev/astro`** (direct strategic bridge into Cloudflare's Astro ecosystem!) + `@premierdev/hono` + `premier.mcp`.
   - **M10 (`v0.6`: Enterprise Evolution Moat):** Zero-downtime `types.lock` upgrades (`premier.upgrade`), Tiered Dynamic Worker Multiplexer, Expand-and-Contract DB gates, and `premier.container`.
   - **M15 (`v1.0` GA + `v1.5` Replay):** Self-hosted `premier serve` (`workerd`+`celld`), EU/FedRAMP jurisdictions, OTel/DLQ, and `premier replay --live-fork`.

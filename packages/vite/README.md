@@ -1,4 +1,4 @@
-# @premier/vite
+# @premierdev/vite
 
 Vite plugin that compiles Premier cell files in server builds and keeps them out of client bundles.
 
