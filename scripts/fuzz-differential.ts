@@ -11,11 +11,12 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
 import { createTestRuntime } from "../packages/testing/src/index.ts";
 import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const COMPILER_BIN = path.join("R:", "cargo-target", "debug", process.platform === "win32" ? "premier-compile.exe" : "premier-compile");
+const COMPILER_BIN = resolveCompilerBinary();
 const COUNT = Number(process.argv[2] ?? "300");
 
 function mulberry32(seed: number): () => number {

@@ -20,18 +20,24 @@ export interface CompilerEnvelope<T = Record<string, unknown>> {
 
 export function resolveCompilerBinary(): string {
   const exe = process.platform === "win32" ? "premier-compile.exe" : "premier-compile";
-  const candidates = [
+  const inTargetDir = (dir: string) => [path.join(dir, "debug", exe), path.join(dir, "release", exe)];
+  const found = [
     process.env.PREMIER_COMPILE_BIN,
-    path.join("R:", "cargo-target", "debug", exe),
-    path.join("R:", "cargo-target", "release", exe),
-    path.join(REPO_ROOT, "target", "debug", exe),
-    path.join(REPO_ROOT, "target", "release", exe),
-  ].filter((p): p is string => Boolean(p));
-
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+    ...(process.env.CARGO_TARGET_DIR ? inTargetDir(process.env.CARGO_TARGET_DIR) : []),
+    ...inTargetDir(path.join(REPO_ROOT, "target")),
+  ].find((p) => p && fs.existsSync(p));
+  if (found) return found;
+  // A target-dir set in a cargo config file (not the environment) is only known to cargo itself.
+  try {
+    const meta = JSON.parse(
+      execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+    ) as { target_directory: string };
+    const viaCargo = inTargetDir(meta.target_directory).find((p) => fs.existsSync(p));
+    if (viaCargo) return viaCargo;
+  } catch {
+    // cargo not installed: fall through to the error below
   }
-  throw new Error("Native `premier-compile` binary not found. Run `cargo build -p premier_compiler_cli` first.");
+  throw new Error("Native `premier-compile` binary not found. Set PREMIER_COMPILE_BIN or run `cargo build -p premier_compiler_cli`.");
 }
 
 export function runCompiler(args: string[]): { ok: boolean; exitCode: number; stdout: string; stderr?: string } {

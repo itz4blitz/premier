@@ -11,17 +11,13 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
 import type { WorkerdDoStorageLike } from "../../../packages/runtime/src/index.ts";
 import { RefundCell } from "./worker.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const DIST_DIR = path.join(ROOT, "apps", "docs", "dist");
-const COMPILER_BIN = path.join(
-  "R:",
-  "cargo-target",
-  "debug",
-  process.platform === "win32" ? "premier-compile.exe" : "premier-compile",
-);
+const COMPILER_BIN = resolveCompilerBinary();
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

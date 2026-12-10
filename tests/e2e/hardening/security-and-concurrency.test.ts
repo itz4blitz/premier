@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
 
 import { PremierUncompiledFrameError } from "../../../packages/core/src/index.ts";
 import {
@@ -29,7 +30,7 @@ import {
 } from "../../../packages/testing/src/index.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const COMPILER_BIN = path.join("R:", "cargo-target", "debug", process.platform === "win32" ? "premier-compile.exe" : "premier-compile");
+const COMPILER_BIN = resolveCompilerBinary();
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "premier-hardening-"));
 
 let modSeq = 0;

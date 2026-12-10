@@ -6,15 +6,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = path.resolve(DIR, "..", "..");
-const COMPILER_BIN = path.join(
-  "R:",
-  "cargo-target",
-  "debug",
-  process.platform === "win32" ? "premier-compile.exe" : "premier-compile",
-);
+const COMPILER_BIN = resolveCompilerBinary();
 
 const srcFile = path.join(DIR, "src", "refund.cell.ts");
 const outDir = path.join(DIR, "src", "generated");
