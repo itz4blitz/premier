@@ -1,0 +1,136 @@
+---
+title: Deploy
+description: The Cloudflare configuration and Worker a Premier project uses, what has been verified, and how to check a new build against executions that are still waiting.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+<Aside type="caution" title="What has been verified">
+The Worker and Durable Object described here run in workerd through miniflare in the repository's tests (`tests/e2e/cloudflare/workerd.test.ts`), with a real alarm and signed RPC over HTTP. `cf dev` and `cf deploy` themselves are not run by any test. Treat a first deployment as an experiment.
+</Aside>
+
+## 1. `cloudflare.config.ts`
+
+This is the file `create-premier` writes, for Cloudflare's `cf` 1.0 CLI:
+
+```ts title="cloudflare.config.ts"
+import { defineConfig, bindings, exports } from "cf/config";
+import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+
+const name = "my-app";
+
+export default defineConfig({
+  worker: {
+    name,
+    entrypoint,
+    compatibilityDate: "2026-12-08",
+    compatibilityFlags: ["nodejs_als"],
+    exports: {
+      RefundCell: exports.durableObject({ storage: "sqlite" }),
+    },
+    env: {
+      REFUND_CELL: bindings.durableObject({ worker: name, exportName: "RefundCell" }),
+    },
+  },
+});
+```
+
+- `exports.RefundCell` declares the Durable Object class that `src/worker.ts` exports, with SQLite storage.
+- `env.REFUND_CELL` is the binding the Worker uses to reach it. Its name is what you pass to `createPremierWorkerHandler`.
+
+`emitCloudflareConfig` from `@premier/cli` generates a file of this shape from `{ name, entrypoint?, compatibilityDate?, cells?, multiJurisdiction?, containers? }`. There is no `premier.config.ts`.
+
+## 2. The Worker and the cell
+
+```ts title="src/worker.ts"
+import { createPremierCellClass, createPremierWorkerHandler, type CompiledWorkflow, type KeyRing } from "@premier/runtime";
+import { RefundAgent } from "./generated/refund.compiled.ts";
+
+// The key callers sign with. The Worker and the cell both check it.
+const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
+  typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY
+    ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } }
+    : undefined;
+
+export const RefundCell = createPremierCellClass({
+  workflows: [RefundAgent as unknown as CompiledWorkflow], // the compiled module is not typed as one yet
+  rpcKeyRing,
+});
+
+export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcKeyRing });
+```
+
+`createPremierCellClass(options)` returns the Durable Object class:
+
+| Option | Meaning |
+| :--- | :--- |
+| `workflows` | The compiled workflows this cell can run. Required. |
+| `rpcKeyRing` | A `KeyRing`, or a function that builds one from `env`. Without one, every request to `/_premier/rpc` is answered 401 with `PREMIER_E_RPC_AUTH_REQUIRED`. |
+| `maxRpcBodyBytes` | The largest RPC request body the cell reads, default 1 MiB. A larger one is answered 413 with `PREMIER_E_RPC_BODY_TOO_LARGE` before it is read in full. |
+| `dangerouslyAllowUnauthenticatedRpc` | Serves `/_premier/rpc` with no signature check. Only for local experiments, or when your own Worker authenticates every request before forwarding it. |
+| `secrets` | Extra values for `ctx.secret(name)`. Every string in the Durable Object's `env` is already available by name. |
+| `maxBudgetNanos` | AI budget per execution, default `5_000_000_000n`. |
+| `methods` | Your own RPC methods, served on the same signed route. |
+| `clock` | Replaces `Date.now()`, for tests. |
+
+The class runs due executions from `alarm()` and answers `POST /_premier/rpc` from `fetch()`. Any other path gets a 404. A cell creates its tables on the first authenticated request or alarm, not when it is constructed, so a request that fails the signature check stores nothing.
+
+`createPremierWorkerHandler({ cellBindingName, resolveCellKey?, rpcKeyRing?, maxRpcBodyBytes?, clock? })` returns the Worker's `fetch` handler. It forwards each request to a cell. One cell is one Durable Object: one SQLite database, one alarm, any number of executions.
+
+- **With `rpcKeyRing`** the Worker checks the signature headers, the body size and the HMAC before it touches the Durable Object namespace, so an unsigned request creates no Durable Object. The cell checks again, and only the cell can refuse a nonce that was already used. Without `rpcKeyRing` every request reaches a cell, which then refuses it.
+- **Which cell.** `resolveCellKey(request)` decides when you pass it. Otherwise, with `rpcKeyRing`, the `x-premier-cell` header picks the cell only for `POST /_premier/rpc`, and every other request goes to the cell named `"default"`. Without `rpcKeyRing` the header picks the cell for every request.
+- `maxRpcBodyBytes` (default 1 MiB) is the same option as on the cell class. A larger body is refused with 413 before it is read in full.
+
+Things to know before you rely on a cell:
+
+- **One alarm drives every due execution side by side**, and starts the ones that come due while it is open. A step that never returns keeps the alarm handler open: give every `fetch` a timeout.
+- **A cell keeps every finished execution.** Nothing is deleted. Lookups of due work are indexed and do not slow down as history grows, but storage does grow. Use a cell per tenant or per entity, or delete rows yourself, if that matters.
+- **Execution ids are unique per cell only.** Default step idempotency keys and `ctx.uuid()` are derived from the execution id, so two cells that reuse an id and call the same provider account produce the same keys. Use ids that are unique across cells, or pass `idempotencyKey` yourself.
+- **The signature does not name the cell class or the environment.** A request signed for one is accepted by any other that shares the key and the cell name. Give each cell class and each environment its own key.
+
+## 3. Secrets
+
+The scaffolded Worker reads two secrets:
+
+```bash title="terminal"
+cf secret put PREMIER_RPC_KEY   # the key callers sign requests with
+cf secret put STRIPE_KEY        # read by ctx.secret("STRIPE_KEY")
+```
+
+Until `PREMIER_RPC_KEY` is set, the cell rejects every RPC call.
+
+## 4. Run and deploy
+
+The scaffolded project's scripts compile the workflow first, then call `cf`:
+
+```bash title="terminal"
+pnpm run dev      # premier compile ... && cf dev
+pnpm run deploy   # premier compile ... && cf deploy
+```
+
+As said at the top, these two commands are not covered by the repository's tests.
+
+## 5. Changing a workflow while executions wait
+
+An execution that is waiting has a stored frame: a program counter and some variables. A new build can only continue it if the frame still means the same thing.
+
+**The replay hash.** Every compiled workflow carries a `replayPlanHash`. Two builds have the same hash exactly when one can resume what the other stored: the same checkpoints in the same places, the same `try`/`catch`/`finally` layout, the same compensation handlers and captured variables, the same fan-out operations.
+
+- Changing only what runs between checkpoints (the body of a step, the body of a compensation, a calculation, a log line) keeps the hash. An execution that is waiting then runs the new code, including a new compensation body.
+- Adding, removing or reordering a `ctx.*` call, changing which variables are live across one, adding or removing a compensation, or changing what a compensation captures changes it.
+- Renaming the event of a `ctx.waitEvent` does not change it. A wait that is already parked keeps the event name it parked with, so an execution in flight still wakes only on the old name.
+- A compiler upgrade can change it too.
+
+**At run time.** Each execution records the hash of the build that started it. When a build with a different hash picks the execution up, the runtime sets it to `BLOCKED` with `PREMIER_E_VERSION_MISMATCH`. Nothing runs and nothing stored changes. The same happens with `PREMIER_E_WORKFLOW_NOT_REGISTERED` when the cell no longer has a workflow of that name. Redeploying a build with the original hash unblocks it; the check is made again once per cold start.
+
+**Before you deploy.** Keep the previous version of the source file, and compare:
+
+```bash title="terminal"
+premier inspect src/refund.cell.ts --diff previous/refund.cell.ts
+```
+
+It exits 1 when the new build cannot resume the old one's executions, and lists the checkpoints that changed. From a build script, `checkDeploy(file, previous)` in `@premier/cli` returns `{ compatible, changes }`.
+
+This is a command you have to run. Nothing runs it for you, and nothing stops a deploy.
+
+**What does not exist.** There is no migration of stored state from one layout to another, no way to keep an old version running beside a new one, and no `types.lock` file in the deploy path. `premier.upgrade` is an inert placeholder in `@premier/core`; nothing reads it. If you must change the checkpoints of a workflow that has executions waiting, let them finish on the old build first, or give the changed workflow a new `name` and start new executions on it while the old name stays registered.

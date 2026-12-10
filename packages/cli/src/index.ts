@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// @premier/cli - Programmatic bridge to native Rust `premier-compile` + wrangler.jsonc emitter (ADR-0019)
+
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+export interface CompilerEnvelope<T = Record<string, unknown>> {
+  schemaVersion: string;
+  command: string;
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  data: T;
+  diagnostics: Array<{ code: string; message: string }>;
+}
+
+/**
+ * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premier/compiler-<os>-<cpu>`
+ * package installed next to this one, then (inside a clone of the Premier repo only) cargo's build output.
+ */
+// cargo metadata costs about 70 ms; its answer cannot change while this process lives.
+let cargoTargetDir: string | null | undefined;
+
+export function resolveCompilerBinary(): string {
+  const exe = process.platform === "win32" ? "premier-compile.exe" : "premier-compile";
+  const platformPackage = `@premier/compiler-${process.platform}-${process.arch}`;
+  const candidates: Array<string | undefined> = [process.env.PREMIER_COMPILE_BIN];
+  try {
+    candidates.push(path.join(path.dirname(createRequire(import.meta.url).resolve(`${platformPackage}/package.json`)), exe));
+  } catch {
+    // not installed: no package exists for this platform, or optional dependencies were skipped
+  }
+  const inRepo = fs.existsSync(path.join(REPO_ROOT, "Cargo.toml"));
+  const inTargetDir = (dir: string) => [path.join(dir, "debug", exe), path.join(dir, "release", exe)];
+  if (inRepo) {
+    if (process.env.CARGO_TARGET_DIR) candidates.push(...inTargetDir(process.env.CARGO_TARGET_DIR));
+    candidates.push(...inTargetDir(path.join(REPO_ROOT, "target")));
+  }
+  const found = candidates.find((p) => p && fs.existsSync(p));
+  if (found) return found;
+  if (inRepo) {
+    // A target-dir set in a cargo config file (not the environment) is only known to cargo itself.
+    if (cargoTargetDir === undefined) {
+      try {
+        const meta = JSON.parse(
+          execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }),
+        ) as { target_directory: string };
+        cargoTargetDir = meta.target_directory;
+      } catch {
+        cargoTargetDir = null; // cargo not installed: fall through to the error below
+      }
+    }
+    const viaCargo = cargoTargetDir ? inTargetDir(cargoTargetDir).find((p) => fs.existsSync(p)) : undefined;
+    if (viaCargo) return viaCargo;
+  }
+  throw new Error(
+    `The Premier compiler binary was not found. It ships in ${platformPackage}, an optional dependency of @premier/cli: ` +
+      `reinstall without omitting optional dependencies, or set PREMIER_COMPILE_BIN to a premier-compile binary` +
+      (inRepo ? " (in this repo: cargo build -p premier_compiler_cli)." : "."),
+  );
+}
+
+// The most the compiler may print for one file. Its JSON result is about 16 times the size of workflow source,
+// so this is some megabytes of source in one file; Node's default of 1 MiB was passed by about 1,500 lines.
+const MAX_OUTPUT_MIB = 64;
+
+function compilerDied(bin: string, how: string, stderr: string): Error {
+  return new Error(
+    `The Premier compiler at ${bin} ${how}.\n` +
+      (stderr.trim() ? `${stderr.trim()}\n` : "") +
+      `The binary does not run on this machine, or it crashed. Reinstall @premier/cli so that the compiler package for ` +
+      `this platform is installed, or set PREMIER_COMPILE_BIN to a premier-compile binary that runs here.`,
+  );
+}
+
+/** Runs the compiler and hands back what it printed. Throws when it could not run, died, or printed more than 64 MiB. */
+export function runCompiler(args: string[], bin: string = resolveCompilerBinary()): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
+  // Both streams are captured: an inherited stderr would reach the terminal once here and once from the caller.
+  // toNamespacedPath adds the \\?\ prefix on Windows so binaries at paths of 260+ characters still start (no-op elsewhere).
+  const res = spawnSync(path.toNamespacedPath(bin), args, { encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
+  if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") {
+    throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premier/cli does not read. Split the file into smaller cell files.`);
+  }
+  // An error here means the binary never started (missing, not executable, wrong platform).
+  if (res.error) throw new Error(`Could not run the Premier compiler at ${bin}: ${res.error.message}`);
+  // The compiler exits 0, 1 or 2, and on 1 or 2 it prints why. A signal, any other status, or a failure with
+  // nothing printed is the loader or a crash.
+  if (res.status === null) throw compilerDied(bin, `was stopped by ${res.signal}`, res.stderr);
+  const silent = res.status !== 0 && !res.stdout && !res.stderr;
+  if (res.status > 2 || silent) {
+    // Windows reports a failed start as a 32-bit status, which only reads as one in hex.
+    const hex = res.status > 255 ? ` (0x${res.status.toString(16).toUpperCase()}${res.status === 0xc0000135 ? ": Windows could not find a DLL it needs" : ""})` : "";
+    throw compilerDied(bin, `exited with status ${res.status}${hex}${silent ? " and printed nothing" : ""}`, res.stderr);
+  }
+  return { ok: res.status === 0, exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
+function envelope(args: string[]): CompilerEnvelope {
+  const bin = resolveCompilerBinary();
+  const res = runCompiler(args, bin);
+  try {
+    return JSON.parse(res.stdout) as CompilerEnvelope;
+  } catch {
+    // With --json the compiler always prints an envelope, so anything else means it died before it could.
+    throw compilerDied(bin, `exited with status ${res.exitCode} without printing a result`, res.stderr);
+  }
+}
+
+export function checkFile(filePath: string): CompilerEnvelope {
+  return envelope(["check", filePath, "--json"]);
+}
+
+export function compileFile(filePath: string, outPath?: string): CompilerEnvelope {
+  const args = ["compile", filePath, "--json"];
+  if (outPath) args.push("-o", outPath);
+  return envelope(args);
+}
+
+export function inspectFile(filePath: string, diffPath: string | null = null): CompilerEnvelope {
+  const args = ["inspect", filePath, "--json"];
+  // An empty path is passed on, so the compiler refuses it: dropped, the result would read as a comparison that passed.
+  if (diffPath !== null) args.push("--diff", diffPath);
+  return envelope(args);
+}
+
+/**
+ * For a build script, before a deploy: can the build of `filePath` resume the executions that the build of
+ * `previousPath` left in flight? `changes` says what differs (which checkpoints moved or hold other slots).
+ * The runtime blocks such executions with PREMIER_E_VERSION_MISMATCH; this is the same check ahead of time.
+ * On the command line: `premier inspect <file> --diff <previous>` exits 1 on a breaking change.
+ * Throws when `previousPath` is empty or missing. On a first deploy there is no previous build: do not call it.
+ */
+export function checkDeploy(filePath: string, previousPath: string): { compatible: boolean; changes: string[] } {
+  if (typeof previousPath !== "string" || previousPath === "") {
+    throw new TypeError(
+      `checkDeploy needs the path of the previous build and got ${JSON.stringify(previousPath)}, so nothing would be compared. ` +
+        `On a first deploy, with no previous build to compare against, skip this check.`,
+    );
+  }
+  const env = inspectFile(filePath, previousPath);
+  return { compatible: env.ok, changes: env.diagnostics.map((d) => d.message) };
+}
+
+/**
+ * Emit idiomatic Cloudflare `cf` 1.0 GA (`Dec 8, 2026`) `cloudflare.config.ts` from Premier project config (ADR-0019):
+ * - Uses `import { defineConfig, bindings, exports } from "cf/config"` + `with { type: "cf-worker" }`
+ * - Declares SQLite-backed Durable Objects via `exports.durableObject({ storage: "sqlite" })` (zero legacy Wrangler migration arrays!)
+ * - Auto-injects `compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"]`
+ * - Enforces `placement: { mode: "off" }` when multi-jurisdiction cells exist (ADR-0021)
+ * - Emits top-level `containers` aligned with `@cloudflare/config@1.0.0` (camelCase `schedulingPolicy` / `maxInstances`)
+ * - Forbids `maxInstances` under `schedulingPolicy: "durable-object"` (Container guardrail)
+ */
+export interface CloudflareContainerInput {
+  name: string;
+  schedulingPolicy?: "durable-object" | "default" | "regional";
+  maxInstances?: number;
+  image?: { dockerfile: string; buildContext?: string; buildVars?: Record<string, string> } | { reference: string };
+  images?: Record<string, { dockerfile: string; buildContext?: string; buildVars?: Record<string, string> } | { reference: string }>;
+  /** @deprecated Use camelCase `schedulingPolicy: "durable-object"`. */
+  scheduling_policy?: string;
+  /** @deprecated Use camelCase `maxInstances`. */
+  max_instances?: number;
+}
+
+export function emitCloudflareConfig({
+  name,
+  entrypoint = "./dist/worker.ts",
+  compatibilityDate = "2026-12-08",
+  compatibilityFlags = ["nodejs_compat", "webcrypto_modern_algorithms"],
+  cells = [],
+  multiJurisdiction = false,
+  containers = [],
+}: {
+  name: string;
+  entrypoint?: string;
+  compatibilityDate?: string;
+  compatibilityFlags?: readonly string[];
+  cells?: Array<{ binding: string; className: string }>;
+  multiJurisdiction?: boolean;
+  containers?: CloudflareContainerInput[];
+}): string {
+  const normalizedContainers: Array<Record<string, unknown>> = [];
+  for (const ctr of containers) {
+    const rawPolicy = ctr.schedulingPolicy ?? ctr.scheduling_policy;
+    const schedulingPolicy = rawPolicy === "durable_object" ? "durable-object" : rawPolicy;
+    const maxInstances = ctr.maxInstances ?? ctr.max_instances;
+    if (schedulingPolicy === "durable-object" && maxInstances !== undefined) {
+      throw new Error(`PREMIER_E_CONFIG: Container "${ctr.name}" cannot set maxInstances under schedulingPolicy="durable-object"`);
+    }
+    const entry: Record<string, unknown> = { name: ctr.name };
+    if (schedulingPolicy !== undefined) entry.schedulingPolicy = schedulingPolicy;
+    if (maxInstances !== undefined) entry.maxInstances = maxInstances;
+    if (ctr.image !== undefined) entry.image = ctr.image;
+    if (ctr.images !== undefined) entry.images = ctr.images;
+    normalizedContainers.push(entry);
+  }
+
+  const exportLines = cells.map(
+    (c) => `      ${c.className}: exports.durableObject({ storage: "sqlite" }),`,
+  );
+  const bindingLines = cells.map(
+    (c) =>
+      `      ${c.binding}: bindings.durableObject({ worker: ${JSON.stringify(name)}, exportName: ${JSON.stringify(c.className)} }),`,
+  );
+
+  const lines = [
+    `// Generated by Premier for Cloudflare CLI (\`cf\` 1.0 GA)`,
+    `import { defineConfig, bindings, exports } from "cf/config";`,
+    `import * as entrypoint from ${JSON.stringify(entrypoint)} with { type: "cf-worker" };`,
+    ``,
+    `export default defineConfig({`,
+    `  worker: {`,
+    `    name: ${JSON.stringify(name)},`,
+    `    entrypoint,`,
+    `    compatibilityDate: ${JSON.stringify(compatibilityDate)},`,
+    `    compatibilityFlags: ${JSON.stringify([...compatibilityFlags])},`,
+    `    placement: { mode: ${JSON.stringify(multiJurisdiction ? "off" : "smart")} },`,
+  ];
+  if (exportLines.length > 0) {
+    lines.push(`    exports: {`, ...exportLines, `    },`);
+  }
+  if (bindingLines.length > 0) {
+    lines.push(`    env: {`, ...bindingLines, `    },`);
+  }
+  lines.push(`  },`);
+  if (normalizedContainers.length > 0) {
+    lines.push(`  containers: ${JSON.stringify(normalizedContainers, null, 2).replace(/\n/g, "\n  ")},`);
+  }
+  lines.push(`});`, ``);
+  return lines.join("\n");
+}

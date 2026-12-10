@@ -1,0 +1,113 @@
+---
+title: Undo and Rollback
+description: How compensations are written, what they can capture, when they run, and what happens when one fails or the process dies during a rollback.
+---
+
+A step can carry a `compensate` function that undoes it. When the workflow fails or is cancelled, the runtime runs the compensations of the steps that finished, newest first.
+
+## Writing compensations
+
+```ts title="src/checkout.cell.ts"
+import { premier } from "@premier/core";
+import { carrier, inventory, payments } from "./lib.ts";
+
+export const checkout = premier.durable(
+  { name: "checkout" },
+  async (ctx, order: { id: string; sku: string; cents: number }) => {
+    const hold = await ctx.step("charge-hold", {
+      run: () => payments.hold(order.id, order.cents),
+      compensate: (h) => payments.release(h.id),
+    });
+
+    const lock = await ctx.step("reserve-sku", {
+      run: () => inventory.reserve(order.sku),
+      compensate: (r) => inventory.release(r.reservationId),
+    });
+
+    // If this throws, the runtime runs inventory.release(...) and then payments.release(...)
+    await ctx.step("ship", () => carrier.createLabel(order.id, lock.reservationId));
+    await ctx.step("capture", () => payments.capture(hold.id));
+  },
+);
+```
+
+A compensation receives two arguments:
+
+1. The result of its step, as it was stored.
+2. A context `{ secret, idempotencyKey }`. `secret(ref)` reads a secret as in a step. `idempotencyKey` is the same on every attempt of this compensation.
+
+If a step's function finished but its result could not be stored, the step fails and its compensation is still registered, because the effect happened. The compensation then gets `undefined` as its first argument and `resultUnavailable: true` in its context. Undo by `idempotencyKey` in that case.
+
+`ctx.onRollback(label, fn, args?)` registers a compensation that is not tied to a step. `fn` receives `args`.
+
+## What a compensation can use
+
+A rollback can run days later, after any number of restarts, so a compensation cannot be a live closure. The compiler lifts each one out of the workflow into a named function, and the runtime stores it as data:
+
+- **Captured variables are copied by value.** If a compensation reads a workflow variable, a copy of that variable is taken when the step runs and is stored with the step's result. The compensation later sees that copy, not whatever the variable holds by then.
+- **It cannot use `ctx`.** No steps, sleeps or mutates inside a compensation.
+- **It cannot assign to a workflow variable.**
+- **Everything it captures must be storable.** A captured secret value, function or class instance is refused.
+
+A compensation that breaks one of these rules is refused at compile time with `PREMIER_E111`, or `PREMIER_E301` for a capture that cannot be stored. A compensation function that reaches the runtime without having been compiled is refused with `PREMIER_E_UNCOMPILED_COMPENSATION` before its step runs.
+
+Module-level imports and functions are fine: `payments` and `inventory` above are imports, not captures.
+
+## When compensations run
+
+- **The workflow throws and nothing catches it.** All pending compensations run, newest first, and the execution ends `FAILED` with the error.
+- **The workflow is cancelled.** The same, and the execution ends `CANCELLED`.
+- **A `ctx.race` branch loses but completed.** Its compensations run immediately, while the workflow goes on.
+
+They do not run when:
+
+- **The workflow catches the error itself** and carries on. Catching is how you say you have handled it. Compensations registered so far stay pending and run only if the workflow fails later.
+- **The workflow completes.** Its compensations are never run.
+
+`ctx.continueAsNew` with compensations still pending fails with `PREMIER_E_PENDING_COMPENSATIONS`, because the new run would have no way to undo the old one's work.
+
+## Fan-out
+
+A compensation is stored in the same transaction as its step's result, inside `ctx.all`, `ctx.race` and `ctx.map` too. A branch whose step completes after a sibling already failed still gets its result and its compensation stored.
+
+Once a group has settled, its compensations are put in branch order, so the rollback order does not depend on which branch happened to finish first.
+
+In a `ctx.all` that fails, the completed branches are not compensated on the spot. Their compensations are pending like any others and run when the failure leaves the workflow.
+
+## Cancellation
+
+A cancelled workflow unwinds like one that threw, with two differences:
+
+- `catch` blocks are skipped, so a broad `catch (err)` cannot swallow a cancellation.
+- `finally` blocks run.
+
+```ts
+try {
+  const vm = await ctx.step("provision-vm", {
+    run: () => cloud.boot(),
+    compensate: (v) => cloud.destroy(v.id),
+  });
+  await ctx.waitEvent("await-ready", "ready", { timeout: "1h" });
+} catch (err) {
+  // not entered on cancellation
+} finally {
+  // entered on cancellation; it may use ctx operations, including ones that wait
+  await ctx.step("audit-stop", () => audit.log("stopped"));
+}
+```
+
+A `finally` block that runs during an unwind can sleep, wait for an event and retry with backoff, and the unwind continues afterwards. A `return` inside `finally` would replace a pending error, so the compiler refuses `return`, `break` and `continue` out of `finally` (`PREMIER_E231`).
+
+A cancellation requested while the workflow is waiting takes effect on its next turn. One requested while an earlier cancellation is still running `finally` blocks, while a rollback is already running, or after the execution ended, does nothing. Once a rollback has started it cannot be cancelled. (A first cancellation that arrives while a normally entered `finally` block is running unwinds from that point like a throw.)
+
+## Failure during a rollback
+
+- **The process dies.** The status of each compensation is a row in SQLite. After the restart the rollback continues: finished compensations are skipped, and the one that was interrupted runs again with the same `idempotencyKey`. A compensation runs at least once, so make it idempotent or pass the key to the API it calls.
+- **A compensation throws, or its handler no longer exists.** It is recorded as failed and is not retried. The remaining compensations still run. The execution ends `FAILED` with `PREMIER_E_COMPENSATION_FAILED`, and the error that started the rollback is its `cause`. Someone has to look at it: the failed compensation's work was not undone.
+- **A rollback never goes forward again.** An event that arrives late, after a timeout started the rollback, does not revive the workflow.
+
+## Deploys
+
+Which steps have a compensation, and which variables each one captures, is part of the workflow's replay hash. If you deploy a build that adds or removes a compensation, or changes what one captures, an execution started on the old build is `BLOCKED` until a compatible build is back.
+
+The body of a compensation is not part of the hash. If you edit only the body, an execution that is waiting or in the middle of a rollback is not blocked: it runs the new body against the results the old build stored. See [Deploy](/docs/deploy).

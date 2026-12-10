@@ -1,0 +1,16 @@
+[package]
+name = "premier_lock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "types.lock v1 integrity check: RFC 8785 JCS canonical form (integers only) and SHA-256"
+
+[dependencies]
+hex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

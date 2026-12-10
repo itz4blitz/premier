@@ -1,0 +1,171 @@
+---
+title: Error Codes
+description: Every diagnostic the compiler reports and every error code the runtime, the RPC route, the client and the codec use, with what each means.
+---
+
+Premier has two families of codes. Compiler diagnostics are `PREMIER_E` followed by three digits. Run-time codes are `PREMIER_E_` followed by a name. Every code on this page is emitted by the code in the repository; codes that appear only in the design documents are not listed.
+
+## Common fixes
+
+```ts title="PREMIER_E101 and PREMIER_E243"
+// Refused: a raw await, and a value that differs on every run
+const id = crypto.randomUUID();
+const res = await fetch("https://api.example.com/charges");
+
+// Accepted
+const id = ctx.uuid();
+const res = await ctx.step("charge", () => fetch("https://api.example.com/charges").then((r) => r.json()));
+```
+
+```ts title="PREMIER_E231"
+// Refused: the step changes a variable of the workflow
+const items: string[] = [];
+await ctx.step("add", () => {
+  items.push("a");
+  return true;
+});
+
+// Accepted: the step returns the new value
+let items: string[] = [];
+items = await ctx.step("add", () => [...items, "a"]);
+```
+
+```ts title="PREMIER_E112"
+// Refused: the operation is made in one place and awaited in another, or never
+const pending = ctx.step("a", () => loadA());
+ctx.step("log", () => writeLog());
+await ctx.map(items, async (item) => await ctx.step("send", () => send(item)));
+
+// Accepted: await it where it is made, or put it inline in a group
+const a = await ctx.step("a", () => loadA());
+const [b, c] = await ctx.all([ctx.step("b", () => loadB()), ctx.step("c", () => loadC())]);
+await ctx.map(items, (item) => ctx.step("send", () => send(item)));
+```
+
+The [compiler examples](/playground) show the exact output of the compiler for several of these.
+
+## Compiler diagnostics
+
+`premier check`, `premier compile` and the language server report the same list. Each diagnostic has a position and, in most cases, a suggested fix. `check` and `compile` exit 1 when there is at least one.
+
+### Things the compiler cannot compile
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E101` | A raw `await` in a workflow body that is not a `ctx` operation, or an awaited `ctx` method that does not exist (`ctx.allSettled`, `ctx.any`, ...). |
+| `PREMIER_E103` | The file has a syntax error. |
+| `PREMIER_E104` | A use of `premier.durable` that is not compiled: `export default`, a handler passed by reference, an alias, `premier.durable.fn`, or a config whose `name` is not a string literal written in the call. Also reported when a file has no workflow at all. |
+| `PREMIER_E105` | An `await` of an operation in a position that is not supported: after `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, or an un-awaited `return ctx.step(...)` inside `try`. Also an operation in a `ctx.all([...])` list that would be made before a later entry awaits another one. Fix: await the value into a `const` first. |
+| `PREMIER_E106` | A statement that is not supported in a handler: a nested function, class or enum declaration, an unusual `for..of` target, a stray `break` or `continue`. |
+| `PREMIER_E107` | The context parameter is destructured. |
+| `PREMIER_E108` | The handler is nested too deeply to compile. |
+| `PREMIER_E109` | An internal compiler error. Please report it. |
+| `PREMIER_E110` | `ctx.sleep` or `ctx.waitEvent` inside `ctx.all`, `ctx.race` or `ctx.map`. |
+| `PREMIER_E111` | A compensation that cannot be lifted out of the workflow: it uses `ctx`, or assigns to a captured variable. |
+| `PREMIER_E112` | A durable operation that is not awaited where it is made: written as a statement with no `await` (it would never run), kept in a variable, passed to a function, or made in a callback. Also an `async` function used as a branch of `ctx.all` or `ctx.race`, or as the `ctx.map` callback. Fix: `await ctx.step(...)`. To run several at once write them inline: `await ctx.all([ctx.step(...), ctx.step(...)])` or `await ctx.map(items, (item) => ctx.step("label", () => work(item)))`. For several steps per item use a `for (const item of items)` loop. `return ctx.step(...)` from the handler is allowed. |
+| `PREMIER_E113` | A function in a loop body refers to a variable declared later in the loop body, or captures a loop variable that changes in a shape the compiler cannot isolate per pass. Fix: declare the variable above the function in the loop body, move it before the loop, or copy the value into a `const` inside the loop. |
+| `PREMIER_E114` | A name the compiled state machine uses for itself (`$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg`, `$cctx`) used in a handler. Private parameters and locals of nested callbacks are allowed except `$f` (reserved everywhere) and `$c` (reserved inside compensation handlers). Also `arguments` in the handler: use the named parameters `(ctx, input)`. |
+| `PREMIER_E115` | A JavaScript expression such as `a < b > (c)` in a `.js`/`.mjs`/`.jsx` file parses as TypeScript type arguments in the compiled `.ts` output. Fix: parenthesise the comparison, e.g. `(a < b) > (c)`. |
+| `PREMIER_E204` | `this` in a workflow body, including inside an arrow function such as a step callback. A function expression or a class in between has its own `this` and is accepted. |
+| `PREMIER_E211` | `for await` in a workflow body. |
+| `PREMIER_E231` | `return`, `break` or `continue` out of a `finally` block. (The same code is used for the lint below.) |
+
+### Lints
+
+These catch common mistakes. They work on one file and follow names, not values, so code can get past them through a function call or another module. See [Secrets and security](/docs/security#6-determinism-lints).
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E202` | The workflow captures a mutable module-level binding, mutates a module-level `const`, or suspends inside the callback of an array method such as `.map()`. For the last one use `await ctx.map(items, (item) => ctx.step("label", () => work(item)))`, or a `for (const item of items)` loop. |
+| `PREMIER_E221` | A direct `fetch()`, a timer, `for..in`, or a `Promise.race`-style call in a workflow body. |
+| `PREMIER_E231` | A step assigns to, updates, deletes from or mutates a variable of the workflow. |
+| `PREMIER_E240` | `eval` or `new Function`. |
+| `PREMIER_E241` | `with`. |
+| `PREMIER_E243` | `Date.now()`, `new Date()`, `Math.random()` or `crypto.randomUUID()` in a workflow body. |
+| `PREMIER_E301` | A secret value, or something else that cannot be stored, is live across a wait, enters a `catch` or `finally`, is captured by a compensation, or is returned from a step. |
+| `PREMIER_E303` | Constant SQL that touches `_premier_*`, `__cf_*` or `sqlite_*` tables, or a use of `ctx.storage.sql`. |
+| `PREMIER_E304` | TypeScript `private` or `protected` on a class that extends `RpcTarget`. |
+| `PREMIER_E506` | Constant SQL in a `ctx.mutate` callback that is not a single `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX` or `DROP INDEX`. |
+
+## Run-time codes
+
+### Inside a workflow
+
+These are thrown into the workflow, or end it. They appear as `error.code` on the execution snapshot.
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E_WAIT_TIMEOUT` | A `ctx.waitEvent` timeout passed. Thrown into the workflow; you can catch it. |
+| `PREMIER_E221` | A top-level step changed the workflow's variables in place. The step fails. |
+| `PREMIER_E_WAIT_IN_BRANCH` | A sleep or event wait was reached inside `ctx.all`, `ctx.race` or `ctx.map`. |
+| `PREMIER_E_RETRY_BACKOFF_IN_BRANCH` | A step with `retry.backoffMs` ran inside a fan-out group. |
+| `PREMIER_E_AI_BUDGET_EXCEEDED` | A `durableGenerate` reservation would take the execution over its AI budget. |
+| `PREMIER_E_UNCOMPILED_COMPENSATION` | A step was given a compensation function that the compiler did not lift. |
+| `PREMIER_E_UNCOMPILED_FRAME` | A `ctx` operation was awaited in code that was not compiled. |
+| `PREMIER_E_OP_NOT_AWAITED` | A durable operation was created (for example through an alias or helper) and never awaited or returned from `ctx.all`/`ctx.race`/`ctx.map`, or a non-operation value was passed as a fan-out branch. |
+| `PREMIER_E_PENDING_COMPENSATIONS` | `ctx.continueAsNew` was called while compensations were pending. |
+| `PREMIER_E_CDE_*` | A value could not be encoded or decoded. For example `PREMIER_E_CDE_UNSUPPORTED_TYPE` for a class instance, `PREMIER_E_CDE_SECRET_FORBIDDEN` for a `Secret`. |
+
+### How an execution ended or stopped
+
+| Code | Status | Meaning |
+| :--- | :--- | :--- |
+| `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | A compensation threw or its handler was missing. The original error is the `cause`. |
+| `PREMIER_E_COMPENSATION_HANDLER_MISSING` | | The reason recorded on a compensation whose handler no longer exists. |
+| `PREMIER_E_TURN_FAILED` | `FAILED` | A turn failed eight times in a row for a reason outside the workflow. The last error is the `cause`. |
+| `PREMIER_E_VERSION_MISMATCH` | `BLOCKED` | The deployed build cannot resume what an earlier build stored. Nothing ran. |
+| `PREMIER_E_WORKFLOW_NOT_REGISTERED` | `BLOCKED` | The cell has no workflow with the execution's name. Nothing ran. |
+
+### Starting a cell
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E_SCHEMA_NEWER` | The database was written by a newer build than the one running. |
+| `PREMIER_E_SCHEMA_WATERMARK` | The stored schema version is not readable. |
+| `PREMIER_E_WS_ATTACHMENT_LIMIT` | A WebSocket attachment passed to `acceptChannelSocket` is larger than 1536 bytes. |
+
+### The RPC route
+
+A request that fails authentication gets status 401 and `{ error: { code, message } }`:
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E_RPC_AUTH_REQUIRED` | The cell has no key ring. |
+| `PREMIER_E_RPC_AUTH_MISSING` | A signature header is missing. |
+| `PREMIER_E_RPC_AUTH_EXPIRED` | The timestamp is outside the 60-second window. |
+| `PREMIER_E_RPC_AUTH_KID` | Unknown key id. |
+| `PREMIER_E_RPC_AUTH_SIG` | The signature does not match this request and this cell. |
+| `PREMIER_E_RPC_REPLAY` | The nonce was already used. |
+| `PREMIER_E_RPC_AUTH` | The request could not be verified for another reason. |
+
+Other failures:
+
+| Code | Status | Meaning |
+| :--- | :--- | :--- |
+| `PREMIER_E_RPC_BODY_TOO_LARGE` | 413 | The body is larger than `maxRpcBodyBytes` (default 1 MiB). It is not read in full. |
+| `PREMIER_E_RPC_BODY` | 400 | The body is not an array of calls. |
+| `PREMIER_E_RPC_BATCH_TOO_LARGE` | 400 | The request carries more than 100 calls. None of them ran. |
+| `PREMIER_E_RPC_RESPONSE` | 500 | Every call ran, but the response as a whole could not be encoded. |
+| `PREMIER_E_RPC_METHOD` | per call | Unknown method. |
+| `PREMIER_E_RPC_ARGS` | per call | A required argument is missing or not a string, or `idempotencyKey` is not a non-empty string. |
+| `PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED` | per call | The `idempotencyKey` was already used for a different method or different arguments. The call did not run. |
+| `PREMIER_E_UNKNOWN_WORKFLOW` | per call | `premier.start` names a workflow the cell does not have. |
+| `PREMIER_E_EXECUTION_EXISTS` | per call | `premier.start` with an execution id that already exists in the cell. |
+| `PREMIER_E_EXECUTION_NOT_FOUND` | per call | `premier.deliverEvent` for an execution id the cell does not have. |
+| `PREMIER_E_RPC_RESULT` | per call | The method ran, but its result could not be sent back. |
+
+### The client
+
+`@premier/client` rejects with a `PremierRpcError`. Besides the codes above, which it passes through, it uses:
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E_VALIDATION` | `inputSchema` or `outputSchema` rejected the value. `issues` has the details. |
+| `PREMIER_E_ABORTED` | The `signal` aborted the call. |
+| `PREMIER_E_RPC_ARGS` | More than one argument, or an argument that cannot be sent as JSON. |
+| `PREMIER_E_HTTP` | The server answered with an error status and no code. |
+| `PREMIER_E_RPC` | The server sent no result for the call. |
+
+### Sealed references
+
+`sealRef` and `verifySealedRef` throw an `Error` whose message starts with the code: `PREMIER_E_SEALED_REF_KID`, `_EXPIRY`, `_INVALID`, `_MALFORMED`, `_ENVELOPE`, `_UNKNOWN_KID`, `_TAMPERED`, `_EXPIRED`. See [Secrets and security](/docs/security#4-sealedref-a-signed-token-not-an-encrypted-one).

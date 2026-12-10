@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// @premier/ai - Split-plane durable LLM steps with exact integer usd_nanos 2-phase Reserve->Settle (ADR-0020)
+
+import { DurableOp, type DurableContext, type DurablePromise, type Secret, type SecretRef } from "@premier/core";
+
+export interface DurableGenerateProviderContext<T = unknown> extends DurableGenerateOptions<T> {
+  secret: (ref: SecretRef) => Secret<string>;
+  signal: AbortSignal;
+}
+
+export interface DurableGenerateOptions<T = unknown> {
+  model?: string;
+  prompt?: string;
+  schema?: unknown;
+  maxCostNanos?: bigint;
+  /** Makes the model call. It gets these options with `model`, `maxCostNanos`, `secret`, and `signal` filled in; a cost it does not report is booked at `maxCostNanos`. */
+  provider?: (opts: DurableGenerateProviderContext<T>) => Promise<{ output?: T; costNanos?: bigint } | T>;
+}
+
+export function durableGenerate<T = unknown>(
+  _ctx: DurableContext,
+  label: string,
+  opts: DurableGenerateOptions<T> = {},
+): DurablePromise<T> {
+  const maxCostNanos = opts.maxCostNanos ?? 500_000_000n;
+  return new DurableOp<T>("durableGenerate", {
+    label,
+    maxCostNanos,
+    opts: { ...opts, model: opts.model ?? "claude-sonnet-4-5", maxCostNanos },
+  });
+}

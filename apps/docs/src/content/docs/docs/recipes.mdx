@@ -1,0 +1,159 @@
+---
+title: Recipes
+description: "Four workflows written with Premier: an onboarding sequence, failed-payment follow-up, provisioning with rollback, and an approval flow around a model call."
+---
+
+Four multi-step flows, each as one workflow. Every example passes `premier check`. The helpers they call (`sendEmail`, `db`, `stripe`, `workspaces`, `mailer`, `callModel`) are your own code and are not shown.
+
+## 1. A 14-day onboarding sequence
+
+Three emails over fourteen days, two of them conditional. The position in the sequence is the workflow's stored frame, not a column you maintain:
+
+```ts title="src/onboarding.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const onboarding = premier.durable(
+  { name: "onboarding" },
+  async (ctx: DurableContext, user: { id: string; email: string }) => {
+    const resendKey = ctx.secret("RESEND_KEY");
+
+    await ctx.step("welcome", ({ secret }) =>
+      sendEmail(secret(resendKey), user.email, "welcome"),
+    );
+
+    // The frame is stored and an alarm is set for three days from now
+    await ctx.sleep("wait-day-3", "3d");
+
+    const hasProject = await ctx.step("check-activated", () =>
+      db.userHasProject(user.id),
+    );
+    if (!hasProject) {
+      await ctx.step("nudge", ({ secret }) =>
+        sendEmail(secret(resendKey), user.email, "need-help"),
+      );
+    }
+
+    await ctx.sleep("wait-trial-end", "11d");
+
+    const upgraded = await ctx.step("check-paid", () => db.isPaidUser(user.id));
+    if (!upgraded) {
+      await ctx.step("trial-ended", ({ secret }) =>
+        sendEmail(secret(resendKey), user.email, "trial-ended"),
+      );
+    }
+  },
+);
+```
+
+## 2. Following up a failed payment
+
+Start this when your payment provider reports a failed invoice. Your webhook handler delivers a `payment-succeeded` event with `premier.deliverEvent` when the customer pays. A `ctx.waitEvent` whose timeout passes throws, and the workflow catches that to move on:
+
+```ts title="src/dunning.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const paymentDunning = premier.durable(
+  { name: "payment-dunning" },
+  async (ctx: DurableContext, sub: { orgId: string; email: string }) => {
+    await ctx.step("warn-1", () => sendBillingAlert(sub.email, "Card failed"));
+
+    // Wait up to three days for the payment-succeeded event
+    try {
+      await ctx.waitEvent("wait-paid-1", "payment-succeeded", { timeout: "3d" });
+      return { recovered: true };
+    } catch {
+      await ctx.step("warn-2", () =>
+        sendBillingAlert(sub.email, "Final notice: 3 days left"),
+      );
+    }
+
+    try {
+      await ctx.waitEvent("wait-paid-2", "payment-succeeded", { timeout: "3d" });
+      return { recovered: true };
+    } catch {
+      await ctx.step("pause-org", () => pauseWorkspace(sub.orgId));
+      return { recovered: false };
+    }
+  },
+);
+```
+
+## 3. Provisioning with rollback
+
+Create a customer, create a workspace, send an invitation. If a later step fails for good, the compensations of the earlier ones run in reverse order:
+
+```ts title="src/provision.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const provisionWorkspace = premier.durable(
+  { name: "provision-workspace" },
+  async (ctx: DurableContext, req: { orgName: string; ownerEmail: string }) => {
+    const stripeKey = ctx.secret("STRIPE_KEY");
+
+    const customer = await ctx.step("create-stripe-customer", {
+      run: ({ secret }) => stripe.createCustomer(secret(stripeKey), req.ownerEmail),
+      compensate: (c, { secret }) => stripe.deleteCustomer(secret(stripeKey), c.id),
+    });
+
+    const workspace = await ctx.step("create-workspace", {
+      run: () => workspaces.create(req.orgName, customer.id),
+      compensate: (w) => workspaces.destroy(w.id),
+    });
+
+    // If all three attempts fail, the workspace is destroyed and then the customer is deleted.
+    await ctx.step("send-invite", {
+      retry: { maxAttempts: 3, backoffMs: 500 },
+      run: () => mailer.sendOwnerInvite(req.ownerEmail, workspace.url),
+    });
+
+    return { workspaceId: workspace.id, customerId: customer.id };
+  },
+);
+```
+
+## 4. An approval flow around a model call
+
+Score a refund request with a model call, place a hold, wait up to seven days for a person to approve, and release the hold if they decline or nobody answers. `callModel` is your function that calls the model: Premier stores its output and counts its reported cost, and does not call a model itself.
+
+```ts title="src/refund-agent.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+import { durableGenerate } from "@premier/ai";
+import { callModel, stripe } from "./lib.ts";
+
+export const refundAgent = premier.durable(
+  { name: "refund-agent" },
+  async (ctx: DurableContext, req: { orderId: string; amountCents: number }) => {
+    const stripeKey = ctx.secret("STRIPE_KEY");
+
+    // maxCostNanos is reserved against the execution's budget before callModel runs
+    const risk = await durableGenerate<{ score: number; summary: string }>(
+      ctx,
+      "assess-risk",
+      {
+        prompt: `Score refund risk for order ${req.orderId} (${req.amountCents / 100})`,
+        maxCostNanos: 250_000_000n,
+        provider: callModel,
+      },
+    );
+
+    const hold = await ctx.step("hold-funds", {
+      run: ({ idempotencyKey, secret }) =>
+        stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
+      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.holdId),
+    });
+
+    // Nothing runs while it waits. After seven days the wait throws and the hold is released.
+    const decision = await ctx.waitEvent<{ approved: boolean }>(
+      "await-manager",
+      "manager-approval",
+      { timeout: "7d" },
+    );
+    if (!decision.approved) throw new Error("Manager declined");
+
+    await ctx.step("capture", ({ secret }) =>
+      stripe.capture(secret(stripeKey), hold.holdId),
+    );
+    return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
+  },
+);
+```

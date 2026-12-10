@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// DO SQLite runtime schema and its versioned migrations (ADR-0010, ADR-0017)
+// Uses synchronous ctx.storage.kv("_premier:schema_watermark") - never unsupported DO SQLite pragmas!
+
+export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
+
+export interface DoStorageAdapter {
+  kv: {
+    get(key: string): unknown;
+    put(key: string, value: unknown): void;
+    delete(key: string): void;
+  };
+  exec(sql: string): void;
+  run(sql: string, params?: unknown[]): unknown;
+  get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
+  all(sql: string, params?: unknown[]): Record<string, unknown>[];
+  setAlarm(tsMs: number): void;
+  transactionSync<T>(fn: () => T): T;
+}
+
+export const RUNTIME_CORE_DDL = `
+CREATE TABLE IF NOT EXISTS _premier_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_executions (
+  execution_id      TEXT PRIMARY KEY,
+  durable_name      TEXT NOT NULL,
+  bundle_hash       TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'RUNNING',
+  active_generation INTEGER NOT NULL DEFAULT 1,
+  result_cde        BLOB,
+  error_cde         BLOB,
+  wake_count        INTEGER NOT NULL DEFAULT 0,
+  created_at_ms     INTEGER NOT NULL,
+  updated_at_ms     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_fibers (
+  fiber_id      TEXT NOT NULL,
+  execution_id  TEXT NOT NULL,
+  parent_id     TEXT,
+  status        TEXT NOT NULL DEFAULT 'READY',
+  pc            INTEGER NOT NULL DEFAULT 0,
+  loop_iter     INTEGER NOT NULL DEFAULT 0,
+  rng_seq       INTEGER NOT NULL DEFAULT 0,
+  fencing_token INTEGER NOT NULL DEFAULT 1,
+  res_slot      TEXT,
+  wait_kind     TEXT,
+  wait_label    TEXT,
+  wait_event    TEXT,
+  wake_at_ms    INTEGER,
+  slots_cde     BLOB NOT NULL,
+  pending_comp  TEXT,
+  PRIMARY KEY (execution_id, fiber_id)
+);
+
+CREATE TABLE IF NOT EXISTS _premier_steps (
+  execution_id    TEXT NOT NULL,
+  fiber_id        TEXT NOT NULL,
+  step_key        TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  status          TEXT NOT NULL,
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  result_cde      BLOB,
+  error_cde       BLOB,
+  PRIMARY KEY (execution_id, fiber_id, step_key)
+);
+
+CREATE TABLE IF NOT EXISTS _premier_compensations (
+  comp_seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  execution_id    TEXT NOT NULL,
+  fiber_id        TEXT NOT NULL,
+  label           TEXT NOT NULL,
+  handler_name    TEXT NOT NULL,
+  args_cde        BLOB NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'PENDING'
+);
+
+CREATE TABLE IF NOT EXISTS _premier_events (
+  event_seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+  execution_id  TEXT NOT NULL,
+  event_key     TEXT NOT NULL,
+  visible_gen   INTEGER NOT NULL DEFAULT 1,
+  consumed      INTEGER NOT NULL DEFAULT 0,
+  payload_cde   BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_ai_ledger (
+  entry_id        TEXT PRIMARY KEY,
+  execution_id    TEXT NOT NULL,
+  label           TEXT NOT NULL,
+  status          TEXT NOT NULL,
+  reserved_nanos  TEXT NOT NULL,
+  settled_nanos   TEXT NOT NULL DEFAULT '0',
+  created_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_generations (
+  execution_id  TEXT NOT NULL,
+  generation    INTEGER NOT NULL,
+  archived_at   INTEGER NOT NULL,
+  PRIMARY KEY (execution_id, generation)
+);
+
+CREATE TABLE IF NOT EXISTS _premier_timers (
+  timer_id      TEXT PRIMARY KEY,
+  execution_id  TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  due_at_ms     INTEGER NOT NULL,
+  payload_cde   BLOB,
+  fired         INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS _premier_idempotency (
+  idempotency_key TEXT PRIMARY KEY,
+  method          TEXT NOT NULL,
+  result_cde      BLOB NOT NULL,
+  created_at_ms   INTEGER NOT NULL,
+  expires_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_rpc_nonces (
+  nonce         TEXT PRIMARY KEY,
+  expires_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_rate_limits (
+  rate_key      TEXT PRIMARY KEY,
+  tat_ms        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS _premier_channel_log (
+  seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_name  TEXT NOT NULL,
+  payload_cde   BLOB NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_timers_due
+  ON _premier_timers (due_at_ms ASC)
+  WHERE fired = 0;
+
+CREATE INDEX IF NOT EXISTS idx_events_unconsumed
+  ON _premier_events (execution_id, event_key, event_seq, visible_gen)
+  WHERE consumed = 0;
+
+CREATE INDEX IF NOT EXISTS idx_comp_pending
+  ON _premier_compensations (execution_id, comp_seq DESC)
+  WHERE status = 'PENDING';
+`;
+
+export type Migration = (storage: DoStorageAdapter) => void;
+
+// To change the schema, append a step (e.g. `(s) => s.exec("ALTER TABLE _premier_steps ADD COLUMN x TEXT")`); never edit or reorder an earlier one.
+export const MIGRATIONS: readonly Migration[] = [
+  (s) => s.exec(RUNTIME_CORE_DDL),
+  // Sagas: a compensation keeps what its compiled handler captured and a key that makes registering it idempotent; a fiber keeps the throw it is unwinding.
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_compensations ADD COLUMN comp_key TEXT;
+ALTER TABLE _premier_compensations ADD COLUMN captures_cde BLOB;
+ALTER TABLE _premier_compensations ADD COLUMN error_cde BLOB;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_comp_key ON _premier_compensations (execution_id, comp_key);
+ALTER TABLE _premier_fibers ADD COLUMN unwind_cde BLOB;
+`),
+  // Deploy safety: the replay hash of the build whose frame layout the execution's rows were written with. NULL on rows older than this step.
+  (s) => s.exec(`ALTER TABLE _premier_executions ADD COLUMN replay_plan_hash TEXT;`),
+  // A turn that threw: how many in a row, and when the alarm tries the next one (NULL while none is owed).
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_executions ADD COLUMN drive_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN retry_at_ms INTEGER;
+`),
+  // What is due or cut off is found through an index, not by reading every execution the cell ever ran; an RPC
+  // idempotency key remembers the call it was used for; a compensation knows when its step's result could not be kept.
+  (s) =>
+    s.exec(`
+CREATE INDEX IF NOT EXISTS idx_fibers_status ON _premier_fibers (status, wake_at_ms);
+CREATE INDEX IF NOT EXISTS idx_exec_retry ON _premier_executions (retry_at_ms) WHERE retry_at_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_exec_blocked ON _premier_executions (status) WHERE status = 'BLOCKED';
+CREATE INDEX IF NOT EXISTS idx_premier_rpc_nonces_exp ON _premier_rpc_nonces (expires_at_ms);
+ALTER TABLE _premier_idempotency ADD COLUMN args_hash TEXT;
+ALTER TABLE _premier_compensations ADD COLUMN no_result INTEGER NOT NULL DEFAULT 0;
+`),
+];
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** Bring the database up to `migrations.length`: the missing steps run in order in one transaction. Returns whether any ran. */
+export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: readonly Migration[] = MIGRATIONS): boolean {
+  const current = storage.kv.get(SCHEMA_WATERMARK_KEY) ?? 0;
+  if (current === migrations.length) return false;
+  if (typeof current !== "number" || !Number.isInteger(current) || current < 0) {
+    throw Object.assign(new Error(`PREMIER_E_SCHEMA_WATERMARK: unreadable schema version ${String(current)}`), { code: "PREMIER_E_SCHEMA_WATERMARK" });
+  }
+  // Written by newer code: running would use tables this build does not know, and stamping would hide that.
+  if (current > migrations.length) {
+    throw Object.assign(
+      new Error(`PREMIER_E_SCHEMA_NEWER: database is at schema version ${current}, this build knows up to ${migrations.length}`),
+      { code: "PREMIER_E_SCHEMA_NEWER" },
+    );
+  }
+  storage.transactionSync(() => {
+    for (let v = current; v < migrations.length; v++) migrations[v](storage);
+    storage.kv.put(SCHEMA_WATERMARK_KEY, migrations.length);
+  });
+  return true;
+}

@@ -1,0 +1,60 @@
+---
+title: Why Premier?
+description: How resuming from a compiled checkpoint differs from a job queue and from replay, what Premier does today, and when not to use it.
+---
+
+import ReplayVsBookmark from "../../../components/ReplayVsBookmark.astro";
+
+There are two common ways to make a multi-step backend flow survive restarts:
+
+1. **A job queue and a database.** Each step is a job. The flow's position lives in a status column, and a poller or a chain of jobs moves it forward. Waiting, undoing and deduplicating are code you write.
+2. **A replay-based workflow engine.** You write the flow as code. To wake a workflow, the engine runs the function again from the top and feeds it the recorded results of the steps that already finished. The code has to be deterministic, and a changed workflow has to stay compatible with the recorded history.
+
+Premier does a third thing: it compiles the function into a state machine ahead of time and stores the machine's state at each checkpoint. A wake-up loads that state and continues.
+
+## Checkpoint resume and replay
+
+The animation below shows the order of events in each design. It is an illustration, not a benchmark:
+
+<ReplayVsBookmark />
+
+What follows from the design, and is covered by tests in the repository:
+
+- A wake-up does not visit earlier steps. It reads the stored frame (a program counter and the variables that are still live) and runs from there.
+- Variables that are no longer needed are deleted from the frame before it is stored, so the frame does not grow with the number of finished steps.
+- Code between two checkpoints can run more than once: if the process dies before the next checkpoint commits, that stretch runs again. Side effects belong inside `ctx.step`, whose result is stored once.
+
+What does not follow automatically:
+
+- Changing a workflow while executions are waiting is still a compatibility question. Premier answers it with a hash of the checkpoint layout. See [Deploy](/docs/deploy). There is no migration of stored state from one layout to another.
+- The compiler flags `Date.now()`, `Math.random()` and similar calls in a workflow, but these are lints with limits. See [Secrets and security](/docs/security).
+
+## What Premier has today
+
+1. **Checkpoints and your own SQL in one transaction.** `ctx.mutate` runs SQL against the cell's SQLite database in the same transaction that stores the checkpoint, so the write and the workflow's progress commit together.
+2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime runs the compensations of finished steps in reverse order, and the rollback itself survives a restart. See [Undo and rollback](/docs/sagas).
+3. **A test harness with a simulated clock.** `@premier/testing` runs the real runtime in Node. `verifyCrashSafety` crashes a workflow at three points around each step you name and checks that it still ends with the same result. See [Testing](/docs/testing).
+4. **A deploy check.** `premier inspect <new> --diff <previous>` reports whether a new build can resume what the previous one stored. At run time an execution that does not match its build is blocked instead of run.
+
+## Comparison of the approaches
+
+This table compares designs, not products. The Premier column lists only what is implemented.
+
+| | Queue and database | Replay-based engine | Premier today |
+| :--- | :--- | :--- | :--- |
+| **How a flow resumes** | A job handler reads a status column | The function runs again against recorded history | The state machine continues from a stored frame |
+| **Where progress lives** | Your tables | The engine's history store | Rows in the cell's SQLite database |
+| **Your data and the flow's progress** | Committed separately unless you build it | Committed separately | `ctx.mutate` commits both in one transaction, for data in the cell's SQLite |
+| **Changing code while flows wait** | You handle it | Version markers in workflow code | Replay hash; mismatched executions are blocked, no migration |
+| **Undo** | Hand-written | Hand-written or a saga helper | `compensate` on a step, reverse order |
+| **Languages** | Any | Depends on the engine | TypeScript only |
+| **Maturity** | Established | Established | Early v0.1, not published |
+
+## When not to use Premier
+
+- **You need something that runs in production today.** Premier is early and unpublished. Use an established engine.
+- **Your services are not TypeScript.** Premier compiles TypeScript only.
+- **You only need fire-and-forget jobs.** One webhook or one image resize with no state between steps is simpler on a plain queue.
+- **You cannot run on Cloudflare.** Durable Objects are the only production target. Self-hosting is a design document, not code.
+- **Your workflow data must live in a shared relational database.** Premier keeps state per cell. `ctx.mutate` covers the cell's own SQLite, not an external database.
+- **You need long CPU-heavy jobs.** A step runs inside a Durable Object and is bound by its limits. Call out to a service built for that work from a step.

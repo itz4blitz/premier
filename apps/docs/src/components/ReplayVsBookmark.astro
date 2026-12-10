@@ -1,0 +1,207 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Side-by-side illustration of replay and checkpoint resume. It is an animation, not a measurement.
+---
+
+<div class="pm-rvb not-content" data-rvb>
+  <div class="pm-rvb-head">
+    <span class="pm-rvb-title">A paused workflow wakes up at step 50 (illustration, not a benchmark)</span>
+    <button type="button" class="pm-rvb-run" data-rvb-run>Play &rarr;</button>
+  </div>
+
+  <div class="pm-rvb-cols">
+    <div class="pm-rvb-col">
+      <div class="pm-rvb-label">
+        <strong>Replay</strong>
+        <span>The function runs again against its recorded history</span>
+      </div>
+      <div class="pm-rvb-track" data-track-replay>
+        <span class="pm-chip" data-r="1">Step 1 (from history)</span>
+        <span class="pm-chip" data-r="2">Step 2 (from history)</span>
+        <span class="pm-chip" data-r="3">... Steps 3 to 49</span>
+        <span class="pm-chip" data-r="4">Run Step 50</span>
+      </div>
+      <p class="pm-rvb-note" data-note-replay>
+        The function starts from the top. Finished steps return their recorded results until it reaches step 50.
+      </p>
+    </div>
+
+    <div class="pm-rvb-col pm-rvb-premier">
+      <div class="pm-rvb-label">
+        <strong>Premier (checkpoint resume)</strong>
+        <span>Compiled state machine</span>
+      </div>
+      <div class="pm-rvb-track" data-track-premier>
+        <span class="pm-chip" data-p="1">Load the stored frame</span>
+        <span class="pm-chip" data-p="2">Continue at step 50</span>
+      </div>
+      <p class="pm-rvb-note" data-note-premier>
+        The stored frame holds the program counter and the variables that are still live. The state machine continues at step 50.
+      </p>
+    </div>
+  </div>
+</div>
+
+<script>
+  function bindRvb() {
+    document.querySelectorAll<HTMLElement>("[data-rvb]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const btn = root.querySelector<HTMLButtonElement>("[data-rvb-run]");
+      const rChips = Array.from(root.querySelectorAll<HTMLElement>("[data-r]"));
+      const pChips = Array.from(root.querySelectorAll<HTMLElement>("[data-p]"));
+      const rNote = root.querySelector<HTMLElement>("[data-note-replay]");
+      const pNote = root.querySelector<HTMLElement>("[data-note-premier]");
+      let busy = false;
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+      btn?.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        rChips.forEach((c) => c.classList.remove("lit", "done"));
+        pChips.forEach((c) => c.classList.remove("lit", "done"));
+
+        // The delays below are for the animation only
+        pChips[0]?.classList.add("lit");
+        rChips[0]?.classList.add("lit");
+        if (pNote) pNote.textContent = "Reading the stored frame...";
+        if (rNote) rNote.textContent = "Running from the top: step 1 returns its recorded result...";
+        await wait(320);
+
+        pChips[0]?.classList.replace("lit", "done");
+        pChips[1]?.classList.add("lit");
+        if (pNote) pNote.textContent = "Continuing at step 50. Steps 1 to 49 are not visited.";
+
+        rChips[0]?.classList.replace("lit", "done");
+        rChips[1]?.classList.add("lit");
+        if (rNote) rNote.textContent = "Step 2 returns its recorded result...";
+        await wait(450);
+
+        pChips[1]?.classList.replace("lit", "done");
+        if (pNote) pNote.textContent = "Done.";
+
+        rChips[1]?.classList.replace("lit", "done");
+        rChips[2]?.classList.add("lit");
+        if (rNote) rNote.textContent = "Steps 3 to 49 return their recorded results...";
+        await wait(650);
+
+        rChips[2]?.classList.replace("lit", "done");
+        rChips[3]?.classList.add("lit");
+        if (rNote) rNote.textContent = "Reached step 50. Done.";
+        await wait(450);
+
+        rChips[3]?.classList.replace("lit", "done");
+        busy = false;
+      });
+    });
+  }
+  bindRvb();
+  document.addEventListener("astro:page-load", bindRvb);
+</script>
+
+<style>
+  .pm-rvb {
+    margin: 1.5rem 0;
+    padding: 1.2rem;
+    border-radius: 12px;
+    background: #0d0d12;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .pm-rvb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .pm-rvb-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #fafafa;
+  }
+  .pm-rvb-run {
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid rgba(124, 107, 255, 0.5);
+    background: rgba(124, 107, 255, 0.14);
+    color: #e4e0ff;
+    transition: background 0.15s;
+  }
+  .pm-rvb-run:hover {
+    background: rgba(124, 107, 255, 0.26);
+  }
+  .pm-rvb-cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 720px) {
+    .pm-rvb {
+      padding: 14px;
+    }
+    .pm-rvb-cols {
+      grid-template-columns: 1fr;
+    }
+    .pm-rvb-run {
+      min-height: 38px;
+    }
+  }
+  .pm-rvb-col {
+    padding: 14px;
+    border-radius: 9px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pm-rvb-premier {
+    border-color: rgba(124, 107, 255, 0.35);
+    background: rgba(124, 107, 255, 0.05);
+  }
+  .pm-rvb-label strong {
+    display: block;
+    font-size: 13.5px;
+    color: #fafafa;
+  }
+  .pm-rvb-label span {
+    display: block;
+    font-size: 11.5px;
+    color: #8b8b96;
+  }
+  .pm-rvb-track {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pm-chip {
+    font-family: var(--sl-font-mono);
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: #181822;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    color: #a1a1aa;
+    transition: border-color 0.18s, background 0.18s, color 0.18s;
+  }
+  .pm-chip.lit {
+    border-color: #7c6bff;
+    background: rgba(124, 107, 255, 0.22);
+    color: #ffffff;
+  }
+  .pm-chip.done {
+    border-color: rgba(110, 231, 183, 0.45);
+    background: rgba(110, 231, 183, 0.1);
+    color: #6ee7b7;
+  }
+  .pm-rvb-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #a1a1aa;
+  }
+</style>

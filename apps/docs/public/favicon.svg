@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="f-plat" x1="34" y1="14" x2="72" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#D4D4DC" />
+      <stop offset="100%" stop-color="#9A9AA6" />
+    </linearGradient>
+    <linearGradient id="f-prism" x1="56" y1="64" x2="94" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4338CA" />
+      <stop offset="55%" stop-color="#6D5EF8" />
+      <stop offset="100%" stop-color="#A78BFA" />
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#09090B" />
+  <g transform="translate(64 64) scale(0.86) translate(-64 -64)">
+    <path
+      d="M 64 14 L 94 31.3 L 78 40.6 L 64 32.5 L 50 40.6 L 50 104.8 L 34 114 L 34 31.3 Z"
+      fill="url(#f-plat)"
+    />
+    <path
+      d="M 94 37.7 L 94 69.8 L 64 87.1 L 55.5 82.2 L 55.5 63.7 L 64 68.6 L 78 60.5 L 78 47.0 Z"
+      fill="url(#f-prism)"
+      stroke="#C4B5FD"
+      stroke-width="2.2"
+      stroke-linejoin="miter"
+    />
+  </g>
+</svg>

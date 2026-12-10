@@ -1,0 +1,102 @@
+---
+title: What is Premier?
+description: What Premier is, what it does today, and how it sits next to the app you already have.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import StackBeforeAfter from "../../../components/StackBeforeAfter.astro";
+
+<Aside type="caution" title="Early v0.1">
+Premier is not published to npm and has not run in production. You try it from a clone of the repository. See the [quickstart](/docs/quickstart). Pages on this site say what the code does today and mark what is only planned.
+</Aside>
+
+Premier is a compiler and a runtime for long-running TypeScript functions. You write an `async` function that calls `ctx.step`, `ctx.sleep` and `ctx.waitEvent`. The compiler turns it into a state machine. The runtime stores that machine's live variables in SQLite at each checkpoint.
+
+When the function waits, nothing stays running: its state is stored and an alarm is set. When the timer fires or the event arrives, the function continues from the checkpoint. If a later step fails, the runtime runs the `compensate` functions of the steps that already finished, in reverse order.
+
+## The problem it addresses
+
+A flow that spans several API calls and a multi-day wait usually ends up as a status column, a cron job and hand-written cleanup code. With Premier the same flow is one function:
+
+<StackBeforeAfter />
+
+## Next to your existing app
+
+Premier does not replace your web framework or your database. Your server starts a workflow and delivers events to it with signed HTTP requests:
+
+```ts title="app/api/signup/route.ts"
+import { createPremierClient } from "@premier/client";
+import { signRpcRequest } from "@premier/runtime";
+
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  // A cell rejects every request that is not signed with a key from its key ring
+  headers: (req) =>
+    signRpcRequest({
+      ...req,
+      cellId: "default",
+      kid: "k1",
+      secret: process.env.PREMIER_RPC_KEY!,
+      tsMs: Date.now(),
+      nonce: crypto.randomUUID(),
+    }),
+});
+
+export async function POST(req: Request) {
+  const { userId, email } = await req.json();
+
+  // Resolves after the workflow's first turn, when it has reached its first wait
+  await premier.call(
+    "premier.start",
+    [{ executionId: `onboard:${userId}`, workflow: "onboarding", input: { userId, email } }],
+    { idempotencyKey: `onboard:${userId}` },
+  );
+
+  return Response.json({ ok: true });
+}
+```
+
+And the workflow it starts:
+
+```ts title="src/onboarding.cell.ts"
+import { premier, type DurableContext } from "@premier/core";
+
+export const onboarding = premier.durable(
+  { name: "onboarding" },
+  async (ctx: DurableContext, user: { userId: string; email: string }) => {
+    await ctx.step("welcome-email", () => sendWelcomeEmail(user.email));
+
+    // State is stored and an alarm is set. Three days later the function continues here.
+    await ctx.sleep("day-3-wait", "3d");
+
+    const activated = await ctx.step("check-setup", () => hasCompletedSetup(user.userId));
+    if (!activated) {
+      await ctx.step("nudge-email", () => sendSetupNudge(user.email));
+    }
+
+    await ctx.sleep("trial-end", "11d");
+    await ctx.step("upgrade-prompt", () => sendUpgradePrompt(user.email));
+  },
+);
+```
+
+`sendWelcomeEmail` and the other helpers are your own functions.
+
+## The three parts
+
+1. **Compiler.** A Rust binary (`premier check`, `premier compile`, `premier inspect`). It reads `premier.durable(...)` declarations, turns each `await ctx.*` into a checkpoint, and reports a set of lints, for example a secret value held across a wait. What it cannot compile it refuses with a diagnostic.
+2. **Runtime.** `@premier/runtime` runs the compiled state machine inside a cell: one Cloudflare Durable Object with its own SQLite database and one alarm. Checkpoints, step results, pending compensations and timers are rows in that database.
+3. **Test harness.** `@premier/testing` runs the same runtime in Node on `node:sqlite`, with a clock you advance by hand and hooks that simulate a crash or a cold start.
+
+## What is not there yet
+
+- No npm release. No `premier dev` or `premier deploy` command.
+- The example Worker is tested in workerd through miniflare. `cf dev` and `cf deploy` are not run by the project's tests.
+- Only Cloudflare Durable Objects are a production target. Self-hosting is a design document.
+- Checks that need TypeScript types, state migrations between versions, schedules, WebSocket channels reachable from the client, and most of what the design documents describe are not implemented. The [README](https://github.com/itz4blitz/premier#what-works-what-is-partial-what-is-planned) has the full list.
+
+## Where to go next
+
+- [Quickstart](/docs/quickstart): run the scaffolded project from a clone.
+- [Why Premier?](/docs/why-premier): how checkpoint resume differs from replay, and when not to use this.
+- [Where does it run?](/docs/where-it-runs)

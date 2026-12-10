@@ -1,0 +1,12 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Custom Starlight Footer: clean default Previous/Next nav + body-mounted hard-load logo splash curtain
+import Default from "@astrojs/starlight/components/Footer.astro";
+import premierMarkSvg from "../assets/premier-mark.svg?raw";
+---
+
+<div id="pm-splash" class="pm-splash" aria-hidden="true">
+  <div class="pm-splash-mark" set:html={premierMarkSvg} />
+</div>
+
+<Default {...Astro.props}><slot /></Default>

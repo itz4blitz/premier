@@ -1,0 +1,263 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Animated illustration of one turn and of a crash during a step, for /docs/architecture. Not a measurement.
+---
+
+<div class="pm-turn not-content" data-turn>
+  <div class="pm-turn-head">
+    <div class="pm-status-pill" data-turn-status>
+      <span class="pm-pulse"></span>
+      <span data-status-text>Waiting (nothing running)</span>
+    </div>
+    <div class="pm-turn-actions">
+      <button type="button" class="pm-btn" data-action="run">Play a turn</button>
+      <button type="button" class="pm-btn pm-btn-warn" data-action="crash">Play a crash</button>
+    </div>
+  </div>
+
+  <div class="pm-phases">
+    <div class="pm-phase" data-phase="1">
+      <span class="pm-phase-num">Phase 1 &middot; Wake</span>
+      <strong>Load the frame</strong>
+      <p>Reads the stored program counter and live variables from SQLite.</p>
+    </div>
+    <div class="pm-phase" data-phase="2">
+      <span class="pm-phase-num">Phase 2 &middot; Run</span>
+      <strong>Run the step</strong>
+      <p>Runs your <code>ctx.step</code> function. No database transaction is open while it runs.</p>
+    </div>
+    <div class="pm-phase" data-phase="3">
+      <span class="pm-phase-num">Phase 3 &middot; Commit</span>
+      <strong>Store the result</strong>
+      <p>Stores the step result and the new frame in one transaction, then sets the alarm for the next timer.</p>
+    </div>
+  </div>
+
+  <div class="pm-log" data-turn-log>This is an animation of the order of events, not a live system. Press <strong>Play a turn</strong> or <strong>Play a crash</strong>.</div>
+</div>
+
+<script>
+  function bindTurns() {
+    document.querySelectorAll<HTMLElement>("[data-turn]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const phases = Array.from(root.querySelectorAll<HTMLElement>("[data-phase]"));
+      const statusText = root.querySelector("[data-status-text]");
+      const statusPill = root.querySelector("[data-turn-status]");
+      const log = root.querySelector("[data-turn-log]");
+      let busy = false;
+
+      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const highlight = (n: number | null, err = false) => {
+        phases.forEach((p) => {
+          const match = Number(p.dataset.phase) === n;
+          p.classList.toggle("active", match && !err);
+          p.classList.toggle("crashed", match && err);
+        });
+      };
+
+      root.querySelector('[data-action="run"]')?.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        statusPill?.classList.add("awake");
+        if (statusText) statusText.textContent = "Running a turn";
+        highlight(1);
+        if (log) log.innerHTML = "<strong>Phase 1:</strong> The stored frame is loaded. The state machine continues at its program counter.";
+        await sleep(750);
+
+        highlight(2);
+        if (log) log.innerHTML = "<strong>Phase 2:</strong> <code>ctx.step(\"capture\")</code> runs, outside any transaction.";
+        await sleep(850);
+
+        highlight(3);
+        if (log) log.innerHTML = "<strong>Phase 3:</strong> The result and the new frame are stored in one transaction. The alarm is set.";
+        await sleep(750);
+
+        highlight(null);
+        statusPill?.classList.remove("awake");
+        if (statusText) statusText.textContent = "Waiting (nothing running)";
+        if (log) log.innerHTML = "<strong>Done:</strong> Nothing runs until the next event or alarm.";
+        busy = false;
+      });
+
+      root.querySelector('[data-action="crash"]')?.addEventListener("click", async () => {
+        if (busy) return;
+        busy = true;
+        statusPill?.classList.add("awake");
+        if (statusText) statusText.textContent = "Running a step";
+        highlight(2);
+        if (log) log.innerHTML = "<strong>Phase 2:</strong> <code>ctx.step(\"hold\")</code> is running when the process dies.";
+        await sleep(700);
+
+        highlight(2, true);
+        if (statusText) statusText.textContent = "Process gone";
+        if (log) log.innerHTML = "<strong>Crashed:</strong> Memory is gone. The results of earlier steps are in SQLite. This step had not committed.";
+        await sleep(850);
+
+        highlight(1);
+        if (statusText) statusText.textContent = "Cold start";
+        if (log) log.innerHTML = "<strong>Cold start:</strong> The frame is loaded and the unfinished step runs again with the same idempotency key. Earlier steps are not run again.";
+        await sleep(900);
+
+        highlight(3);
+        if (log) log.innerHTML = "<strong>Phase 3:</strong> The result and the new frame are stored.";
+        await sleep(700);
+
+        highlight(null);
+        statusPill?.classList.remove("awake");
+        if (statusText) statusText.textContent = "Waiting (nothing running)";
+        busy = false;
+      });
+    });
+  }
+  bindTurns();
+  document.addEventListener("astro:page-load", bindTurns);
+</script>
+
+<style>
+  .pm-turn {
+    margin: 1.5rem 0;
+    padding: 1.25rem;
+    border-radius: 12px;
+    background: #0d0d12;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .pm-turn-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .pm-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 11px;
+    border-radius: 99px;
+    background: #14141d;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: var(--sl-font-mono);
+    font-size: 11.5px;
+    color: #a1a1aa;
+  }
+  .pm-status-pill.awake {
+    color: #e4e0ff;
+    border-color: rgba(124, 107, 255, 0.45);
+  }
+  .pm-pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: #52525b;
+  }
+  .pm-status-pill.awake .pm-pulse {
+    background: #7c6bff;
+    box-shadow: 0 0 8px #7c6bff;
+  }
+  .pm-turn-actions {
+    display: flex;
+    gap: 8px;
+  }
+  .pm-btn {
+    padding: 6px 12px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid rgba(124, 107, 255, 0.5);
+    background: rgba(124, 107, 255, 0.14);
+    color: #e4e0ff;
+    transition: background 0.15s;
+  }
+  .pm-btn:hover {
+    background: rgba(124, 107, 255, 0.26);
+  }
+  .pm-btn-warn {
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(248, 113, 113, 0.1);
+    color: #fecaca;
+  }
+  .pm-btn-warn:hover {
+    background: rgba(248, 113, 113, 0.22);
+  }
+  .pm-phases {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 760px) {
+    .pm-turn {
+      padding: 14px;
+    }
+    .pm-turn-actions {
+      width: 100%;
+    }
+    .pm-btn {
+      flex: 1;
+      min-height: 38px;
+      text-align: center;
+    }
+    .pm-phases {
+      grid-template-columns: 1fr;
+    }
+  }
+  .pm-phase {
+    padding: 12px;
+    border-radius: 9px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    transition: border-color 0.2s, background 0.2s, transform 0.2s;
+  }
+  .pm-phase.active {
+    background: rgba(124, 107, 255, 0.14);
+    border-color: #7c6bff;
+    transform: translateY(-2px);
+  }
+  .pm-phase.crashed {
+    background: rgba(248, 113, 113, 0.14);
+    border-color: #f87171;
+  }
+  .pm-phase-num {
+    display: block;
+    font-family: var(--sl-font-mono);
+    font-size: 10.5px;
+    color: #9d8cff;
+    margin-bottom: 4px;
+  }
+  .pm-phase strong {
+    display: block;
+    font-size: 13.5px;
+    color: #fafafa;
+    margin-bottom: 6px;
+  }
+  .pm-phase p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #a1a1aa;
+  }
+  .pm-phase code,
+  .pm-log :global(code) {
+    font-family: var(--sl-font-mono);
+    font-size: 11.5px;
+    color: #c4b5fd;
+    background: rgba(124, 107, 255, 0.12);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  .pm-log {
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #111117;
+    border-left: 2px solid #7c6bff;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: #d4d4d8;
+  }
+  .pm-log :global(strong) {
+    color: #fafafa;
+  }
+</style>

@@ -1,0 +1,80 @@
+---
+title: Where Does It Run?
+description: Where Premier runs today (Node for tests, Cloudflare Durable Objects for production), how other apps call it, and what is only planned.
+---
+
+**Today Premier runs in two places: in Node for tests, and in a Cloudflare SQLite Durable Object. Your own app can live anywhere and call it over HTTP. Nothing else is implemented.**
+
+## Tests: Node
+
+`@premier/testing` runs the runtime in a Node process on an in-memory `node:sqlite` database, with a clock you advance by hand. It needs no Cloudflare account and no other service.
+
+```ts title="test/local.test.ts"
+import type { CompiledWorkflow } from "@premier/runtime";
+import { createTestRuntime } from "@premier/testing";
+import { onboarding } from "../src/generated/onboarding.compiled.ts";
+
+const rt = await createTestRuntime();
+const handle = await rt.start(onboarding as unknown as CompiledWorkflow, { userId: "u_1", email: "dev@example.com" });
+await rt.clock.advance("14d");
+await handle.result();
+rt.close();
+```
+
+This harness is for tests. It is not a way to run Premier in production on Node: the database is in memory and is gone when the process exits.
+
+## Production target: Cloudflare Durable Objects
+
+`createPremierCellClass` from `@premier/runtime` returns a Durable Object class. Each instance, called a cell, owns a SQLite database and one alarm, and runs the compiled workflows you register with it.
+
+What has been verified:
+
+- The runtime's storage, alarm and RPC code paths run in workerd through miniflare in the repository's tests, including the example Worker in `examples/ai-approval-agent`.
+
+What has not:
+
+- `cf dev` and `cf deploy` are not run by any test.
+
+Why Durable Objects: the runtime needs a database with synchronous transactions, a guarantee that one instance handles a given key at a time, and a timer that wakes it. A SQLite Durable Object provides all three. While a workflow waits, the runtime holds nothing in memory, so the object can be evicted and started again by its alarm. What that costs is a matter of Cloudflare's pricing; the project has not measured it.
+
+## Calling it from your app
+
+Your frontend, API and database stay where they are. A server you control sends signed HTTP requests to the Worker with `@premier/client`:
+
+```ts title="server-side code in your app"
+import { createPremierClient } from "@premier/client";
+import { signRpcRequest } from "@premier/runtime";
+
+const workflows = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: (req) =>
+    signRpcRequest({
+      ...req,
+      cellId: "default",
+      kid: "k1",
+      secret: process.env.PREMIER_RPC_KEY!,
+      tsMs: Date.now(),
+      nonce: crypto.randomUUID(),
+    }),
+});
+
+await workflows.call(
+  "premier.start",
+  [{ executionId: "checkout:ord_42", workflow: "checkout", input: { orderId: "ord_42" } }],
+  { idempotencyKey: "checkout:ord_42" },
+);
+```
+
+The signing key must not reach a browser or a mobile app. Call a cell from your server, and let your server decide who may do what. See [Calling from your app](/docs/calling-from-your-app).
+
+## Other hosts
+
+The runtime reaches storage through one interface, `DoStorageAdapter`: a small key-value store, SQL `exec`/`run`/`get`/`all`, `setAlarm` and a synchronous transaction. Two implementations exist: the `node:sqlite` one in `@premier/testing` and `createWorkerdStorageAdapter` for Durable Objects.
+
+No adapter exists for Postgres, DynamoDB, AWS Lambda, Vercel or Kubernetes. A self-hosted mode is described in a design document ([ADR-0011](https://github.com/itz4blitz/premier/blob/main/docs/adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md)) and has no code.
+
+| Host | Status | Storage | One instance per key | Timer |
+| :--- | :--- | :--- | :--- | :--- |
+| Node with `@premier/testing` | Works, for tests only | In-memory `node:sqlite` | Single process | Simulated clock |
+| Cloudflare Durable Objects | Works in workerd under test; not deployed by the tests | Durable Object SQLite | Provided by Durable Objects | Durable Object alarm |
+| Anything else | Not implemented | | | |

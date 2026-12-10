@@ -1,0 +1,21 @@
+{
+  "name": "@premier/docs",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev --port 4321",
+    "build": "astro build",
+    "preview": "astro preview --port 4321",
+    "cf:deploy": "astro build && node ./node_modules/wrangler/bin/cf-wrangler.js build && cf deploy --prebuilt"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.37.0",
+    "astro": "^5.17.0"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0",
+    "wrangler": "^4.172.1"
+  }
+}

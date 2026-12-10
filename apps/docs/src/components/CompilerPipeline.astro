@@ -1,0 +1,299 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Diagram of the compiler stages and of where the compiled code runs, for /docs/architecture
+---
+
+<div class="pm-diagram not-content" data-pipeline>
+  <div class="pm-flow">
+    <div class="pm-node pm-src">
+      <span class="pm-tag">INPUT</span>
+      <strong>TypeScript</strong>
+      <small>A <code>premier.durable</code> function</small>
+    </div>
+
+    <svg class="pm-arrow" viewBox="0 0 36 16" aria-hidden="true">
+      <path d="M2 8 H30 M24 3 L31 8 L24 13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+
+    <div class="pm-rust-group">
+      <span class="pm-group-label">premier compile</span>
+      <div class="pm-stages">
+        <button type="button" class="pm-stage active" data-stage="parse">
+          <strong>1. Parse</strong>
+          <small>Oxc parser</small>
+        </button>
+        <span class="pm-sep">&rarr;</span>
+        <button type="button" class="pm-stage" data-stage="check">
+          <strong>2. Lints</strong>
+          <small>Clock, secrets, SQL</small>
+        </button>
+        <span class="pm-sep">&rarr;</span>
+        <button type="button" class="pm-stage" data-stage="bookmark">
+          <strong>3. Lower</strong>
+          <small>State machine</small>
+        </button>
+        <span class="pm-sep">&rarr;</span>
+        <button type="button" class="pm-stage" data-stage="lock">
+          <strong>4. Replay hash</strong>
+          <small>Deploy check</small>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pm-tiers">
+    <button type="button" class="pm-tier" data-stage="client">
+      <span class="pm-dot" style="background:#67e8f9"></span>
+      <div>
+        <strong>Your server</strong>
+        <small>@premier/client</small>
+      </div>
+    </button>
+    <button type="button" class="pm-tier" data-stage="worker">
+      <span class="pm-dot" style="background:#a5b4fc"></span>
+      <div>
+        <strong>Worker</strong>
+        <small>Routes to a cell</small>
+      </div>
+    </button>
+    <button type="button" class="pm-tier" data-stage="cell">
+      <span class="pm-dot" style="background:#7c6bff"></span>
+      <div>
+        <strong>Cell</strong>
+        <small>Durable Object with SQLite</small>
+      </div>
+    </button>
+    <button type="button" class="pm-tier" data-stage="container">
+      <span class="pm-dot" style="background:#6ee7b7"></span>
+      <div>
+        <strong>Tests</strong>
+        <small>Node on node:sqlite</small>
+      </div>
+    </button>
+  </div>
+
+  <div class="pm-detail" data-detail>
+    <strong>1. Parse:</strong> The Oxc parser reads the file. The compiler looks for <code>const X = premier.durable(config, handler)</code> declarations and resolves every name to its binding.
+  </div>
+</div>
+
+<script>
+  const DETAILS: Record<string, string> = {
+    parse: "<strong>1. Parse:</strong> The Oxc parser reads the file. The compiler looks for <code>const X = premier.durable(config, handler)</code> declarations and resolves every name to its binding.",
+    check: "<strong>2. Lints:</strong> Reports a raw <code>await</code> outside <code>ctx.step</code>, wall-clock and random calls, a secret value held across a wait, and constant SQL outside the allowed statements. These are lints on one file and can be bypassed through a function call.",
+    bookmark: "<strong>3. Lower:</strong> Turns the function into a <code>switch ($f.$pc)</code> state machine with one case per checkpoint. Variables that are no longer live are deleted from the frame before it is stored.",
+    lock: "<strong>4. Replay hash:</strong> Each compiled workflow carries a hash of its checkpoints. <code>premier inspect new --diff previous</code> tells you whether a new build can resume what the previous one stored. You have to run it; nothing runs it for you.",
+    client: "<strong>Your server:</strong> <code>@premier/client</code> sends signed JSON requests to <code>POST /_premier/rpc</code>. The signing key must stay on a server, so do not call a cell directly from a browser.",
+    worker: "<strong>Worker:</strong> <code>createPremierWorkerHandler</code> forwards each request to the cell named by its <code>x-premier-cell</code> header. Given the key ring, it checks the signature first, so an unsigned request reaches no Durable Object. The cell checks again.",
+    cell: "<strong>Cell:</strong> One Durable Object made by <code>createPremierCellClass</code>. It has its own SQLite database and one alarm, and runs the compiled workflows registered with it.",
+    container: "<strong>Tests:</strong> <code>@premier/testing</code> runs the same runtime in Node on <code>node:sqlite</code> with a clock you advance by hand.",
+  };
+
+  function bindPipelines() {
+    document.querySelectorAll<HTMLElement>("[data-pipeline]").forEach((root) => {
+      if (root.dataset.bound === "1") return;
+      root.dataset.bound = "1";
+      const detail = root.querySelector("[data-detail]");
+      const btns = root.querySelectorAll<HTMLButtonElement>("[data-stage]");
+      btns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.dataset.stage || "parse";
+          btns.forEach((b) => b.classList.toggle("active", b === btn));
+          if (detail && DETAILS[key]) detail.innerHTML = DETAILS[key];
+        });
+      });
+    });
+  }
+  bindPipelines();
+  document.addEventListener("astro:page-load", bindPipelines);
+</script>
+
+<style>
+  .pm-diagram {
+    margin: 1.5rem 0;
+    padding: 1.25rem;
+    border-radius: 12px;
+    background: #0d0d12;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .pm-flow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .pm-node {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 150px;
+  }
+  .pm-tag {
+    font-family: var(--sl-font-mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    color: #9d8cff;
+  }
+  .pm-node strong {
+    font-size: 13.5px;
+    color: #fafafa;
+  }
+  .pm-node small {
+    font-size: 11.5px;
+    color: #a1a1aa;
+  }
+  .pm-arrow {
+    width: 28px;
+    height: 14px;
+    color: #7c6bff;
+    flex-shrink: 0;
+  }
+  .pm-rust-group {
+    flex: 1;
+    min-width: 280px;
+    padding: 10px 12px 12px;
+    border-radius: 10px;
+    background: rgba(124, 107, 255, 0.06);
+    border: 1px solid rgba(124, 107, 255, 0.24);
+  }
+  .pm-group-label {
+    display: block;
+    font-family: var(--sl-font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #b4a7ff;
+    margin-bottom: 8px;
+  }
+  .pm-stages {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pm-stage {
+    flex: 1;
+    min-width: 102px;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: #12121a;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .pm-stage:hover {
+    border-color: rgba(124, 107, 255, 0.5);
+  }
+  .pm-stage.active {
+    background: rgba(124, 107, 255, 0.16);
+    border-color: #7c6bff;
+  }
+  .pm-stage strong {
+    font-size: 12.5px;
+    color: #fafafa;
+  }
+  .pm-stage small {
+    font-family: var(--sl-font-mono);
+    font-size: 11px;
+    color: #a1a1aa;
+  }
+  .pm-sep {
+    color: #52525b;
+    font-size: 12px;
+  }
+  .pm-tiers {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+  }
+  @media (max-width: 720px) {
+    .pm-diagram {
+      padding: 14px;
+    }
+    .pm-node,
+    .pm-rust-group {
+      width: 100%;
+      min-width: 0;
+    }
+    .pm-stages {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .pm-stage {
+      min-width: 0;
+    }
+    .pm-sep,
+    .pm-arrow {
+      display: none;
+    }
+    .pm-tiers {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .pm-tier {
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #111118;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .pm-tier:hover {
+    border-color: rgba(124, 107, 255, 0.45);
+  }
+  .pm-tier.active {
+    background: rgba(124, 107, 255, 0.14);
+    border-color: #7c6bff;
+  }
+  .pm-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 99px;
+    flex-shrink: 0;
+  }
+  .pm-tier strong {
+    display: block;
+    font-size: 12.5px;
+    color: #fafafa;
+  }
+  .pm-tier small {
+    display: block;
+    font-size: 11px;
+    color: #a1a1aa;
+  }
+  .pm-detail {
+    margin-top: 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: #111117;
+    border-left: 2px solid #7c6bff;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #d4d4d8;
+  }
+  .pm-detail :global(strong) {
+    color: #fafafa;
+  }
+  .pm-detail :global(code) {
+    font-family: var(--sl-font-mono);
+    font-size: 12px;
+    color: #c4b5fd;
+    background: rgba(124, 107, 255, 0.12);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+</style>

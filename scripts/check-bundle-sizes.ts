@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bundle size check. For each package this builds what a user's bundler would: the package entry with everything it
+// imports (other @premier packages included; node: built-ins and peer dependencies left out), as one minified ES
+// module, and measures it gzipped at level 9. A limit is the size measured when it was last set plus about 15%
+// headroom, so it catches growth nobody decided on. To accept a new size, raise the limit in the same change.
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+interface Gate {
+  name: string;
+  dir: string;
+  /** "browser" for packages that must run without Node: importing a node: built-in then fails the build. */
+  platform: "browser" | "node";
+  maxGzipBytes: number;
+  /** Text that must not appear in the bundle. */
+  forbid?: string[];
+  /** Repo paths none of the bundled files may come from. */
+  forbidInputs?: string[];
+}
+
+const NO_EVAL = ["eval(", "new Function"];
+const GATES: Gate[] = [
+  // Measured 2026-12-10: core 1238, cde 4275, client 1303, ai 951, runtime 21117, testing 17358, cli 1563, vite 1165, create-premier 2983.
+  { name: "@premier/core", dir: "core", platform: "browser", maxGzipBytes: 1_450, forbid: NO_EVAL },
+  { name: "@premier/cde", dir: "cde", platform: "browser", maxGzipBytes: 4_900, forbid: NO_EVAL },
+  // The client stays free of the binary codec: it speaks JSON.
+  { name: "@premier/client", dir: "client", platform: "browser", maxGzipBytes: 1_700, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
+  { name: "@premier/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
+  // Measured 2026-12-10 after ML-DSA-65 manifest signing and runtime/RPC hardening: client 1456, runtime 26236, testing 20241, cli 2272.
+  { name: "@premier/runtime", dir: "runtime", platform: "node", maxGzipBytes: 30_200, forbid: ["PRAGMA user_version"] },
+  { name: "@premier/testing", dir: "testing", platform: "node", maxGzipBytes: 23_300, forbid: ["PRAGMA user_version"] },
+  { name: "@premier/cli", dir: "cli", platform: "node", maxGzipBytes: 2_650, forbid: NO_EVAL },
+  { name: "@premier/vite", dir: "vite", platform: "node", maxGzipBytes: 1_850, forbid: NO_EVAL },
+  { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
+];
+
+let failed = false;
+for (const gate of GATES) {
+  const result = await build({
+    entryPoints: [path.join(ROOT, "packages", gate.dir, "src", "index.ts")],
+    bundle: true,
+    minify: true,
+    format: "esm",
+    platform: gate.platform,
+    target: "es2024",
+    external: ["vite"],
+    write: false,
+    metafile: true,
+    logLevel: "silent",
+  }).catch((err: unknown) => {
+    console.error(`FAIL [${gate.name}]: does not bundle for ${gate.platform}: ${(err as Error).message}`);
+    failed = true;
+    return null;
+  });
+  if (!result) continue;
+
+  const code = result.outputFiles[0]?.text ?? "";
+  const gzip = zlib.gzipSync(code, { level: 9 }).length;
+  const inputs = Object.keys(result.metafile.inputs);
+  const problems = [
+    ...(gate.forbid ?? []).filter((t) => code.includes(t)).map((t) => `contains "${t}"`),
+    ...(gate.forbidInputs ?? []).filter((p) => inputs.some((i) => i.includes(p))).map((p) => `bundles files from ${p}`),
+    ...(gzip > gate.maxGzipBytes ? [`${gzip} B gzip is over the limit of ${gate.maxGzipBytes} B`] : []),
+  ];
+  if (problems.length > 0) {
+    console.error(`FAIL [${gate.name}]: ${problems.join("; ")}`);
+    failed = true;
+  } else {
+    console.log(`PASS [${gate.name}]: ${gzip} B gzip, ${code.length} B minified, ${inputs.length} source files bundled (limit ${gate.maxGzipBytes} B gzip)`);
+  }
+}
+
+if (failed) process.exit(1);
+console.log("Sizes are of a minified esbuild bundle of each package entry with its imports, gzip level 9.");

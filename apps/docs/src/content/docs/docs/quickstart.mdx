@@ -1,0 +1,153 @@
+---
+title: Quickstart
+description: Run the scaffolded Premier project from a clone of the repository. The npm packages are not published yet.
+---
+
+import { Steps, FileTree, Aside } from "@astrojs/starlight/components";
+
+<Aside type="caution" title="Not on npm yet">
+The Premier packages are not published. `npx create-premier` and `npm install @premier/core` do not work today. The steps below run everything from a clone of the repository. Steps 2 to 5 were checked on Windows with Node 24 and pnpm 12.
+</Aside>
+
+You need Node 24 or newer, pnpm 10 or newer, and a Rust toolchain (1.88 or newer) to build the compiler.
+
+<Steps>
+
+1. **Clone and build**
+
+   ```bash title="terminal"
+   git clone https://github.com/itz4blitz/premier.git
+   cd premier
+   pnpm install
+   cargo build -p premier_compiler_cli
+   ```
+
+   `cargo build` produces the compiler binary, `premier-compile`. The `premier` command in `@premier/cli` is a thin wrapper around it.
+
+2. **Scaffold a project from the local packages**
+
+   ```bash title="terminal"
+   node scripts/pack-smoke.ts --keep
+   ```
+
+   This builds the packages, packs them into tarballs, installs the tarballs in a temporary directory outside the repository, and runs `create-premier my-app` there. It then compiles and tests the new project. It needs network access, or a warm pnpm store, for third-party dependencies.
+
+   Near the end it prints a line that starts with `Kept` and names the directory it left behind. The project is in `my-app` inside it:
+
+   <FileTree>
+   - my-app/
+     - package.json
+     - pnpm-workspace.yaml
+     - cloudflare.config.ts
+     - src/
+       - **refund.cell.ts** the workflow
+       - lib.ts stand-ins for the payment API and the model
+       - worker.ts the Worker and the Durable Object class
+     - test/
+       - refund.test.ts
+   </FileTree>
+
+3. **Read the workflow**
+
+   `src/refund.cell.ts` holds money, waits up to seven days for a manager, and releases the hold if the manager says no:
+
+   ```ts title="src/refund.cell.ts"
+   import { premier } from "@premier/core";
+   import { durableGenerate } from "@premier/ai";
+   import { riskModel, stripe } from "./lib.ts";
+
+   export interface RefundRequest {
+     orderId: string;
+     amountCents: number;
+     reason: string;
+   }
+
+   export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx, req: RefundRequest) => {
+     const stripeKey = ctx.secret("STRIPE_KEY");
+     const risk = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
+       prompt: `Score a refund of ${req.amountCents} cents on ${req.orderId}: ${req.reason}`,
+       provider: riskModel,
+     });
+     const hold = await ctx.step("hold-funds", {
+       retry: { maxAttempts: 3 },
+       run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
+       compensate: async (h, { secret }) => {
+         await stripe.release(secret(stripeKey), h.holdId);
+       },
+     });
+     const decision = await ctx.waitEvent<{ approved: boolean }>("await-mgr", "manager-approval", { timeout: "7d" });
+     if (!decision.approved) throw new Error("Manager declined");
+     await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.holdId));
+     return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
+   });
+   ```
+
+   `stripe` and `riskModel` in `src/lib.ts` are stand-ins that call nothing, so the project runs with no accounts and no keys.
+
+4. **Check and compile**
+
+   ```bash title="terminal"
+   cd <the directory pack-smoke printed>/my-app
+   pnpm run check     # premier check src/refund.cell.ts
+   pnpm run compile   # premier compile src/refund.cell.ts -o src/generated/refund.compiled.ts
+   ```
+
+   `check` prints diagnostics and exits 1 if there are any. `compile` writes a TypeScript module that holds the state machine. The [compiler examples](/playground) show what that module looks like and what the diagnostics look like.
+
+5. **Run the tests**
+
+   ```bash title="terminal"
+   pnpm test
+   ```
+
+   The tests run the compiled workflow in Node on `node:sqlite`. One of them advances the clock two days, throws away everything in memory, delivers the approval and checks that the hold was captured:
+
+   ```ts title="test/refund.test.ts"
+   import assert from "node:assert/strict";
+   import { test } from "node:test";
+   import type { CompiledWorkflow } from "@premier/runtime";
+   import { createTestRuntime } from "@premier/testing";
+   import { RefundAgent as compiled } from "../src/generated/refund.compiled.ts";
+   import { holds } from "../src/lib.ts";
+
+   const RefundAgent = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
+
+   test("an approved refund is captured, even when the cell is evicted while it waits", async () => {
+     const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+     const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" });
+     assert.equal(holds.get("h_ord_1"), "held");
+
+     await rt.clock.advance("2d");
+     await rt.simulateEviction(refund); // everything in memory is gone; the workflow continues from storage
+     await rt.deliverEvent(refund, "manager-approval", { approved: true });
+
+     assert.deepEqual(await refund.result(), { status: "refunded", holdId: "h_ord_1", riskScore: 0.1 });
+     assert.equal(holds.get("h_ord_1"), "captured");
+     rt.close();
+   });
+   ```
+
+6. **Change it**
+
+   Edit `src/refund.cell.ts`, run `pnpm run compile` again, then `pnpm test`.
+
+</Steps>
+
+## What this does not cover
+
+- **Running on Cloudflare.** The project has `dev` and `deploy` scripts that call `cf dev` and `cf deploy`. Those two commands are not exercised by any test in the repository, so they are not part of this quickstart. See [Deploy](/docs/deploy) for what is and is not verified.
+- **A Vite build.** `@premier/vite` compiles `*.cell.ts` and `*.durable.ts` files during a Vite server build. The scaffolded project does not use it.
+
+## After the packages are published
+
+Once the packages are on npm the first two steps become one command. This does not work yet:
+
+```bash title="terminal (not available yet)"
+pnpm create premier my-app
+cd my-app
+pnpm install
+pnpm run compile
+pnpm test
+```
+
+Next: [Workflows](/docs/workflows), [How it works](/docs/architecture), or [Undo and rollback](/docs/sagas).

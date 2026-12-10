@@ -1,0 +1,136 @@
+---
+title: Cron, Rate Limits, AI and the Codec
+description: The library functions that ship next to the workflow runtime today, and what they do not do yet.
+---
+
+This page covers four things that ship in the packages: cron arithmetic, a rate-limit calculation, an AI call ledger, and the codec. It also says what is missing around each. WebSocket channels are at the end, because they are only partly there.
+
+## Cron: next fire time
+
+`@premier/runtime` exports two functions for cron expressions. They compute times. They do not schedule anything.
+
+```ts title="src/cron.ts"
+import { parseCron, nextCronFireUtcMs } from "@premier/runtime";
+
+const schedule = parseCron("30 2 * * *"); // minute hour day-of-month month day-of-week
+
+// The next 02:30 in New York strictly after `fromUtcMs`, as a UTC timestamp
+const nextUtcMs = nextCronFireUtcMs(schedule, fromUtcMs, "America/New_York", "advance");
+```
+
+- `parseCron(expr)` takes five fields. Each field accepts `*`, a number, a range `a-b`, a step `/n` on any of those, and comma-separated lists. `5/15` in the minute field means 5, 20, 35 and 50. Day-of-week `7` means Sunday. Names such as `MON` or `JAN` are refused. It throws on anything else.
+- `nextCronFireUtcMs(expr, fromUtcMs, timeZone = "UTC", dstPolicy = "advance")` accepts the string or the parsed form.
+- When both day-of-month and day-of-week are restricted, a day that matches either one fires, as in standard cron.
+- A wall-clock time that happens twice when clocks go back fires once, the first time.
+- A wall-clock time that the clocks jump over fires at the moment of the jump under `"advance"`, and not at all that day under `"skip"`.
+
+There is no schedule runner: nothing starts a workflow from a cron expression. To run something on a schedule today, write a workflow that sleeps until the next fire time and then continues as new:
+
+```ts title="src/nightly.cell.ts"
+import { premier } from "@premier/core";
+import { nextCronFireUtcMs } from "@premier/runtime";
+import { runReport } from "./lib.ts";
+
+export const nightly = premier.durable({ name: "nightly-report" }, async (ctx, cfg: { timeZone: string }) => {
+  const now = await ctx.now();
+  await ctx.sleep("until-next", nextCronFireUtcMs("30 2 * * *", now, cfg.timeZone) - now);
+  await ctx.step("report", () => runReport());
+  return ctx.continueAsNew(cfg);
+});
+```
+
+`premier.schedule` and the other scheduling primitives in the design documents are not implemented.
+
+## Rate limiting: one calculation
+
+`evaluateGcra` is the Generic Cell Rate Algorithm as a pure function. You keep its one number of state, `tatMs`, wherever you like:
+
+```ts title="src/limit.ts"
+import { evaluateGcra } from "@premier/runtime";
+
+// One request per second on average, with bursts of up to five
+const decision = evaluateGcra({ tatMs: storedTatMs, nowMs, emissionMs: 1000, burst: 5 });
+if (decision.allowed) {
+  storedTatMs = decision.newTatMs; // store it when the call is allowed
+} else {
+  // decision.retryAfterMs says how long to wait
+}
+```
+
+The options are `tatMs`, `nowMs`, `emissionMs`, `burst` and an optional `cost` (default 1). The result is `{ allowed, newTatMs, retryAfterMs }`.
+
+Nothing in Premier stores `tatMs` for you or applies a limit to incoming requests. `premier.limiter`, semaphores and debounce from the design documents are not implemented.
+
+## AI calls: `durableGenerate`
+
+`durableGenerate` from `@premier/ai` wraps one model call so that its output is stored once and its cost is counted against a budget. Premier does not call a model itself. You pass a `provider` function that does:
+
+```ts title="src/agent.cell.ts"
+import { premier } from "@premier/core";
+import { durableGenerate } from "@premier/ai";
+import { callModel } from "./lib.ts";
+
+export const assess = premier.durable({ name: "assess" }, async (ctx, input: { orderId: string }) => {
+  const risk = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
+    prompt: `Score refund risk for order ${input.orderId}`,
+    maxCostNanos: 250_000_000n, // the most this call may cost, in billionths of a dollar
+    provider: callModel,
+  });
+  return risk.score;
+});
+```
+
+```ts title="src/lib.ts"
+// Receives the options above, with `model` and `maxCostNanos` filled in.
+export async function callModel(opts: { prompt?: string; model?: string }) {
+  const reply = await yourModelClient(opts.prompt); // your code
+  return { output: reply.parsed, costNanos: reply.costNanos };
+}
+```
+
+What the runtime does:
+
+- Before the call it reserves `maxCostNanos` in the execution's ledger. If everything already reserved or spent by this execution plus this reservation is over the budget, the call fails with `PREMIER_E_AI_BUDGET_EXCEEDED` and the provider is not called.
+- After the call it records the `costNanos` the provider returned. If the provider returns no cost, the full reservation stays booked.
+- The output is stored. When the workflow resumes it gets the stored output and the provider is not called again. A stored failure is final in the same way.
+- If the process dies during the call, the reservation stays booked and the call is made again on resume.
+
+Options: `prompt`, `model`, `schema`, `maxCostNanos` (default `500_000_000n`) and `provider`. `model` and `schema` are passed to your provider unchanged; Premier does not validate the output against `schema`. The budget is per execution: `maxBudgetNanos` on `createPremierCellClass` or `createTestRuntime`, default `5_000_000_000n`.
+
+Without a `provider` (or a `mockAi` entry in tests) the call fails. MCP integration and tool calling from the design documents are not implemented.
+
+## The codec: `@premier/cde`
+
+Checkpoints, step results and events are encoded with `@premier/cde`, a deterministic CBOR codec. You can use it directly:
+
+```ts title="src/codec.ts"
+import { encode, decode } from "@premier/cde";
+
+const bytes = encode({ created: new Date(), ids: new Set(["a", "b"]), amount: 42n }, "STORAGE_LOCAL");
+const value = decode(bytes, "STORAGE_LOCAL");
+```
+
+Both functions take the profile as their second argument. It is required.
+
+| Profile | Used by | Cycles and shared references | Size limit | Depth limit |
+| :--- | :--- | :--- | :--- | :--- |
+| `STORAGE_LOCAL` | Everything the runtime stores | Both kept | 4 MiB | 64 |
+| `WIRE_SANDBOX` | Nothing in the runtime yet | Cycles refused; a shared reference is decoded as separate copies | 4 MiB | 64 |
+| `WIRE_EXTERNAL` | RPC bodies sent as `application/premier-cde` | Cycles refused; a shared reference is decoded as separate copies | 256 KiB | 32 |
+
+The limits are the `PROFILES` constants in `packages/cde/src/index.ts`. Decoding fails with a `CdeError` when one is exceeded.
+
+Supported values: `null`, `undefined`, booleans, numbers, `bigint`, strings, `Uint8Array`, `Date`, `RegExp`, `URL`, `Error`, `Map`, `Set`, arrays and plain objects. Class instances, `ArrayBuffer` and typed arrays other than `Uint8Array` are refused. A `Secret` is always refused. So is an object with a key named `__proto__`, `constructor` or `prototype` (`PREMIER_E_CDE_FORBIDDEN_KEY`).
+
+An `Error` is the one value that does not come back as itself from a plain `decode`: it returns a `Tagged` object holding the error's fields. Pass `options.resolveError` to `decode` to build an `Error` from them, which is what the runtime does. Subclasses are not kept either way: see [Errors](/docs/workflows#errors).
+
+Compression of large values and spillover to object storage, which the design documents describe, are not implemented.
+
+## WebSocket channels: helpers only
+
+The class returned by `createPremierCellClass` has two helper methods:
+
+- `acceptChannelSocket(ws, channelName, attachment?, afterSeq?)` accepts a hibernatable WebSocket for a channel and, when `afterSeq` is given, sends the stored messages after that sequence number.
+- `publishChannel(channelName, payload)` stores a message with the next sequence number and sends it to the channel's connected sockets.
+
+That is all there is. The cell serves no WebSocket route, so nothing calls these methods unless you subclass the cell and add a route yourself. `@premier/client` has no channel or stream API, and connecting sockets are not authenticated by Premier. Treat channels as unfinished.

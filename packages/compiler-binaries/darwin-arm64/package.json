@@ -1,0 +1,30 @@
+{
+  "name": "@premier/compiler-darwin-arm64",
+  "version": "0.1.0",
+  "description": "The Premier compiler binary for darwin arm64. Installed by @premier/cli.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itz4blitz/premier.git",
+    "directory": "packages/compiler-binaries/darwin-arm64"
+  },
+  "homepage": "https://premier.dev",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "premier-compile",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scripts": {
+    "prepack": "node ../../../scripts/pack-licences.ts",
+    "postpack": "node ../../../scripts/pack-licences.ts --remove"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,811 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// premier.dev: landing page with one transparent fox illustration as the hero mark
+import { Code } from "astro:components";
+import { ClientRouter } from "astro:transitions";
+import premierMarkSvg from "../assets/premier-mark.svg?raw";
+import { premierDarkTheme } from "../styles/premier-theme";
+
+const codeTheme = {
+  name: premierDarkTheme.name,
+  type: premierDarkTheme.type,
+  colors: {
+    ...premierDarkTheme.colors,
+    "editor.background": "transparent",
+  },
+  tokenColors: premierDarkTheme.tokenColors,
+};
+
+const tabs = [
+  {
+    id: "onboarding",
+    label: "onboarding.cell.ts",
+    lang: "ts" as const,
+    code: `import { premier, type DurableContext } from "@premier/core";
+
+// One function instead of a cron job plus an onboarding_step column
+export const onboarding = premier.durable(
+  { name: "onboarding" },
+  async (ctx: DurableContext, user: { id: string; email: string }) => {
+    await ctx.step("welcome", () => sendWelcomeEmail(user.email));
+
+    // The state is saved and an alarm is set. Three days later the function continues here.
+    await ctx.sleep("day-3", "3d");
+
+    const active = await ctx.step("check", () => hasCreatedProject(user.id));
+    if (!active) {
+      await ctx.step("nudge", () => sendSetupNudge(user.email));
+    }
+
+    await ctx.sleep("trial-end", "11d");
+    await ctx.step("upgrade", () => sendUpgradePrompt(user.email));
+  },
+);`,
+  },
+  {
+    id: "checkout",
+    label: "checkout.cell.ts",
+    lang: "ts" as const,
+    code: `import { premier, type DurableContext } from "@premier/core";
+
+export const checkout = premier.durable(
+  { name: "checkout" },
+  async (ctx: DurableContext, order: { id: string; sku: string; cents: number }) => {
+    const stripeKey = ctx.secret("STRIPE_KEY");
+
+    const hold = await ctx.step("hold-card", {
+      run: ({ secret }) => stripe.hold(secret(stripeKey), order.id, order.cents),
+      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.id),
+    });
+
+    const stock = await ctx.step("reserve-item", {
+      run: () => inventory.reserve(order.sku),
+      compensate: (s) => inventory.release(s.reservationId),
+    });
+
+    // If shipping fails, the inventory reservation and then the card hold are released
+    await ctx.step("ship", () => carrier.createLabel(order.id, stock.reservationId));
+    await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.id));
+  },
+);`,
+  },
+  {
+    id: "client",
+    label: "app/api/signup/route.ts",
+    lang: "ts" as const,
+    code: `import { createPremierClient } from "@premier/client";
+import { signRpcRequest } from "@premier/runtime";
+
+// Any server that can send an HTTP POST can call a cell. Every request must be signed.
+const premier = createPremierClient({
+  baseUrl: process.env.PREMIER_URL!,
+  headers: (req) =>
+    signRpcRequest({
+      ...req,
+      cellId: "default",
+      kid: "k1",
+      secret: process.env.PREMIER_RPC_KEY!,
+      tsMs: Date.now(),
+      nonce: crypto.randomUUID(),
+    }),
+});
+
+export async function POST(req: Request) {
+  const { id, email } = await req.json();
+
+  // Returns after the first turn: the workflow has reached its first wait, not its end
+  await premier.call(
+    "premier.start",
+    [{ executionId: \`onboard:\${id}\`, workflow: "onboarding", input: { id, email } }],
+    { idempotencyKey: \`onboard:\${id}\` },
+  );
+
+  return Response.json({ started: true });
+}`,
+  },
+  {
+    id: "test",
+    label: "onboarding.test.ts",
+    lang: "ts" as const,
+    code: `import test from "node:test";
+import type { CompiledWorkflow } from "@premier/runtime";
+import { createTestRuntime } from "@premier/testing";
+import { onboarding as compiled } from "../src/generated/onboarding.compiled.ts";
+
+const onboarding = compiled as unknown as CompiledWorkflow; // the compiled module is not typed as one yet
+
+// Runs in Node on node:sqlite with a simulated clock. No Cloudflare account.
+test("14-day onboarding survives a cold start", async () => {
+  const rt = await createTestRuntime();
+
+  const handle = await rt.start(onboarding, { id: "u_1", email: "dev@co.io" });
+  await rt.simulateEviction(handle); // cold start: everything in memory is gone
+  await rt.clock.advance("3d");
+  await rt.clock.advance("11d");
+
+  await handle.result();
+  rt.close();
+});`,
+  },
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>premier: Durable TypeScript</title>
+    <meta
+      name="description"
+      content="A compiler and runtime that turn async TypeScript functions into resumable state machines on Cloudflare Durable Objects. Early v0.1, not on npm yet."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta property="og:title" content="premier: Durable TypeScript" />
+    <meta
+      property="og:description"
+      content="A compiler and runtime that turn async TypeScript functions into resumable state machines on Cloudflare Durable Objects. Early v0.1, not on npm yet."
+    />
+    <meta property="og:image" content="https://premier.dev/og-image.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <ClientRouter />
+    <script is:inline>
+      (function () {
+        if (window.__premierBooted) return;
+        window.__premierBooted = true;
+        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        document.documentElement.classList.add("pm-loading");
+        var dismissed = false;
+        function dismiss() {
+          if (dismissed) return;
+          dismissed = true;
+          requestAnimationFrame(function () {
+            setTimeout(function () {
+              var s = document.getElementById("pm-home-splash");
+              if (s) s.classList.add("done");
+              document.documentElement.classList.remove("pm-loading");
+              setTimeout(function () { if (s) s.remove(); }, 340);
+            }, 180);
+          });
+        }
+        if (document.readyState === "loading") {
+          window.addEventListener("DOMContentLoaded", dismiss, { once: true });
+        } else {
+          dismiss();
+        }
+        setTimeout(dismiss, 900);
+      })();
+    </script>
+    <style>
+      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+      :root {
+        --bg: #09090b;
+        --surface: #0e0e13;
+        --fg: #f4f4f5;
+        --muted: #9898a3;
+        --dim: #5c5c68;
+        --rule: rgba(255, 255, 255, 0.07);
+        --accent: #7c6bff;
+        --accent-bright: #a799ff;
+        --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      html, body {
+        background: var(--bg);
+        color: var(--fg);
+        font-family: var(--sans);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        overflow-x: clip;
+      }
+      a { color: inherit; text-decoration: none; }
+
+      .edge-line {
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 1px;
+        pointer-events: none;
+        background: linear-gradient(90deg, transparent 12%, rgba(167, 153, 255, 0.35) 50%, transparent 88%);
+        z-index: 2;
+      }
+
+      .wrap {
+        position: relative;
+        z-index: 1;
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 0 28px;
+      }
+
+      header {
+        padding: 32px 0 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 14px;
+      }
+      .wordmark {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 600;
+        font-size: 15px;
+        letter-spacing: -0.02em;
+        color: var(--fg);
+      }
+      .wordmark-icon {
+        display: inline-flex;
+        width: 24px;
+        height: 24px;
+      }
+      .wordmark-icon svg { width: 100%; height: 100%; }
+      nav {
+        display: flex;
+        gap: 28px;
+        color: var(--muted);
+      }
+      nav a { transition: color 0.15s; }
+      nav a:hover { color: var(--fg); }
+
+      /* Hero: split layout with one transparent fox illustration on #09090B */
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.85fr);
+        align-items: center;
+        gap: 32px;
+        padding-bottom: 64px;
+      }
+      h1 {
+        font-size: clamp(34px, 4.4vw, 50px);
+        font-weight: 600;
+        letter-spacing: -0.04em;
+        line-height: 1.08;
+        margin-bottom: 18px;
+        color: var(--fg);
+      }
+      .eyebrow {
+        display: inline-block;
+        font-family: var(--mono);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        color: var(--accent-bright);
+        margin-bottom: 12px;
+      }
+      .lead {
+        font-size: 16.5px;
+        line-height: 1.65;
+        color: var(--muted);
+        max-width: 500px;
+        margin-bottom: 32px;
+      }
+      .cta-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+      }
+      .primary-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 40px;
+        padding: 0 18px;
+        border-radius: 8px;
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 500;
+        transition: background 0.15s, transform 0.15s;
+      }
+      .primary-btn:hover {
+        background: #8b7cff;
+        transform: translateY(-1px);
+      }
+      .install {
+        height: 40px;
+        padding: 0 14px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.025);
+        border: 1px solid var(--rule);
+        font-family: var(--mono);
+        font-size: 13px;
+        color: var(--fg);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        transition: border-color 0.15s;
+      }
+      .install:hover { border-color: rgba(124, 107, 255, 0.45); }
+      .install .p { color: var(--dim); user-select: none; }
+      .install-note { margin-top: 14px; font-size: 13px; color: var(--dim); max-width: 440px; }
+      .install-note a { color: var(--muted); text-decoration: underline; }
+
+      /* Hero fox illustration: transparent PNG, no box behind it */
+      .hero-fox {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+      .hero-fox-btn {
+        background: transparent;
+        border: none;
+        padding: 0;
+        cursor: pointer;
+        transition: transform 0.22s ease;
+      }
+      .hero-fox-btn:hover { transform: translateY(-3px); }
+      .hero-fox-btn img {
+        display: block;
+        width: min(290px, 100%);
+        height: auto;
+        filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.55));
+      }
+      .hero-fox-quip {
+        margin-top: 10px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--dim);
+        min-height: 18px;
+        transition: color 0.15s;
+      }
+      .hero-fox-quip.active { color: var(--accent-bright); }
+
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 20px;
+        padding: 24px 0;
+        border-top: 1px solid var(--rule);
+        border-bottom: 1px solid var(--rule);
+        margin-bottom: 56px;
+      }
+      .metric strong {
+        display: block;
+        font-family: var(--mono);
+        font-size: 19px;
+        font-weight: 500;
+        color: var(--fg);
+        letter-spacing: -0.02em;
+        margin-bottom: 4px;
+      }
+      .metric span {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* Single flush interactive Shiki code showcase */
+      .showcase {
+        margin-bottom: 76px;
+        border-radius: 10px;
+        background: var(--surface);
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        overflow: hidden;
+      }
+      .tabbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 16px;
+        background: #111117;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        overflow-x: auto;
+      }
+      .tabs { display: flex; gap: 4px; }
+      .tab {
+        background: none;
+        border: none;
+        border-bottom: 2px solid transparent;
+        padding: 12px 14px 10px;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        color: var(--dim);
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 0.15s, border-color 0.15s;
+      }
+      .tab:hover { color: var(--muted); }
+      .tab.active {
+        color: var(--fg);
+        border-bottom-color: var(--accent);
+      }
+      .play-link {
+        font-size: 12.5px;
+        color: var(--accent-bright);
+        white-space: nowrap;
+        padding-left: 12px;
+      }
+      .play-link:hover { text-decoration: underline; }
+      .panel { display: none; }
+      .panel.active { display: block; }
+      .panel :global(pre.astro-code) {
+        margin: 0;
+        padding: 22px 24px;
+        background: transparent !important;
+        overflow-x: auto;
+        font-family: var(--mono);
+        font-size: 13px;
+        line-height: 1.7;
+      }
+
+      /* Pure typographic 2x2 pillars: zero cards, zero mascot spam */
+      .pillars {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 44px 56px;
+        margin-bottom: 84px;
+      }
+      .pillar {
+        padding-top: 20px;
+        border-top: 1px solid var(--rule);
+      }
+      .pillar h2 {
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin-bottom: 10px;
+        color: var(--fg);
+      }
+      .pillar p {
+        font-size: 14.5px;
+        line-height: 1.65;
+        color: var(--muted);
+        margin-bottom: 12px;
+      }
+      .pillar code {
+        font-family: var(--mono);
+        font-size: 0.88em;
+        color: #c4b5fd;
+      }
+      .pillar a {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--accent-bright);
+      }
+      .pillar a:hover { opacity: 0.8; }
+
+      footer {
+        padding: 26px 0 56px;
+        border-top: 1px solid var(--rule);
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 13px;
+        color: var(--dim);
+      }
+      footer a:hover { color: var(--fg); }
+      .flinks { display: flex; gap: 22px; }
+
+      .hero > div,
+      .metric,
+      .showcase,
+      .pillar {
+        min-width: 0;
+      }
+
+      @media (max-width: 760px) {
+        .wrap { padding: 0 18px; }
+        header {
+          padding: 18px 0 32px;
+          flex-wrap: wrap;
+          gap: 14px;
+        }
+        nav {
+          width: 100%;
+          gap: 18px;
+          font-size: 13.5px;
+          overflow-x: auto;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+          padding-bottom: 2px;
+        }
+        nav::-webkit-scrollbar { display: none; }
+        nav a { white-space: nowrap; flex-shrink: 0; }
+
+        .hero {
+          grid-template-columns: 1fr;
+          gap: 28px;
+          padding-bottom: 40px;
+        }
+        h1 {
+          font-size: clamp(30px, 8.6vw, 38px);
+          line-height: 1.08;
+        }
+        .lead {
+          font-size: 15px;
+          line-height: 1.6;
+          margin-bottom: 24px;
+        }
+        .cta-row { gap: 10px; }
+        .primary-btn,
+        .install {
+          height: 44px;
+          font-size: 13.5px;
+        }
+        .hero-fox-btn img { width: 176px; }
+
+        .metrics {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 18px 14px;
+          padding: 20px 0;
+          margin-bottom: 36px;
+        }
+        .metric strong { font-size: 15.5px; }
+        .metric span { font-size: 12px; line-height: 1.4; display: block; }
+
+        .showcase { margin-bottom: 48px; }
+        .tabbar {
+          padding: 0 10px;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+        }
+        .tabbar::-webkit-scrollbar { display: none; }
+        .tab {
+          padding: 11px 10px 9px;
+          font-size: 12px;
+        }
+        .play-link { display: none; }
+        .panel :global(pre.astro-code) {
+          padding: 14px 16px;
+          font-size: 12px;
+          line-height: 1.6;
+          -webkit-overflow-scrolling: touch;
+        }
+
+        .pillars {
+          grid-template-columns: 1fr;
+          gap: 28px;
+          margin-bottom: 52px;
+        }
+        footer {
+          padding: 20px 0 40px;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .flinks {
+          flex-wrap: wrap;
+          gap: 12px 18px;
+        }
+      }
+
+      /* Clean hard-load logo curtain + smooth page entrance */
+      .pm-home-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #09090b;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-home-splash { opacity: 1; pointer-events: auto; }
+      html.pm-loading .wrap { opacity: 0; }
+      .pm-home-splash.done { opacity: 0; pointer-events: none; }
+      .pm-home-splash-mark {
+        width: 58px;
+        height: 58px;
+        transform: scale(0.92);
+        transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      html.pm-loading .pm-home-splash-mark { transform: scale(1); }
+      .pm-home-splash.done .pm-home-splash-mark { transform: scale(1.04); }
+      .pm-home-splash-mark svg { width: 100%; height: 100%; }
+
+      @keyframes homeFadeIn {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      main { animation: homeFadeIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
+      ::view-transition-old(root) { animation: 140ms ease-out both pm-vt-out; }
+      ::view-transition-new(root) { animation: 220ms cubic-bezier(0.16, 1, 0.3, 1) both pm-vt-in; }
+      @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
+      @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .pm-home-splash, main, ::view-transition-old(root), ::view-transition-new(root) {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="pm-home-splash" class="pm-home-splash" aria-hidden="true">
+      <div class="pm-home-splash-mark" set:html={premierMarkSvg} />
+    </div>
+    <div class="edge-line" aria-hidden="true"></div>
+
+    <div class="wrap">
+      <header>
+        <a class="wordmark" href="/">
+          <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
+          <span>premier</span>
+        </a>
+        <nav>
+          <a href="/docs/what-is-premier">Docs</a>
+          <a href="/docs/why-premier">Why Premier</a>
+          <a href="/docs/recipes">Recipes</a>
+          <a href="/playground">Compiler examples</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </header>
+
+      <main>
+        <section class="hero">
+          <div>
+            <span class="eyebrow">Durable TypeScript</span>
+            <h1>Async TypeScript that never loses its place.</h1>
+            <p class="lead">
+              Write multi-day jobs, checkouts and approval flows as plain async functions.
+              Premier compiles them so that a wait stores the function's state, a restart
+              continues from the last checkpoint, and a failure undoes the steps that finished.
+              Early v0.1: it runs in local tests and in workerd, and is not on npm yet.
+            </p>
+            <div class="cta-row">
+              <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
+              <a class="install" href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">
+                <span class="p">$</span>
+                <span>git clone itz4blitz/premier</span>
+              </a>
+            </div>
+            <p class="install-note">
+              The npm packages are not published yet. The <a href="/docs/quickstart">quickstart</a>
+              runs from a clone of the repository.
+            </p>
+          </div>
+
+          <div class="hero-fox">
+            <button id="hero-fox-btn" class="hero-fox-btn" type="button" aria-label="Show a short fact about Premier">
+              <img src="/mascot/fox-hero.png" alt="A red fox standing, wearing a purple scarf with a hexagonal pendant" width="290" height="290" />
+            </button>
+            <span id="hero-fox-quip" class="hero-fox-quip"></span>
+          </div>
+        </section>
+
+        <section class="metrics" aria-label="What it does">
+          <div class="metric">
+            <strong>Wait for days</strong>
+            <span>State is stored; one alarm wakes it</span>
+          </div>
+          <div class="metric">
+            <strong>Resume at the checkpoint</strong>
+            <span>Finished steps are not run again</span>
+          </div>
+          <div class="metric">
+            <strong>Simulated clock in tests</strong>
+            <span>Advance days inside a Node test</span>
+          </div>
+          <div class="metric">
+            <strong>Called over HTTP</strong>
+            <span>Signed JSON requests from your server</span>
+          </div>
+        </section>
+
+        <section class="showcase" aria-label="Code examples">
+          <div class="tabbar">
+            <div class="tabs" role="tablist">
+              {tabs.map((t, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class={`tab ${i === 0 ? "active" : ""}`}
+                  data-tab={t.id}
+                  aria-selected={i === 0 ? "true" : "false"}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <a class="play-link" href="/playground">Compiler examples &rarr;</a>
+          </div>
+          {tabs.map((t, i) => (
+            <div class={`panel ${i === 0 ? "active" : ""}`} data-panel={t.id}>
+              <Code code={t.code} lang={t.lang} theme={codeTheme} />
+            </div>
+          ))}
+        </section>
+
+        <section class="pillars" aria-label="Core capabilities">
+          <div class="pillar">
+            <h2>Resumes from a checkpoint, without replay.</h2>
+            <p>
+              Replay-based engines wake a workflow by running it again from the top against
+              a recorded history. Premier compiles the function into a state machine and
+              stores its live variables at each checkpoint, so a wake-up continues from there.
+            </p>
+            <a href="/docs/why-premier">Why Premier? &rarr;</a>
+          </div>
+          <div class="pillar">
+            <h2>Undo when a later step fails.</h2>
+            <p>
+              Put a <code>compensate</code> function next to a step. If the workflow later
+              fails or is cancelled, the compensations of the finished steps run in reverse
+              order. The rollback is stored, so it continues after a restart.
+            </p>
+            <a href="/docs/sagas">Undo &amp; Rollback &rarr;</a>
+          </div>
+          <div class="pillar">
+            <h2>Called from the app you already have.</h2>
+            <p>
+              Your server starts workflows and delivers events with signed HTTP requests
+              through <code>@premier/client</code>. Premier keeps its own state in the cell's
+              SQLite database and does not touch your application database.
+            </p>
+            <a href="/docs/recipes">Recipes &rarr;</a>
+          </div>
+          <div class="pillar">
+            <h2>Runs on Cloudflare Durable Objects.</h2>
+            <p>
+              Tests run in Node on <code>node:sqlite</code>, with no cloud account. The
+              production target is a SQLite Durable Object; the example Worker is tested in
+              workerd. Self-hosting is a design document only.
+            </p>
+            <a href="/docs/where-it-runs">Where Does It Run? &rarr;</a>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <span>MIT / Apache-2.0 &middot; v0.1, not on npm yet</span>
+        <div class="flinks">
+          <a href="/docs/what-is-premier">What is Premier?</a>
+          <a href="/docs/why-premier">Why Premier?</a>
+          <a href="/docs/where-it-runs">Where It Runs</a>
+          <a href="/docs/faq">FAQ</a>
+          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </footer>
+    </div>
+
+    <script>
+      function bindHome() {
+        const tabBtns = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
+        const panels = document.querySelectorAll<HTMLElement>('[data-panel]');
+        tabBtns.forEach((btn) => {
+          if (btn.dataset.bound === '1') return;
+          btn.dataset.bound = '1';
+          btn.addEventListener('click', () => {
+            const id = btn.getAttribute('data-tab');
+            tabBtns.forEach((b) => {
+              const on = b.getAttribute('data-tab') === id;
+              b.classList.toggle('active', on);
+              b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            panels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-panel') === id));
+          });
+        });
+
+        const foxBtn = document.getElementById('hero-fox-btn');
+        const foxQuip = document.getElementById('hero-fox-quip');
+        if (foxBtn && foxBtn.dataset.bound !== '1') {
+          foxBtn.dataset.bound = '1';
+          const quips = [
+            'A wake-up continues from the stored checkpoint',
+            'One alarm per cell wakes every sleep',
+            'Compensations run in reverse order',
+            'Checkpoints store secret names, not values',
+          ];
+          let qIdx = 0;
+          foxBtn.addEventListener('click', () => {
+            if (!foxQuip) return;
+            foxQuip.textContent = quips[qIdx % quips.length];
+            foxQuip.classList.add('active');
+            qIdx++;
+          });
+        }
+      }
+      bindHome();
+      document.addEventListener('astro:page-load', bindHome);
+    </script>
+  </body>
+</html>

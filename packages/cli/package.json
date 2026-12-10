@@ -1,0 +1,53 @@
+{
+  "name": "@premier/cli",
+  "version": "0.1.0",
+  "description": "The premier command: check, compile and inspect durable workflows with the native Premier compiler.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itz4blitz/premier.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://premier.dev",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "type": "module",
+  "bin": {
+    "premier": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "node ../../scripts/pack-licences.ts",
+    "postpack": "node ../../scripts/pack-licences.ts --remove"
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "bin": {
+      "premier": "./dist/cli.js"
+    }
+  },
+  "optionalDependencies": {
+    "@premier/compiler-win32-x64": "workspace:*",
+    "@premier/compiler-linux-x64": "workspace:*",
+    "@premier/compiler-linux-arm64": "workspace:*",
+    "@premier/compiler-darwin-arm64": "workspace:*",
+    "@premier/compiler-darwin-x64": "workspace:*"
+  }
+}

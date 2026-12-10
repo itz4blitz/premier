@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/premier_oxc",
+  "crates/premier_analyzer",
+  "crates/premier_ir",
+  "crates/premier_lower",
+  "crates/premier_lock",
+  "crates/premier_lsp",
+  "crates/premier_compiler_cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/itz4blitz/premier"
+homepage = "https://premier.dev"
+
+[workspace.dependencies]
+# --- Oxc 0.162.x Toolchain (MIT) ---
+oxc_allocator   = "=0.162.0"
+oxc_ast         = "=0.162.0"
+oxc_ast_visit   = "=0.162.0"
+oxc_parser      = "=0.162.0"
+oxc_semantic    = "=0.162.0"
+oxc_span        = "=0.162.0"
+
+# --- SQL Analysis (Apache-2.0) ---
+sqlparser = { version = "=0.64.0", features = ["visitor"] }
+
+# --- Core Data Structures & Hashing (MIT OR Apache-2.0) ---
+hex        = "0.4"
+rustc-hash = "2.1"
+serde      = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2       = "0.10"
+thiserror  = "2.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"

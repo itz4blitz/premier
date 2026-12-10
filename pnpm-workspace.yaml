@@ -1,0 +1,20 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "packages/compiler-binaries/*"
+  - "examples/*"
+  - "tests/e2e/*"
+
+catalog:
+  "@standard-schema/spec": "^1.1.0"
+  "typescript": "^5.9.3"
+
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - workerd
+
+allowBuilds:
+  esbuild: true
+  sharp: true
+  workerd: true

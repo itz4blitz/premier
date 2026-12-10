@@ -1,0 +1,44 @@
+{
+  "name": "@premier/testing",
+  "version": "0.1.0",
+  "description": "In-memory test runtime for Premier workflows: virtual clock, eviction and crash injection.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itz4blitz/premier.git",
+    "directory": "packages/testing"
+  },
+  "homepage": "https://premier.dev",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "node ../../scripts/pack-licences.ts",
+    "postpack": "node ../../scripts/pack-licences.ts --remove"
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "dependencies": {
+    "@premier/client": "workspace:*",
+    "@premier/runtime": "workspace:*"
+  }
+}

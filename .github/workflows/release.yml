@@ -1,0 +1,179 @@
+name: Release
+
+# Runs on a version tag (v0.1.0), in three jobs:
+#   compiler  builds the compiler for every platform. Each binary needs no C runtime from the machine it runs on.
+#   package   puts each binary in its platform package, builds the TypeScript packages, proves the result with the
+#             pack-and-install smoke test, and hands the tarballs that test built and installed to the next job.
+#   publish   publishes those tarballs to npm with provenance. It is the only job that can read the npm token or
+#             ask for an OIDC token, and it installs and builds nothing. Without an NPM_TOKEN secret it publishes nothing.
+# Before tagging, set every package to the tag's version: the package job checks that and changes nothing.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compiler:
+    name: Compiler (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { target: win32-x64, runner: windows-latest, rust: x86_64-pc-windows-msvc, exe: premier-compile.exe }
+          # musl, linked statically: one binary for any glibc version and for Alpine.
+          - { target: linux-x64, runner: ubuntu-latest, rust: x86_64-unknown-linux-musl, exe: premier-compile }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, rust: aarch64-unknown-linux-musl, exe: premier-compile }
+          - { target: darwin-arm64, runner: macos-latest, rust: aarch64-apple-darwin, exe: premier-compile }
+          - { target: darwin-x64, runner: macos-latest, rust: x86_64-apple-darwin, exe: premier-compile }
+    env:
+      # Rust flags for the Windows target only: the C runtime is linked into the binary, so it starts on a machine
+      # without the Visual C++ redistributable. Other targets do not read this variable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      BIN: target/${{ matrix.rust }}/release/${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stable Rust toolchain for the target
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.rust }} && rustup default stable
+      # Two dependencies (psm, stacker) compile a little assembly, which for a musl target needs musl's gcc wrapper.
+      - name: Install the C compiler for musl
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+      - name: Build the release binary
+        run: cargo build --release --locked -p premier_compiler_cli --target ${{ matrix.rust }}
+      - name: The binary asks the machine for no C runtime
+        run: |
+          case "${{ matrix.target }}" in
+            linux-*)
+              if readelf --dynamic "$BIN" | grep NEEDED; then
+                echo "$BIN is linked against the shared libraries above; it must be static"
+                exit 1
+              fi ;;
+            win32-*)
+              if grep --text --ignore-case --extended-regexp --only-matching "vcruntime[0-9]*\.dll|api-ms-win-crt[a-z0-9-]*\.dll" "$BIN"; then
+                echo "$BIN imports the C runtime DLLs above; it must link the C runtime statically"
+                exit 1
+              fi ;;
+          esac
+      # The x64 macOS binary is cross-compiled on an arm64 runner, which may not be able to run it.
+      - name: The binary starts and checks a file
+        if: matrix.target != 'darwin-x64'
+        run: |
+          "$BIN" check examples/ai-approval-agent/src/refund.cell.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compiler-${{ matrix.target }}
+          path: ${{ env.BIN }}
+          if-no-files-found: error
+
+  package:
+    name: Build, smoke test, pack
+    needs: compiler
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The pnpm version comes from "packageManager" in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+      - name: The tag is the version of every package
+        run: |
+          for manifest in packages/*/package.json packages/compiler-binaries/*/package.json; do
+            version=$(node -p "require('./$manifest').version")
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "$manifest is at $version but the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          done
+      # The lockfile decides every version, and only the install scripts allowed in pnpm-workspace.yaml run.
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Put each binary in its platform package
+        run: |
+          for dir in packages/compiler-binaries/*/; do
+            target=$(basename "$dir")
+            cp artifacts/compiler-"$target"/premier-compile* "$dir"
+            chmod +x "$dir"premier-compile*
+            test -s "$dir"premier-compile*
+          done
+      # The smoke test builds the packages, packs all of them and installs from those tarballs. --tarballs keeps them.
+      - name: Pack, install from the tarballs, scaffold, compile and test
+        run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"
+      - name: Every platform tarball holds its binary
+        run: |
+          test "$(ls tarballs/*.tgz | wc -l)" -eq 14
+          for dir in packages/compiler-binaries/*/; do
+            target=$(basename "$dir")
+            tar -tzf tarballs/compiler-"$target".tgz | grep "^package/premier-compile"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarballs
+          path: tarballs/*.tgz
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarballs
+          path: tarballs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # This step learns only whether the secret exists, not its value.
+      - name: Is there an npm token
+        id: token
+        run: echo "present=$PRESENT" >> "$GITHUB_OUTPUT"
+        env:
+          PRESENT: ${{ secrets.NPM_TOKEN != '' }}
+      - name: Publish to npm with provenance
+        if: steps.token.outputs.present == 'true'
+        run: |
+          publish() {
+            id=$(tar -xzOf "$1" package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); p.name + "@" + p.version')
+            # A rerun after a publish that stopped half way skips what is already on the registry.
+            if npm view "$id" version > /dev/null 2>&1; then
+              echo "$id is already published"
+            else
+              case "${id##*@}" in *-*) tag=next ;; *) tag=latest ;; esac
+              npm publish "./$1" --access public --provenance --tag "$tag"
+            fi
+          }
+          # The compiler packages first, so @premier/cli never points at one that is not there yet.
+          for tarball in tarballs/compiler-*.tgz; do publish "$tarball"; done
+          for tarball in tarballs/*.tgz; do
+            case "$tarball" in
+              tarballs/compiler-*) ;;
+              *) publish "$tarball" ;;
+            esac
+          done
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Nothing was published
+        if: steps.token.outputs.present != 'true'
+        run: echo "The repository has no NPM_TOKEN secret, so no package was published."

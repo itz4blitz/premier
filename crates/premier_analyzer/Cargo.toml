@@ -1,0 +1,21 @@
+[package]
+name = "premier_analyzer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "Effect lattice, Storable/Wire/Secret<T> escape analysis (PREMIER_E101..E306), and static SQL checks"
+
+[dependencies]
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+premier_oxc = { path = "../premier_oxc" }
+rustc-hash.workspace = true
+serde.workspace = true

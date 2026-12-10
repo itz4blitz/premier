@@ -1,0 +1,20 @@
+{
+  "name": "premier-ai-approval-agent",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "node src/build-cell.ts",
+    "dev": "node src/build-cell.ts && node src/dev-server.ts",
+    "cf:dev": "node src/build-cell.ts && cf dev",
+    "cf:deploy": "node src/build-cell.ts && cf deploy"
+  },
+  "dependencies": {
+    "@premier/ai": "workspace:*",
+    "@premier/core": "workspace:*"
+  },
+  "devDependencies": {
+    "cf": "1.0.0"
+  }
+}

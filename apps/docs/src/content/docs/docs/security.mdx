@@ -1,0 +1,174 @@
+---
+title: Secrets and Security
+description: What Premier does to keep secret values out of checkpoints, how requests and tokens are signed, and the limits of the compiler's checks.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+A workflow's live variables are written to SQLite at every checkpoint. An API key in an ordinary variable would be written with them. This page covers what Premier does about that, how requests to a cell are authenticated, and where the protection stops.
+
+<Aside type="caution" title="Lints are not guarantees">
+The compiler's determinism, secret and SQL checks are lints on one source file. They follow names, not values. Each section below lists what a check covers and what gets past it.
+</Aside>
+
+## 1. Secrets in workflow state
+
+`ctx.secret("STRIPE_KEY")` returns a `SecretRef`. It holds the name of the secret and nothing else, so it is safe to keep across a wait. Inside a step, `secret(ref)` returns a `Secret` object, and `.expose(reason)` returns the raw value:
+
+```ts title="src/charge.cell.ts"
+import { premier } from "@premier/core";
+import { chargeCard } from "./lib.ts";
+
+export const charge = premier.durable({ name: "charge" }, async (ctx, order: { id: string }) => {
+  const keyRef = ctx.secret("STRIPE_KEY"); // a name; safe to checkpoint
+  await ctx.sleep("wait", "1h");
+  return await ctx.step("charge", ({ secret }) => chargeCard(secret(keyRef).expose("stripe-charge"), order.id));
+});
+```
+
+The raw value exists only while the step runs. On Cloudflare the values come from the Durable Object's `env`: every string in `env` is available by its name, plus anything in the `secrets` option of `createPremierCellClass`.
+
+What protects the value:
+
+- **At run time, always.** A `Secret` object cannot be encoded. A checkpoint, step result or event that contains one fails with `PREMIER_E_CDE_SECRET_FORBIDDEN`. `JSON.stringify`, template strings, string conversion and Node's `inspect` print `[REDACTED:Secret]`.
+- **At compile time, as a lint.** `PREMIER_E301` is reported when a variable holding a `Secret` or an exposed value stays live across a wait, is captured by a compensation, or is returned from a step.
+
+What does not:
+
+- The raw string you get from `.expose()` is an ordinary string. If a step returns it, or returns something that contains it, it is stored in the step result. The lint catches the direct cases (`return secret(ref).expose()`), not a value passed through a helper function or another module.
+- The `reason` argument of `.expose(reason)` is not recorded anywhere.
+
+## 2. Scrubbing stored errors
+
+When a step throws, the runtime stores the error's message, code and cause. The code is stored as text: a thrown numeric code such as `404` reaches `catch` as `"404"`. Before storing them it replaces every occurrence of a secret that was exposed in that step with `[REDACTED:Secret]`. It looks for the raw value and for its URL-encoded, JSON-escaped and Base64 forms. A secret is removed from Base64 text wherever it sits in a longer encoded string, such as a Basic auth header.
+
+Limits:
+
+- Only secrets of 8 characters or more are scrubbed.
+- Inside a longer Base64 string, at most one Base64 character that mixes a secret byte with its neighbour stays at either edge of the redaction.- It is an exact substring match. A secret that was hashed, split, truncated or encoded another way is not found.
+- It applies to stored errors, not to step results and not to anything your code logs.
+
+## 3. Signed RPC requests
+
+A cell rejects every request to `POST /_premier/rpc` unless it is signed with a key from the cell's key ring:
+
+```ts title="src/worker.ts"
+export const RefundCell = createPremierCellClass({
+  workflows: [RefundAgent as unknown as CompiledWorkflow],
+  rpcKeyRing: (env) =>
+    typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY
+      ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } }
+      : undefined,
+});
+```
+
+A `KeyRing` is `{ keys: Record<kid, string | Uint8Array>, activeKid }`. Any key in `keys` verifies, which is how you rotate: add the new key, switch callers, remove the old one.
+
+The caller signs with `signRpcRequest`:
+
+```ts
+import { signRpcRequest } from "@premier/runtime";
+
+const headers = await signRpcRequest({
+  method: "POST",
+  pathname: "/_premier/rpc",
+  body, // the exact request body, as a string or bytes
+  cellId: "default",
+  kid: "k1",
+  secret: process.env.PREMIER_RPC_KEY!,
+  tsMs: Date.now(),
+  nonce: crypto.randomUUID(),
+});
+```
+
+It returns the headers `x-premier-kid`, `x-premier-cell`, `x-premier-ts`, `x-premier-nonce` and `x-premier-sig`. The signature is HMAC-SHA256 over the method, path, cell id, timestamp, nonce and a hash of the body. `@premier/client` calls it for you through its `headers` option. See [Calling from your app](/docs/calling-from-your-app).
+
+The cell checks, in this order of failure codes, all with status 401:
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E_RPC_AUTH_REQUIRED` | The cell has no key ring. |
+| `PREMIER_E_RPC_AUTH_MISSING` | A signature header is missing. |
+| `PREMIER_E_RPC_AUTH_EXPIRED` | The timestamp is more than 60 seconds from the cell's clock. |
+| `PREMIER_E_RPC_AUTH_KID` | The key id is not in the key ring. |
+| `PREMIER_E_RPC_AUTH_SIG` | The signature does not match. This includes a request signed for another cell: the cell uses its own Durable Object name, not the header. |
+| `PREMIER_E_RPC_REPLAY` | The nonce was already used. |
+
+What this is and is not:
+
+- It authenticates a caller that holds the key. It does not identify an end user and there are no roles or permissions. Your server decides who may call what.
+- The signature does not name the cell class or the environment. Give each cell class and each environment its own key: a request signed for one is accepted by any other that shares the key and the cell name.
+- Pass the same `rpcKeyRing` to `createPremierWorkerHandler`. The Worker then refuses an unsigned request before it reaches a Durable Object, so such a request creates none. Without it the cell still refuses the request, but the Durable Object is created to do so. See [Deploy](/docs/deploy#2-the-worker-and-the-cell).
+- A request body over `maxRpcBodyBytes` (default 1 MiB) is refused with status 413 and `PREMIER_E_RPC_BODY_TOO_LARGE` before it is read in full.
+- `dangerouslyAllowUnauthenticatedRpc: true` turns the check off. Use it only when your own Worker authenticates every request before forwarding it, or in local experiments.
+- The low-level check is exported as `verifyRpcRequest({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce })`. It resolves to `{ ok: true, kid }` or `{ ok: false, code, message }` and does not throw for a bad request. `body` is a string, bytes, or a function that returns the bytes; the function is called only after the headers have passed, so a request that fails them is refused unread.
+
+## 4. `SealedRef`: a signed token, not an encrypted one
+
+`sealRef` signs a value so that another part of your system can check where it came from and that it has not expired:
+
+```ts title="src/tokens.ts"
+import { SealedRef } from "@premier/core";
+import { sealRef, verifySealedRef, type KeyRing, type SealedRefAad } from "@premier/runtime";
+
+const keyRing: KeyRing = { activeKid: "k1", keys: { k1: process.env.SEAL_KEY! } };
+const aad: SealedRefAad = { tenantId: "tenant_7", workflowId: "upload", executionId: "up_1", stepSeq: 0, purpose: "upload" };
+
+const ref = await sealRef({ uploadId: "up_1" }, { keyRing, aad, expiresAtMs: Date.now() + 300_000 });
+const token = ref.token; // a string you can send
+
+// Later, possibly in another process: wrap the string again before verifying
+const payload = await verifySealedRef<{ uploadId: string }>(new SealedRef(token), {
+  keyRing,
+  expectedAad: aad,
+  nowMs: Date.now(),
+});
+```
+
+- The token is `base64url(body).base64url(signature)`. **The body is readable by anyone who holds the token.** Do not put anything confidential in it. Nothing in Premier encrypts a payload.
+- The signature is HMAC-SHA256 over the body, the expiry and the five `aad` fields. Verification fails if any of them differ from `expectedAad`.
+- `verifySealedRef` throws an `Error` whose message starts with one of `PREMIER_E_SEALED_REF_INVALID`, `_MALFORMED`, `_ENVELOPE`, `_UNKNOWN_KID`, `_TAMPERED` or `_EXPIRED`. `sealRef` throws `PREMIER_E_SEALED_REF_KID` or `_EXPIRY` for a bad key ring or expiry.
+- A token is not single-use. It verifies as often as it is presented until it expires.
+
+## 5. SQL checks
+
+Inside a `ctx.mutate` callback you run SQL against the cell's SQLite database. The compiler parses that SQL when it can see it as a constant:
+
+```ts
+await ctx.mutate("record", (db, row) => db.run("INSERT INTO invoices (id, at) VALUES (?, ?)", [row.id, row.at]), {
+  id: invoiceId,
+  at: chargedAt,
+});
+```
+
+What is checked: a string literal, or a template literal with no substitutions, passed as the first argument of `.exec`, `.run`, `.get` or `.all` on the first parameter of a `ctx.mutate` callback. The callback can be inline, a top-level function or `const` arrow in the same file, or a function member of a top-level `const` object in the same file.
+
+- `PREMIER_E506`: the SQL is not a single `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX` or `DROP INDEX` statement. `PRAGMA`, `ATTACH`, `VACUUM`, triggers and multiple statements are refused.
+- `PREMIER_E303`: the SQL touches Premier's own tables (`_premier_*`), Cloudflare's (`__cf_*`) or SQLite's (`sqlite_*`), or the code reaches for `ctx.storage.sql` directly.
+
+What is not checked: SQL held in a variable, built by concatenation or by a template with substitutions, SQL in imported modules or class methods, and storage reached through an alias. There is no SQL allowlist at run time. A callback that the compiler cannot see into can run any statement, including one against Premier's tables.
+
+## 6. Determinism lints
+
+For completeness, the other lints that exist for safety rather than style. All are reported by `premier check` and `premier compile`:
+
+| Code | What it flags |
+| :--- | :--- |
+| `PREMIER_E243` | `Date.now()`, `new Date()`, `Math.random()`, `crypto.randomUUID()` in a workflow body |
+| `PREMIER_E221` | A direct `fetch()`, a timer, `for..in`, or a `Promise.race`-style call in a workflow body |
+| `PREMIER_E231` | A step that changes a variable of the workflow instead of returning a value |
+| `PREMIER_E202` | A workflow that captures a mutable module-level binding |
+| `PREMIER_E240`, `PREMIER_E241` | `eval`, `new Function`, `with` |
+
+They resolve names by binding, and see through `const M = Math`, destructuring, constant computed keys and `globalThis.` prefixes. They do not follow a value through a function call, a reassigned `let`, or another file. `function now() { return Date.now(); }` called from a workflow is not flagged.
+
+## 7. Post-quantum cryptography
+
+Premier avoids classical public-key signature schemes (RSA, ECDSA, and Ed25519), which are vulnerable to Shor's algorithm. All signing and authentication primitives target post-quantum security using native WebCrypto in both `workerd` (`webcrypto_modern_algorithms`) and Node 24+:
+
+- **Symmetric primitives (`HMAC-SHA256`, `HKDF-SHA256`, `AES-256-GCM`):** Used for RPC request authentication, `SealedRef` tokens, and designed blob encryption, retaining 128-bit post-quantum security against Grover's algorithm.
+- **Asymmetric signatures (`ML-DSA-65`, NIST FIPS 204):** Used for post-quantum manifest signing (`generateSigningKeyPair`, `signManifest`, `verifyManifest`) and designed asymmetric artifacts (bundle manifests, erasure certificates, and Premier-native signed webhooks) with algorithm-agile envelopes (`alg: "ML-DSA-65"`, JWK `kty: "AKP"`).
+
+## What is not implemented
+
+The design documents describe a sandbox for untrusted code, encryption of stored data, key shredding, webhook verification, authentication and access control. None of that exists in code. See [SECURITY.md](https://github.com/itz4blitz/premier/blob/main/SECURITY.md) for how to report a vulnerability.

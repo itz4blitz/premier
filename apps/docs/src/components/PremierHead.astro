@@ -1,0 +1,39 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Custom Starlight Head override: native Astro ClientRouter View Transitions + pre-paint hard-load flag
+import Default from "@astrojs/starlight/components/Head.astro";
+import { ClientRouter } from "astro:transitions";
+---
+
+<Default {...Astro.props}><slot /></Default>
+<ClientRouter />
+
+<script is:inline>
+  (function () {
+    if (window.__premierBooted) return;
+    window.__premierBooted = true;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    document.documentElement.classList.add("pm-loading");
+    var dismissed = false;
+    function dismiss() {
+      if (dismissed) return;
+      dismissed = true;
+      requestAnimationFrame(function () {
+        setTimeout(function () {
+          var splash = document.getElementById("pm-splash");
+          if (splash) splash.classList.add("done");
+          document.documentElement.classList.remove("pm-loading");
+          setTimeout(function () {
+            if (splash) splash.remove();
+          }, 340);
+        }, 180);
+      });
+    }
+    if (document.readyState === "loading") {
+      window.addEventListener("DOMContentLoaded", dismiss, { once: true });
+    } else {
+      dismiss();
+    }
+    setTimeout(dismiss, 900);
+  })();
+</script>

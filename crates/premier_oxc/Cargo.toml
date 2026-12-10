@@ -1,0 +1,20 @@
+[package]
+name = "premier_oxc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "Lock-step Oxc 0.162.x frontend, UTF-8/UTF-16 LineIndex, sqlparser 0.64.0 guard, and Tier-1 Premier diagnostics"
+
+[dependencies]
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+serde.workspace = true
+sqlparser.workspace = true
