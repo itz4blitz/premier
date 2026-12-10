@@ -5,16 +5,10 @@ description: How Premier turns normal async TypeScript into crash-proof state ma
 
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
 import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
-import PipSpot from "../../../components/PipSpot.astro";
 
 Most web apps wire together 6 or 7 separate services (API server, database, cache, job queue, workflow engine, webhooks) and lose data at the seams between them.
 
 Premier replaces that glue with one TypeScript codebase. At build time, a fast Rust compiler turns your `async` functions into bookmarkable state machines, splits browser code from server code automatically, and runs each customer or workflow inside its own private **Cell** (a tiny SQLite-backed actor that sleeps at `$0` when idle and wakes on the exact line it paused).
-
-<PipSpot
-  variant="sleeping"
-  caption="Every customer or workflow gets its own private SQLite Cell. When idle, it hibernates at $0 and wakes directly at its saved bookmark in milliseconds."
-/>
 
 ## 1. 4-Tier Compilation Pipeline
 

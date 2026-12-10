@@ -3,14 +3,7 @@ title: Workflows
 description: Write normal async TypeScript that pauses for days, retries failures, and runs steps in parallel without losing state.
 ---
 
-import PipSpot from "../../../components/PipSpot.astro";
-
 Wrap any `async` function in `premier.durable(...)` to make it crash-proof. Before every external call, sleep, or approval wait, Premier saves a bookmark of your local variables to SQLite so waking up jumps straight to the next line instead of re-running from step 1.
-
-<PipSpot
-  variant="parallel"
-  caption="Write standard async/await loops, retries, and parallel fan-outs. The compiler tracks every live variable and deletes dead slots before persisting."
-/>
 
 ## Core `ctx` Primitives
 

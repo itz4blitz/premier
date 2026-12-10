@@ -3,14 +3,7 @@ title: Deploy
 description: Run locally, deploy to Cloudflare Workers and SQLite Durable Objects via cf 1.0, and ship updates without breaking running workflows.
 ---
 
-import PipSpot from "../../../components/PipSpot.astro";
-
 Premier deploys cleanly to Cloudflare Workers and SQLite Durable Objects using Cloudflare's `cf 1.0` CLI (`cloudflare.config.ts`) and checks every deploy against `types.lock` so in-flight workflows never break.
-
-<PipSpot
-  variant="deploy"
-  caption="Ship Workers, SQLite Durable Objects, and static assets in one command via cf 1.0 while types.lock protects in-flight workflows."
-/>
 
 ## 1. Configure `cloudflare.config.ts`
 

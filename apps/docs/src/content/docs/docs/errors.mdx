@@ -3,14 +3,7 @@ title: Error Codes
 description: Sorted reference for Premier Rust compiler and runtime diagnostics (PREMIER_E101 through PREMIER_E519) with inline before-and-after fixes.
 ---
 
-import PipSpot from "../../../components/PipSpot.astro";
-
 Premier fails fast at compile time (and in editors via `premier_lsp`) whenever durable code violates replay-free, determinism, secret-boundary, SQLite, or deploy-evolution invariants. Run `premier-compile --json` for spans and quick-fix edits.
-
-<PipSpot
-  variant="detective"
-  caption="If a workflow could break on crash recovery, leak a secret, or touch internal SQLite tables, the Rust compiler catches it before a single byte deploys."
-/>
 
 ## Common Fixes at a Glance
 

@@ -3,14 +3,7 @@ title: Undo & Rollback
 description: Automatic reverse-order cleanup when multi-step workflows fail or cancel, even after a server crash.
 ---
 
-import PipSpot from "../../../components/PipSpot.astro";
-
 Multi-step flows fail halfway through: a card gets held, inventory gets reserved, and then shipping fails. Attach a `compensate` handler right next to any `ctx.step`, and Premier automatically undoes every completed step in reverse order (last done, first undone), even if the server crashed in between.
-
-<PipSpot
-  variant="saga"
-  caption="When step 3 fails, Pip hits rewind: compensations persist atomically alongside step results and unwind in strict last-done, first-undone order."
-/>
 
 ## Registering Compensations
 

@@ -22,6 +22,7 @@ export default defineConfig({
       components: {
         Head: "./src/components/PremierHead.astro",
         Footer: "./src/components/PremierFooter.astro",
+        PageSidebar: "./src/components/PremierPageSidebar.astro",
       },
       expressiveCode: {
         themes: [premierDarkTheme, premierLightTheme],

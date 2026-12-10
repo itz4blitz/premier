@@ -3,14 +3,7 @@ title: Testing
 description: Fast-forward 7-day sleeps, simulate server crashes, and test every recovery path locally in under 20 ms.
 ---
 
-import PipSpot from "../../../components/PipSpot.astro";
-
 You should not wait 7 days or boot Docker Compose to test a workflow. `@premier/testing` runs your compiled workflows locally on in-memory SQLite, lets you jump forward days in a single line, and injects crashes at every step to prove recovery works.
-
-<PipSpot
-  variant="timetravel"
-  caption="Fast-forward 7-day sleeps in under a millisecond and fuzz every before-step and after-step eviction boundary before you ever deploy."
-/>
 
 ## Virtual Clock and Eviction Simulation
 
