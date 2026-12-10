@@ -97,6 +97,44 @@
   border-radius: 99px;
 }
 
+/* Mobile-friendly docs layout: zero horizontal bounce, scrollable tables & crisp code */
+html,
+body {
+  overflow-x: clip;
+}
+
+.sl-markdown-content {
+  min-width: 0;
+}
+
+.sl-markdown-content table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sl-markdown-content th,
+.sl-markdown-content td {
+  min-width: 120px;
+}
+
+@media (max-width: 640px) {
+  .expressive-code pre {
+    font-size: 12.5px !important;
+  }
+
+  .sl-markdown-content table {
+    font-size: 13px;
+  }
+
+  .sl-markdown-content th,
+  .sl-markdown-content td {
+    padding: 0.55rem 0.65rem;
+  }
+}
+
 /* Hard-refresh logo reveal curtain */
 .pm-splash {
   position: fixed;

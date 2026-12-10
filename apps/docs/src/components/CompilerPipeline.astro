@@ -216,11 +216,28 @@
     margin-top: 12px;
   }
   @media (max-width: 720px) {
-    .pm-tiers {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+    .pm-diagram {
+      padding: 14px;
     }
+    .pm-node,
+    .pm-rust-group {
+      width: 100%;
+      min-width: 0;
+    }
+    .pm-stages {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .pm-stage {
+      min-width: 0;
+    }
+    .pm-sep,
     .pm-arrow {
       display: none;
+    }
+    .pm-tiers {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
   .pm-tier {

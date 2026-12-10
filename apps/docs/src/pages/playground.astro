@@ -66,14 +66,23 @@ import premierMarkSvg from "../assets/premier-mark.svg?raw";
       nav { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
       nav a:hover, nav a.active { color: var(--fg); }
       .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 12px; flex-wrap: wrap; }
-      .presets { display: flex; gap: 8px; }
+      .presets { display: flex; gap: 8px; flex-wrap: wrap; }
       .btn {
-        height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14);
+        min-height: 34px; padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14);
         background: var(--surface); color: var(--fg); font-size: 12.5px; cursor: pointer; font-family: var(--sans);
       }
       .btn.active { border-color: var(--accent); color: var(--accent); }
       .grid { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); min-height: 520px; }
-      @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .right { border-left: none !important; border-top: 1px solid var(--border); } }
+      .grid > div { min-width: 0; }
+      @media (max-width: 860px) {
+        .wrap { padding: 0 16px 36px; }
+        header { height: auto; padding: 16px 0; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+        nav { gap: 16px; font-size: 13.5px; }
+        .grid { grid-template-columns: 1fr; min-height: 0; }
+        .right { border-left: none !important; border-top: 1px solid var(--border); }
+        textarea { height: 240px; font-size: 12px; padding: 12px 14px; }
+        pre { max-height: 320px; font-size: 12px; padding: 12px 14px; }
+      }
       .bar { height: 40px; padding: 0 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-family: var(--mono); font-size: 12px; color: var(--muted); }
       textarea {
         width: 100%; height: 480px; background: transparent; border: none; color: #e4e4e7;

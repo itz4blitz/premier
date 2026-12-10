@@ -187,7 +187,7 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
         font-family: var(--sans);
         -webkit-font-smoothing: antialiased;
         text-rendering: optimizeLegibility;
-        overflow-x: hidden;
+        overflow-x: clip;
       }
       a { color: inherit; text-decoration: none; }
 
@@ -468,11 +468,96 @@ test("14-day onboarding survives a crash in under 20 ms", async () => {
       footer a:hover { color: var(--fg); }
       .flinks { display: flex; gap: 22px; }
 
+      .hero > div,
+      .metric,
+      .showcase,
+      .pillar {
+        min-width: 0;
+      }
+
       @media (max-width: 760px) {
-        header { padding: 24px 0 40px; }
-        .hero, .pillars { grid-template-columns: 1fr; gap: 32px; }
-        .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .hero-fox-btn img { width: 220px; }
+        .wrap { padding: 0 18px; }
+        header {
+          padding: 18px 0 32px;
+          flex-wrap: wrap;
+          gap: 14px;
+        }
+        nav {
+          width: 100%;
+          gap: 18px;
+          font-size: 13.5px;
+          overflow-x: auto;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+          padding-bottom: 2px;
+        }
+        nav::-webkit-scrollbar { display: none; }
+        nav a { white-space: nowrap; flex-shrink: 0; }
+
+        .hero {
+          grid-template-columns: 1fr;
+          gap: 28px;
+          padding-bottom: 40px;
+        }
+        h1 {
+          font-size: clamp(30px, 8.6vw, 38px);
+          line-height: 1.08;
+        }
+        .lead {
+          font-size: 15px;
+          line-height: 1.6;
+          margin-bottom: 24px;
+        }
+        .cta-row { gap: 10px; }
+        .primary-btn,
+        .install {
+          height: 44px;
+          font-size: 13.5px;
+        }
+        .hero-fox-btn img { width: 176px; }
+
+        .metrics {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 18px 14px;
+          padding: 20px 0;
+          margin-bottom: 36px;
+        }
+        .metric strong { font-size: 15.5px; }
+        .metric span { font-size: 12px; line-height: 1.4; display: block; }
+
+        .showcase { margin-bottom: 48px; }
+        .tabbar {
+          padding: 0 10px;
+          scrollbar-width: none;
+          -webkit-overflow-scrolling: touch;
+        }
+        .tabbar::-webkit-scrollbar { display: none; }
+        .tab {
+          padding: 11px 10px 9px;
+          font-size: 12px;
+        }
+        .play-link { display: none; }
+        .panel :global(pre.astro-code) {
+          padding: 14px 16px;
+          font-size: 12px;
+          line-height: 1.6;
+          -webkit-overflow-scrolling: touch;
+        }
+
+        .pillars {
+          grid-template-columns: 1fr;
+          gap: 28px;
+          margin-bottom: 52px;
+        }
+        footer {
+          padding: 20px 0 40px;
+          flex-direction: column;
+          gap: 14px;
+        }
+        .flinks {
+          flex-wrap: wrap;
+          gap: 12px 18px;
+        }
       }
 
       /* Clean hard-load logo curtain + smooth page entrance */
