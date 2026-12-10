@@ -222,3 +222,227 @@ export const sleepDemo = Object.freeze({
     }
   },
 });
+export interface RetryDemoInput {
+  failTimes?: number;
+}
+
+export const retryDemo = Object.freeze({
+  $kind: "premier.compiled" as const,
+  name: "retry-demo",
+  bundleHash: "sha256:accade1699619dcbceecfb72c5498da4c595cf5ebf29f8cb0fec676a3989d354",
+  replayPlanHash: "rplan:8516f3c8a34c34d8893c02e4a3325034",
+  inputSlot: "input",
+  exTable: [],
+  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"reserve-label","pc":0,"result_slot":"label","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"call-carrier-api","pc":1,"result_slot":"booking","resume_pc":2},{"branch_ops":[],"kind":"Step","label":"notify-customer","pc":2,"result_slot":"notified","resume_pc":3}], pcMap: [{"pc":0,"line":155,"col_utf16":10,"kind":"Step","label":"reserve-label"},{"pc":1,"line":165,"col_utf16":10,"kind":"Step","label":"call-carrier-api"},{"pc":2,"line":180,"col_utf16":10,"kind":"Step","label":"notify-customer"},{"pc":3,"line":187,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","failTimes","labelId","label","booking","notified"] },
+  step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
+    if ($hasResume && $f.$resSlot) {
+      $f.s[$f.$resSlot] = $resumeVal;
+      $f.$resSlot = null;
+    }
+    while (true) {
+      switch ($f.$pc) {
+        case 0: {
+          $f.s.failTimes = (Math.min(3, Math.max(0, $f.s.input.failTimes ?? 2)));
+          $f.s.labelId = (`lbl_${ctx.uuid().slice(0, 8)}`);
+          const $op = (ctx.step("reserve-label", ({ idempotencyKey }) => ({
+      labelId: $f.s.labelId,
+      idempotencyKey,
+      reservedAtMs: Date.now(),
+    })));
+          delete $f.s.input;
+          $f.$pc = 1;
+          $f.$resSlot = "label";
+          return { kind: "SUSPEND" as const, suspendKind: "Step", label: "reserve-label", op: $op, nextPc: 1 };
+        }
+        case 1: {
+          delete $f.s.labelId;
+          const $op = (ctx.step("call-carrier-api", {
+      retry: { maxAttempts: 4, backoffMs: 1500 },
+      run: ({ attempt, idempotencyKey }) => {
+        if (attempt <= $f.s.failTimes) {
+          throw new Error(`carrier 503 on attempt ${attempt}`);
+        }
+        return {
+          trackingNo: `1Z${$f.s.label.labelId.slice(4).toUpperCase()}`,
+          attempt,
+          idempotencyKey,
+          bookedAtMs: Date.now(),
+        };
+      },
+    }));
+          $f.$pc = 2;
+          $f.$resSlot = "booking";
+          return { kind: "SUSPEND" as const, suspendKind: "Step", label: "call-carrier-api", op: $op, nextPc: 2 };
+        }
+        case 2: {
+          delete $f.s.failTimes;
+          const $op = (ctx.step("notify-customer", ({ idempotencyKey }) => ({
+      channel: "email",
+      trackingNo: $f.s.booking.trackingNo,
+      idempotencyKey,
+      sentAtMs: Date.now(),
+    })));
+          $f.$pc = 3;
+          $f.$resSlot = "notified";
+          return { kind: "SUSPEND" as const, suspendKind: "Step", label: "notify-customer", op: $op, nextPc: 3 };
+        }
+        case 3: {
+          const $ret = ({
+      status: "shipped",
+      labelId: $f.s.label.labelId,
+      trackingNo: $f.s.booking.trackingNo,
+      attempts: $f.s.booking.attempt,
+      notifiedVia: $f.s.notified.channel,
+    });
+          delete $f.s.booking;
+          delete $f.s.label;
+          delete $f.s.notified;
+          return { kind: "RETURN" as const, value: $ret };
+        }
+        default: throw new Error(`Invalid Premier PC: ${$f.$pc}`);
+      }
+    }
+  },
+});
+export interface CarrierQuote {
+  carrier: string;
+  cents: number;
+  etaDays: number;
+}
+export interface FanoutDemoInput {
+  weightKg?: number;
+}
+
+export const fanoutDemo = Object.freeze({
+  $kind: "premier.compiled" as const,
+  name: "fanout-demo",
+  bundleHash: "sha256:2eca25adedfa3abf8989aab4629447da59cbef3e6761427c78b786a67231b9ad",
+  replayPlanHash: "rplan:4a68b11a2a53b3e3fd0f37c93e972a33",
+  inputSlot: "input",
+  exTable: [],
+  meta: { checkpoints: [{"branch_ops":["all()","step(\"quote-ups\")","step(\"quote-fedex\")","step(\"quote-dhl\")"],"kind":"All","label":"all_0","pc":0,"result_slot":"quotes","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"pick-cheapest","pc":1,"result_slot":"best","resume_pc":2}], pcMap: [{"pc":0,"line":213,"col_utf16":10,"kind":"All","label":"all_0"},{"pc":1,"line":220,"col_utf16":10,"kind":"Step","label":"pick-cheapest"},{"pc":2,"line":225,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","kg","quotes","best"] },
+  step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
+    if ($hasResume && $f.$resSlot) {
+      $f.s[$f.$resSlot] = $resumeVal;
+      $f.$resSlot = null;
+    }
+    while (true) {
+      switch ($f.$pc) {
+        case 0: {
+          $f.s.kg = ($f.s.input.weightKg ?? 12);
+          const $op = (ctx.all([
+      ctx.step("quote-ups", () => ({ carrier: "UPS", cents: Math.round(900 + $f.s.kg * 61), etaDays: 2 })),
+      ctx.step("quote-fedex", () => ({ carrier: "FedEx", cents: Math.round(780 + $f.s.kg * 68), etaDays: 3 })),
+      ctx.step("quote-dhl", () => ({ carrier: "DHL", cents: Math.round(1150 + $f.s.kg * 49), etaDays: 4 })),
+    ]));
+          delete $f.s.input;
+          $f.$pc = 1;
+          $f.$resSlot = "quotes";
+          return { kind: "SUSPEND" as const, suspendKind: "All", label: "all_0", op: $op, nextPc: 1 };
+        }
+        case 1: {
+          const $op = (ctx.step("pick-cheapest", () => {
+      const pick = $f.s.quotes.reduce((a: CarrierQuote, b: CarrierQuote) => (b.cents < a.cents ? b : a));
+      return { carrier: pick.carrier, cents: pick.cents, etaDays: pick.etaDays, compared: $f.s.quotes.length };
+    }));
+          $f.$pc = 2;
+          $f.$resSlot = "best";
+          return { kind: "SUSPEND" as const, suspendKind: "Step", label: "pick-cheapest", op: $op, nextPc: 2 };
+        }
+        case 2: {
+          const $ret = ({ status: "quoted", weightKg: $f.s.kg, quotes: $f.s.quotes, best: $f.s.best });
+          delete $f.s.best;
+          delete $f.s.kg;
+          delete $f.s.quotes;
+          return { kind: "RETURN" as const, value: $ret };
+        }
+        default: throw new Error(`Invalid Premier PC: ${$f.$pc}`);
+      }
+    }
+  },
+});
+export interface BatchDemoInput {
+  count?: number;
+}
+
+export const batchDemo = Object.freeze({
+  $kind: "premier.compiled" as const,
+  name: "batch-demo",
+  bundleHash: "sha256:dcc91353368225ff7db9df7369fe634841d813454cbe169dc94a0a8ece7dc067",
+  replayPlanHash: "rplan:b6e7ed1e4234b3bf32ed11978651da51",
+  inputSlot: "input",
+  exTable: [],
+  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"settle-invoice","pc":2,"result_slot":"invoice","resume_pc":5},{"branch_ops":[],"kind":"Sleep","label":"throttle","pc":6,"result_slot":null,"resume_pc":9}], pcMap: [{"pc":0,"line":239,"col_utf16":10,"kind":"Jump","label":null},{"pc":2,"line":242,"col_utf16":12,"kind":"Step","label":"settle-invoice"},{"pc":4,"line":253,"col_utf16":4,"kind":"Return","label":null},{"pc":5,"line":248,"col_utf16":6,"kind":"Branch","label":null},{"pc":6,"line":250,"col_utf16":8,"kind":"Sleep","label":"throttle"}], slots: ["input","count","settledCents","i","invoice"] },
+  step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
+    if ($hasResume && $f.$resSlot) {
+      $f.s[$f.$resSlot] = $resumeVal;
+      $f.$resSlot = null;
+    }
+    while (true) {
+      switch ($f.$pc) {
+        case 0: {
+          $f.s.count = (Math.min(8, Math.max(1, $f.s.input.count ?? 5)));
+          $f.s.settledCents = (0);
+          $f.s.i = (0);
+          $f.$pc = 1;
+          continue;
+        }
+        case 1: {
+          delete $f.s.input;
+          $f.$pc = ($f.s.i < $f.s.count) ? 2 : 4;
+          continue;
+        }
+        case 2: {
+          const $op = (ctx.step("settle-invoice", ({ idempotencyKey }) => ({
+        invoiceNo: `INV-${1040 + $f.s.i}`,
+        cents: 1900 + $f.s.i * 450,
+        idempotencyKey,
+        settledAtMs: Date.now(),
+      })));
+          $f.$pc = 5;
+          $f.$resSlot = "invoice";
+          return { kind: "SUSPEND" as const, suspendKind: "Step", label: "settle-invoice", op: $op, nextPc: 5 };
+        }
+        case 3: {
+          ($f.s.i++);
+          $f.$loop = ($f.$loop || 0) + 1;
+          $f.$pc = 1;
+          continue;
+        }
+        case 4: {
+          delete $f.s.i;
+          const $ret = ({ status: "settled", count: $f.s.count, settledCents: $f.s.settledCents });
+          delete $f.s.count;
+          delete $f.s.settledCents;
+          return { kind: "RETURN" as const, value: $ret };
+        }
+        case 5: {
+          ($f.s.settledCents += $f.s.invoice.cents);
+          $f.$pc = ($f.s.i < $f.s.count - 1) ? 6 : 7;
+          continue;
+        }
+        case 6: {
+          delete $f.s.invoice;
+          const $op = (ctx.sleep("throttle", "1s"));
+          $f.$pc = 9;
+          $f.$resSlot = null;
+          return { kind: "SUSPEND" as const, suspendKind: "Sleep", label: "throttle", op: $op, nextPc: 9 };
+        }
+        case 7: {
+          delete $f.s.invoice;
+          $f.$pc = 8;
+          continue;
+        }
+        case 8: {
+          $f.$pc = 3;
+          continue;
+        }
+        case 9: {
+          $f.$pc = 8;
+          continue;
+        }
+        default: throw new Error(`Invalid Premier PC: ${$f.$pc}`);
+      }
+    }
+  },
+});

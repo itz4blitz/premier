@@ -50,6 +50,7 @@ declare module "cloudflare:workers" {
     readonly storage: DurableObjectStorage;
     blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
     waitUntil(promise: Promise<unknown>): void;
+    abort(reason?: string): never;
   }
 
   export class DurableObject<Env = Record<string, unknown>> {

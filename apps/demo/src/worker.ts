@@ -10,7 +10,7 @@ import {
   type CompiledWorkflow,
   type ExecutionSnapshot,
 } from "@premierdev/runtime";
-import { approvalDemo, sleepDemo } from "./generated/demo.compiled.ts";
+import { approvalDemo, batchDemo, fanoutDemo, retryDemo, sleepDemo } from "./generated/demo.compiled.ts";
 import { renderDemoHtml } from "./ui.ts";
 
 export interface DemoEnv {
@@ -18,10 +18,38 @@ export interface DemoEnv {
   DEMO_PAYMENT_KEY?: string;
 }
 
-const WORKFLOWS = new Map<string, CompiledWorkflow>([
-  [approvalDemo.name, approvalDemo],
-  [sleepDemo.name, sleepDemo],
-]);
+const WORKFLOWS = new Map<string, CompiledWorkflow>(
+  [approvalDemo, sleepDemo, retryDemo, fanoutDemo, batchDemo].map((wf) => [wf.name, wf]),
+);
+
+/** `/api/start` kind → execution-id prefix, workflow, and input built from the (untrusted) request body. */
+const KINDS: Record<string, { prefix: string; wf: CompiledWorkflow; input: (b: Record<string, unknown>, suffix: string) => unknown }> = {
+  approval: {
+    prefix: "appr",
+    wf: approvalDemo,
+    input: (b, suffix) => {
+      const raw = Number(b.amountCents ?? 49000);
+      return {
+        orderId: str(b.orderId) || `ord_${suffix}`,
+        amountCents: Number.isFinite(raw) && raw > 0 ? Math.min(Math.round(raw), 100_000_000) : 49000,
+        merchant: str(b.merchant) || "Premier Cloud",
+      };
+    },
+  },
+  sleep: { prefix: "sleep", wf: sleepDemo, input: (b) => ({ label: str(b.label) || "3s Cloudflare DO Alarm" }) },
+  retry: { prefix: "retry", wf: retryDemo, input: (b) => ({ failTimes: clampInt(b.failTimes, 0, 3, 2) }) },
+  fanout: { prefix: "fan", wf: fanoutDemo, input: (b) => ({ weightKg: clampInt(b.weightKg, 1, 500, 12) }) },
+  batch: { prefix: "batch", wf: batchDemo, input: (b) => ({ count: clampInt(b.count, 1, 8, 5) }) },
+};
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim().slice(0, 64) : "";
+}
+
+function clampInt(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+}
 
 const SESSION_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -112,6 +140,8 @@ function sanitizeSessionId(raw: unknown): string | null {
 export class DemoCell extends DurableObject<DemoEnv> {
   readonly #runtime: PremierCellRuntime;
   readonly #createdAtMs: number;
+  /** Changes every time the isolate is rebuilt, so the UI can prove a resume came from SQLite, not memory. */
+  readonly #isolateId = crypto.randomUUID().slice(0, 6);
   #requests = 0;
   #lastAlarmResumeMs: number | null = null;
   #lastAlarmAtMs: number | null = null;
@@ -128,8 +158,7 @@ export class DemoCell extends DurableObject<DemoEnv> {
         DEMO_PAYMENT_KEY: env.DEMO_PAYMENT_KEY || "sk_demo_premier_live_edge_01",
       },
     });
-    this.#runtime.register(approvalDemo);
-    this.#runtime.register(sleepDemo);
+    for (const wf of WORKFLOWS.values()) this.#runtime.register(wf);
     this.#runtime.syncAlarm();
   }
 
@@ -183,6 +212,7 @@ export class DemoCell extends DurableObject<DemoEnv> {
       inspect: {
         inspectMs,
         isolate: {
+          id: this.#isolateId,
           coldStart: !warm,
           warm,
           requests: requestNumber,
@@ -235,37 +265,17 @@ export class DemoCell extends DurableObject<DemoEnv> {
 
     try {
       if (url.pathname === "/api/start" && request.method === "POST") {
-        const body = (await request.json()) as {
-          kind?: string;
-          amountCents?: number;
-          sessionId?: string;
-          orderId?: string;
-          merchant?: string;
-          label?: string;
-        };
-        const kind = body.kind;
-        if (kind !== "approval" && kind !== "sleep") {
-          return jsonResponse({ error: 'kind must be "approval" or "sleep"' }, 400);
+        const body = (await request.json()) as Record<string, unknown>;
+        const kind = typeof body.kind === "string" && Object.hasOwn(KINDS, body.kind) ? KINDS[body.kind] : undefined;
+        if (!kind) {
+          return jsonResponse({ error: `kind must be one of ${Object.keys(KINDS).join(", ")}` }, 400);
         }
         const sessionId = sanitizeSessionId(body.sessionId) ?? "default";
         const suffix = crypto.randomUUID().slice(0, 8);
-        const executionId = kind === "approval" ? `appr_${suffix}` : `sleep_${suffix}`;
+        const executionId = `${kind.prefix}_${suffix}`;
 
         const t0 = performance.now();
-        if (kind === "approval") {
-          const rawAmount = Number(body.amountCents ?? 49000);
-          const amountCents = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 49000;
-          const orderId = body.orderId?.trim() || `ord_${suffix}`;
-          this.#runtime.startExecution(executionId, approvalDemo, {
-            orderId,
-            amountCents,
-            merchant: body.merchant?.trim() || "Premier Cloud",
-          });
-        } else {
-          this.#runtime.startExecution(executionId, sleepDemo, {
-            label: body.label?.trim() || "3s Cloudflare DO Alarm",
-          });
-        }
+        this.#runtime.startExecution(executionId, kind.wf, kind.input(body, suffix));
         await this.#runtime.driveTurn(executionId);
         const turnMs = roundMs(performance.now() - t0);
 
@@ -332,6 +342,36 @@ export class DemoCell extends DurableObject<DemoEnv> {
         });
       }
 
+      if (url.pathname === "/api/executions" && request.method === "GET") {
+        const rows = this.ctx.storage.sql
+          .exec(
+            `SELECT execution_id, durable_name, status, wake_count, created_at_ms, updated_at_ms
+             FROM _premier_executions ORDER BY created_at_ms DESC LIMIT 25`,
+          )
+          .toArray();
+        return jsonResponse({
+          sessionId: sanitizeSessionId(url.searchParams.get("sessionId")) ?? "default",
+          isolateId: this.#isolateId,
+          executions: rows.map((r) => {
+            const snap = this.#runtime.getExecutionState(String(r.execution_id));
+            return {
+              executionId: String(r.execution_id),
+              workflow: String(r.durable_name),
+              status: String(r.status),
+              waitKind: snap?.waitKind ?? null,
+              wakeCount: Number(r.wake_count),
+              createdAtMs: Number(r.created_at_ms),
+              updatedAtMs: Number(r.updated_at_ms),
+            };
+          }),
+        });
+      }
+
+      if (url.pathname === "/api/crash" && request.method === "POST") {
+        // Throws: workerd discards this isolate's memory; the next request rebuilds DemoCell from SQLite alone.
+        this.ctx.abort(`demo crash of isolate ${this.#isolateId}`);
+      }
+
       if (url.pathname === "/api/inspect" && request.method === "GET") {
         const sessionId = sanitizeSessionId(url.searchParams.get("sessionId")) ?? "default";
         const requestedId = url.searchParams.get("executionId")?.trim() || "";
@@ -371,13 +411,32 @@ export default {
       return jsonResponse({ ok: true, service: "premier-demo" });
     }
 
-    if (url.pathname === "/api/inspect" && request.method === "GET") {
+    if ((url.pathname === "/api/inspect" || url.pathname === "/api/executions") && request.method === "GET") {
       const sessionId = sanitizeSessionId(url.searchParams.get("sessionId"));
       if (!sessionId) {
         return jsonResponse({ error: "Missing or invalid sessionId query parameter" }, 400);
       }
       const stub = env.DEMO_CELL.get(env.DEMO_CELL.idFromName(`demo:${sessionId}`));
       return stub.fetch(request);
+    }
+
+    if (url.pathname === "/api/crash" && request.method === "POST") {
+      let body: Record<string, unknown>;
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body" }, 400);
+      }
+      const sessionId = sanitizeSessionId(body.sessionId);
+      if (!sessionId) return jsonResponse({ error: "Missing or invalid sessionId" }, 400);
+      const stub = env.DEMO_CELL.get(env.DEMO_CELL.idFromName(`demo:${sessionId}`));
+      const t0 = performance.now();
+      try {
+        await stub.fetch(new Request(request.url, { method: "POST", body: "{}" }));
+      } catch {
+        // Expected: ctx.abort() rejects the in-flight call.
+      }
+      return jsonResponse({ sessionId, crashed: true, abortMs: roundMs(performance.now() - t0) });
     }
 
     if (

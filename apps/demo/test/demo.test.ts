@@ -216,3 +216,66 @@ test("workerd: GET /, approvalDemo approve + decline LIFO rollback + cancel, and
     await mf.dispose();
   }
 });
+
+test("workerd: retry backoff, parallel fan-out, batch loop, isolate crash + SQLite resume, executions list", { timeout: 120_000 }, async () => {
+  const mf = await createDemoMiniflare();
+  const call = async (pathname: string, body?: unknown) => {
+    const res = await mf.dispatchFetch(`https://demo.premier.dev${pathname}`, body === undefined
+      ? undefined
+      : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: res.status, data: (await res.json()) as Record<string, any> };
+  };
+  const waitDone = async (sessionId: string, executionId: string) => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const { data } = await call(`/api/inspect?sessionId=${sessionId}&executionId=${executionId}`);
+      if (data.snapshot.status !== "RUNNING" || Date.now() > deadline) return data;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
+
+  try {
+    const sessionId = "test_more_1";
+    assert.equal((await call("/api/start", { kind: "nope", sessionId })).status, 400);
+    assert.equal((await call("/api/start", { kind: "toString", sessionId })).status, 400);
+
+    // Flaky carrier: 2 failed attempts, each followed by a durable 1.5s backoff alarm, then success on attempt 3.
+    const retry = await call("/api/start", { kind: "retry", sessionId, failTimes: 2 });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.data.snapshot.status, "RUNNING", JSON.stringify(retry.data.snapshot));
+    const retried = await waitDone(sessionId, retry.data.executionId);
+    assert.equal(retried.snapshot.status, "COMPLETED");
+    assert.equal(retried.snapshot.result.attempts, 3);
+    const carrier = retried.inspect.tables.steps.find((r: any) => String(r.step_key).endsWith("call-carrier-api"));
+    assert.equal(carrier.attempts, 3);
+
+    // Parallel quotes: three branches finish in one turn and the cheapest wins.
+    const fan = await call("/api/start", { kind: "fanout", sessionId, weightKg: 12 });
+    assert.equal(fan.data.snapshot.status, "COMPLETED");
+    assert.equal(fan.data.snapshot.result.quotes.length, 3);
+    assert.equal(fan.data.snapshot.result.best.carrier, "FedEx");
+
+    // Batch loop parked on its 1s throttle: crash the isolate, then the alarm resumes it from SQLite in a new isolate.
+    const batch = await call("/api/start", { kind: "batch", sessionId, count: 3 });
+    assert.equal(batch.data.snapshot.waitKind, "Sleep");
+    const isolateBefore = batch.data.inspect.isolate.id;
+    const crash = await call("/api/crash", { sessionId });
+    assert.equal(crash.status, 200);
+    assert.equal(crash.data.crashed, true);
+    const settled = await waitDone(sessionId, batch.data.executionId);
+    assert.equal(settled.snapshot.status, "COMPLETED");
+    assert.deepEqual(settled.snapshot.result, { status: "settled", count: 3, settledCents: 1900 + 2350 + 2800 });
+    assert.notEqual(settled.inspect.isolate.id, isolateBefore, "a fresh isolate finished the loop");
+    assert.equal(settled.inspect.tables.steps.filter((r: any) => String(r.step_key).endsWith("settle-invoice")).length, 3);
+
+    const list = await call(`/api/executions?sessionId=${sessionId}`);
+    assert.equal(list.status, 200);
+    assert.deepEqual(
+      list.data.executions.map((e: any) => e.workflow).sort(),
+      ["batch-demo", "fanout-demo", "retry-demo"],
+    );
+    assert.equal((await call("/api/executions")).status, 400);
+  } finally {
+    await mf.dispose();
+  }
+});

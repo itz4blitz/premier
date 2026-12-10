@@ -141,3 +141,115 @@ export const sleepDemo = premier.durable(
     };
   },
 );
+
+export interface RetryDemoInput {
+  failTimes?: number;
+}
+
+/** A carrier API that fails `failTimes` attempts, retried with a durable backoff (a real DO alarm per retry). */
+export const retryDemo = premier.durable(
+  {
+    name: "retry-demo",
+  },
+  async (ctx, input: RetryDemoInput) => {
+    const failTimes = Math.min(3, Math.max(0, input.failTimes ?? 2));
+
+    const labelId = `lbl_${ctx.uuid().slice(0, 8)}`;
+
+    const label = await ctx.step("reserve-label", ({ idempotencyKey }) => ({
+      labelId,
+      idempotencyKey,
+      reservedAtMs: Date.now(),
+    }));
+
+    const booking = await ctx.step("call-carrier-api", {
+      retry: { maxAttempts: 4, backoffMs: 1500 },
+      run: ({ attempt, idempotencyKey }) => {
+        if (attempt <= failTimes) {
+          throw new Error(`carrier 503 on attempt ${attempt}`);
+        }
+        return {
+          trackingNo: `1Z${label.labelId.slice(4).toUpperCase()}`,
+          attempt,
+          idempotencyKey,
+          bookedAtMs: Date.now(),
+        };
+      },
+    });
+
+    const notified = await ctx.step("notify-customer", ({ idempotencyKey }) => ({
+      channel: "email",
+      trackingNo: booking.trackingNo,
+      idempotencyKey,
+      sentAtMs: Date.now(),
+    }));
+
+    return {
+      status: "shipped" as const,
+      labelId: label.labelId,
+      trackingNo: booking.trackingNo,
+      attempts: booking.attempt,
+      notifiedVia: notified.channel,
+    };
+  },
+);
+
+export interface CarrierQuote {
+  carrier: string;
+  cents: number;
+  etaDays: number;
+}
+
+export interface FanoutDemoInput {
+  weightKg?: number;
+}
+
+/** Three carrier quotes run as parallel branches (one fiber each), then the cheapest is picked. */
+export const fanoutDemo = premier.durable(
+  {
+    name: "fanout-demo",
+  },
+  async (ctx, input: FanoutDemoInput) => {
+    const kg = input.weightKg ?? 12;
+    const quotes = await ctx.all([
+      ctx.step("quote-ups", () => ({ carrier: "UPS", cents: Math.round(900 + kg * 61), etaDays: 2 })),
+      ctx.step("quote-fedex", () => ({ carrier: "FedEx", cents: Math.round(780 + kg * 68), etaDays: 3 })),
+      ctx.step("quote-dhl", () => ({ carrier: "DHL", cents: Math.round(1150 + kg * 49), etaDays: 4 })),
+    ]);
+
+    const best = await ctx.step("pick-cheapest", () => {
+      const pick = quotes.reduce((a: CarrierQuote, b: CarrierQuote) => (b.cents < a.cents ? b : a));
+      return { carrier: pick.carrier, cents: pick.cents, etaDays: pick.etaDays, compared: quotes.length };
+    });
+
+    return { status: "quoted" as const, weightKg: kg, quotes, best };
+  },
+);
+
+export interface BatchDemoInput {
+  count?: number;
+}
+
+/** A loop that settles one invoice per iteration with a 1s durable sleep between items; kill the isolate mid-loop and it resumes at the same $loop. */
+export const batchDemo = premier.durable(
+  {
+    name: "batch-demo",
+  },
+  async (ctx, input: BatchDemoInput) => {
+    const count = Math.min(8, Math.max(1, input.count ?? 5));
+    let settledCents = 0;
+    for (let i = 0; i < count; i++) {
+      const invoice = await ctx.step("settle-invoice", ({ idempotencyKey }) => ({
+        invoiceNo: `INV-${1040 + i}`,
+        cents: 1900 + i * 450,
+        idempotencyKey,
+        settledAtMs: Date.now(),
+      }));
+      settledCents += invoice.cents;
+      if (i < count - 1) {
+        await ctx.sleep("throttle", "1s");
+      }
+    }
+    return { status: "settled" as const, count, settledCents };
+  },
+);
