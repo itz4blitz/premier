@@ -54,6 +54,7 @@ What a step's `run` function receives:
 - `attempt: number`, starting at 1
 - `signal: AbortSignal`
 - `secret(ref: SecretRef): Secret<string>`
+- `traceparent?: string` — W3C `traceparent` header of the execution, ready to attach to outbound `fetch` requests
 
 ## `@premierdev/client`
 
@@ -65,12 +66,12 @@ const result = await client.call<T>(method, [input], { idempotencyKey, signal, i
 ```
 
 - `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call }`. There is nothing else on the client: no channel, stream or subscribe method.
-- `headers` is a record, or a function of `{ method: "POST", pathname, body }` that returns one, possibly as a promise. Use it to sign requests.
+- `headers` is a record, or a function of `{ method: "POST", pathname, body }` that returns one, possibly as a promise. Use it to sign requests with `signRpcRequest` from `@premierdev/runtime/crypto`.
 - `call(method, args, options)`: `args` is an array with at most one element.
 - `PremierRpcError` has `code`, `status` and `issues`.
 - `validateStandardSchema` and the type `StandardSchemaV1` are exported for the schema options.
 
-Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }`, `"premier.deliverEvent"` with `{ executionId, eventName, payload }`, `"premier.cancel"` with `{ executionId, force? }`, `"premier.status"` with `{ executionId }`, optional admin methods (`"premier.list"`, `"premier.inspect"`, `"premier.prune"`) when `enableAdminMethods: true` is set on `createPremierCellClass`, and whatever you pass as `methods`. See [Calling from your app](/docs/calling-from-your-app).
+Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }`, `"premier.deliverEvent"` with `{ executionId, eventName, payload }`, `"premier.cancel"` with `{ executionId, force? }`, `"premier.status"` with `{ executionId }`, optional admin methods (`"premier.list"`, `"premier.inspect"`, `"premier.prune"`, `"premier.retryCompensations"`) when `enableAdminMethods: true` is set on `createPremierCellClass`, and whatever you pass as `methods`. See [Calling from your app](/docs/calling-from-your-app).
 
 ## `@premierdev/runtime`
 
@@ -78,24 +79,58 @@ Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }
 
 | Export | Signature |
 | :--- | :--- |
-| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, rpcPath?, authorize?, cors?, enableAdminMethods?, retentionMs?, blobStore?, r2Bucket?, r2Prefix?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents?, maxRpcBodyBytes?, dangerouslyAllowUnauthenticatedRpc?, secrets?, secretNames?, onTimer?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
-| `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey?, rpcKeyRing?, rpcPath?, cors?, allowUnauthenticatedPaths?, onRequest?, dangerouslyAllowUnauthenticatedRpc?, maxRpcBodyBytes?, clock? })` returns `{ fetch(request, env) }`. With `rpcKeyRing` it refuses unsigned RPC requests and non-RPC paths before any Durable Object is reached (unless `allowUnauthenticatedPaths: true`). `onRequest` answers every non-RPC request in the Worker. `dangerouslyAllowUnauthenticatedRpc` turns off the handler's auth checks on all paths and for all cells: any caller is forwarded to whichever cell it names. |
+| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, rpcPath?, authorize?, cors?, enableAdminMethods?, retentionMs?, blobStore?, r2Bucket?, r2Prefix?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents?, maxRpcBodyBytes?, dangerouslyAllowUnauthenticatedRpc?, secrets?, secretNames?, onTimer?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. `authorize` receives `{ cellId, method, keyId, request, args, executionId, workflow }` and must return `true` (otherwise refuses with `PREMIER_E_FORBIDDEN`). `enableAdminMethods: true` adds `premier.list`, `premier.inspect`, `premier.prune`, and `premier.retryCompensations`. `retentionMs` defaults to 30 days (`0` disables auto-pruning). Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
+| `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey?, rpcKeyRing?, rpcPath?, cors?, allowUnauthenticatedPaths?, onRequest?, dangerouslyAllowUnauthenticatedRpc?, maxRpcBodyBytes?, clock? })` returns `{ fetch(request, env) }`. Fails closed by default: RPC requests require valid `rpcKeyRing` signatures (`401` otherwise) and `application/json` or `application/premier-cde` `Content-Type` (`415` otherwise), and non-RPC paths return `404` unless handled by `onRequest` or `allowUnauthenticatedPaths: true`. `dangerouslyAllowUnauthenticatedRpc: true` disables Worker auth checks on all paths and cells. |
 | `createWorkerdStorageAdapter` | Wraps a Durable Object's storage as a `DoStorageAdapter`. The cell class calls it for you. |
 
-See [Deploy](/docs/deploy) for the options.
+See [Deploy](/docs/deploy) and [Production Operations](/docs/production-operations) for full option details.
 
-### Signing
+### `@premierdev/runtime/crypto` (pure WebCrypto, zero Node built-ins)
+
+All signing and cryptographic helpers are re-exported from `@premierdev/runtime` and available standalone from `@premierdev/runtime/crypto` with zero Node built-ins (ideal for callers in edge, serverless, or external apps):
 
 | Export | Signature |
 | :--- | :--- |
 | `signRpcRequest` | `({ method, pathname, body, cellId, kid, secret, tsMs, nonce }): Promise<Record<string, string>>` |
 | `verifyRpcRequest` | `({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce }): Promise<{ ok: true, kid } \| { ok: false, code, message }>` |
-| `sealRef` | `<T>(payload: T, { keyRing, aad, expiresAtMs }): Promise<SealedRef<T>>` |
+| `sealRef` | `<T>(payload: T, { keyRing, aad, expiresAtMs }): Promise<SealedRef<T>>` (HMAC-SHA256 integrity & authenticity, not encryption) |
 | `verifySealedRef` | `<T>(ref: SealedRef<T>, { keyRing, expectedAad, nowMs }): Promise<T>` |
-| `KeyRing` | `{ keys: Record<string, string \| Uint8Array>; activeKid: string }` |
-| `SealedRefAad` | `{ tenantId, workflowId, executionId, stepSeq, purpose }` |
+| `sha256Hex` | `(bytes: Uint8Array): Promise<string>` |
+| `generateSigningKeyPair` | `(alg?: "ML-DSA-65"): Promise<SigningKeyPair>` |
+| `importSigningPublicKey` / `importSigningPrivateKey` | `(jwk: JsonWebKey, alg?: "ML-DSA-65"): Promise<CryptoKey>` |
+| `signManifest` | `<T>(payload: T, { kid, privateKey, alg?, domain? }): Promise<SignedManifest>` |
+| `verifyManifest` | `<T>(signed: SignedManifest, { publicKeys, expectedDomain? }): Promise<T>` (strict domain separation: throws `PREMIER_E_MANIFEST_DOMAIN_MISMATCH` if a signed domain has no `expectedDomain`, or `PREMIER_E_MANIFEST_DOMAIN` on mismatch) |
+| Types | `KeyRing`, `SealedRefAad`, `PqSignatureAlgorithm`, `SigningKeyPair`, `SignedManifest` |
 
 See [Secrets and security](/docs/security).
+
+### `@premierdev/runtime/spillover`
+
+Checkpoint spillover helpers (also re-exported from `@premierdev/runtime`):
+
+| Export | Signature |
+| :--- | :--- |
+| `createR2BlobStore` | `(bucket: R2BucketLike, opts?: { prefix?: string }): CheckpointBlobStore` |
+| `createInMemoryBlobStore` | `(): CheckpointBlobStore & { keys(): string[]; readonly size: number }` |
+| `spillIfNeeded` | `(blob, store, { executionId, thresholdBytes, keyPrefix?, onBeforePut? }): Promise<Uint8Array>` |
+| `hydrateIfSpilled` | `(blob, store, maxSpilloverBytes, expectedKeyPrefix?): Promise<Uint8Array>` |
+| `extractSpilloverKey` | `(blob, expectedKeyPrefix?): string \| null` |
+| `isSpilloverPointer` / `assertValidExecutionId` | Fast header check for Tag `40966` pointers; execution ID path-safety validator |
+| Constants & types | `SPILLOVER_TAG` (`40966`), `DEFAULT_SPILLOVER_THRESHOLD_BYTES` (`1_000_000`), `DEFAULT_MAX_SPILLOVER_BYTES` (`16 * 1024 * 1024`), `CheckpointBlobStore`, `R2BucketLike`, `SpilloverRef` |
+
+### `@premierdev/runtime/otel`
+
+OpenTelemetry observer and W3C Trace Context helpers (zero SDK dependency; structurally compatible with `@opentelemetry/api`; also re-exported from `@premierdev/runtime`):
+
+| Export | Signature |
+| :--- | :--- |
+| `createOtelLifecycleObserver` | `({ tracer?, meter?, logger?, extractContext? }): OtelLifecycleObserver`. Pair with `lifecycleEvents: "all"`. Emits spans (parent-linked via `extractContext(traceparent, tracestate)`), low-cardinality metrics (`premier.turns.total`, `premier.steps.total`, `premier.retries.total`, `premier.compensations.total`, `premier.dead_letters.total`, `premier.step.duration_ms` — stripping `premier.execution_id`, `premier.fiber_id`, `premier.traceparent`, and `premier.tracestate` from metric labels), and structured JSON log entries. Exposes `.flush(endTime?)` and `.closeOpenSpans(executionId?, endTime?)`. |
+| `parseTraceparent` | `(header: string \| null \| undefined, tracestate?: string \| null): TraceContext \| null` |
+| `formatTraceparent` / `formatTraceHeaders` | Formats W3C `traceparent` (and optional `tracestate`) for outbound propagation |
+| `createTraceContext` | `(parent?: TraceContext \| null): TraceContext` |
+| Types | `OtelLifecycleObserver`, `OtelTracerLike`, `OtelMeterLike`, `OtelSpanLike`, `OtelAttributes`, `TraceContext` |
+
+See [Production Operations](/docs/production-operations#1-observability--opentelemetry).
 
 ### Cron and rate limiting
 
@@ -109,12 +144,12 @@ These compute values. Nothing schedules or limits anything with them. See [Cron,
 
 ### The runtime itself
 
-`PremierCellRuntime` is what the cell class and the test harness wrap. You need it only for custom RPC methods and for assertions in tests.
+`PremierCellRuntime` is what the cell class and the test harness wrap. You need it only for custom RPC methods, custom `DoStorageAdapter` hosts, and assertions in tests.
 
-- `new PremierCellRuntime({ storage, clock, secrets?, handlers?, mockAi?, maxBudgetNanos?, strictPurity?, maxConcurrentAlarmTurns?, maxStepsPerTurn?, maxCompensationAttempts?, blobStore?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents? })`
-- `register(workflow, opts?)`, `registerVersion(workflow)`, `startExecution(executionId, workflow, input, opts?)`, `driveTurn(executionId)`, `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId, opts?)`, `getExecutionState(executionId)`, `getExecutionStateAsync(executionId)`, `listExecutions(opts?)`, `inspectExecution(executionId)`, `pruneTerminalExecutions(olderThanMs)`, `pruneTerminalExecutionsAsync(olderThanMs)`, `alarm()`, `syncAlarm()`, `flushAlarms()`
+- `new PremierCellRuntime({ storage, clock, secrets?, handlers?, mockAi?, maxBudgetNanos?, strictPurity?, maxConcurrentAlarmTurns?, maxStepsPerTurn?, maxCompensationAttempts?, compensationBackoffMs?, maxPendingEvents?, retentionMs?, blobStore?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents? })`
+- `register(workflow, opts?)`, `registerVersion(workflow)`, `startExecution(executionId, workflow, input, opts?)`, `driveTurn(executionId)`, `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId, opts?)`, `retryFailedCompensations(executionId)`, `getExecutionState(executionId)`, `getExecutionStateAsync(executionId)`, `listExecutions(opts?)`, `inspectExecution(executionId)`, `pruneTerminalExecutions(olderThanMs, limit?)`, `pruneTerminalExecutionsAsync(olderThanMs, limit?)`, `alarm()`, `syncAlarm()`, `flushAlarms()`
 
-Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultiplexer`, spillover helpers (`createR2BlobStore`, `createInMemoryBlobStore`, `spillIfNeeded`, `hydrateIfSpilled`, `extractSpilloverKey`, also via `@premierdev/runtime/spillover`), OpenTelemetry helpers (`createOtelLifecycleObserver`, `parseTraceparent`, `formatTraceparent`, `createTraceContext`, also via `@premierdev/runtime/otel`), the schema constants (`RUNTIME_CORE_DDL`, `MIGRATIONS`, `SCHEMA_VERSION`, `ensureRuntimeSchema`), and the types `CompiledWorkflow`, `ExecutionSnapshot`, `CheckpointBlobStore` and `DoStorageAdapter`.
+Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultiplexer`, the schema constants (`RUNTIME_CORE_DDL`, `MIGRATIONS`, `SCHEMA_VERSION`, `ensureRuntimeSchema`), and the types `CompiledWorkflow`, `ExecutionSnapshot`, `PremierLifecycleEvent`, `PremierLifecycleEventType`, `CheckpointBlobStore`, and `DoStorageAdapter`.
 
 `ExecutionSnapshot` is `{ executionId, durableName, status, activeGeneration, wakeCount, result, error, pc, waitKind, wakeAtMs }`.
 

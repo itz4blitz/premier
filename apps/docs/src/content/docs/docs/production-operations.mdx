@@ -1,0 +1,275 @@
+---
+title: Production Operations
+description: Runbooks for OpenTelemetry observability, zero-downtime key rotation, tenant isolation, sharding, R2 spillover, retention pruning, dead-letter redrive, and multi-version deploys.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+Operational runbooks for running Premier cells in production on Cloudflare Durable Objects.
+
+## 1. Observability & OpenTelemetry
+
+`@premierdev/runtime/otel` has zero SDK dependencies. `createOtelLifecycleObserver` accepts any `@opentelemetry/api`-compatible `Tracer` and `Meter` (plus an optional structured `logger`) and translates runtime lifecycle events into spans, low-cardinality metrics, and JSON logs.
+
+### Wiring a cell
+
+Set `lifecycleEvents: "all"` on `createPremierCellClass` so turns, steps, retries, compensations, blocks, dead letters, and terminal states all reach the observer (the default `"failures"` emits `dead_letter` only):
+
+```ts title="src/worker.ts"
+import { context, propagation, trace, metrics } from "@opentelemetry/api";
+import { createPremierCellClass } from "@premierdev/runtime";
+import { createOtelLifecycleObserver } from "@premierdev/runtime/otel";
+import { RefundAgent } from "./generated/refund.compiled.ts";
+
+const otelObserver = createOtelLifecycleObserver({
+  tracer: trace.getTracer("premier-refund-cell"),
+  meter: metrics.getMeter("premier-refund-cell"),
+  // Link Premier spans to the incoming W3C traceparent / tracestate
+  extractContext: (traceparent, tracestate) =>
+    propagation.extract(context.active(), {
+      traceparent,
+      ...(tracestate ? { tracestate } : {}),
+    }),
+  logger: (entry) => console.log(JSON.stringify(entry)),
+});
+
+export const RefundCell = createPremierCellClass({
+  workflows: [RefundAgent],
+  rpcKeyRing,
+  onLifecycleEvent: otelObserver,
+  lifecycleEvents: "all",
+});
+```
+
+### W3C trace propagation
+
+- **Inbound RPC:** `createPremierCellClass` reads `traceparent` from each incoming RPC request, starts a child span in that trace (or starts a new trace if missing/malformed), persists it on the execution row, and echoes `traceparent` on the HTTP response (with `access-control-expose-headers: traceparent` when `cors` is set).
+- **Outbound fetches inside `ctx.step`:** Every step callback receives `stepCtx.traceparent` on `DurableStepContext`. Forward it to downstream HTTP services so traces stay connected across multi-day waits:
+
+```ts title="src/refund.cell.ts"
+await ctx.step("capture", async ({ secret, idempotencyKey, traceparent }) => {
+  const res = await fetch("https://payments.example.com/capture", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${secret(keyRef).expose("capture")}`,
+      "idempotency-key": idempotencyKey,
+      ...(traceparent ? { traceparent } : {}),
+    },
+    body: JSON.stringify({ holdId: hold.id }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`capture failed: ${res.status}`);
+  return res.json();
+});
+```
+
+If you also propagate `tracestate` alongside a parsed `TraceContext`, use `formatTraceHeaders(ctx)` from `@premierdev/runtime/otel`.
+
+### Low-cardinality metrics
+
+To prevent cardinality explosions in Prometheus / OTLP backends, `createOtelLifecycleObserver` automatically strips `premier.execution_id`, `premier.fiber_id`, `premier.traceparent`, and `premier.tracestate` from metric attributes while retaining them on spans and JSON log entries.
+
+| Metric | Type | Source event |
+| :--- | :--- | :--- |
+| `premier.turns.total` | Counter | `turn_start` |
+| `premier.steps.total` | Counter | `step_start` |
+| `premier.retries.total` | Counter | `step_retry` |
+| `premier.compensations.total` | Counter | `compensate_start` |
+| `premier.dead_letters.total` | Counter | `dead_letter` |
+| `premier.step.duration_ms` | Histogram (`ms`) | `step_end` |
+
+### Span cleanup & alerting
+
+- **Open spans:** Terminal events (`turn_end`, `execution_completed`, `execution_failed`, `execution_cancelled`) automatically close any leftover spans for that execution as `orphaned_span`. Call `otelObserver.flush()` (or `otelObserver.closeOpenSpans(executionId)`) during graceful shutdown or test teardown to close any remaining spans.
+- **Alert on `dead_letter` and `blocked`:** Page or alert on `premier.dead_letters.total > 0` and on log entries with `level: "error"`. A `dead_letter` event carries `reason`:
+  - `"compensation_failed"` — a rollback handler exhausted its attempts (`maxCompensationAttempts`, default `3`). Follow [Dead-letter compensation redrive](#handling-blocked-and-dead-lettered-executions).
+  - `"turn_attempts_exhausted"` — a turn failed 8 times in a row for an infrastructure/runtime error (`PREMIER_E_TURN_FAILED`).
+
+## 2. Key Management & Access Control
+
+### Zero-downtime `KeyRing` rotation
+
+`verifyRpcRequest` accepts any key present in `keyRing.keys` by `x-premier-kid`, while callers sign with one `kid` at a time. Rotate without downtime in four steps:
+
+1. **Add the new key** as `k2` alongside `k1` in Worker/DO secrets and deploy the Worker + cell with both keys active:
+   ```ts title="src/worker.ts"
+   const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined => {
+     const keys: Record<string, string> = {};
+     if (typeof env.PREMIER_RPC_KEY_K1 === "string" && env.PREMIER_RPC_KEY_K1) keys.k1 = env.PREMIER_RPC_KEY_K1;
+     if (typeof env.PREMIER_RPC_KEY_K2 === "string" && env.PREMIER_RPC_KEY_K2) keys.k2 = env.PREMIER_RPC_KEY_K2;
+     if (!Object.keys(keys).length) return undefined;
+     return { activeKid: keys.k2 ? "k2" : "k1", keys };
+   };
+   ```
+2. **Switch callers** (`signRpcRequest({ kid: "k2", secret: process.env.PREMIER_RPC_KEY_K2!, ... })` from `@premierdev/runtime/crypto`) to sign with `k2`.
+3. **Wait at least 60 seconds** (the RPC timestamp replay window) plus your caller rollout time until zero traffic uses `k1`.
+4. **Remove `k1`** from secrets and `rpcKeyRing`, then redeploy.
+
+<Aside type="caution" title="Scope keys per cell class and environment">
+The RPC signature covers the HTTP method, pathname, body, cell ID, timestamp, and nonce — not the Durable Object class name or environment. Always use distinct RPC keys for staging vs. production and for separate cell classes.
+</Aside>
+
+### `secretNames` allowlisting
+
+Set `secretNames` on `createPremierCellClass` so workflows can only read the specific `env` bindings they need via `ctx.secret(name)`:
+
+```ts
+export const RefundCell = createPremierCellClass({
+  workflows: [RefundAgent],
+  rpcKeyRing,
+  secretNames: ["STRIPE_KEY", "SLACK_WEBHOOK_SECRET"],
+});
+```
+
+Even without `secretNames`, Premier blocks `PREMIER_RPC_KEY*` bindings and any `env` string equal to or containing an 8+ character `rpcKeyRing` secret. Setting `secretNames` adds defense in depth when a Worker also holds unrelated credentials (database URLs, internal tokens, signing keys).
+
+### Tenant isolation & `enableAdminMethods` hardening
+
+Pair `resolveCellKey` on `createPremierWorkerHandler` with `authorize` on `createPremierCellClass`:
+
+```ts title="src/worker.ts"
+const ADMIN_METHODS = new Set([
+  "premier.list",
+  "premier.inspect",
+  "premier.prune",
+  "premier.retryCompensations",
+]);
+
+export const TenantCell = createPremierCellClass({
+  workflows: [OrderFlow],
+  rpcKeyRing,
+  enableAdminMethods: true,
+  authorize: ({ cellId, method, keyId, args, executionId, workflow }) => {
+    // 1. Only dedicated operator keys may invoke admin RPCs
+    if (ADMIN_METHODS.has(method)) return keyId === "admin-k1";
+
+    // 2. Enforce tenant boundary between the routed cell and executionId prefix
+    if (executionId && !executionId.startsWith(`${cellId}:`)) return false;
+
+    // 3. Optionally restrict which workflows or args a caller key may start
+    if (method === "premier.start" && workflow === "internal-backfill") {
+      return keyId === "ops-k1";
+    }
+    return true;
+  },
+});
+
+export default createPremierWorkerHandler({
+  cellBindingName: "TENANT_CELL",
+  rpcKeyRing,
+  // Derive the cell key deterministically from the URL path or header
+  resolveCellKey: (req) => {
+    const tenant = req.headers.get("x-premier-cell");
+    if (!tenant || !/^[a-z0-9_-]{1,64}$/i.test(tenant)) return "default";
+    return tenant;
+  },
+});
+```
+
+- `authorize` runs **per call** in a batch after signature verification and before execution or idempotency replay. Returning anything other than `true` (or throwing) rejects that call with `PREMIER_E_FORBIDDEN` (HTTP `403` if every call in the batch is rejected).
+- Never enable `enableAdminMethods: true` without `authorize` — `premier.list` and `premier.inspect` return every execution's state in the cell.
+
+## 3. Scaling, Sharding, Spillover & Retention
+
+### Sharding with `resolveCellKey`
+
+Each cell is a single Durable Object: one SQLite database, one single-threaded alarm loop, and one write lock. Sending all production traffic to `"default"` bottlenecks on one DO.
+
+- **Shard by natural isolation boundary:** route by `tenant:<tenantId>`, `account:<accountId>`, or `bucket:<hash % N>` via `resolveCellKey` (and pass the matching `cellId` into `signRpcRequest`).
+- **Keep `executionId` globally unique across cells:** default step idempotency keys and `ctx.uuid()` derive from `executionId`. Prefix IDs with the cell/tenant key (for example `${tenantId}:order:${orderId}`) so two cells calling the same Stripe or SendGrid account never collide.
+- **Avoid path-unsafe characters in `executionId`:** `/`, `\`, `..`, and NUL are rejected (`PREMIER_E_RPC_ARGS` / `PREMIER_E_INVALID_EXECUTION_ID`) because execution IDs scope R2 spillover keys.
+
+### R2 checkpoint spillover
+
+SQLite rows in Cloudflare Durable Objects have size limits, and large workflow payloads bloat SQLite storage. Configure `r2Bucket` on `createPremierCellClass` to spill checkpoints exceeding `spilloverThresholdBytes` (default `1_000_000` bytes) to R2 while storing only a CDE Tag `40966` pointer (`{ key, sha256, bytes }`) in SQLite:
+
+```ts title="src/worker.ts"
+export const ReportCell = createPremierCellClass({
+  workflows: [ReportPipeline],
+  rpcKeyRing,
+  r2Bucket: (env) => env.PREMIER_SPILLOVER as R2Bucket,
+  r2Prefix: "reports/",            // default: "premier/<cell id>/"
+  spilloverThresholdBytes: 512_000, // default: 1_000_000 (1 MB)
+  maxSpilloverBytes: 16 * 1024 * 1024, // default: 16 MiB
+});
+```
+
+- **Integrity verification:** `createR2BlobStore` passes the SHA-256 digest on `R2Bucket.put`, and `hydrateIfSpilled` verifies both byte length and SHA-256 on read (`PREMIER_E_SPILLOVER_INTEGRITY` on mismatch).
+- **Durable orphan reaping (`_premier_blobs`):** Before uploading a blob, the runtime records its key in `_premier_blobs`. When a newer checkpoint supersedes a spilled blob or an execution is pruned, the runtime deletes the R2 object and removes its `_premier_blobs` row **only after `delete` resolves**. If the DO crashes between `put` and SQLite commit — or if an R2 `delete` transiently fails — subsequent alarms and prunes automatically reap the orphaned blob.
+
+### Retention & pruning
+
+- **Automatic GC (default 30 days):** `createPremierCellClass` defaults `retentionMs` to `30 * 86_400_000` (30 days). Even when no workflows are waiting, `syncAlarm()` schedules a GC alarm that prunes terminal executions (`COMPLETED`, `FAILED`, `CANCELLED`) older than `retentionMs`, deletes their spilled R2 blobs (and reaps orphaned `_premier_blobs` entries), prunes channel logs, and removes expired timers, RPC nonces, and idempotency records.
+- **Tuning:** Lower `retentionMs` (for example `7 * 86_400_000`) for high-throughput cells, or set `retentionMs: 0` if compliance requires keeping terminal rows indefinitely.
+- **On-demand pruning:** With `enableAdminMethods: true` (gated by `authorize`), call `premier.prune` to reclaim space immediately:
+
+```ts
+const { pruned } = await adminClient.call("premier.prune", [
+  { olderThanMs: Date.now() - 7 * 86_400_000 },
+]);
+```
+
+### Handling `BLOCKED` and dead-lettered executions
+
+#### `BLOCKED` executions (`PREMIER_E_VERSION_MISMATCH` / `PREMIER_E_WORKFLOW_NOT_REGISTERED`)
+
+An execution becomes `BLOCKED` when the cell lacks a compiled workflow matching its stored `durable_name` and `replay_plan_hash`. No state is modified or lost.
+
+1. Find blocked executions with `premier.list({ status: "BLOCKED" })` and inspect with `premier.inspect({ executionId })`.
+2. Redeploy the cell with the missing workflow build registered in `workflows` (alongside the new build — see [Multi-version draining](#4-zero-downtime-deploys--versioning)).
+3. On the next cold start or turn, Premier re-checks compatibility and automatically resumes the execution.
+
+#### Dead-lettered compensations (`PREMIER_E_COMPENSATION_FAILED`)
+
+When a workflow fails or is cancelled and a `compensate` / `onRollback` handler fails across all retry attempts (`maxCompensationAttempts`, default `3`), the execution ends as `FAILED` with `PREMIER_E_COMPENSATION_FAILED` and emits a `dead_letter` lifecycle event (`reason: "compensation_failed"`).
+
+1. Inspect the execution via `premier.inspect({ executionId })` to see which compensation row is `FAILED` and why.
+2. Fix the downstream issue (expired credentials, outage, bad payload handling in the compensation body — note that editing only the compensation body keeps the same `replayPlanHash`).
+3. Redrive failed compensations via `premier.retryCompensations` (requires `enableAdminMethods: true`) or `runtime.retryFailedCompensations(executionId)`:
+
+```ts
+const snapshot = await adminClient.call("premier.retryCompensations", [
+  { executionId: "tenant_1:order:ord_42" },
+]);
+```
+
+This resets `FAILED` compensation rows back to `PENDING` (`attempts = 0`), transitions the execution back to `COMPENSATING`, and immediately drives the rollback turn. (If you construct `PremierCellRuntime` directly, you can also configure `compensationBackoffMs` for exponential retry backoff `base * 2^(attempt - 1)` capped at 60 s between automatic compensation attempts.)
+
+## 4. Zero-Downtime Deploys & Versioning
+
+Combine CI compatibility checks with multi-version draining so you never strand waiting workflows during a deploy.
+
+### Step 1: Gate breaking edits in CI
+
+Run `premier inspect <new> --diff <previous>` (or `checkDeploy(newFile, prevFile)` from `@premierdev/cli`) in CI against the previous release's workflow source:
+
+```bash title="CI workflow"
+git show origin/main:src/refund.cell.ts > /tmp/refund.prev.cell.ts
+npx premier inspect src/refund.cell.ts --diff /tmp/refund.prev.cell.ts
+```
+
+- **Exit 0 (compatible):** Only code *between* checkpoints changed (step bodies, compensation bodies, helper logic). Deploy directly — waiting executions will resume seamlessly on the new build.
+- **Exit 1 (breaking layout change):** A `ctx.*` checkpoint was added, removed, reordered, or its live variables/captures changed. Use Step 2 to drain in-flight runs cleanly.
+
+### Step 2: Register both versions side by side
+
+Keep the previous compiled output checked in or built alongside the new one, and list them **oldest to newest** in `createPremierCellClass({ workflows })`:
+
+```ts title="src/worker.ts"
+import { RefundAgent as RefundV1 } from "./generated/refund.v1.compiled.ts";
+import { RefundAgent as RefundV2 } from "./generated/refund.v2.compiled.ts";
+
+export const RefundCell = createPremierCellClass({
+  workflows: [RefundV1, RefundV2],
+  rpcKeyRing,
+});
+```
+
+`createPremierCellClass` registers each entry with `runtime.registerVersion(wf)`:
+
+- New `premier.start` calls launch **`RefundV2`** (the last entry registered for `"refund"`).
+- Existing waiting executions look up the build matching their recorded `(durable_name, replay_plan_hash)` and finish on **`RefundV1`**.
+
+### Step 3: Verify drain and remove the old version
+
+Once every `RefundV1` execution has completed (check `premier.list({ status: "RUNNING" })` and `premier.list({ status: "BLOCKED" })`, or wait longer than the workflow's maximum sleep/timeout window), remove `RefundV1` from `workflows` in a follow-up deploy.
