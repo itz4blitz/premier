@@ -2224,7 +2224,7 @@ export class PremierCellRuntime {
       }
       // Stored before any row that registers the compensation names it; pin until this step's commit/exit so a turn-end `#collect` cannot delete a detached race loser's capture blob.
       let capPinKey: string | null = null;
-      if (capturesBlob) {
+      if (capturesBlob && this.blobStore && capturesBlob.byteLength > this.spilloverThresholdBytes) {
         capturesBlob = await this.#spill(executionId, capturesBlob);
         capPinKey = extractSpilloverKey(capturesBlob);
         if (capPinKey) this.#pinBlob(capPinKey);
