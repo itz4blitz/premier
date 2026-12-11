@@ -116,31 +116,59 @@ export function splitSqlStatements(sql: string): string[] {
  */
 export function createWorkerdStorageAdapter(
   storage: WorkerdDoStorageLike,
-): DoStorageAdapter & { deleteAlarm(): void; flushAlarms(): Promise<void> } {
+): DoStorageAdapter & { deleteAlarm(): void; flushAlarms(): Promise<void>; readonly lastAlarmError: unknown } {
   // The alarm is one slot where the last write wins, so writes must land in call order. With nothing in flight a call
   // goes straight through (a synchronous storage stays synchronous); otherwise it queues behind the one in flight.
   let alarmChain: Promise<void> = Promise.resolve();
   let alarmPending = 0;
+  let lastAlarmErr: unknown = undefined;
+  let pendingFlushErr: unknown = undefined;
   const logFailure = (name: string) => (err: unknown) => console.error(`Premier workerd storage: ${name} failed`, err);
-  const enqueue = (name: string, work: () => unknown): void => {
+  const enqueue = (name: string, work: () => unknown, retryCall?: () => Promise<void> | void): void => {
     alarmPending++;
     alarmChain = alarmChain
       .then(async () => {
-        await work();
+        try {
+          await work();
+          lastAlarmErr = undefined;
+          pendingFlushErr = undefined;
+        } catch (firstErr) {
+          // Retry a transient async setAlarm failure once if no newer alarm write has already superseded it.
+          if (name === "setAlarm" && retryCall && alarmPending === 1) {
+            try {
+              await retryCall();
+              lastAlarmErr = undefined;
+              pendingFlushErr = undefined;
+              return;
+            } catch (retryErr) {
+              lastAlarmErr = retryErr;
+              pendingFlushErr = retryErr;
+              logFailure(name)(retryErr);
+              return;
+            }
+          }
+          lastAlarmErr = firstErr;
+          pendingFlushErr = firstErr;
+          logFailure(name)(firstErr);
+        }
       })
-      .then(undefined, logFailure(name))
       .finally(() => void alarmPending--);
   };
   const schedule = (name: string, call: () => Promise<void> | void): void => {
-    if (alarmPending > 0) return enqueue(name, call);
+    if (alarmPending > 0) return enqueue(name, call, call);
     let res: Promise<void> | void;
     try {
       res = call();
     } catch (err) {
-      // A synchronous throw is reported like an asynchronous one: the caller never sees an alarm failure either way.
+      // A synchronous throw is reported like an asynchronous one: the caller never sees a sync throw either way.
+      lastAlarmErr = err;
       return logFailure(name)(err);
     }
-    if (res && typeof (res as Promise<void>).then === "function") enqueue(name, () => res);
+    if (res && typeof (res as Promise<void>).then === "function") enqueue(name, () => res, call);
+    else {
+      lastAlarmErr = undefined;
+      pendingFlushErr = undefined;
+    }
   };
   const fallbackKv = new Map<string, unknown>();
   const isMissingTable = (err: unknown): boolean => err instanceof Error && /no such table/i.test(err.message);
@@ -213,11 +241,19 @@ export function createWorkerdStorageAdapter(
     deleteAlarm(): void {
       schedule("deleteAlarm", () => storage.deleteAlarm?.());
     },
+    get lastAlarmError(): unknown {
+      return lastAlarmErr;
+    },
     async flushAlarms(): Promise<void> {
       // A call made while waiting chains on behind; wait until the chain stops growing.
       for (let c = alarmChain; ; c = alarmChain) {
         await c;
-        if (c === alarmChain) return;
+        if (c === alarmChain) break;
+      }
+      if (pendingFlushErr !== undefined) {
+        const err = pendingFlushErr;
+        pendingFlushErr = undefined;
+        throw err;
       }
     },
     transactionSync<T>(fn: () => T): T {

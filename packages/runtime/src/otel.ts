@@ -15,7 +15,11 @@ export interface OtelSpanLike {
   end(endTime?: number): unknown;
 }
 export interface OtelTracerLike {
-  startSpan(name: string, options?: { attributes?: OtelAttributes; startTime?: number }): OtelSpanLike;
+  startSpan(
+    name: string,
+    options?: { attributes?: OtelAttributes; startTime?: number; parentContext?: TraceContext },
+    context?: unknown,
+  ): OtelSpanLike;
 }
 export interface OtelMeterLike {
   createCounter(name: string, options?: { description?: string; unit?: string }): { add(value: number, attributes?: OtelAttributes): void };
@@ -45,6 +49,14 @@ export function formatTraceparent(ctx: Pick<TraceContext, "traceId" | "spanId"> 
   return `00-${ctx.traceId}-${ctx.spanId}-${ctx.flags ?? "01"}`;
 }
 
+/** Formats W3C `traceparent` and optional `tracestate` headers for outbound propagation. */
+export function formatTraceHeaders(ctx: Pick<TraceContext, "traceId" | "spanId" | "tracestate"> & { flags?: string }): {
+  traceparent: string;
+  tracestate?: string;
+} {
+  return { traceparent: formatTraceparent(ctx), ...(ctx.tracestate ? { tracestate: ctx.tracestate } : {}) };
+}
+
 /** A child of `parent` (same trace, new span id), or a new sampled trace. */
 export function createTraceContext(parent?: TraceContext | null): TraceContext {
   return { version: "00", traceId: parent?.traceId ?? hex(16), spanId: hex(8), flags: parent?.flags ?? "01", ...(parent?.tracestate ? { tracestate: parent.tracestate } : {}) };
@@ -62,20 +74,53 @@ const COUNTERS: Record<string, string> = {
   dead_letter: "premier.dead_letters.total",
 };
 
+const HIGH_CARDINALITY_METRIC_KEYS = new Set(["premier.execution_id", "premier.fiber_id", "premier.traceparent", "premier.tracestate"]);
+const TERMINAL_OR_TURN_END = new Set(["turn_end", "execution_completed", "execution_failed", "execution_cancelled"]);
+
+export type OtelLifecycleObserver = ((event: PremierLifecycleEvent) => void) & {
+  /** End and remove open spans (all of them, or only those belonging to `executionId`). */
+  closeOpenSpans(executionId?: string, endTime?: number): void;
+  /** End and remove every open span currently tracked by this observer. */
+  flush(endTime?: number): void;
+};
+
 /**
  * An `onLifecycleEvent` (run the runtime with `lifecycleEvents: "all"`) that reports each event as an OpenTelemetry
- * span (start/end pairs become one span; the others a zero-length one), counters, a step-duration histogram, and a log entry.
+ * span (start/end pairs become one span; the others a zero-length one), low-cardinality counters, a step-duration histogram, and a log entry.
  */
 export function createOtelLifecycleObserver(opts: {
   tracer?: OtelTracerLike;
   meter?: OtelMeterLike;
   logger?: (entry: Record<string, unknown>) => void;
-}): (event: PremierLifecycleEvent) => void {
-  const { tracer, meter, logger } = opts;
+  /** Converts W3C `traceparent`/`tracestate` into a tracer-specific parent Context passed as the 3rd arg to `startSpan`. */
+  extractContext?: (traceparent: string, tracestate?: string) => unknown;
+}): OtelLifecycleObserver {
+  const { tracer, meter, logger, extractContext } = opts;
   const counters = new Map<string, { add(v: number, a?: OtelAttributes): void }>();
   const stepMs = meter?.createHistogram("premier.step.duration_ms", { description: "Run time of one ctx.step attempt", unit: "ms" });
   const open = new Map<string, OtelSpanLike>();
-  return (e) => {
+
+  const closeOpenSpans = (executionId?: string, endTime?: number): void => {
+    const prefix = executionId !== undefined ? `${executionId}\0` : null;
+    for (const [k, span] of open) {
+      if (prefix !== null && !k.startsWith(prefix)) continue;
+      open.delete(k);
+      try {
+        span.setStatus({ code: 2, message: "orphaned_span" });
+      } finally {
+        span.end(endTime);
+      }
+    }
+  };
+
+  const startSpanWithParent = (name: string, attrs: OtelAttributes, e: PremierLifecycleEvent): OtelSpanLike => {
+    const parentContext = e.traceparent ? parseTraceparent(e.traceparent, e.tracestate) : null;
+    const spanOpts = { attributes: attrs, startTime: e.timestampMs, ...(parentContext ? { parentContext } : {}) };
+    if (extractContext && e.traceparent) return tracer!.startSpan(name, spanOpts, extractContext(e.traceparent, e.tracestate));
+    return tracer!.startSpan(name, spanOpts);
+  };
+
+  const observe = ((e: PremierLifecycleEvent) => {
     const attrs: OtelAttributes = { "premier.execution_id": e.executionId, "premier.event": e.type };
     const put = (k: string, v: unknown): void => void (v !== undefined && v !== null && (attrs[k] = v as string | number));
     put("premier.workflow", e.workflow);
@@ -84,23 +129,37 @@ export function createOtelLifecycleObserver(opts: {
     put("premier.generation", e.generation);
     put("premier.attempt", e.attempt);
     put("premier.traceparent", e.traceparent);
+    put("premier.tracestate", e.tracestate);
     put("premier.status", e.status);
     put("premier.error.code", e.code ?? e.error?.code);
     put("premier.reason", e.reason);
     const name = COUNTERS[e.type];
-    if (meter && name) {
-      let c = counters.get(name);
-      if (!c) counters.set(name, (c = meter.createCounter(name)));
-      c.add(1, attrs);
+    if (meter && (name || (e.type === "step_end" && e.durationMs !== undefined))) {
+      const metricAttrs: OtelAttributes = {};
+      for (const [k, v] of Object.entries(attrs)) {
+        if (!HIGH_CARDINALITY_METRIC_KEYS.has(k)) metricAttrs[k] = v;
+      }
+      if (name) {
+        let c = counters.get(name);
+        if (!c) counters.set(name, (c = meter.createCounter(name)));
+        c.add(1, metricAttrs);
+      }
+      if (e.type === "step_end" && e.durationMs !== undefined) stepMs?.record(e.durationMs, metricAttrs);
     }
-    if (e.type === "step_end" && e.durationMs !== undefined) stepMs?.record(e.durationMs, attrs);
     if (tracer) {
       const kind = STARTS[e.type] ?? ENDS[e.type];
       // Branches of one ctx.all/map can run steps with the same label at once: the fiber tells their spans apart.
       const key = `${e.executionId}\0${e.fiberId ?? "root"}\0${kind}\0${e.label ?? ""}`;
-      if (STARTS[e.type]) open.set(key, tracer.startSpan(`premier.${kind}`, { attributes: attrs, startTime: e.timestampMs }));
-      else {
-        const span = (kind && open.get(key)) || tracer.startSpan(`premier.${kind ?? e.type}`, { attributes: attrs, startTime: e.timestampMs });
+      if (STARTS[e.type]) {
+        const prev = open.get(key);
+        if (prev) {
+          open.delete(key);
+          prev.setStatus({ code: 2, message: "orphaned_span" });
+          prev.end(e.timestampMs);
+        }
+        open.set(key, startSpanWithParent(`premier.${kind}`, attrs, e));
+      } else {
+        const span = (kind && open.get(key)) || startSpanWithParent(`premier.${kind ?? e.type}`, attrs, e);
         if (kind) open.delete(key);
         try {
           for (const [k, v] of Object.entries(attrs)) span.setAttribute(k, v);
@@ -111,8 +170,13 @@ export function createOtelLifecycleObserver(opts: {
         } finally {
           span.end(e.timestampMs);
         }
+        if (TERMINAL_OR_TURN_END.has(e.type)) closeOpenSpans(e.executionId, e.timestampMs);
       }
     }
     logger?.({ ts: e.timestampMs, level: ERROR_EVENTS.has(e.type) || e.status === "error" ? "error" : "info", msg: `premier.${e.type}`, ...attrs, ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}), ...(e.error ? { error: e.error } : {}) });
-  };
+  }) as OtelLifecycleObserver;
+
+  observe.closeOpenSpans = closeOpenSpans;
+  observe.flush = (endTime?: number) => closeOpenSpans(undefined, endTime);
+  return observe;
 }

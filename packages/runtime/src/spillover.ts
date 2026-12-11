@@ -26,6 +26,13 @@ export interface R2BucketLike {
 
 const coded = (code: string, message: string): Error & { code: string } => Object.assign(new Error(`${code}: ${message}`), { code });
 
+/** Rejects path-traversal or control characters in an execution id so spillover keys stay confined to `<executionId>/`. */
+export function assertValidExecutionId(executionId: string): void {
+  if (typeof executionId !== "string" || executionId.length === 0 || executionId.includes("/") || executionId.includes("\\") || executionId.includes("\0") || executionId.includes("..")) {
+    throw coded("PREMIER_E_INVALID_EXECUTION_ID", `invalid executionId "${String(executionId)}"`);
+  }
+}
+
 export function createR2BlobStore(bucket: R2BucketLike, opts: { prefix?: string } = {}): CheckpointBlobStore {
   const p = opts.prefix ?? "";
   return {
@@ -76,6 +83,8 @@ function refOf(blob: ArrayLike<number>, expectedKeyPrefix?: string): SpilloverRe
     /^[0-9a-f]{64}$/.test(r.sha256) &&
     Number.isSafeInteger(r.bytes) &&
     r.bytes >= 0 &&
+    !r.key.includes("\\") &&
+    !r.key.includes("\0") &&
     !r.key.split("/").includes("..") &&
     (expectedKeyPrefix === undefined || (r.key.startsWith(expectedKeyPrefix) && r.key.length > expectedKeyPrefix.length));
   if (!ok) throw coded("PREMIER_E_SPILLOVER_BAD_REF", "the spillover pointer is malformed or names a blob outside its execution");
@@ -86,14 +95,16 @@ function refOf(blob: ArrayLike<number>, expectedKeyPrefix?: string): SpilloverRe
 export async function spillIfNeeded(
   blob: Uint8Array,
   store: CheckpointBlobStore,
-  opts: { executionId: string; thresholdBytes: number; keyPrefix?: string },
+  opts: { executionId: string; thresholdBytes: number; keyPrefix?: string; onBeforePut?: (key: string) => void },
 ): Promise<Uint8Array> {
   // Spilling a pointer would store a pointer to a pointer; one arriving here was forged from data.
   if (isSpilloverPointer(blob)) throw coded("PREMIER_E_SPILLOVER_FORGED", "a checkpoint that is itself a spillover pointer cannot be spilled");
   if (blob.byteLength <= opts.thresholdBytes) return blob;
+  assertValidExecutionId(opts.executionId);
   const sha256 = await sha256Hex(blob);
   // A fresh key per write: two rows never share a blob, so deleting one row's blob can never break another row.
   const key = `${opts.keyPrefix ?? ""}${opts.executionId}/${crypto.randomUUID()}`;
+  opts.onBeforePut?.(key);
   await store.put(key, blob, { sha256, byteLength: blob.byteLength });
   return cdeEncode(new Tagged(SPILLOVER_TAG, { key, sha256, bytes: blob.byteLength } satisfies SpilloverRef), "STORAGE_LOCAL");
 }

@@ -6,6 +6,7 @@ import { DurableOp, PREMIER_TRACK_OP, type DurableContext, type DurablePromise, 
 export interface DurableGenerateProviderContext<T = unknown> extends DurableGenerateOptions<T> {
   secret: (ref: SecretRef) => Secret<string>;
   signal: AbortSignal;
+  traceparent?: string;
 }
 
 export interface DurableGenerateOptions<T = unknown> {

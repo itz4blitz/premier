@@ -80,3 +80,21 @@ test("premier.error registers recoverable error classes", () => {
 test("PREMIER_TRACK_OP is the registry symbol a runtime ctx exposes for helpers such as durableGenerate", () => {
   assert.equal(PREMIER_TRACK_OP, Symbol.for("premier.track.op"));
 });
+
+test("premier.error warns on colliding error codes with different names and keeps the first registration", () => {
+  const First = premier.error("FirstCollision", "ERR_COLLIDE_TEST");
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
+  try {
+    // Re-registering with the same name is silent.
+    assert.equal(premier.error("FirstCollision", "ERR_COLLIDE_TEST"), First);
+    assert.equal(warnings.length, 0);
+    // Registering a different name under the same code warns and preserves First.
+    assert.equal(premier.error("SecondCollision", "ERR_COLLIDE_TEST"), First);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /ERR_COLLIDE_TEST/);
+  } finally {
+    console.warn = origWarn;
+  }
+});

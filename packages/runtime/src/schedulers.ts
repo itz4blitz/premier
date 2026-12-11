@@ -56,24 +56,33 @@ interface ZonedParts {
   weekday: number;
 }
 
+const MAX_FORMATTER_CACHE = 256;
 const FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
 
 function getFormatter(timeZone: string): Intl.DateTimeFormat {
-  let fmt = FORMATTER_CACHE.get(timeZone);
-  if (!fmt) {
-    // hourCycle "h23": midnight is 00, never 24.
-    fmt = new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      weekday: "short",
-    });
-    FORMATTER_CACHE.set(timeZone, fmt);
+  const key = timeZone.trim().toLowerCase();
+  let fmt = FORMATTER_CACHE.get(key);
+  if (fmt) {
+    FORMATTER_CACHE.delete(key);
+    FORMATTER_CACHE.set(key, fmt);
+    return fmt;
   }
+  // hourCycle "h23": midnight is 00, never 24.
+  fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    weekday: "short",
+  });
+  if (FORMATTER_CACHE.size >= MAX_FORMATTER_CACHE) {
+    const oldest = FORMATTER_CACHE.keys().next().value;
+    if (oldest !== undefined) FORMATTER_CACHE.delete(oldest);
+  }
+  FORMATTER_CACHE.set(key, fmt);
   return fmt;
 }
 
