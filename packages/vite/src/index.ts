@@ -6,13 +6,14 @@ import type { Plugin } from "vite";
 import { compileFile } from "@premierdev/cli";
 
 const CELL_FILE_RE = /\.(cell|durable)\.ts$/;
-// Vite's queries that ask for the file as something other than its module. Every other query (`?v=`, say) is still
-// compiled: skipping it would hand the cell's own source to whoever asked, a browser included.
+// Vite's queries that ask for the file as something other than its module: its source as a string, a URL to the file
+// as an asset, or a worker built from it. Each would put the workflow's source in a browser bundle, so they are refused.
+// Every other query (`?v=`, say) is compiled like a plain import.
 const AS_ASSET_RE = /[?&](raw|url|worker|sharedworker)\b/;
-// `export const X = <string, number, boolean or null>` on its own line of the compiled module.
+// `export const X = <string, number, boolean or null>` on its own line of the compiled module, with or without `;`.
 // shortcut: with `preserveClientLiterals`, only literal constants survive into a client stub; any other export still fails the client build,
 // which is safer than shipping code that may reach server imports.
-const LITERAL_EXPORT_RE = /^export const [A-Za-z_$][\w$]*(?:\s*:\s*[\w ]+)?\s*=\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|-?\d[\d_]*(?:\.\d+)?n?|true|false|null)(?: as const)?;/gm;
+const LITERAL_EXPORT_RE = /^export const [A-Za-z_$][\w$]*(?:\s*:\s*[\w ]+)?\s*=\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|-?\d[\d_]*(?:\.\d+)?n?|true|false|null)(?: as const)?[ \t]*;?[ \t]*$/gm;
 
 export interface PremierVitePluginOptions {
   /** `"auto"` (default) follows the Vite environment. `"server"` and `"client"` force one output for every cell file. */
@@ -30,6 +31,7 @@ export interface PremierVitePluginOptions {
  * - In a client environment it becomes a module that exports `{ name }` for each workflow (plus the file's literal
  *   constants with `preserveClientLiterals`), so neither the workflow body nor anything the file imports can reach a
  *   browser bundle.
+ * - `?raw`, `?url`, `?worker` and `?sharedworker` imports of a cell file fail the build.
  * The compiler reads the file from disk, so what an earlier plugin did to its source is not seen.
  */
 export function premierVitePlugin({ mode = "auto", preserveClientLiterals = false }: PremierVitePluginOptions = {}): Plugin {
@@ -49,14 +51,26 @@ export function premierVitePlugin({ mode = "auto", preserveClientLiterals = fals
     name: "premier-vite",
     // Ahead of Vite's own TypeScript transform, which then strips the types the compiler passes through.
     enforce: "pre",
+    // An edit that keeps the size and lands in the same mtime tick would otherwise be served from the cache.
+    handleHotUpdate({ file }) {
+      if (CELL_FILE_RE.test(file)) cache.delete(file);
+    },
     transform(_code, id, options) {
-      if (AS_ASSET_RE.test(id)) return null;
       const file = id.split("?")[0];
       if (!CELL_FILE_RE.test(file)) return null;
+      if (AS_ASSET_RE.test(id)) {
+        this.error({
+          id: file,
+          message: `Premier: ${id.slice(file.length)} on a cell file would put its workflow source in the bundle. Import the cell file itself: a browser build gets only its workflow names.`,
+        });
+      }
       const compiled = compile(file);
       if (!compiled.ok) {
+        const first = compiled.diagnostics[0]?.start;
+        // The compiler counts lines from 0, Rollup from 1; both count columns from 0.
+        const loc = first?.line != null ? { file, line: first.line + 1, column: first.col_utf16 ?? 0 } : undefined;
         const msg = compiled.diagnostics.map((d) => `${d.code}: ${d.message}`).join("; ");
-        throw new Error(`Premier compile failed for ${file}: ${msg}`);
+        this.error({ id: file, loc, message: `Premier compile failed for ${file}: ${msg}` });
       }
       const code = String(compiled.data.jsCode ?? "");
       // Vite 6 and later name the environment; without one the only signal is the ssr flag.

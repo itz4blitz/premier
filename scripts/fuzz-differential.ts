@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Differential fuzzer for the compiler and the runtime. Each seed makes one random workflow from a small grammar
 // (nested if / for / for-of / while / do-while / switch / try-catch-finally, labelled break and continue, early return,
-// steps with and without compensation, sleeps, events, throws inside and outside steps, awaits inside expressions).
+// steps with and without compensation, steps returning BigInt, Date, Map, Set and Uint8Array values, sleeps, events,
+// throws inside and outside steps, awaits inside expressions).
 // The same source runs twice: as plain JavaScript against a stub ctx, and compiled on the test runtime, once straight
 // through and once with a cold start after a random subset of checkpoints. Result or error, the ordered step log and
 // the ordered compensation log must be equal.
@@ -161,6 +162,23 @@ function genProgram(seed: number): string {
           ],
           () => [`const box${n} = { get: () => ${w}, twice() { return ${w} * 2; } };`, `${w} = (${w} + 1) % 1000;`, bump(v, `box${n}.get() + box${n}.twice()`)],
         ])();
+      },
+    ],
+    // Values JSON cannot carry, through a checkpoint and a cold start. No compensation: its trace line is JSON.stringify.
+    [
+      1,
+      () => {
+        const n = ++id;
+        const v = pick(VARS);
+        const [value, fold] = pick([
+          [`BigInt(${num()}) * 3n`, `Number(r${n} % 1000n)`],
+          [`new Date(${int(1e9)} + ${num()})`, `r${n}.getTime() % 97`],
+          [`new Map([["k", ${num()}], ["j", ${num()}]])`, `r${n}.get("k")! - r${n}.get("j")! + r${n}.size`],
+          [`new Set([${num()}, ${num()}, ${int(3)}])`, `[...r${n}].reduce((s, x) => s + x, r${n}.size)`],
+          [`Uint8Array.of(${int(256)}, ${int(256)}, ${int(256)})`, `r${n}[0]! + r${n}[2]! * 2 + r${n}.length`],
+          [`{ at: new Date(${int(1e6)}), tags: new Set(["${n}"]), big: ${int(100)}n }`, `r${n}.at.getTime() % 10 + r${n}.tags.size + Number(r${n}.big)`],
+        ] as const);
+        return [`const r${n} = await ctx.step("s${n}", () => (${value}));`, bump(v, `(${fold})`)];
       },
     ],
     [0.8, () => [`await ctx.sleep("z${++id}", "${1 + int(5)}s");`]],

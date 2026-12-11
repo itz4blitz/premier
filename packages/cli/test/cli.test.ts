@@ -97,6 +97,50 @@ test("check, compile, inspect --diff and lock-verify run the compiler and pass i
   assert.equal(premier("lock-verify", good).status, 1, "a cell file is not a lock file");
 });
 
+test("check and compile take several files, run each, and exit with the worst code", () => {
+  const a = cell("multi-a.cell.ts", `  return await ctx.step("a", () => 1);`);
+  const b = cell("multi-b.cell.ts", `  return await ctx.step("b", () => 2);`);
+  const bad = cell("multi-bad.cell.ts", `  return Math.random();`);
+
+  const both = premier("check", a, b);
+  assert.equal(both.status, 0, both.stderr);
+  assert.ok(both.stderr.includes(`${a}: [premier-compile check] OK`) && both.stderr.includes(`${b}: [premier-compile check] OK`), both.stderr);
+  const mixed = premier("check", a, bad, b);
+  assert.equal(mixed.status, 1);
+  assert.ok(mixed.stderr.includes(`${bad}: [premier-compile check] FAILED`), mixed.stderr);
+  assert.match(mixed.stderr, /PREMIER_E243/);
+
+  const json = premier("check", a, bad, "--json");
+  assert.equal(json.status, 1);
+  const envs = JSON.parse(json.stdout) as Array<{ ok: boolean }>;
+  assert.deepEqual(envs.map((e) => e.ok), [true, false]);
+
+  const printed = premier("compile", a, b);
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.equal(printed.stdout.match(/switch \(\$f\.\$pc\)/g)?.length, 2, "both modules are printed");
+
+  const out = premier("compile", a, b, "-o", path.join(TMP, "generated", "two.ts"));
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /-o names one output file/);
+  assert.equal(fs.existsSync(path.join(TMP, "generated", "two.ts")), false);
+  // inspect still takes one file.
+  assert.match(premier("inspect", a, b).stderr, /Unexpected argument/);
+});
+
+test("compile --sourcemap writes <out>.map next to the module and points the module at it", () => {
+  const a = cell("mapped.cell.ts", `  return await ctx.step("a", () => 1);`);
+  const out = path.join(TMP, "generated", "mapped.compiled.ts");
+  const res = premier("compile", a, "-o", out, "--sourcemap");
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(fs.readFileSync(out, "utf8"), /\/\/# sourceMappingURL=mapped\.compiled\.ts\.map\n$/);
+  const map = JSON.parse(fs.readFileSync(`${out}.map`, "utf8")) as { version: number; mappings: string };
+  assert.equal(map.version, 3);
+  assert.ok(map.mappings.length > 0);
+
+  assert.match(premier("compile", a, "--sourcemap").stderr, /--sourcemap needs -o/);
+  assert.match(premier("check", a, "--sourcemap").stderr, /--sourcemap is only for compile/);
+});
+
 test("inspect --diff with no previous file, or an argument the command does not know, is a usage error and not an OK", () => {
   const good = cell("prev.cell.ts", `  const a = await ctx.step("a", () => input.n + 1);\n  return a;`);
   const breaking = cell("next.cell.ts", `  const b = await ctx.step("first", () => input.n + 1);\n  return b;`);
@@ -191,8 +235,9 @@ test("PREMIER_LSP_BIN is looked at first, and Windows on ARM falls back to the x
 test("premier lsp runs the language server on its own stdio and passes its exit code through", () => {
   const run = (args: string[], bin: string, input = "") =>
     spawnSync(process.execPath, [path.join(PKG, "src", "cli.ts"), "lsp", ...args], { encoding: "utf8", input, env: { ...process.env, PREMIER_LSP_BIN: bin } });
-  const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-  const real = run(["--stdio"], resolveLspBinary(), `Content-Length: ${request.length}\r\n\r\n${request}`);
+  // Content-Length counts bytes: measured in UTF-16 units, the non-ASCII client name would cut the frame short.
+  const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "éditeur" } } });
+  const real = run(["--stdio"], resolveLspBinary(), `Content-Length: ${Buffer.byteLength(request)}\r\n\r\n${request}`);
   assert.equal(real.status, 0, real.stderr);
   assert.match(real.stdout, /"name":"premier-lsp"/);
   // Node as a stand-in server, to choose the exit code.

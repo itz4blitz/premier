@@ -52,7 +52,9 @@ jobs:
       - name: Type-check
         run: pnpm typecheck
       - name: TypeScript tests
-        run: node --test "tests/e2e/**/*.test.ts" "packages/*/test/*.test.ts"
+        run: node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
+      - name: Demo app tests
+        run: pnpm --filter @premierdev/demo test
       - name: Differential fuzzer (native against compiled, with cold starts)
         run: node scripts/fuzz-differential.ts
       - name: Pack, install and run the packed packages

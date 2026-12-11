@@ -48,13 +48,30 @@ test("without a directory, or with one that has files in it, nothing is written"
   assert.equal(badName.status, 1);
   assert.match(badName.stderr, /lowercase/);
   assert.equal(fs.existsSync(path.join(TMP, "My App")), false);
+  assert.match(badName.stderr, /--name/);
+  assert.equal(run(TMP, BIN, "a", "b").status, 1, "one directory only");
+  assert.equal(run(TMP, BIN, "x", "--nmae", "y").status, 1, "an unknown option is refused");
+});
+
+test("--name names the project when the directory's own name cannot, as in `create-premier . --name my-app`", () => {
+  const dir = path.join(TMP, "My_App");
+  fs.mkdirSync(dir);
+  const created = run(dir, BIN, ".", "--name", "my-app");
+  assert.equal(created.status, 0, created.stderr);
+  assert.doesNotMatch(created.stdout, /\bcd /, "already in the project");
+  const named = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as { name: string };
+  assert.equal(named.name, "my-app");
+  assert.match(fs.readFileSync(path.join(dir, "cloudflare.config.ts"), "utf8"), /const name = "my-app";/);
+  const refused = run(TMP, BIN, "other", "--name", "Bad_Name");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /"Bad_Name" cannot be a project name/);
 });
 
 test("the project it writes compiles, passes its own test, and its Worker entry serves signed RPC in workerd", { timeout: 120_000 }, async () => {
   fs.mkdirSync(path.join(TMP, "my-app")); // an existing empty directory is fine
   const created = run(TMP, BIN, "my-app");
   assert.equal(created.status, 0, created.stderr);
-  for (const next of ["cd my-app", "pnpm install", "pnpm run compile", "pnpm test"]) assert.ok(created.stdout.includes(next), `prints "${next}"`);
+  for (const next of ["cd my-app", "pnpm install", "pnpm run check", "pnpm run compile", "pnpm test"]) assert.ok(created.stdout.includes(next), `prints "${next}"`);
 
   const app = path.join(TMP, "my-app");
   assert.deepEqual(listFiles(app), [".gitignore", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "src/lib.ts", "src/refund.cell.ts", "src/worker.ts", "test/refund.test.ts", "tsconfig.json"]);
@@ -65,6 +82,9 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
     devDependencies: Record<string, string>;
   };
   assert.equal(pkg.name, "my-app");
+  const tsconfig = JSON.parse(fs.readFileSync(path.join(app, "tsconfig.json"), "utf8")) as { include: string[] };
+  assert.deepEqual(tsconfig.include, ["src", "test", "cloudflare.config.ts"]);
+  assert.match(fs.readFileSync(path.join(app, ".gitignore"), "utf8"), /^# src\/generated\/ is what `premier compile` writes/m);
 
   // Every package a file imports is a declared dependency, at this release's version.
   const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGES, "create-premier", "package.json"), "utf8")) as { version: string };
@@ -97,6 +117,11 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   const ROOT_MODULES = path.resolve(PACKAGES, "..", "node_modules");
   fs.mkdirSync(path.join(app, "node_modules", "@types"), { recursive: true });
   fs.symlinkSync(path.join(ROOT_MODULES, "@types", "node"), path.join(app, "node_modules", "@types", "node"), "junction");
+  // cf is not a dependency of this repo: a stand-in with its config API's names, for tsc to check cloudflare.config.ts.
+  // scripts/pack-smoke.ts typechecks against the real one.
+  fs.mkdirSync(path.join(app, "node_modules", "cf"));
+  fs.writeFileSync(path.join(app, "node_modules", "cf", "package.json"), JSON.stringify({ name: "cf", type: "module", exports: { "./config": { types: "./config.d.ts" } } }));
+  fs.writeFileSync(path.join(app, "node_modules", "cf", "config.d.ts"), "export declare function defineConfig<T>(config: T): T;\nexport declare const bindings: any;\nexport declare const exports: any;\n");
   const typed = run(app, path.join(ROOT_MODULES, "typescript", "bin", "tsc"), "--noEmit");
   assert.equal(typed.status, 0, typed.stdout + typed.stderr);
   assert.match(pkg.scripts.test, /&& node --test /);

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Simulation of a design, no shipped code: the per-tenant HKDF key hierarchy, crypto-shredding and erasure
 // certificate of ADR-0007/0013/0025, and the signed bundle manifest of ADR-0009, written out on WebCrypto.
-// The functions below are the model; nothing in packages/ implements them.
+// The functions below are the model and import nothing from packages/.
+// Shipped vs design:
+//   - The HKDF tenant key hierarchy, crypto-shredding and the erasure certificate are design only.
+//   - ML-DSA-65 manifest signing ships as signManifest / verifyManifest in @premierdev/runtime/crypto, checked in
+//     shipped_manifest_signing.ts. A loader that refuses a bundle whose code hash differs (part 2 here) is design.
 import assert from "node:assert/strict";
 
 const { subtle } = globalThis.crypto;

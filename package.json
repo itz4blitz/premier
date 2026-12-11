@@ -13,7 +13,7 @@
     "smoke:pack": "node scripts/pack-smoke.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:rust": "cargo build -p premier_compiler_cli -p premier_lsp && cargo test --workspace",
-    "test:ts": "node --test \"tests/e2e/**/*.test.ts\" \"packages/*/test/*.test.ts\"",
+    "test:ts": "node --test \"tests/e2e/**/*.test.ts\" \"packages/*/test/**/*.test.ts\" && pnpm --filter @premierdev/demo test",
     "test:fuzz": "node scripts/fuzz-differential.ts",
     "time:loop": "node scripts/time-local-loop.ts",
     "check:sizes": "node scripts/check-bundle-sizes.ts",

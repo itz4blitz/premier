@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Simulation of a design, no shipped code: the weighted fair queue of ADR-0023 and the reserve-then-settle
-// usd_nanos budget ledger of ADR-0020. The classes below are the models; nothing in packages/ implements them.
+// usd_nanos budget ledger of ADR-0020. The classes below are the models and import nothing from packages/.
+// Shipped vs design:
+//   - The fair queue is design only: nothing in packages/ schedules work across tenants.
+//   - The ledger ships in @premierdev/runtime, per execution rather than per tenant: durableGenerate reserves a
+//     worst case in _premier_ai_ledger, settles it to the reported cost (or REFUNDED before dispatch, or
+//     AMBIGUOUS_ESTIMATE when no cost came back), and refuses a call past maxBudgetNanos. Those rules are tested
+//     against the runtime in tests/e2e/runtime/ai.test.ts; the model below is the design's per-tenant version.
 import assert from "node:assert/strict";
 
 // 1. Weighted fair queue (ADR-0023)

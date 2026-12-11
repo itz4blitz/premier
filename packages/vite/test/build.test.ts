@@ -63,22 +63,42 @@ test("a server build gets the compiled state machine, with the cell file's own i
   assert.doesNotMatch(code, /interface RefundInput|TAG: string/, "the TypeScript the compiler passes through is stripped by Vite");
 });
 
-test("a cell file the compiler refuses fails the build with its diagnostic", async () => {
-  fs.writeFileSync(path.join(TMP, "bad.cell.ts"), `export const Bad = premier.durable({ name: "bad" }, async (ctx) => Math.random());\n`);
+test("a cell file the compiler refuses fails the build with its diagnostic, located for the error overlay", async () => {
+  const bad = path.join(TMP, "bad.cell.ts");
+  fs.writeFileSync(bad, `export const Bad = premier.durable({ name: "bad" }, async (ctx) => {\n  return Math.random();\n});\n`);
   fs.writeFileSync(path.join(TMP, "bad-entry.ts"), `export { Bad } from "./bad.cell.ts";\n`);
   for (const buildOptions of [{ ssr: path.join(TMP, "bad-entry.ts") }, { rollupOptions: { input: path.join(TMP, "bad-entry.ts") } }]) {
-    await assert.rejects(() => bundle({ build: { write: false, ...buildOptions } }), /PREMIER_E243/);
+    await assert.rejects(
+      () => bundle({ build: { write: false, ...buildOptions } }),
+      (err: { message: string; id?: string; loc?: { file?: string; line: number; column: number } }) => {
+        assert.match(err.message, /PREMIER_E243/);
+        assert.equal(path.resolve(err.id ?? ""), bad);
+        assert.equal(err.loc?.line, 2, "Rollup counts lines from 1");
+        assert.equal(err.loc?.column, 9, "the column of Math.random");
+        return true;
+      },
+    );
+  }
+});
+
+test("a ?raw, ?url or ?worker import of a cell file fails a real build instead of bundling its source", async () => {
+  for (const query of ["raw", "url", "worker"]) {
+    const entry = path.join(TMP, `asset-${query}-entry.ts`);
+    fs.writeFileSync(entry, `import src from "./refund.cell.ts?${query}";\ndocument.title = String(src);\n`);
+    await assert.rejects(() => bundle({ build: { write: false, rollupOptions: { input: entry } } }), /would put its workflow source in the bundle/, query);
   }
 });
 
 // The hook on its own, as Vite calls it, for what a production build does not reach.
+const context = { error: (e: { message: string }) => { throw Object.assign(new Error(e.message), e); } };
 const transform = (plugin: ReturnType<typeof premierVitePlugin>, id: string, ssr = true) =>
-  (plugin.transform as (this: object, code: string, id: string, options: { ssr: boolean }) => { code: string; map: unknown } | null).call({}, "", id, { ssr });
+  (plugin.transform as (this: object, code: string, id: string, options: { ssr: boolean }) => { code: string; map: unknown } | null).call(context, "", id, { ssr });
 
-test("?raw, ?url and ?worker imports are left alone; any other query is still compiled", () => {
+test("?raw, ?url and ?worker imports of a cell file are refused; any other query is still compiled", () => {
   const file = path.join(TMP, "refund.cell.ts");
   const plugin = premierVitePlugin();
-  for (const query of ["raw", "url", "worker", "sharedworker", "worker&inline"]) assert.equal(transform(plugin, `${file}?${query}`), null, query);
+  for (const query of ["raw", "url", "worker", "sharedworker", "worker&inline", "v=1&raw"]) assert.throws(() => transform(plugin, `${file}?${query}`), /would put its workflow source/, query);
+  assert.equal(transform(plugin, `${path.join(TMP, "server-helper.ts")}?raw`), null, "other files are not the plugin's business");
   assert.doesNotMatch(transform(plugin, `${file}?v=abc123`, false)!.code, /SERVER_ONLY_MARKER|server-helper/);
 });
 
@@ -96,6 +116,7 @@ test("a client stub omits literal constants unless preserveClientLiterals, and n
 import { helper } from "./server-helper.ts";
 export const EVENT = "manager-approval";
 export const LIMIT: number = 5_000;
+export const NO_SEMI = "kept"
 export const WEBHOOK_SECRET = "sk_live_LEAK_MARKER";
 export const derived = helper(null, "SERVER_ONLY_MARKER", "x");
 export const Job = premier.durable({ name: "consts" }, async (ctx) => await ctx.step("a", () => 1));
@@ -106,6 +127,7 @@ export const Job = premier.durable({ name: "consts" }, async (ctx) => await ctx.
   assert.match(code, /export const WEBHOOK_SECRET = "sk_live_LEAK_MARKER";/);
   assert.match(code, /export const EVENT = "manager-approval";/);
   assert.match(code, /export const LIMIT: number = 5_000;/);
+  assert.match(code, /export const NO_SEMI = "kept"\n/, "a literal without a semicolon is kept");
   assert.match(code, /export const Job = Object\.freeze\(\{ name: "consts" \}\);/);
   assert.doesNotMatch(code, /derived|helper|SERVER_ONLY_MARKER|import/);
 });
@@ -123,6 +145,25 @@ test("an unchanged cell file is compiled once", () => {
     assert.equal(transform(plugin, file, false)!.code.includes('"cached"'), true);
     fs.writeFileSync(file, source + "// changed\n");
     assert.throws(() => transform(plugin, file));
+  } finally {
+    if (before === undefined) delete process.env.PREMIER_COMPILE_BIN;
+    else process.env.PREMIER_COMPILE_BIN = before;
+  }
+});
+
+test("a hot update of a cell file drops its compiled copy, even when its size and mtime look unchanged", () => {
+  const file = path.join(TMP, "hot.cell.ts");
+  fs.writeFileSync(file, `export const Job = premier.durable({ name: "hot" }, async (ctx) => await ctx.step("a", () => 1));\n`);
+  const plugin = premierVitePlugin();
+  transform(plugin, file);
+  const hot = plugin.handleHotUpdate as (ctx: { file: string }) => void;
+  const before = process.env.PREMIER_COMPILE_BIN;
+  process.env.PREMIER_COMPILE_BIN = process.execPath; // a compiler run from here on would fail
+  try {
+    hot({ file: path.join(TMP, "server-helper.ts") });
+    assert.doesNotThrow(() => transform(plugin, file), "another file's update keeps the cache");
+    hot({ file });
+    assert.throws(() => transform(plugin, file), "the next transform compiles again");
   } finally {
     if (before === undefined) delete process.env.PREMIER_COMPILE_BIN;
     else process.env.PREMIER_COMPILE_BIN = before;

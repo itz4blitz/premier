@@ -120,3 +120,48 @@ export const Fan = premier.durable({ name: "fuzz-fan" }, async (ctx) => await ct
 
   assert.equal((await verifyCrashSafety({ workflow: Fan, input: null })).schedulesTested, 6);
 });
+
+test("createTestRuntime passes the blob store, spillover limits and lifecycle options to the runtime", async () => {
+  const { createInMemoryBlobStore } = await import("../../runtime/src/spillover.ts");
+  const { Big } = await load(`export const Big = premier.durable({ name: "big" }, async (ctx) => { const s = await ctx.step("a", () => "x".repeat(4096)); await ctx.sleep("nap", "1h"); return s.length; });\n`);
+  const blobStore = createInMemoryBlobStore();
+  const events: string[] = [];
+  const rt = await createTestRuntime({ blobStore, spilloverThresholdBytes: 1024, lifecycleEvents: "all", onLifecycleEvent: (e) => events.push(e.type), compensationBackoffMs: 5 });
+  assert.equal(rt.runtime.compensationBackoffMs, 5);
+  const h = await rt.start(Big, null);
+  assert.ok(blobStore.size > 0, "a checkpoint over the threshold spilled to the blob store");
+  await rt.simulateEviction(h);
+  assert.equal(rt.runtime.blobStore, blobStore, "the runtime after an eviction keeps the options");
+  await rt.clock.advance("1h");
+  assert.equal(await h.result(), 4096);
+  assert.ok(events.length > 0, "lifecycleEvents: all reaches onLifecycleEvent");
+  rt.close();
+});
+
+test("after simulateEviction the old isolate can neither read nor write", async () => {
+  const { Job } = await load(`export const Job = premier.durable({ name: "dead-reads" }, async (ctx) => await ctx.step("a", () => 1));\n`);
+  const rt = await createTestRuntime();
+  const h = await rt.start(Job, null);
+  const old = rt.runtime.storage;
+  assert.ok(old.get("SELECT 1 AS one"), "the live isolate reads");
+  await rt.simulateEviction(h);
+  for (const read of [() => old.get("SELECT 1"), () => old.all("SELECT 1"), () => old.kv.get("k")]) assert.throws(read, /isolate is gone/);
+  assert.ok(rt.runtime.storage.get("SELECT 1 AS one"), "the new isolate reads");
+  rt.close();
+});
+
+test("verifyCrashSafety crashes after a mutate and after a compensation when crashPhases asks for them", async () => {
+  const { Saga } = await load(`
+export const Saga = premier.durable({ name: "fuzz-saga" }, async (ctx) => {
+  await ctx.mutate("init", (storage) => { storage.exec("CREATE TABLE IF NOT EXISTS t (v TEXT)"); });
+  await ctx.step("charge", { run: () => 1, compensate: () => {} });
+  await ctx.step("ship", () => { throw new Error("out of stock"); });
+});
+`);
+  const base = await verifyCrashSafety({ workflow: Saga, input: null });
+  const full = await verifyCrashSafety({ workflow: Saga, input: null, crashPhases: ["before-step", "after-run", "after-step", "after-mutate", "after-comp"] });
+  // One more schedule each for after-mutate:init and after-comp:compensate:charge.
+  assert.equal(full.schedulesTested, base.schedulesTested + 2);
+  const only = await verifyCrashSafety({ workflow: Saga, input: null, crashPhases: ["after-comp"] });
+  assert.equal(only.schedulesTested, 1);
+});

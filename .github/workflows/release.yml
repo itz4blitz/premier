@@ -133,14 +133,21 @@ jobs:
               test -s "$dir$name"*
             done
           done
-      # A tag can point at a commit CI never passed, so nothing is packed until the tests pass on it. The TypeScript
-      # tests run the release binaries put in place above.
-      - name: Rust tests, type check and TypeScript tests
+      # A tag can point at a commit CI never passed, so nothing is packed until every CI gate passes on it. The
+      # TypeScript tests, the fuzzer and the simulations run the release binaries put in place above.
+      - name: Every CI gate (Rust lints and tests, type check, TypeScript tests, fuzzer, sizes, invariants, simulations)
         run: |
-          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
           pnpm typecheck
-          node --test "tests/e2e/**/*.test.ts" "packages/*/test/*.test.ts"
+          node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
+          pnpm --filter @premierdev/demo test
+          node scripts/fuzz-differential.ts
+          node scripts/check-bundle-sizes.ts
+          node scripts/check-invariants.ts
+          node spec-simulations/run_all.ts
       # The smoke test builds the packages, packs all of them and installs from those tarballs. --tarballs keeps them.
       - name: Pack, install from the tarballs, scaffold, compile and test
         run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"

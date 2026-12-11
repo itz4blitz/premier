@@ -9,6 +9,7 @@ import {
   type CompiledWorkflow,
   type DoStorageAdapter,
   type ExecutionSnapshot,
+  type PremierCellRuntimeOptions,
 } from "@premierdev/runtime";
 import { validateStandardSchema, type StandardSchemaV1 } from "@premierdev/client";
 
@@ -83,8 +84,9 @@ class InMemoryDoStorage implements DoStorageAdapter {
 const isCrash = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === "INJECTED_CRASH";
 
 /**
- * The storage as one runtime (one isolate) sees it. After `simulateEviction` a write through the old runtime's view
- * throws the injected-crash error: a branch it still has in flight commits nothing, as when a real process is gone.
+ * The storage as one runtime (one isolate) sees it. After `simulateEviction` every read and write through the old
+ * runtime's view throws the injected-crash error: a branch it still has in flight sees and commits nothing, as when a
+ * real process is gone.
  * Between a crash hook firing and `simulateEviction` the runtime is still the live one and its branches still commit.
  */
 function isolateView(storage: InMemoryDoStorage) {
@@ -95,14 +97,14 @@ function isolateView(storage: InMemoryDoStorage) {
   // Each call goes to `storage` by name at call time, so a test that replaces a method on it still sees every call.
   const view: DoStorageAdapter & { deleteAlarm(): void } = {
     kv: {
-      get: (k) => storage.kv.get(k),
+      get: (k) => (alive(), storage.kv.get(k)),
       put: (k, v) => (alive(), storage.kv.put(k, v)),
       delete: (k) => (alive(), storage.kv.delete(k)),
     },
     exec: (sql) => (alive(), storage.exec(sql)),
     run: (sql, params) => (alive(), storage.run(sql, params)),
-    get: (sql, params) => storage.get(sql, params),
-    all: (sql, params) => storage.all(sql, params),
+    get: (sql, params) => (alive(), storage.get(sql, params)),
+    all: (sql, params) => (alive(), storage.all(sql, params)),
     setAlarm: (t) => (alive(), storage.setAlarm(t)),
     deleteAlarm: () => (alive(), storage.deleteAlarm()),
     transactionSync: (fn) => (alive(), storage.transactionSync(fn)),
@@ -121,19 +123,26 @@ export interface WorkflowHandle {
   status(): ExecutionSnapshot | null;
 }
 
+/** Runtime options a test passes through unchanged, so the harness runs with the same spillover and lifecycle settings as production. */
+type PassThroughOptions = Pick<
+  PremierCellRuntimeOptions,
+  "blobStore" | "spilloverThresholdBytes" | "maxSpilloverBytes" | "onLifecycleEvent" | "lifecycleEvents" | "compensationBackoffMs"
+>;
+
 export async function createTestRuntime({
   secrets = {},
   mockAi = {},
   handlers = {},
   clockStartMs = Date.UTC(2026, 11, 9, 12, 0, 0),
   maxBudgetNanos = 5_000_000_000n,
+  ...passThrough
 }: {
   secrets?: Record<string, string>;
   mockAi?: Record<string, unknown>;
   handlers?: Record<string, (arg: unknown, ctx: unknown) => unknown>;
   clockStartMs?: number;
   maxBudgetNanos?: bigint;
-} = {}) {
+} & PassThroughOptions = {}) {
   const storage = new InMemoryDoStorage();
   let currentNowMs = clockStartMs;
   let execCounter = 0;
@@ -160,7 +169,7 @@ export async function createTestRuntime({
   };
 
   let isolate = isolateView(storage);
-  let cellRuntime = new PremierCellRuntime({ storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
+  let cellRuntime = new PremierCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
 
   function makeHandle(executionId: string): WorkflowHandle {
     return {
@@ -210,7 +219,7 @@ export async function createTestRuntime({
       const armed = cellRuntime.crashHooks;
       isolate.kill();
       isolate = isolateView(storage);
-      cellRuntime = new PremierCellRuntime({ storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
+      cellRuntime = new PremierCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
       for (const wf of savedWorkflows.values()) cellRuntime.register(wf);
       // A crash point the test armed and that has not fired yet belongs to the test, so the next process can die there too.
       for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
@@ -364,6 +373,10 @@ export function createMockCloudflareDoState(name = "default") {
  * compiled workflow, and one that no run reaches (an untaken branch) is passed over. A label you list yourself that
  * is never reached is refused. `schedulesTested` counts the schedules whose crash was really injected (a step that
  * throws has no `after-run` point, for one).
+ *
+ * `crashPhases` adds `after-mutate` (a `ctx.mutate` committed) and `after-comp` (a compensation or `onRollback`
+ * handler ran and its outcome committed): each such point the golden run reaches gets one schedule. The runtime has no
+ * point before a compensation runs; an `after-step` crash on the step that fails covers that window.
  */
 export async function verifyCrashSafety(opts: {
   workflow: CompiledWorkflow;
@@ -375,8 +388,11 @@ export async function verifyCrashSafety(opts: {
   onResetSideEffects?: () => void;
   onParked?: (rt: TestRuntime, executionId: string) => Promise<void> | void;
   autoAdvanceTimers?: boolean;
+  /** Default `["before-step", "after-run", "after-step"]`. */
+  crashPhases?: readonly CrashPhase[];
 }): Promise<{ schedulesTested: number; goldenResult: unknown }> {
   const stepLabels = opts.stepLabels ?? discoverStepLabels(opts.workflow);
+  const phases = opts.crashPhases ?? STEP_PHASES;
   const newRuntime = () => {
     opts.onResetSideEffects?.();
     return createTestRuntime({ secrets: opts.secrets, mockAi: opts.mockAi, handlers: opts.handlers });
@@ -407,6 +423,10 @@ export async function verifyCrashSafety(opts: {
   };
 
   const baseRt = await newRuntime();
+  // Every crash point the golden run passes, in order: the runtime asks its hook map once per point.
+  const reached = new Set<string>();
+  const hooks = baseRt.runtime.crashHooks;
+  hooks.get = (point) => (reached.add(point), Map.prototype.get.call(hooks, point));
   const baseHandle = await baseRt.start(opts.workflow, opts.input);
   await settle(baseRt, baseHandle, async () => {});
   const goldenStatus = baseHandle.status();
@@ -418,49 +438,54 @@ export async function verifyCrashSafety(opts: {
     );
   }
 
+  const points = [
+    ...stepLabels.flatMap((label) => STEP_PHASES.filter((p) => phases.includes(p)).map((phase) => ({ phase, label }))),
+    ...[...reached].flatMap((point) => {
+      const phase = point.slice(0, point.indexOf(":")) as CrashPhase;
+      return !STEP_PHASES.includes(phase) && phases.includes(phase) ? [{ phase, label: point.slice(phase.length + 1) }] : [];
+    }),
+  ];
   let schedulesTested = 0;
-  for (const label of stepLabels) {
-    for (const phase of ["before-step", "after-run", "after-step"] as const) {
-      const rt = await newRuntime();
-      let injected = false;
-      rt.setCrashHook(`${phase}:${label}`, () => {
-        injected = true;
-        throw Object.assign(new Error(`Injected crash at ${phase}:${label}`), { code: "INJECTED_CRASH" });
-      });
-      const handle = await rt.start(opts.workflow, opts.input);
-      let recovered = injected;
-      const recover = async () => {
-        if (injected && !recovered) {
-          recovered = true;
-          await rt.simulateEviction(handle);
-        }
-      };
-      await rt.simulateEviction(handle);
-      await recover();
-      await settle(rt, handle, recover);
-      const finalSt = handle.status();
-      if (!injected) {
-        rt.close();
-        // A step always passes its before-step point, so this label names no step the workflow ran.
-        if (phase === "before-step" && opts.stepLabels) throw new Error(`verifyCrashSafety: crash point before-step:${label} was never reached: no step labelled "${label}" ran. Check stepLabels.`);
-        continue; // this point does not exist for this step (it threw, so it has no after-run)
+  for (const { phase, label } of points) {
+    const rt = await newRuntime();
+    let injected = false;
+    rt.setCrashHook(`${phase}:${label}`, () => {
+      injected = true;
+      throw Object.assign(new Error(`Injected crash at ${phase}:${label}`), { code: "INJECTED_CRASH" });
+    });
+    const handle = await rt.start(opts.workflow, opts.input);
+    let recovered = injected;
+    const recover = async () => {
+      if (injected && !recovered) {
+        recovered = true;
+        await rt.simulateEviction(handle);
       }
-      if (finalSt?.status !== goldenStatus.status) {
-        rt.close();
-        throw new Error(
-          `Crash-safety violation at ${phase}:${label}: expected status ${goldenStatus.status}, got ${finalSt?.status}`,
-        );
-      }
-      const actualResult = finalSt.status === "COMPLETED" ? await handle.result() : finalSt.error;
+    };
+    await rt.simulateEviction(handle);
+    await recover();
+    await settle(rt, handle, recover);
+    const finalSt = handle.status();
+    if (!injected) {
       rt.close();
-      // Structural, so BigInt, Map, Set and Date results compare by value.
-      if (!isDeepStrictEqual(actualResult, goldenResult)) {
-        throw new Error(
-          `Crash-safety output divergence at ${phase}:${label}: expected ${inspect(goldenResult, { depth: 8 })}, got ${inspect(actualResult, { depth: 8 })}`,
-        );
-      }
-      schedulesTested++;
+      // A step always passes its before-step point, so this label names no step the workflow ran.
+      if (phase === "before-step" && opts.stepLabels) throw new Error(`verifyCrashSafety: crash point before-step:${label} was never reached: no step labelled "${label}" ran. Check stepLabels.`);
+      continue; // this point does not exist for this step (it threw, so it has no after-run)
     }
+    if (finalSt?.status !== goldenStatus.status) {
+      rt.close();
+      throw new Error(
+        `Crash-safety violation at ${phase}:${label}: expected status ${goldenStatus.status}, got ${finalSt?.status}`,
+      );
+    }
+    const actualResult = finalSt.status === "COMPLETED" ? await handle.result() : finalSt.error;
+    rt.close();
+    // Structural, so BigInt, Map, Set and Date results compare by value.
+    if (!isDeepStrictEqual(actualResult, goldenResult)) {
+      throw new Error(
+        `Crash-safety output divergence at ${phase}:${label}: expected ${inspect(goldenResult, { depth: 8 })}, got ${inspect(actualResult, { depth: 8 })}`,
+      );
+    }
+    schedulesTested++;
   }
   // Discovered labels are never refused one by one, so a run that injected nothing must not read as a pass.
   if (!opts.stepLabels && schedulesTested === 0) {
@@ -470,6 +495,8 @@ export async function verifyCrashSafety(opts: {
 }
 
 type TestRuntime = Awaited<ReturnType<typeof createTestRuntime>>;
+type CrashPhase = "before-step" | "after-run" | "after-step" | "after-mutate" | "after-comp";
+const STEP_PHASES: readonly CrashPhase[] = ["before-step", "after-run", "after-step"];
 
 /** The `ctx.step` labels in a compiled workflow's checkpoints, including the steps inside `ctx.all`, `race` and `map`. */
 function discoverStepLabels(workflow: CompiledWorkflow): string[] {

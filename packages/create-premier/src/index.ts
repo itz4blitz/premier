@@ -149,7 +149,7 @@ export function scaffoldProject(
 ): { targetDir: string; files: string[] } {
   // The name becomes the package name and the Worker name, and both only take this form.
   if (!/^[a-z0-9][a-z0-9-]*$/.test(projectName)) {
-    throw new Error(`"${projectName}" cannot be a project name: use lowercase letters, digits and dashes`);
+    throw new Error(`"${projectName}" cannot be a project name: use lowercase letters, digits and dashes, or pass --name <name>`);
   }
   if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
     throw new Error(`${targetDir} is not empty`);
@@ -198,12 +198,12 @@ export function scaffoldProject(
       skipLibCheck: true,
       types: ["node"],
     },
-    include: ["src", "test"],
+    include: ["src", "test", "cloudflare.config.ts"],
   };
 
   const files: Record<string, string> = {
     "package.json": JSON.stringify(pkg, null, 2) + "\n",
-    ".gitignore": "node_modules/\n.dev.vars\n",
+    ".gitignore": "node_modules/\n.dev.vars\n\n# src/generated/ is what `premier compile` writes from src/*.cell.ts; every script compiles first.\n# Commit it to review what will run, or uncomment the next line to leave it out of git.\n# src/generated/\n",
     // Without this, `pnpm install` exits 1: cf brings workerd, whose install script pnpm refuses until it is allowed.
     "pnpm-workspace.yaml": "# pnpm runs a dependency's install script only when it is allowed here. cf needs workerd's.\nallowBuilds:\n  workerd: true\n",
     "cloudflare.config.ts": cloudflareConfig(projectName),

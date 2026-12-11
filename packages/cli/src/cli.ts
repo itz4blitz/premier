@@ -8,21 +8,24 @@ import { inspectFile, resolveLspBinary, runCompiler, type CompilerEnvelope } fro
 const HELP = `Usage: premier <command> <file> [options]
 
 Commands:
-  check <file>                    Report every diagnostic the compiler has for a cell file
-  compile <file> [-o <out>]       Compile a cell file to its durable state machine (TypeScript), written to <out> or printed
+  check <file...>                 Report every diagnostic the compiler has for one or more cell files
+  compile <file...> [-o <out>]    Compile cell files to their durable state machines (TypeScript), written to <out>
+                                  (one file only) or printed. --sourcemap also writes <out>.map
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
                                   executions that were started on <prev>
   lock-verify <file>              Check the integrity hash of a types.lock file
   lsp                             Run the language server (premier-lsp) on stdin and stdout, for an editor
 
 Options:
-  --json         Print the result as one JSON object
+  --json         Print the result as one JSON object (a JSON array of them for several files)
   -h, --help     Show this help
   -v, --version  Print the version of @premierdev/cli
 
 Exit codes: 0 ok, 1 diagnostics, 2 usage or I/O error.
 `;
 const COMMANDS = ["check", "compile", "inspect", "lock-verify"];
+// The commands that take several files: each is run on its own, and the worst exit code wins.
+const MULTI_FILE = ["check", "compile"];
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
@@ -88,14 +91,22 @@ if (args[0] === "lsp") {
 }
 if (!COMMANDS.includes(args[0])) usage(`Unknown command: ${args[0]}`);
 if (args[1] === undefined || args[1].startsWith("-")) usage(`${args[0]} needs a file.`);
+const files = [args[1]];
+const opts: string[] = [];
 // The compiler ignores what it does not know, so `--diff` with no value, `--diff=<prev>` or `--dif <prev>` would print OK having compared nothing.
 for (let i = 2; i < args.length; i++) {
   const opt = args[i];
+  if (!opt.startsWith("-") && MULTI_FILE.includes(args[0])) {
+    files.push(opt);
+    continue;
+  }
   const takesValue = ["--diff", "-o", "--out"].includes(opt);
-  if (!takesValue && opt !== "--json") usage(`Unexpected argument: ${opt}`);
+  if (!takesValue && opt !== "--json" && opt !== "--sourcemap") usage(`Unexpected argument: ${opt}`);
   const owner = opt === "--diff" ? "inspect" : "compile";
-  if (takesValue && args[0] !== owner) usage(`${opt} is only for ${owner}`);
+  if ((takesValue || opt === "--sourcemap") && args[0] !== owner) usage(`${opt} is only for ${owner}`);
+  opts.push(opt);
   if (takesValue) {
+    opts.push(args[i + 1]);
     const val = args[++i];
     if (!val || val.startsWith("-")) {
       usage(
@@ -106,6 +117,9 @@ for (let i = 2; i < args.length; i++) {
     }
   }
 }
+const hasOut = opts.includes("-o") || opts.includes("--out");
+if (files.length > 1 && hasOut) usage("-o names one output file, so it takes one cell file: run compile once per file, or leave -o out to print every module.");
+if (opts.includes("--sourcemap") && !hasOut) usage("--sourcemap needs -o <out>: the map is written next to it as <out>.map.");
 
 interface InspectedFunction {
   exportName: string;
@@ -145,6 +159,15 @@ function status(env: CompilerEnvelope): string {
 }
 
 function run(): { exitCode: number; stdout: string; stderr: string } {
+  if (files.length > 1) {
+    const results = files.map((file) => runCompiler([args[0], file, ...opts]));
+    const exitCode = Math.max(...results.map((r) => r.exitCode));
+    // Each run prints a whole JSON document, so several become one array; the plain status lines say which file they are for.
+    if (opts.includes("--json")) {
+      return { exitCode, stdout: `${JSON.stringify(results.map((r) => JSON.parse(r.stdout)), null, 2)}\n`, stderr: results.map((r) => r.stderr).join("") };
+    }
+    return { exitCode, stdout: results.map((r) => r.stdout).join(""), stderr: results.map((r, i) => (r.stderr ? `${files[i]}: ${r.stderr}` : "")).join("") };
+  }
   if (args[0] !== "inspect" || args.includes("--json")) return runCompiler(args);
   // The compiler's own plain output for inspect is one status line; the checkpoints and hashes are in its JSON.
   // One run gives both.

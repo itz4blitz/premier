@@ -13,6 +13,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 interface Gate {
   name: string;
   dir: string;
+  /** The entry inside `dir`, for a subpath export (default `src/index.ts`). */
+  entry?: string;
   /** "browser" for packages that must run without Node: importing a node: built-in then fails the build. */
   platform: "browser" | "node";
   maxGzipBytes: number;
@@ -31,7 +33,12 @@ const GATES: Gate[] = [
   // client 1894, runtime 35391, testing 26979, cli 2499, vite 2065.
   { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 2_200, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 40_700, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 40_700, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
+  // Measured 2026-12-10: crypto 8483, spillover 5980, otel 1560.
+  { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_750, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/spillover", dir: "runtime", entry: "src/spillover.ts", platform: "browser", maxGzipBytes: 6_900, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/otel", dir: "runtime", entry: "src/otel.ts", platform: "browser", maxGzipBytes: 1_800, forbid: NO_EVAL },
   { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 31_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 2_900, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
@@ -41,7 +48,7 @@ const GATES: Gate[] = [
 let failed = false;
 for (const gate of GATES) {
   const result = await build({
-    entryPoints: [path.join(ROOT, "packages", gate.dir, "src", "index.ts")],
+    entryPoints: [path.join(ROOT, "packages", gate.dir, gate.entry ?? "src/index.ts")],
     bundle: true,
     minify: true,
     format: "esm",

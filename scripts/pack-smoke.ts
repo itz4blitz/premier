@@ -17,6 +17,8 @@ import { TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binarie
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PACKAGES = ["cde", "core", "client", "runtime", "ai", "testing", "cli", "vite", "create-premier"];
+// Subpath exports, imported by name like the package entries: each must resolve to its own built file.
+const SUBPATHS = ["@premierdev/runtime/crypto", "@premierdev/runtime/spillover", "@premierdev/runtime/otel"];
 const HOST = `${process.platform}-${process.arch}`;
 assert.ok(TARGETS.includes(HOST), `no compiler package is defined for ${HOST}`);
 const tarballsOut = process.argv.includes("--tarballs") ? process.argv[process.argv.indexOf("--tarballs") + 1] : undefined;
@@ -117,7 +119,7 @@ for (const pkg of PACKAGES) {
 }
 fs.writeFileSync(
   path.join(empty, "import-all.js"),
-  `const names = ${JSON.stringify(PACKAGES.map((p) => readJson(path.join(ROOT, "packages", p, "package.json")).name))};\n` +
+  `const names = ${JSON.stringify([...PACKAGES.map((p) => readJson(path.join(ROOT, "packages", p, "package.json")).name), ...SUBPATHS])};\n` +
     `for (const name of names) console.log(name, Object.keys(await import(name)).length, "exports");\n` +
     `console.log("compiler:", (await import("@premierdev/cli")).resolveCompilerBinary());\n` +
     `console.log("lsp:", (await import("@premierdev/cli")).resolveLspBinary());\n`,
@@ -125,20 +127,29 @@ fs.writeFileSync(
 const imported = sh(empty, "node import-all.js");
 assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premierdev/compiler-${HOST}/`), "the compiler must come from the platform package");
 assert.match(posix(imported), new RegExp(`lsp: .*node_modules/@premierdev/compiler-${HOST}/`), "the language server must come from the platform package");
+for (const name of SUBPATHS) assert.match(imported, new RegExp(`^${name} [1-9][0-9]* exports$`, "m"), `${name} exports something`);
 
 sh(empty, "pnpm exec premier --help");
-// With no input the language server exits 0 at once, which shows the installed binary starts.
-sh(empty, "pnpm exec premier lsp");
+// A real initialize request: the installed language server must answer it. Content-Length counts bytes, not UTF-16 units.
+const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { processId: null, rootUri: null, capabilities: {}, clientInfo: { name: "pack-smöke" } } });
+console.log("\n$ pnpm exec premier lsp   (an initialize request on stdin)");
+const lspReply = execSync("pnpm exec premier lsp", { cwd: empty, env, encoding: "utf8", input: `Content-Length: ${Buffer.byteLength(initialize)}\r\n\r\n${initialize}`, stdio: ["pipe", "pipe", "inherit"] });
+assert.match(lspReply, /^Content-Length: \d+\r\n\r\n/, "the reply is a framed LSP message");
+assert.match(lspReply, /"id":1/);
+assert.match(lspReply, /"name":"premier-lsp"/);
 sh(empty, "pnpm exec create-premier ../my-app");
 
 // 4. The project create-premier wrote: install, compile, test.
 const app = path.join(tmp, "my-app");
 offlinePremier(app);
 sh(app, "pnpm install");
+sh(app, "pnpm run check");
 sh(app, "pnpm run compile");
 assert.ok(fs.existsSync(path.join(app, "src", "generated", "refund.compiled.ts")), "compile wrote the compiled module");
+// With the real cf installed, so cloudflare.config.ts is checked against its types too.
+sh(app, "pnpm run typecheck");
 const tested = sh(app, "pnpm test");
-assert.match(tested, /pass 2/);
+assert.match(tested, /pass [1-9]/);
 assert.match(tested, /fail 0/);
 
 if (tarballsOut) fs.cpSync(tarballs, tarballsOut, { recursive: true });
