@@ -24,6 +24,7 @@ export interface DurableStepContext {
   readonly attempt: number;
   readonly signal: AbortSignal;
   readonly secret: (ref: SecretRef) => Secret<string>;
+  readonly traceparent?: string;
 }
 
 /** The cell's SQLite database as a `ctx.mutate` callback gets it. */
@@ -195,7 +196,12 @@ const REGISTERED_ERRORS = new Map<string, RegisteredErrorConstructor>();
 
 export function createRegisteredError(name: string, code: string = name): RegisteredErrorConstructor {
   const existing = REGISTERED_ERRORS.get(code);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.name !== name) {
+      console.warn(`Premier: error code "${code}" is already registered as "${existing.name}"; keeping existing registration`);
+    }
+    return existing;
+  }
   class PremierRegisteredError extends Error {
     static readonly premierErrorCode = code;
     readonly code = code;
@@ -204,6 +210,7 @@ export function createRegisteredError(name: string, code: string = name): Regist
       this.name = name;
     }
   }
+  Object.defineProperty(PremierRegisteredError, "name", { value: name });
   REGISTERED_ERRORS.set(code, PremierRegisteredError);
   return PremierRegisteredError;
 }

@@ -201,6 +201,20 @@ CREATE INDEX IF NOT EXISTS idx_channel_log_name_seq ON _premier_channel_log (cha
 `),
   // The W3C traceparent an execution was started under, so every later turn (an alarm too) reports into the same trace.
   (s) => s.exec(`ALTER TABLE _premier_executions ADD COLUMN traceparent TEXT;`),
+  // Durable spillover blob ledger for orphan R2 GC, plus indexes for retention pruning, execution timers/events, and channel log GC.
+  (s) =>
+    s.exec(`
+CREATE TABLE IF NOT EXISTS _premier_blobs (
+  blob_key      TEXT PRIMARY KEY,
+  execution_id  TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blobs_exec ON _premier_blobs (execution_id);
+CREATE INDEX IF NOT EXISTS idx_exec_status_updated ON _premier_executions (status, updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_timers_exec ON _premier_timers (execution_id);
+CREATE INDEX IF NOT EXISTS idx_events_exec ON _premier_events (execution_id);
+CREATE INDEX IF NOT EXISTS idx_channel_log_created ON _premier_channel_log (created_at_ms);
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;

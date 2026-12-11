@@ -112,13 +112,30 @@ function flt(v: number): Uint8Array {
   return F9.subarray(0, n);
 }
 
+const MAX_BIGNUM = 1n << 32768n;
+
 function leafTag(v: Record<string, unknown>): [number, unknown] | null {
-  if (v instanceof Date) return [1, v.getTime()];
-  if (v instanceof RegExp) return [35, [v.source, v.flags]];
-  if (v instanceof URL) return [40968, v.href];
-  if (v instanceof Error) {
-    const e = v.cause;
-    return [40962, { code: (v as { code?: unknown }).code ?? v.name, name: v.name, message: v.message, ...(isObj(e) ? { cause: { name: str(e.name, "Error"), message: str(e.message, "") } } : {}) }];
+  try {
+    if (v instanceof Date) return [1, v.getTime()];
+    if (v instanceof RegExp) return [35, [v.source, v.flags]];
+    if (v instanceof URL) return [40968, v.href];
+    if (v instanceof Error) {
+      const e = v.cause;
+      const rawErrs = (v as { errors?: unknown }).errors;
+      const errs = Array.isArray(rawErrs)
+        ? rawErrs.slice(0, 64).map((sub) => (isObj(sub) ? { name: str(sub.name, "Error"), message: str(sub.message, "") } : { name: "Error", message: str(sub, "") }))
+        : undefined;
+      return [40962, {
+        code: (v as { code?: unknown }).code ?? v.name,
+        name: v.name,
+        message: v.message,
+        ...(isObj(e) ? { cause: { name: str(e.name, "Error"), message: str(e.message, "") } } : {}),
+        ...(errs ? { errors: errs } : {}),
+      }];
+    }
+  } catch (e) {
+    if (e instanceof CdeError) throw e;
+    fail("BAD_TAG_PAYLOAD", v instanceof Error ? 40962 : 0);
   }
   return null;
 }
@@ -133,7 +150,7 @@ export interface DecodeOptions {
 
 export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeOptions = {}): Uint8Array {
   const lim = prof(profile, opts.maxBytes), tick = mkTick(lim), tick1 = mkTick(lim);
-  const cnt = new Map<object, number>(), tags = new Map<object, [number, unknown]>(), ids = new Map<object, number>();
+  const cnt = new Map<object, number>(), tags = new Map<object, [number, unknown]>(), ids = new Map<object, number>(), inTag = new Set<object>();
   // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
   // writes these, and never runs a getter, iterator or instanceof check on the live value again.
   const snap = new Map<object, { k: "arr" | "set" | "map" | "obj"; es: unknown[] } | { k: "u8"; b: Uint8Array }>();
@@ -160,13 +177,19 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     // A value reached twice (a DAG) runs its tag getter or extractor once.
     if (!s && !lt) {
       if (v instanceof Uint8Array) { snap.set(v, { k: "u8", b: Uint8Array.prototype.slice.call(v) }); return; }
-      const bt = tagOf(v);
+      let bt: [number, unknown] | null = null;
+      try { bt = tagOf(v); } catch (e) { if (e instanceof CdeError) throw e; fail("BAD_TAG_PAYLOAD", 0); }
       if (bt) chkTag(bt[0], bt[1], lim, !d);
       lt = bt ?? leafTag(v) ?? undefined;
       if (lt) tags.set(v, lt);
     } else if (lt?.[0] === 40966 && d) fail("FORBIDDEN_NESTED_SPILLOVER");
     // cached so pass 2 writes exactly the payload that was checked here
-    if (lt) return scan(lt[1], d + 1);
+    if (lt) {
+      if (inTag.has(v)) fail("CYCLES_FORBIDDEN");
+      inTag.add(v);
+      try { scan(lt[1], d + 1); } finally { inTag.delete(v); }
+      return;
+    }
     const p = cnt.get(v) ?? 0;
     if (p && lim.sorted) fail("CYCLES_FORBIDDEN");
     cnt.set(v, p + 1);
@@ -233,10 +256,12 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       return;
     }
     if (typeof v === "bigint") {
-      let h = (v < 0n ? -1n - v : v).toString(16);
+      const mag = v < 0n ? -1n - v : v;
+      const limit = lim.maxBignumBytes === 4096 ? MAX_BIGNUM : 1n << BigInt(lim.maxBignumBytes * 8);
+      if (mag >= limit) fail("MAX_BIGNUM_EXCEEDED", lim.maxBignumBytes + 1);
+      let h = mag.toString(16);
       h = h === "0" ? "" : h.length & 1 ? "0" + h : h;
       const b = new Uint8Array(h.length / 2);
-      if (b.length > lim.maxBignumBytes) fail("MAX_BIGNUM_EXCEEDED", b.length);
       for (let i = 0; i < b.length; i++) b[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
       head(6, v < 0n ? 3 : 2);
       tick(d + 1); head(2, b.length); put(b); return;
@@ -398,7 +423,9 @@ export function decode(
       chkTag(tag, p, lim, !d);
       if (tag === 40962 && opts.resolveError) {
         const e = p as Record<string, unknown>;
-        return opts.resolveError(str(e.code, str(e.name, "Error")), str(e.name, "Error"), str(e.message, ""), e.cause);
+        const err = opts.resolveError(str(e.code, str(e.name, "Error")), str(e.name, "Error"), str(e.message, ""), e.cause);
+        if (Array.isArray(e.errors) && !("errors" in err)) (err as Error & { errors?: unknown }).errors = e.errors;
+        return err;
       }
       return new Tagged(tag, p);
     }
