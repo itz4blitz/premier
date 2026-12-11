@@ -65,16 +65,26 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return Array.from(d, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+type BinaryLike = ArrayLike<number> | ArrayBuffer | ArrayBufferView;
+
+/** Normalizes SQLite BLOB values from both Node (`Uint8Array`) and Cloudflare `workerd` (`ArrayBuffer`). */
+const asBytes = (b: BinaryLike): Uint8Array =>
+  b instanceof Uint8Array ? b : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b as ArrayBuffer);
+
 /** Only the 4-byte header is looked at: a full checkpoint is never decoded to find out it is not a pointer. */
-export const isSpilloverPointer = (b: ArrayLike<number>): boolean => b.length > 4 && MAGIC.every((m, i) => b[i] === m) && (b[3] & FLAG_SPILLOVER) !== 0;
+export const isSpilloverPointer = (b: BinaryLike): boolean => {
+  const u = asBytes(b);
+  return u.length > 4 && MAGIC.every((m, i) => u[i] === m) && (u[3] & FLAG_SPILLOVER) !== 0;
+};
 
 /**
  * The pointer in `blob`, or null for an inline blob. `expectedKeyPrefix` (the runtime passes `<executionId>/`) confines
  * the key to the owning execution's blobs, so no row can name, read or free another execution's checkpoint.
  */
-function refOf(blob: ArrayLike<number>, expectedKeyPrefix?: string): SpilloverRef | null {
-  if (!isSpilloverPointer(blob)) return null;
-  const t = tagOf(cdeDecode(new Uint8Array(blob), "STORAGE_LOCAL"));
+function refOf(blob: BinaryLike, expectedKeyPrefix?: string): SpilloverRef | null {
+  const u = asBytes(blob);
+  if (!isSpilloverPointer(u)) return null;
+  const t = tagOf(cdeDecode(u, "STORAGE_LOCAL"));
   const r = t?.[0] === SPILLOVER_TAG ? (t[1] as SpilloverRef) : null;
   const ok =
     !!r &&
@@ -110,9 +120,10 @@ export async function spillIfNeeded(
 }
 
 /** The checkpoint bytes a row stands for: `blob` itself, or the verified bytes its pointer names. */
-export async function hydrateIfSpilled(blob: Uint8Array, store: CheckpointBlobStore | undefined, maxSpilloverBytes: number, expectedKeyPrefix?: string): Promise<Uint8Array> {
-  const ref = refOf(blob, expectedKeyPrefix);
-  if (!ref) return blob;
+export async function hydrateIfSpilled(blob: BinaryLike, store: CheckpointBlobStore | undefined, maxSpilloverBytes: number, expectedKeyPrefix?: string): Promise<Uint8Array> {
+  const u = asBytes(blob);
+  const ref = refOf(u, expectedKeyPrefix);
+  if (!ref) return u;
   if (!store) throw coded("PREMIER_E_SPILLOVER_STORE_REQUIRED", `checkpoint "${ref.key}" was spilled, and this runtime has no blobStore`);
   if (ref.bytes > maxSpilloverBytes) throw coded("PREMIER_E_SPILLOVER_TOO_LARGE", `checkpoint "${ref.key}" is ${ref.bytes} bytes, over maxSpilloverBytes ${maxSpilloverBytes}`);
   const bytes = await store.get(ref.key);
@@ -124,7 +135,7 @@ export async function hydrateIfSpilled(blob: Uint8Array, store: CheckpointBlobSt
 }
 
 /** The blob-store key a row points to, or null for an inline row (for garbage collection). */
-export function extractSpilloverKey(blob: ArrayLike<number> | null | undefined, expectedKeyPrefix?: string): string | null {
+export function extractSpilloverKey(blob: BinaryLike | null | undefined, expectedKeyPrefix?: string): string | null {
   try {
     return blob ? (refOf(blob, expectedKeyPrefix)?.key ?? null) : null;
   } catch {

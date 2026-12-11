@@ -18,27 +18,28 @@ export interface SleepDemoInput {
 export const approvalDemo = Object.freeze({
   $kind: "premier.compiled" as const,
   name: "approval-demo",
-  bundleHash: "sha256:dfdb1e0e9c0d04a0bf0213c09b300f5953adf1c41ec98f3aaed032e991d614b5",
+  $io: undefined as { readonly input: ApprovalDemoInput; readonly output: unknown } | undefined,
+  bundleHash: "sha256:5f1172e3fc97ebcb96e3aea8f60d0c82b1d833a7cdfeaa25daf9bdbb09fb0348",
   replayPlanHash: "rplan:5738bcc0e5de32267e8d904fe21a8ad2",
   inputSlot: "input",
   exTable: [],
   compensations: {
-    "compensate:hold-funds": ($c: any, $arg: any, $cctx: any) => ((held, { idempotencyKey, secret }) => ({
+    "compensate:hold-funds": ($c: any, $arg: any, $cctx: any) => (((held, { idempotencyKey, secret }) => ({
         action: "release-funds",
         holdId: held.holdId,
         amountCents: held.amountCents,
         authVerified: secret($c.paymentKey).expose("release-hold").length > 0,
         idempotencyKey,
         releasedAtMs: Date.now(),
-      }))($arg, $cctx),
-    "compensate:risk-check": ($c: any, $arg: any, $cctx: any) => ((assessment, { idempotencyKey }) => ({
+      })) as (...a: any[]) => unknown)($arg, $cctx),
+    "compensate:risk-check": ($c: any, $arg: any, $cctx: any) => (((assessment, { idempotencyKey }) => ({
         action: "void-risk-lock",
         checkId: assessment.checkId,
         idempotencyKey,
         voidedAtMs: Date.now(),
-      }))($arg, $cctx),
+      })) as (...a: any[]) => unknown)($arg, $cctx),
   },
-  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"hold-funds","pc":0,"result_slot":"hold","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"risk-check","pc":1,"result_slot":"risk","resume_pc":2},{"branch_ops":[],"kind":"WaitEvent","label":"manager-approval","pc":2,"result_slot":"decision","resume_pc":3},{"branch_ops":[],"kind":"Step","label":"capture-funds","pc":6,"result_slot":"capture","resume_pc":7}], pcMap: [{"pc":0,"line":27,"col_utf16":10,"kind":"Step","label":"hold-funds"},{"pc":1,"line":54,"col_utf16":10,"kind":"Step","label":"risk-check"},{"pc":2,"line":76,"col_utf16":10,"kind":"WaitEvent","label":"manager-approval"},{"pc":3,"line":80,"col_utf16":4,"kind":"Branch","label":null},{"pc":4,"line":81,"col_utf16":6,"kind":"Throw","label":null},{"pc":6,"line":84,"col_utf16":10,"kind":"Step","label":"capture-funds"},{"pc":7,"line":93,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","txId","paymentKey","hold","risk","decision","capture"] },
+  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"hold-funds","pc":0,"result_slot":"hold","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"risk-check","pc":1,"result_slot":"risk","resume_pc":2},{"branch_ops":[],"kind":"WaitEvent","label":"manager-approval","pc":2,"result_slot":"decision","resume_pc":3},{"branch_ops":[],"kind":"Step","label":"capture-funds","pc":6,"result_slot":"capture","resume_pc":7}], pcMap: [{"pc":0,"line":30,"col_utf16":10,"kind":"Step","label":"hold-funds"},{"pc":1,"line":54,"col_utf16":10,"kind":"Step","label":"risk-check"},{"pc":2,"line":76,"col_utf16":10,"kind":"WaitEvent","label":"manager-approval"},{"pc":3,"line":80,"col_utf16":4,"kind":"Branch","label":null},{"pc":4,"line":81,"col_utf16":6,"kind":"Throw","label":null},{"pc":6,"line":84,"col_utf16":10,"kind":"Step","label":"capture-funds"},{"pc":7,"line":93,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","txId","paymentKey","hold","risk","decision","capture"] },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {
       $f.s[$f.$resSlot] = $resumeVal;
@@ -158,11 +159,12 @@ export const approvalDemo = Object.freeze({
 export const sleepDemo = Object.freeze({
   $kind: "premier.compiled" as const,
   name: "sleep-demo",
+  $io: undefined as { readonly input: SleepDemoInput; readonly output: unknown } | undefined,
   bundleHash: "sha256:8f8129608ed9b7a9f319c155dda0030187f90850b1c4d6991d02bf66df46c272",
   replayPlanHash: "rplan:cd680b98602be784e53debc8b9d23b12",
   inputSlot: "input",
   exTable: [],
-  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"prepare-alarm-job","pc":0,"result_slot":"started","resume_pc":1},{"branch_ops":[],"kind":"Sleep","label":"edge-alarm","pc":1,"result_slot":null,"resume_pc":2},{"branch_ops":[],"kind":"Step","label":"finalize-alarm-job","pc":2,"result_slot":"finished","resume_pc":3}], pcMap: [{"pc":0,"line":113,"col_utf16":10,"kind":"Step","label":"prepare-alarm-job"},{"pc":1,"line":122,"col_utf16":4,"kind":"Sleep","label":"edge-alarm"},{"pc":2,"line":124,"col_utf16":10,"kind":"Step","label":"finalize-alarm-job"},{"pc":3,"line":134,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","jobId","started","finished"] },
+  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"prepare-alarm-job","pc":0,"result_slot":"started","resume_pc":1},{"branch_ops":[],"kind":"Sleep","label":"edge-alarm","pc":1,"result_slot":null,"resume_pc":2},{"branch_ops":[],"kind":"Step","label":"finalize-alarm-job","pc":2,"result_slot":"finished","resume_pc":3}], pcMap: [{"pc":0,"line":115,"col_utf16":10,"kind":"Step","label":"prepare-alarm-job"},{"pc":1,"line":122,"col_utf16":4,"kind":"Sleep","label":"edge-alarm"},{"pc":2,"line":124,"col_utf16":10,"kind":"Step","label":"finalize-alarm-job"},{"pc":3,"line":134,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","jobId","started","finished"] },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {
       $f.s[$f.$resSlot] = $resumeVal;
@@ -229,11 +231,12 @@ export interface RetryDemoInput {
 export const retryDemo = Object.freeze({
   $kind: "premier.compiled" as const,
   name: "retry-demo",
+  $io: undefined as { readonly input: RetryDemoInput; readonly output: unknown } | undefined,
   bundleHash: "sha256:accade1699619dcbceecfb72c5498da4c595cf5ebf29f8cb0fec676a3989d354",
   replayPlanHash: "rplan:8516f3c8a34c34d8893c02e4a3325034",
   inputSlot: "input",
   exTable: [],
-  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"reserve-label","pc":0,"result_slot":"label","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"call-carrier-api","pc":1,"result_slot":"booking","resume_pc":2},{"branch_ops":[],"kind":"Step","label":"notify-customer","pc":2,"result_slot":"notified","resume_pc":3}], pcMap: [{"pc":0,"line":155,"col_utf16":10,"kind":"Step","label":"reserve-label"},{"pc":1,"line":165,"col_utf16":10,"kind":"Step","label":"call-carrier-api"},{"pc":2,"line":180,"col_utf16":10,"kind":"Step","label":"notify-customer"},{"pc":3,"line":187,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","failTimes","labelId","label","booking","notified"] },
+  meta: { checkpoints: [{"branch_ops":[],"kind":"Step","label":"reserve-label","pc":0,"result_slot":"label","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"call-carrier-api","pc":1,"result_slot":"booking","resume_pc":2},{"branch_ops":[],"kind":"Step","label":"notify-customer","pc":2,"result_slot":"notified","resume_pc":3}], pcMap: [{"pc":0,"line":159,"col_utf16":10,"kind":"Step","label":"reserve-label"},{"pc":1,"line":165,"col_utf16":10,"kind":"Step","label":"call-carrier-api"},{"pc":2,"line":180,"col_utf16":10,"kind":"Step","label":"notify-customer"},{"pc":3,"line":187,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","failTimes","labelId","label","booking","notified"] },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {
       $f.s[$f.$resSlot] = $resumeVal;
@@ -316,11 +319,12 @@ export interface FanoutDemoInput {
 export const fanoutDemo = Object.freeze({
   $kind: "premier.compiled" as const,
   name: "fanout-demo",
+  $io: undefined as { readonly input: FanoutDemoInput; readonly output: unknown } | undefined,
   bundleHash: "sha256:2eca25adedfa3abf8989aab4629447da59cbef3e6761427c78b786a67231b9ad",
   replayPlanHash: "rplan:4a68b11a2a53b3e3fd0f37c93e972a33",
   inputSlot: "input",
   exTable: [],
-  meta: { checkpoints: [{"branch_ops":["all()","step(\"quote-ups\")","step(\"quote-fedex\")","step(\"quote-dhl\")"],"kind":"All","label":"all_0","pc":0,"result_slot":"quotes","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"pick-cheapest","pc":1,"result_slot":"best","resume_pc":2}], pcMap: [{"pc":0,"line":213,"col_utf16":10,"kind":"All","label":"all_0"},{"pc":1,"line":220,"col_utf16":10,"kind":"Step","label":"pick-cheapest"},{"pc":2,"line":225,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","kg","quotes","best"] },
+  meta: { checkpoints: [{"branch_ops":["all()","step(\"quote-ups\")","step(\"quote-fedex\")","step(\"quote-dhl\")"],"kind":"All","label":"all_0","pc":0,"result_slot":"quotes","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"pick-cheapest","pc":1,"result_slot":"best","resume_pc":2}], pcMap: [{"pc":0,"line":214,"col_utf16":10,"kind":"All","label":"all_0"},{"pc":1,"line":220,"col_utf16":10,"kind":"Step","label":"pick-cheapest"},{"pc":2,"line":225,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","kg","quotes","best"] },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {
       $f.s[$f.$resSlot] = $resumeVal;
@@ -368,6 +372,7 @@ export interface BatchDemoInput {
 export const batchDemo = Object.freeze({
   $kind: "premier.compiled" as const,
   name: "batch-demo",
+  $io: undefined as { readonly input: BatchDemoInput; readonly output: unknown } | undefined,
   bundleHash: "sha256:dcc91353368225ff7db9df7369fe634841d813454cbe169dc94a0a8ece7dc067",
   replayPlanHash: "rplan:b6e7ed1e4234b3bf32ed11978651da51",
   inputSlot: "input",

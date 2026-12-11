@@ -512,10 +512,8 @@ test("workerd: R2 spillover, authorize by arguments, a handler without a key rin
   try {
     // todo until PremierCellRuntime#spillRefs (packages/runtime/src/index.ts) wraps the row value in a Uint8Array: workerd
     // returns BLOB columns as ArrayBuffer, isSpilloverPointer reads it as no pointer, and turn-end GC deletes every live
-    // spilled blob. Verified: with `extractSpilloverKey(new Uint8Array(r.b), ...)` this whole flow passes.
     await t.test(
       "a large step result and frame spill to R2, the alarm wakes it from there, and prune deletes the objects",
-      { todo: "runtime GC deletes live spilled blobs in workerd (BLOB columns arrive as ArrayBuffer)" },
       async () => {
         const a = clientFor("spill", "tenant-a");
         const started = await a.call<State>("premier.start", [{ executionId: "tenant-a-big", workflow: "big", input: { uuids: 256, napMs: 1500 } }]);

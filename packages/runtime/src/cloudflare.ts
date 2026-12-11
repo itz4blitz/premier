@@ -488,6 +488,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           maxSpilloverBytes: opts.maxSpilloverBytes,
           onLifecycleEvent: opts.onLifecycleEvent,
           lifecycleEvents: opts.lifecycleEvents,
+          retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS,
         });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
         // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.
@@ -848,7 +849,12 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         if (method === "premier.inspect") return this.runtime.inspectExecution(str("executionId"));
         if (method === "premier.prune") {
           if (!Number.isFinite(a.olderThanMs)) throw rpcError("PREMIER_E_RPC_ARGS", `${method} needs a number "olderThanMs" (epoch ms)`);
-          return { pruned: this.runtime.pruneTerminalExecutions(a.olderThanMs as number) };
+          return { pruned: await this.runtime.pruneTerminalExecutionsAsync(a.olderThanMs as number) };
+        }
+        if (method === "premier.retryCompensations") {
+          const execId = str("executionId");
+          apply(() => this.runtime.retryFailedCompensations(execId));
+          return await this.runtime.driveTurn(execId);
         }
       }
       throw rpcError("PREMIER_E_RPC_METHOD", `Unknown Premier RPC method: ${method}`);
