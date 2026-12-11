@@ -9,7 +9,7 @@ import path from "node:path";
 import { build, type Rollup } from "vite";
 import { premierVitePlugin } from "../src/index.ts";
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "premier-vite-"));
+const TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "premier-vite-")));
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 
 fs.writeFileSync(
@@ -72,7 +72,7 @@ test("a cell file the compiler refuses fails the build with its diagnostic, loca
       () => bundle({ build: { write: false, ...buildOptions } }),
       (err: { message: string; id?: string; loc?: { file?: string; line: number; column: number } }) => {
         assert.match(err.message, /PREMIER_E243/);
-        assert.equal(path.resolve(err.id ?? ""), bad);
+        assert.equal(fs.realpathSync.native(err.id ?? ""), bad);
         assert.equal(err.loc?.line, 2, "Rollup counts lines from 1");
         assert.equal(err.loc?.column, 9, "the column of Math.random");
         return true;
