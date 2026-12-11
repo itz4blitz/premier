@@ -354,6 +354,34 @@ export interface LimiterDefinition {
   readonly config: LimiterConfig;
 }
 
+export interface UpgradeLensConfig {
+  /** Durable workflow name this lens applies to (optional when supplied to `registerUpgradeLens(lens, workflowName)`). */
+  readonly workflow?: string;
+  /** Previous build `replayPlanHash` (or `frameHash` for lockfile matching). */
+  readonly from: string;
+  /** Target build `replayPlanHash` (or `frameHash` for lockfile matching). */
+  readonly to: string;
+  /** Optional 1:1 injective checkpoint label remap (`oldLabel -> newLabel`) for Class B relabeling. */
+  readonly labelMap?: Readonly<Record<string, string>>;
+  /** Optional explicit PC remap (`oldPc -> newPc`) for READY frames without an active `wait_label`. */
+  readonly pcMap?: Readonly<Record<number, number>>;
+  /** Expand-and-Contract lifecycle phase recorded in `types.lock`. */
+  readonly phase?: "expand" | "dual" | "contract";
+}
+
+export interface UpgradeLensMeta {
+  readonly label: string | null;
+  readonly pc: number;
+  readonly from: string;
+  readonly to: string;
+}
+
+export interface UpgradeLensDefinition<O = Record<string, unknown>, N = Record<string, unknown>> {
+  readonly $kind: "premier.upgrade";
+  readonly config: UpgradeLensConfig;
+  readonly lens: (oldState: O, meta: UpgradeLensMeta) => N;
+}
+
 export const premier = Object.freeze({
   durable,
   cell<T>(config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" }, definition: T) {
@@ -368,7 +396,10 @@ export const premier = Object.freeze({
   limiter(config: LimiterConfig): LimiterDefinition {
     return Object.freeze({ $kind: "premier.limiter" as const, config });
   },
-  upgrade<O, N>(config: { from: string; to: string }, lens: (oldState: O) => N) {
+  upgrade<O = Record<string, unknown>, N = Record<string, unknown>>(
+    config: UpgradeLensConfig,
+    lens: (oldState: O, meta: UpgradeLensMeta) => N,
+  ): UpgradeLensDefinition<O, N> {
     return Object.freeze({ $kind: "premier.upgrade" as const, config, lens });
   },
   error: createRegisteredError,

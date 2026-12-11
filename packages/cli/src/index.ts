@@ -155,6 +155,52 @@ export function inspectFile(filePath: string, diffPath: string | null = null): C
   return envelope(args);
 }
 
+/** Generate a canonical `types.lock` v1 document from one or more TypeScript source files (`ADR-0008`). */
+export function generateLockfile(
+  filePaths: string | readonly string[],
+  outPath?: string,
+): CompilerEnvelope<{ files: string[]; outPath: string | null; integrity: string; lockfile: Record<string, unknown> }> {
+  const list = typeof filePaths === "string" ? [filePaths] : [...filePaths];
+  if (list.length === 0) throw new TypeError("generateLockfile requires at least one source file path");
+  const args = ["lock-gen", ...list, "--json"];
+  if (outPath) args.push("-o", outPath);
+  return envelope(args) as CompilerEnvelope<{ files: string[]; outPath: string | null; integrity: string; lockfile: Record<string, unknown> }>;
+}
+
+/** Compare two `types.lock` v1 files (Class A/B/C + optional `--db` Expand-and-Contract + `--security` gates). */
+export function diffLockfiles(
+  newLockPath: string,
+  previousLockPath: string,
+  opts?: { db?: boolean; security?: boolean },
+): CompilerEnvelope<{
+  file: string;
+  previousFile: string;
+  overallClass: "ClassA_AutoUpgrade" | "ClassB_LensResolved" | "ClassB_TransformRequired" | "ClassC_ControlFlowBreaking";
+  entries: Array<{ registry: string; symbol: string; evolutionClass: string; breaking: boolean; reasons: string[] }>;
+}> {
+  const args = ["lock-diff", newLockPath, "--diff", previousLockPath, "--json"];
+  if (opts?.db) args.push("--db");
+  if (opts?.security) args.push("--security");
+  return envelope(args) as CompilerEnvelope<{
+    file: string;
+    previousFile: string;
+    overallClass: "ClassA_AutoUpgrade" | "ClassB_LensResolved" | "ClassB_TransformRequired" | "ClassC_ControlFlowBreaking";
+    entries: Array<{ registry: string; symbol: string; evolutionClass: string; breaking: boolean; reasons: string[] }>;
+  }>;
+}
+
+/** Verify the RFC 8785 UTF-16 JCS SHA-256 `integrity` hash of a `types.lock` file. */
+export function verifyLockfile(lockPath: string): CompilerEnvelope<{ file: string; integrity: string }> {
+  return envelope(["lock-verify", lockPath, "--json"]) as CompilerEnvelope<{ file: string; integrity: string }>;
+}
+
+/** Recompute canonical UTF-16 key ordering and `integrity` hash on a `types.lock` file. */
+export function fixLockfile(lockPath: string, outPath?: string): CompilerEnvelope<{ file: string; integrity: string }> {
+  const args = ["lock-fix", lockPath, "--json"];
+  if (outPath) args.push("-o", outPath);
+  return envelope(args) as CompilerEnvelope<{ file: string; integrity: string }>;
+}
+
 /**
  * For a build script, before a deploy: can the build of `filePath` resume the executions that the build of
  * `previousPath` left in flight? `changes` says what differs (which checkpoints moved or hold other slots).

@@ -544,6 +544,27 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
     let cp_json = checkpoints.to_string();
     let pc_map_json = serde_json::to_string(&f.pc_map).unwrap();
     let slots_json = serde_json::to_string(&f.slots).unwrap();
+    // ADR-0008 §2.1 & §2.2: semantic label -> suspend pc (`labelToPc`) and resume pc (`targetLabelToPc`)
+    // for zero-Dynamic-Worker Class A & Class B frame upgrades.
+    let mut label_to_pc = serde_json::Map::new();
+    let mut target_label_to_pc = serde_json::Map::new();
+    let mut dup_labels = std::collections::HashSet::new();
+    for cp in &f.checkpoints {
+        if label_to_pc.contains_key(&cp.label) {
+            dup_labels.insert(cp.label.clone());
+        } else {
+            label_to_pc.insert(cp.label.clone(), serde_json::json!(cp.pc));
+            target_label_to_pc.insert(cp.label.clone(), serde_json::json!(cp.resume_pc));
+        }
+    }
+    // Duplicate labels are ambiguous for label-based jump remapping: omit from the 1:1 maps so
+    // runtime upgrades fail closed instead of jumping to the wrong site!
+    for dup in dup_labels {
+        label_to_pc.remove(&dup);
+        target_label_to_pc.remove(&dup);
+    }
+    let label_to_pc_json = serde_json::Value::Object(label_to_pc).to_string();
+    let target_label_to_pc_json = serde_json::Value::Object(target_label_to_pc).to_string();
 
     let export = if f.exported { "export " } else { "" };
     // Handler-local types must be visible to `compensations` as well as `step`, so they are
@@ -594,6 +615,11 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
     );
     let _ = writeln!(
         out,
+        "  functionHash: {},",
+        serde_json::to_string(&f.function_hash()).unwrap()
+    );
+    let _ = writeln!(
+        out,
         "  inputSlot: {},",
         match &f.param_input {
             Some(s) => serde_json::to_string(s).unwrap(),
@@ -613,7 +639,7 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
     }
     let _ = writeln!(
         out,
-        "  meta: {{ checkpoints: {cp_json}, pcMap: {pc_map_json}, slots: {slots_json} }},"
+        "  meta: {{ checkpoints: {cp_json}, pcMap: {pc_map_json}, slots: {slots_json}, labelToPc: {label_to_pc_json}, targetLabelToPc: {target_label_to_pc_json} }},"
     );
     // The output is TypeScript, so it is typed: a consumer's strict tsc reads it. Slots have no static type.
     let _ = writeln!(

@@ -4,7 +4,10 @@
 //! `inspect --diff` exits 1 when the file cannot resume what the previous build left in flight.
 
 use premier_ir::{ReplayCompatVerdict, build_cfg_module, compare_replay_compatibility};
-use premier_lock::verify_lockfile_integrity;
+use premier_lock::{
+    DiffOptions, LockSourceFile, diff_lockfiles, fix_lockfile_integrity, generate_lockfile,
+    verify_lockfile_integrity,
+};
 use premier_lower::lower_cfg_module;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -501,6 +504,213 @@ fn run() -> ExitCode {
                 diagnostics,
                 as_json,
             )
+        }
+        "lock-gen" => {
+            // `premier-compile lock-gen <file1> [file2 ...] [-o types.lock] [--json]`
+            let mut input_files = vec![target.clone()];
+            let mut out_path: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--json" => {}
+                    opt @ ("-o" | "--out") => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("{opt} needs an output file")}]), as_json);
+                        };
+                        if val.is_empty() || val.starts_with('-') {
+                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("{opt} needs an output file")}]), as_json);
+                        }
+                        out_path = Some(val.clone());
+                    }
+                    other if other.starts_with('-') => {
+                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("Unexpected argument: {other}")}]), as_json);
+                    }
+                    file_arg => input_files.push(file_arg.to_owned()),
+                }
+                i += 1;
+            }
+            let cwd = env::current_dir().ok();
+            let mut sources = Vec::with_capacity(input_files.len());
+            for path_str in &input_files {
+                let rel_module = {
+                    let p = std::path::Path::new(path_str);
+                    if p.is_absolute() {
+                        cwd.as_ref()
+                            .and_then(|base| p.strip_prefix(base).ok())
+                            .map(|r| r.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| {
+                                p.file_name()
+                                    .map(|f| f.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path_str.clone())
+                            })
+                    } else {
+                        path_str.clone()
+                    }
+                };
+                match fs::read_to_string(path_str) {
+                    Ok(source) => sources.push(LockSourceFile {
+                        module_path: rel_module,
+                        source,
+                    }),
+                    Err(e) => {
+                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": format!("{path_str}: {e}")}]), as_json);
+                    }
+                }
+            }
+            match generate_lockfile(&sources) {
+                Ok(generated) => {
+                    if !generated.diagnostics.is_empty() {
+                        return emit(cmd, false, 1, start, json!({ "files": input_files }), Value::Array(generated.diagnostics), as_json);
+                    }
+                    if let Some(ref out) = out_path {
+                        if let Some(parent) = std::path::Path::new(out).parent()
+                            && !parent.as_os_str().is_empty()
+                        {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if let Err(e) = fs::write(out, &generated.canonical_json) {
+                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json);
+                        }
+                    } else if !as_json {
+                        print!("{}", generated.canonical_json);
+                    }
+                    emit(
+                        cmd,
+                        true,
+                        0,
+                        start,
+                        json!({
+                            "files": input_files,
+                            "outPath": out_path,
+                            "integrity": generated.integrity,
+                            "lockfile": generated.document,
+                        }),
+                        json!([]),
+                        as_json,
+                    )
+                }
+                Err(e) => emit(
+                    cmd,
+                    false,
+                    1,
+                    start,
+                    json!({ "files": input_files }),
+                    json!([{"code": "LOCK_GEN", "message": e.to_string()}]),
+                    as_json,
+                ),
+            }
+        }
+        "lock-diff" => {
+            // `premier-compile lock-diff <new.lock> --diff <old.lock> [--db] [--security] [--json]`
+            let mut old_path: Option<String> = None;
+            let mut opts = DiffOptions::default();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--json" => {}
+                    "--db" => opts.check_db = true,
+                    "--security" => opts.check_security = true,
+                    "--diff" => {
+                        i += 1;
+                        let Some(val) = rest.get(i) else {
+                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": "--diff needs the previous lockfile"}]), as_json);
+                        };
+                        if val.is_empty() || val.starts_with('-') {
+                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": "--diff needs the previous lockfile"}]), as_json);
+                        }
+                        old_path = Some(val.clone());
+                    }
+                    other => {
+                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("Unexpected argument: {other}")}]), as_json);
+                    }
+                }
+                i += 1;
+            }
+            let Some(prev_path) = old_path else {
+                return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": "lock-diff requires --diff <previous.lock>"}]), as_json);
+            };
+            let new_raw = match fs::read_to_string(target) {
+                Ok(s) => s,
+                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": format!("{target}: {e}")}]), as_json),
+            };
+            let old_raw = match fs::read_to_string(&prev_path) {
+                Ok(s) => s,
+                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": format!("{prev_path}: {e}")}]), as_json),
+            };
+            let new_doc: Value = match serde_json::from_str(&new_raw) {
+                Ok(v) => v,
+                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": format!("{target}: {e}")}]), as_json),
+            };
+            let old_doc: Value = match serde_json::from_str(&old_raw) {
+                Ok(v) => v,
+                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": format!("{prev_path}: {e}")}]), as_json),
+            };
+            // Fail closed if either lockfile's integrity hash has been tampered with.
+            if let Err(e) = verify_lockfile_integrity(&old_doc) {
+                return emit(cmd, false, 1, start, json!({ "previousFile": prev_path }), json!([{"code": "LOCK_INTEGRITY", "message": format!("{prev_path}: {e}")}]), as_json);
+            }
+            if let Err(e) = verify_lockfile_integrity(&new_doc) {
+                return emit(cmd, false, 1, start, json!({ "file": target }), json!([{"code": "LOCK_INTEGRITY", "message": format!("{target}: {e}")}]), as_json);
+            }
+            let report = diff_lockfiles(&old_doc, &new_doc, opts);
+            let diags = serde_json::to_value(&report.diagnostics).unwrap();
+            emit(
+                cmd,
+                report.ok,
+                if report.ok { 0 } else { 1 },
+                start,
+                json!({
+                    "file": target,
+                    "previousFile": prev_path,
+                    "overallClass": report.overall_class,
+                    "entries": report.entries,
+                }),
+                diags,
+                as_json,
+            )
+        }
+        "lock-fix" => {
+            let parsed_opts = match parse_opts(rest, true, false) {
+                Ok(o) => o,
+                Err(msg) => {
+                    return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": msg}]), as_json);
+                }
+            };
+            let raw = match fs::read_to_string(target) {
+                Ok(s) => s,
+                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json),
+            };
+            let doc: Value = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": e.to_string()}]), as_json),
+            };
+            match fix_lockfile_integrity(&doc) {
+                Ok((_updated, formatted, integrity)) => {
+                    let dest = parsed_opts.out_path.as_deref().unwrap_or(target.as_str());
+                    if let Err(e) = fs::write(dest, &formatted) {
+                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json);
+                    }
+                    emit(
+                        cmd,
+                        true,
+                        0,
+                        start,
+                        json!({ "file": dest, "integrity": integrity }),
+                        json!([]),
+                        as_json,
+                    )
+                }
+                Err(e) => emit(
+                    cmd,
+                    false,
+                    1,
+                    start,
+                    json!({ "file": target }),
+                    json!([{"code": "LOCK_INTEGRITY", "message": e.to_string()}]),
+                    as_json,
+                ),
+            }
         }
         "lock-verify" => {
             if let Err(msg) = parse_opts(rest, false, false) {

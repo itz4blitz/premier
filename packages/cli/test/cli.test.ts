@@ -29,7 +29,7 @@ test("--help lists exactly the commands that exist", () => {
     const res = premier(flag);
     assert.equal(res.status, 0, res.stderr);
     const commands = [...res.stdout.matchAll(/^ {2}([a-z][a-z-]*) /gm)].map((m) => m[1]);
-    assert.deepEqual(commands, ["check", "compile", "inspect", "lock-verify", "lsp"]);
+    assert.deepEqual(commands, ["check", "compile", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify", "lsp"]);
     assert.match(res.stdout, /--diff/);
     assert.match(res.stdout, /--json/);
   }

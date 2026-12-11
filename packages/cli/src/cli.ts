@@ -13,17 +13,22 @@ Commands:
                                   (one file only) or printed. --sourcemap also writes <out>.map
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
                                   executions that were started on <prev>
+  lock-gen <file...> [-o <out>]   Generate a canonical types.lock v1 file from one or more source files
+  lock-diff <new> --diff <old>    Classify lockfile evolution (Class A/B/C), plus optional --db and --security gates
+  lock-fix <file> [-o <out>]      Recompute canonical formatting and integrity hash of a types.lock file
   lock-verify <file>              Check the integrity hash of a types.lock file
   lsp                             Run the language server (premier-lsp) on stdin and stdout, for an editor
 
 Options:
   --json         Print the result as one JSON object (a JSON array of them for several files)
+  --db           Enable Expand-and-Contract DB gate on lock-diff (PREMIER_E404 / PREMIER_W302)
+  --security     Enable security gate on lock-diff (PREMIER_E301 / PREMIER_E306)
   -h, --help     Show this help
   -v, --version  Print the version of @premierdev/cli
 
 Exit codes: 0 ok, 1 diagnostics, 2 usage or I/O error.
 `;
-const COMMANDS = ["check", "compile", "inspect", "lock-verify"];
+const COMMANDS = ["check", "compile", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify"];
 // The commands that take several files: each is run on its own, and the worst exit code wins.
 const MULTI_FILE = ["check", "compile"];
 
@@ -96,14 +101,18 @@ const opts: string[] = [];
 // The compiler ignores what it does not know, so `--diff` with no value, `--diff=<prev>` or `--dif <prev>` would print OK having compared nothing.
 for (let i = 2; i < args.length; i++) {
   const opt = args[i];
-  if (!opt.startsWith("-") && MULTI_FILE.includes(args[0])) {
+  if (!opt.startsWith("-") && (MULTI_FILE.includes(args[0]) || args[0] === "lock-gen")) {
     files.push(opt);
     continue;
   }
   const takesValue = ["--diff", "-o", "--out"].includes(opt);
-  if (!takesValue && opt !== "--json" && opt !== "--sourcemap") usage(`Unexpected argument: ${opt}`);
-  const owner = opt === "--diff" ? "inspect" : "compile";
-  if ((takesValue || opt === "--sourcemap") && args[0] !== owner) usage(`${opt} is only for ${owner}`);
+  if (!takesValue && opt !== "--json" && opt !== "--sourcemap" && opt !== "--db" && opt !== "--security") usage(`Unexpected argument: ${opt}`);
+  if (opt === "--diff" && args[0] !== "inspect" && args[0] !== "lock-diff") usage(`${opt} is only for inspect or lock-diff`);
+  if ((opt === "-o" || opt === "--out") && args[0] !== "compile" && args[0] !== "lock-gen" && args[0] !== "lock-fix") {
+    usage(`${opt} is only for compile, lock-gen or lock-fix`);
+  }
+  if (opt === "--sourcemap" && args[0] !== "compile") usage("--sourcemap is only for compile");
+  if ((opt === "--db" || opt === "--security") && args[0] !== "lock-diff") usage(`${opt} is only for lock-diff`);
   opts.push(opt);
   if (takesValue) {
     opts.push(args[i + 1]);
@@ -118,8 +127,16 @@ for (let i = 2; i < args.length; i++) {
   }
 }
 const hasOut = opts.includes("-o") || opts.includes("--out");
-if (files.length > 1 && hasOut) usage("-o names one output file, so it takes one cell file: run compile once per file, or leave -o out to print every module.");
+if (files.length > 1 && hasOut && args[0] === "compile") usage("-o names one output file, so it takes one cell file: run compile once per file, or leave -o out to print every module.");
 if (opts.includes("--sourcemap") && !hasOut) usage("--sourcemap needs -o <out>: the map is written next to it as <out>.map.");
+
+// `lock-gen` passes all input files together in one invocation so cross-file types & registries merge into one types.lock.
+if (args[0] === "lock-gen") {
+  const res = runCompiler(["lock-gen", ...files, ...opts]);
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
+  process.exit(res.exitCode);
+}
 
 interface InspectedFunction {
   exportName: string;

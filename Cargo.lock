@@ -677,8 +677,15 @@ name = "premier_lock"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "premier_ir",
+ "serde",
  "serde_json",
  "sha2",
+ "sqlparser",
  "thiserror",
 ]
 

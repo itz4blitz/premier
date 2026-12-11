@@ -416,6 +416,8 @@ export interface PremierCellClassOptions {
   outboxDispatcher?: OutboxDispatcher;
   /** Optional factory building an `outboxDispatcher` from the Cloudflare DO `env` bindings. */
   createOutboxDispatcher?: (env: Record<string, unknown>) => OutboxDispatcher | undefined;
+  /** Pure forward frame upgrade lenses (`premier.upgrade`, ADR-0008 §2.2). */
+  upgradeLenses?: readonly import("@premierdev/core").UpgradeLensDefinition<any, any>[];
 }
 
 /**
@@ -584,6 +586,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           lifecycleEvents: opts.lifecycleEvents,
           retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS,
           outboxDispatcher,
+          upgradeLenses: opts.upgradeLenses,
         });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
         // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.

@@ -14,6 +14,7 @@ import {
   PremierUncompiledFrameError,
   Secret,
   SecretRef,
+  type UpgradeLensDefinition,
   coerceErrorCause,
   getRegisteredError,
 } from "@premierdev/core";
@@ -39,6 +40,7 @@ import {
   type SpilloverEncryptionContext,
 } from "./spillover.ts";
 import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.ts";
+import { sha256Hex } from "./crypto.ts";
 import {
   LimiterEngine,
   OutboxInboxEngine,
@@ -169,6 +171,8 @@ export interface CompiledWorkflow {
   readonly config?: { readonly name?: string; readonly jurisdiction?: Jurisdiction; readonly [k: string]: unknown };
   /** Equal for two builds exactly when one can resume what the other stored; an execution only runs on a build with the hash it started on. */
   readonly replayPlanHash?: string;
+  /** Canonical `types.lock` v1 `fn1:<64-hex>` contract hash matching `premier lock-gen` and `premier lock-diff`. */
+  readonly functionHash?: string;
   readonly inputSlot: string | null;
   readonly exTable: readonly CompiledExRegion[];
   readonly meta: unknown;
@@ -240,6 +244,8 @@ function reviveError(code: string | undefined, name: string, msg: string, cause?
 
 // Builds with the same replay hash read each other's frames. A hand-built workflow has none, so any change to it counts.
 const replayHashOf = (wf: CompiledWorkflow): string => wf.replayPlanHash ?? wf.bundleHash;
+const UTF8_ENC = new TextEncoder();
+const fnHashOf = async (replayHash: string): Promise<string> => `fn1:${await sha256Hex(UTF8_ENC.encode(`fn1:${replayHash}`))}`;
 
 const syncInflateBounded = (buf: Uint8Array, maxBytes: number): Uint8Array => {
   try {
@@ -560,6 +566,7 @@ export type PremierLifecycleEventType =
   | "step_retry"
   | "compensate_start"
   | "compensate_end"
+  | "frame_upgraded"
   | "blocked"
   | "dead_letter"
   | "execution_completed"
@@ -657,6 +664,8 @@ export interface PremierCellRuntimeOptions {
   alarmSpinLimit?: number;
   /** Optional dispatcher invoked by `alarm()` for due co-transactional `_premier_outbox` rows (ADR-0010 §2.3). */
   outboxDispatcher?: OutboxDispatcher;
+  /** Pure forward frame upgrade lenses (`premier.upgrade`, ADR-0008 §2.2) applied atomically on version mismatch. */
+  upgradeLenses?: readonly UpgradeLensDefinition<any, any>[];
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -950,6 +959,10 @@ export class PremierCellRuntime {
   readonly workflows = new Map<string, CompiledWorkflow>();
   /** Every registered build by `name\0replayHash`, so executions started on an older build drain on it beside the newer one. */
   readonly #byReplayHash = new Map<string, CompiledWorkflow>();
+  /** Registered forward frame upgrade lenses keyed by `workflow\0fromHash` -> list of outgoing lens edges (ADR-0008 §2.2). */
+  readonly #upgradeLenses = new Map<string, UpgradeLensDefinition<any, any>[]>();
+  /** Registered upgrade lenses in insertion order (for eviction/restart preservation in test harnesses). */
+  readonly upgradeLenses: UpgradeLensDefinition<any, any>[] = [];
   readonly crashHooks = new Map<string, () => void>();
   readonly #activeTurnIds = new Map<string, symbol>();
   readonly #turnQueues = new Map<string, Promise<unknown>>();
@@ -1008,6 +1021,7 @@ export class PremierCellRuntime {
     maxExecutionDurationMs = Number.POSITIVE_INFINITY,
     alarmSpinLimit = 120,
     outboxDispatcher,
+    upgradeLenses,
   }: PremierCellRuntimeOptions) {
     const atLeastOne = (name: string, n: number): number => {
       if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be a finite number of at least 1, got ${n}`);
@@ -1137,6 +1151,9 @@ export class PremierCellRuntime {
         });
       },
     });
+    if (upgradeLenses) {
+      for (const lens of upgradeLenses) this.registerUpgradeLens(lens);
+    }
   }
 
   /** Max single-blob raw byte size that can be both written and leased back under the DO/isolate memory cap (ADR-0007/0015). */
@@ -1673,6 +1690,329 @@ export class PremierCellRuntime {
   /** Register a workflow version alongside previously registered builds of the same name so in-flight runs drain safely. */
   registerVersion(compiledWorkflow: CompiledWorkflow): CompiledWorkflow {
     return this.register(compiledWorkflow, { keepPreviousVersions: true });
+  }
+
+  /**
+   * Register a pure synchronous forward frame upgrade lens (`premier.upgrade`, ADR-0008 §2.2).
+   * Validates 1:1 injective `labelMap`, rejects self-loops, duplicates, and cycles in the upgrade graph.
+   */
+  registerUpgradeLens(lens: UpgradeLensDefinition<any, any>, workflowName?: string): void {
+    if (!lens || lens.$kind !== "premier.upgrade" || typeof lens.lens !== "function") {
+      throw coded("PREMIER_E_INVALID_UPGRADE_LENS", "Expected a `premier.upgrade(...)` definition");
+    }
+    const wf = workflowName ?? lens.config?.workflow ?? "*";
+    const from = lens.config?.from;
+    const to = lens.config?.to;
+    if (typeof from !== "string" || from.length === 0 || typeof to !== "string" || to.length === 0) {
+      throw coded("PREMIER_E_INVALID_UPGRADE_LENS", "Upgrade lens requires non-empty `from` and `to` replay hashes");
+    }
+    if (from === to) {
+      throw coded("PREMIER_E_INVALID_UPGRADE_LENS", `Upgrade lens cannot map a version to itself (${from})`);
+    }
+    if (lens.config.labelMap) {
+      const seenTargets = new Set<string>();
+      for (const [oldLbl, newLbl] of Object.entries(lens.config.labelMap)) {
+        if (typeof newLbl !== "string" || newLbl.length === 0) {
+          throw coded("PREMIER_E_INVALID_UPGRADE_LENS", `Upgrade lens labelMap target for "${oldLbl}" must be a non-empty string`);
+        }
+        if (seenTargets.has(newLbl)) {
+          throw coded(
+            "PREMIER_E_INVALID_UPGRADE_LENS",
+            `Upgrade lens labelMap is not 1:1 injective: multiple old labels map to "${newLbl}"`,
+          );
+        }
+        seenTargets.add(newLbl);
+      }
+    }
+    // Cycle check: if `to` can already reach `from` for this workflow (or any workflow when registering a `*` wildcard),
+    // adding `from -> to` would create a cycle.
+    const wfsToCheck = new Set<string>([wf]);
+    if (wf === "*") {
+      for (const k of this.#upgradeLenses.keys()) {
+        const sep = k.indexOf("\0");
+        if (sep > 0) wfsToCheck.add(k.slice(0, sep));
+      }
+    }
+    for (const candidateWf of wfsToCheck) {
+      if (this.#findUpgradeLensChain(candidateWf, to, from)) {
+        throw coded("PREMIER_E_INVALID_UPGRADE_LENS", `Registering upgrade lens ${from} -> ${to} would create a cycle`);
+      }
+    }
+    const key = `${wf}\0${from}`;
+    const list = this.#upgradeLenses.get(key) ?? [];
+    if (list.some((existing) => existing.config.to === to)) {
+      throw coded("PREMIER_E_INVALID_UPGRADE_LENS", `Duplicate upgrade lens for "${wf}": ${from} -> ${to}`);
+    }
+    const normalized: UpgradeLensDefinition<any, any> =
+      wf === lens.config.workflow ? lens : Object.freeze({ ...lens, config: Object.freeze({ ...lens.config, workflow: wf }) });
+    list.push(normalized);
+    this.#upgradeLenses.set(key, list);
+    this.upgradeLenses.push(normalized);
+  }
+
+  /** Shortest transitive lens path `fromHash -> ... -> toHash` for `workflowName` (bounded depth 32). */
+  #findUpgradeLensChain(workflowName: string, fromHash: string, toHash: string): UpgradeLensDefinition<any, any>[] | null {
+    if (fromHash === toHash) return [];
+    const maxDepth = 32;
+    const queue: Array<{ hash: string; path: UpgradeLensDefinition<any, any>[] }> = [{ hash: fromHash, path: [] }];
+    const visited = new Set<string>([fromHash]);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (cur.path.length >= maxDepth) continue;
+      const specific = this.#upgradeLenses.get(`${workflowName}\0${cur.hash}`) ?? [];
+      const wildcard = workflowName === "*" ? [] : (this.#upgradeLenses.get(`*\0${cur.hash}`) ?? []);
+      for (const edge of [...specific, ...wildcard]) {
+        const nextHash = edge.config.to;
+        if (nextHash === toHash) return [...cur.path, edge];
+        if (!visited.has(nextHash)) {
+          visited.add(nextHash);
+          queue.push({ hash: nextHash, path: [...cur.path, edge] });
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * ADR-0008 §2.2: Transactional pure forward frame upgrade (`V1 -> V2 -> ... -> Vk`).
+   * Hydrates spilled blobs, validates Saga compensation & control-flow safety, runs pure lenses
+   * sequentially, remaps semantic label -> `META.labelToPc`/`targetLabelToPc`, re-encodes/spills,
+   * and commits atomically inside one `transactionSync`. Fail-closed: any error leaves V1 untouched.
+   */
+  async #tryUpgradeFrame(
+    executionId: string,
+    exec: Record<string, unknown>,
+    fib: Record<string, unknown>,
+    wf: CompiledWorkflow,
+  ): Promise<"matched" | "upgraded" | "no_lens" | "failed"> {
+    const loaded = replayHashOf(wf);
+    const stored = exec.replay_plan_hash == null ? loaded : String(exec.replay_plan_hash);
+    if (stored === loaded) return "matched";
+
+    // Match upgrade lenses by EITHER raw `replayPlanHash` (`rplan:...`) OR canonical `types.lock` `fn1:...` contract hash!
+    let chain = this.#findUpgradeLensChain(wf.name, stored, loaded);
+    if (!chain || chain.length === 0) {
+      const storedFn = await fnHashOf(stored);
+      const loadedFn = wf.functionHash ?? (await fnHashOf(loaded));
+      chain = this.#findUpgradeLensChain(wf.name, storedFn, loadedFn);
+    }
+    if (!chain || chain.length === 0) return "no_lens";
+
+    try {
+      // 1. Refuse unsafe mid-unwind or cancelling fiber states cleanly.
+      const fibStatus = String(fib.status ?? "");
+      if (fibStatus === "COMPENSATING" || fibStatus === "CANCELLING" || fib.unwind_cde != null || fib.pending_comp != null) {
+        throw coded(
+          "PREMIER_E_UPGRADE_FAILED",
+          `execution "${executionId}" cannot be upgraded while in ${fibStatus || "unwinding"} state with active unwind/pending completion`,
+        );
+      }
+
+      // 2. Verify every active PENDING/LOSER Saga compensation handler still exists in the target build!
+      const activeCompRows = this.storage.all(
+        `SELECT DISTINCT handler_name FROM _premier_compensations WHERE execution_id = ? AND status IN ('PENDING', 'LOSER')`,
+        [executionId],
+      );
+      for (const row of activeCompRows) {
+        const hid = String(row.handler_name);
+        const hasHandler =
+          (wf.compensations && typeof wf.compensations[hid] === "function") || typeof this.handlers[hid] === "function";
+        if (!hasHandler) {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `target build of "${wf.name}" is missing active compensation handler "${hid}" required by execution "${executionId}"`,
+          );
+        }
+      }
+
+      // 3. Resolve target checkpoint PC / wait_label / res_slot from target workflow metadata.
+      const meta = (wf.meta ?? {}) as {
+        checkpoints?: ReadonlyArray<{
+          pc: number;
+          resume_pc: number;
+          kind: string;
+          label: string;
+          result_slot?: string | null;
+        }>;
+        labelToPc?: Readonly<Record<string, number>>;
+        targetLabelToPc?: Readonly<Record<string, number>>;
+      };
+      const oldPc = Number(fib.pc ?? 0);
+      const waitKind = fib.wait_kind != null ? String(fib.wait_kind) : null;
+      let curLabel = fib.wait_label != null ? String(fib.wait_label) : null;
+      // P0-A: compose `pcMap` strictly across EVERY edge in the lens chain (`V1 -> V2 -> ... -> Vk`).
+      // If any edge omits a mapping for the current PC, `mappedPc` becomes `undefined` so a later edge
+      // can NEVER mistakenly apply its `pcMap` to a previous build's PC number!
+      let mappedPc: number | undefined = oldPc;
+
+      for (const edge of chain) {
+        if (curLabel !== null && edge.config.labelMap && Object.prototype.hasOwnProperty.call(edge.config.labelMap, curLabel)) {
+          curLabel = edge.config.labelMap[curLabel];
+        }
+        if (mappedPc !== undefined) {
+          if (edge.config.pcMap && Object.prototype.hasOwnProperty.call(edge.config.pcMap, mappedPc)) {
+            mappedPc = edge.config.pcMap[mappedPc];
+          } else {
+            mappedPc = undefined;
+          }
+        }
+      }
+
+      let nextPc = oldPc;
+      let nextResSlot: string | null = fib.res_slot != null ? String(fib.res_slot) : null;
+      let nextWaitLabel: string | null = curLabel;
+
+      const findUniqueCheckpoint = (label: string, expectedKind: string | null) => {
+        const cps = meta.checkpoints ?? [];
+        const targetResumePc = meta.targetLabelToPc?.[label];
+        const targetSuspendPc = meta.labelToPc?.[label];
+        if (targetResumePc === undefined || targetSuspendPc === undefined) {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `checkpoint label "${label}" is missing or ambiguous in target build of "${wf.name}"`,
+          );
+        }
+        const cp = cps.find((c) => c.label === label && c.pc === targetSuspendPc);
+        if (!cp) {
+          throw coded("PREMIER_E_UPGRADE_FAILED", `checkpoint metadata for "${label}" not found in "${wf.name}"`);
+        }
+        if (expectedKind && cp.kind !== expectedKind) {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `checkpoint "${label}" changed kind from ${expectedKind} to ${cp.kind} in "${wf.name}"`,
+          );
+        }
+        return cp;
+      };
+
+      if (waitKind === "Sleep" || waitKind === "WaitEvent") {
+        if (!curLabel) {
+          throw coded("PREMIER_E_UPGRADE_FAILED", `parked ${waitKind} execution "${executionId}" has no wait_label`);
+        }
+        const cp = findUniqueCheckpoint(curLabel, waitKind);
+        nextPc = cp.resume_pc;
+        nextResSlot = cp.result_slot ?? null;
+        nextWaitLabel = curLabel;
+      } else if (waitKind === "Join" || waitKind === "Retry") {
+        if (!curLabel) {
+          throw coded("PREMIER_E_UPGRADE_FAILED", `parked ${waitKind} execution "${executionId}" has no wait_label`);
+        }
+        const cp = findUniqueCheckpoint(curLabel, null);
+        const hasChildFibers = this.storage.get(
+          `SELECT 1 AS x FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root' LIMIT 1`,
+          [executionId],
+        );
+        // P1-8: any active child fibers hold V1 slots/PCs that a root-only lens does not migrate; fail closed!
+        if (hasChildFibers) {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `cannot upgrade active ${waitKind} checkpoint "${curLabel}" while child fibers exist; drain child fibers on V1 first`,
+          );
+        }
+        if (cp.pc !== oldPc) {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `cannot relocate active ${waitKind} checkpoint "${curLabel}" from pc ${oldPc} to pc ${cp.pc} while step rows are keyed on pc ${oldPc}`,
+          );
+        }
+        nextPc = cp.pc;
+        nextWaitLabel = curLabel;
+      } else {
+        // READY fiber with no active wait_kind:
+        // P0-1: NEVER assume a V1 PC number > 0 means the same thing in V2! Require explicit validated `pcMap` when oldPc > 0.
+        const validPcs = new Set<number>([0]);
+        for (const c of meta.checkpoints ?? []) {
+          validPcs.add(c.pc);
+          validPcs.add(c.resume_pc);
+        }
+        if (oldPc === 0 && mappedPc === undefined) {
+          nextPc = 0;
+        } else if (mappedPc !== undefined) {
+          if (!Number.isSafeInteger(mappedPc) || !validPcs.has(mappedPc)) {
+            throw coded(
+              "PREMIER_E_UPGRADE_FAILED",
+              `upgrade lens pcMap target ${mappedPc} is not a valid checkpoint PC in "${wf.name}"`,
+            );
+          }
+          nextPc = mappedPc;
+        } else {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `READY execution "${executionId}" at pc ${oldPc} has no wait_label and no explicit pcMap entry; refusing to guess V2 PC`,
+          );
+        }
+      }
+
+      // 4. Hydrate old frame slots (including >512 KiB / encrypted R2 spillover blobs, ADR-0008 §2.2).
+      const loadedSlots = await this.#load(executionId, fib.slots_cde as ArrayLike<number>);
+      if (loadedSlots === null || typeof loadedSlots !== "object" || Array.isArray(loadedSlots)) {
+        throw coded("PREMIER_E_UPGRADE_FAILED", `stored frame slots for "${executionId}" are not an object`);
+      }
+
+      // 5. Run transitive pure lens chain `V1 -> V2 -> ... -> Vk`.
+      let state: Record<string, unknown> = { ...(loadedSlots as Record<string, unknown>) };
+      let stepLabel = fib.wait_label != null ? String(fib.wait_label) : null;
+      for (const edge of chain) {
+        if (stepLabel !== null && edge.config.labelMap && Object.prototype.hasOwnProperty.call(edge.config.labelMap, stepLabel)) {
+          stepLabel = edge.config.labelMap[stepLabel];
+        }
+        const transformed = edge.lens(state, {
+          label: stepLabel,
+          pc: oldPc,
+          from: edge.config.from,
+          to: edge.config.to,
+        });
+        if (
+          transformed !== null &&
+          (typeof transformed === "object" || typeof transformed === "function") &&
+          typeof (transformed as { then?: unknown }).then === "function"
+        ) {
+          throw coded(
+            "PREMIER_E_UPGRADE_LENS_ASYNC",
+            `upgrade lens ${edge.config.from} -> ${edge.config.to} returned a Promise; upgrade lenses must be pure and synchronous`,
+          );
+        }
+        if (transformed === null || typeof transformed !== "object" || Array.isArray(transformed)) {
+          throw coded(
+            "PREMIER_E_UPGRADE_FAILED",
+            `upgrade lens ${edge.config.from} -> ${edge.config.to} must return a plain slots object`,
+          );
+        }
+        state = transformed as Record<string, unknown>;
+      }
+
+      // 6. Re-encode (enforcing secret guard + spilling to R2 if >threshold).
+      const newSlotsBlob = await this.#store(executionId, state, "checkpoint");
+
+      // 7. Atomic single-transaction commit with CAS on `replay_plan_hash`.
+      let committed = false;
+      this.storage.transactionSync(() => {
+        const curExec = this.storage.get(`SELECT replay_plan_hash, status FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+        if (!curExec || String(curExec.replay_plan_hash ?? "") !== stored) return;
+        this.storage.run(
+          `UPDATE _premier_executions SET replay_plan_hash = ?, bundle_hash = ?, status = 'RUNNING', error_cde = NULL, updated_at_ms = ? WHERE execution_id = ?`,
+          [loaded, wf.bundleHash, this.clock.now(), executionId],
+        );
+        this.storage.run(
+          `UPDATE _premier_fibers SET pc = ?, res_slot = ?, wait_label = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+          [nextPc, nextResSlot, nextWaitLabel, newSlotsBlob, executionId],
+        );
+        committed = true;
+      });
+      if (!committed) return "failed";
+
+      this.#emit("frame_upgraded", executionId, {
+        status: "RUNNING",
+        label: nextWaitLabel ?? undefined,
+      });
+      return "upgraded";
+    } catch (err) {
+      const code = typeof codeOf(err) === "string" ? String(codeOf(err)) : "PREMIER_E_UPGRADE_FAILED";
+      const name = err instanceof Error && err.name ? err.name : "UpgradeLensError";
+      const message = this.#scrub(err instanceof Error ? err.message : String(err));
+      this.#block(executionId, name, code, message);
+      return "failed";
+    }
   }
 
   /** The build an execution runs on: the one with the replay hash it stored, else the latest of its name (which may then block it). */
@@ -2730,6 +3070,12 @@ export class PremierCellRuntime {
         );
         return this.getExecutionState(executionId);
       }
+      const upgradeStatus = await this.#tryUpgradeFrame(executionId, exec, fib, wf);
+      if (upgradeStatus === "upgraded") {
+        stepsInTurn--;
+        continue;
+      }
+      if (upgradeStatus === "failed") return this.getExecutionState(executionId);
       if (!this.#frameLayoutMatches(executionId, exec, wf)) return this.getExecutionState(executionId);
 
       // Before the frame is read: a rollback needs only the compensation rows, and it is what a frame that cannot be read ends in.

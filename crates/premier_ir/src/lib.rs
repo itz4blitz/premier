@@ -42,12 +42,22 @@ pub enum SuspendKind {
     ContinueAsNew,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelKind {
+    #[default]
+    Explicit,
+    Auto,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckpointMeta {
     pub pc: usize,
     pub resume_pc: usize,
     pub kind: SuspendKind,
     pub label: String,
+    #[serde(default)]
+    pub label_kind: LabelKind,
     /// Slots the resume block reads from the stored frame.
     pub live_slots: Vec<String>,
     /// Slot the runtime writes the operation's result into before that block runs.
@@ -57,6 +67,12 @@ pub struct CheckpointMeta {
     /// step rows are stored as each branch commits, keyed by branch position and label.
     #[serde(default)]
     pub branch_ops: Vec<String>,
+    /// Active enclosing loop nesting descriptors at this suspend site (`loop#0:...`).
+    #[serde(default)]
+    pub enclosing_loops: Vec<String>,
+    /// Active enclosing exception handler descriptors (`try#0:catch`, `try#1:finally`, ...).
+    #[serde(default)]
+    pub enclosing_handlers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +223,16 @@ pub struct CfgFunction {
     pub io_types: Option<(String, String)>,
     pub bundle_hash: String,
     pub replay_plan_hash: String,
+}
+
+impl CfgFunction {
+    /// Canonical `types.lock` v1 `fn1:<64-hex>` workflow contract digest (shared by `premier_lower` and `premier_lock`).
+    pub fn function_hash(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(b"fn1:");
+        h.update(self.replay_plan_hash.as_bytes());
+        format!("fn1:{}", hex::encode(h.finalize()))
+    }
 }
 
 impl fmt::Display for CfgFunction {
@@ -2394,6 +2420,8 @@ struct CfgBuilder<'a> {
     persist_points: Vec<(usize, Span, Option<&'static str>)>,
     /// By suspend block: the durable operations inside a fan-out (see `CheckpointMeta::branch_ops`).
     branch_ops: FxHashMap<usize, Vec<String>>,
+    /// By suspend block: semantic label kind (`Explicit` | `Auto`) and enclosing loop stack.
+    suspend_meta: FxHashMap<usize, (LabelKind, Vec<String>)>,
     compensations: Vec<(String, String, Vec<String>)>,
     compensation_lines: Vec<u32>,
     /// Handler ids already given out, by where the handler expression starts.
@@ -2535,6 +2563,7 @@ impl<'a> CfgBuilder<'a> {
             non_storable: FxHashMap::default(),
             persist_points: Vec::new(),
             branch_ops: FxHashMap::default(),
+            suspend_meta: FxHashMap::default(),
             compensations: Vec::new(),
             compensation_lines: Vec::new(),
             lifted: FxHashMap::default(),
@@ -3223,6 +3252,49 @@ impl<'a> CfgBuilder<'a> {
         self.set_term_pos(pos);
         self.persist_points.push((self.current_pc, pos, None));
         self.branch_ops.insert(self.current_pc, branch_ops);
+        let label_kind = match op.get_inner_expression() {
+            Expression::CallExpression(call) => match kind {
+                SuspendKind::Sleep => {
+                    if call.arguments.len() >= 2
+                        && call.arguments.first().and_then(label_text).is_some()
+                    {
+                        LabelKind::Explicit
+                    } else {
+                        LabelKind::Auto
+                    }
+                }
+                SuspendKind::DurableGenerate => {
+                    if call.arguments.get(1).and_then(label_text).is_some() {
+                        LabelKind::Explicit
+                    } else {
+                        LabelKind::Auto
+                    }
+                }
+                SuspendKind::Step | SuspendKind::Mutate | SuspendKind::WaitEvent => {
+                    if call.arguments.first().and_then(label_text).is_some() {
+                        LabelKind::Explicit
+                    } else {
+                        LabelKind::Auto
+                    }
+                }
+                _ => LabelKind::Auto,
+            },
+            _ => LabelKind::Auto,
+        };
+        let mut enclosing_loops = Vec::new();
+        let mut loop_idx = 0usize;
+        for frame in &self.control_stack {
+            if let ControlFrame::Loop { labels, .. } = frame {
+                if let Some(lbl) = labels.first() {
+                    enclosing_loops.push(format!("loop#{loop_idx}:{lbl}"));
+                } else {
+                    enclosing_loops.push(format!("loop#{loop_idx}:loop"));
+                }
+                loop_idx += 1;
+            }
+        }
+        self.suspend_meta
+            .insert(self.current_pc, (label_kind, enclosing_loops));
         self.blocks[self.current_pc].term = CfgTerminator::Suspend {
             kind,
             label,
@@ -5191,14 +5263,46 @@ impl<'a> CfgBuilder<'a> {
                         .map(|&i| self.slots_order[i].clone())
                         .collect();
                     live_at_suspend.sort();
+                    let (label_kind, enclosing_loops) = self
+                        .suspend_meta
+                        .remove(&b.pc)
+                        .unwrap_or((LabelKind::Explicit, Vec::new()));
+                    let mut handler_pairs: Vec<(u16, String)> = self
+                        .ex_table
+                        .iter()
+                        .filter_map(|ex| {
+                            if b.pc >= ex.try_start_pc && b.pc <= ex.try_end_pc {
+                                let tag = match (ex.catch_pc.is_some(), ex.finally_pc.is_some()) {
+                                    (true, true) => format!("try#{}:catch+finally", ex.depth),
+                                    (true, false) => format!("try#{}:catch", ex.depth),
+                                    (false, true) => format!("try#{}:finally", ex.depth),
+                                    (false, false) => format!("try#{}:try", ex.depth),
+                                };
+                                Some((ex.depth, tag))
+                            } else if ex.finally_pc.is_some()
+                                && ex.catch_pc.is_some_and(|c| b.pc >= c)
+                                && ex.catch_end_pc.is_some_and(|ce| b.pc <= ce)
+                            {
+                                Some((ex.depth, format!("catch#{}:finally", ex.depth)))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    handler_pairs.sort_by_key(|(d, _)| *d);
+                    let enclosing_handlers: Vec<String> =
+                        handler_pairs.into_iter().map(|(_, h)| h).collect();
                     checkpoints.push(CheckpointMeta {
                         pc: b.pc,
                         resume_pc: *resume_pc,
                         kind: kind.clone(),
                         label: label.clone(),
+                        label_kind,
                         live_slots: live_at_suspend,
                         result_slot: result_slot.clone(),
                         branch_ops: self.branch_ops.remove(&b.pc).unwrap_or_default(),
+                        enclosing_loops,
+                        enclosing_handlers,
                     });
                     (format!("{kind:?}"), Some(label.clone()))
                 }

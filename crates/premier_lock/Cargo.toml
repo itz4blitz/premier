@@ -7,10 +7,17 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish = false
-description = "types.lock v1 integrity check: RFC 8785 JCS canonical form (integers only) and SHA-256"
+description = "types.lock v1 generator, equi-recursive STIR & coinductive subtyping, Class A/B/C diff, and RFC 8785 JCS integrity verification"
 
 [dependencies]
 hex.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+premier_ir = { path = "../premier_ir" }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlparser.workspace = true
 thiserror.workspace = true
