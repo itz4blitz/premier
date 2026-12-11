@@ -41,7 +41,7 @@ npm test
 | --- | --- |
 | Compiler (`@premierdev/cli`) | `premier check`, `compile`, `inspect`, `lock-verify`. Lowers `premier.durable` handlers into `switch ($f.$pc)` state machines with backward-liveness slot pruning, `try`/`catch`/`finally`, loops, and capture lifting. |
 | Durable operations (`@premierdev/core`) | `ctx.step` (`compensate`, `retry`, `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent`, `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
-| Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` over `DoStorageAdapter` (SQLite + KV + `transactionSync` + `setAlarm`), plus Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), signed RPC, `sealRef`, and `ML-DSA-65` manifest signing. |
+| Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` over `DoStorageAdapter` (SQLite + KV + `transactionSync` + `setAlarm`), Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), R2 checkpoint spillover (`@premierdev/runtime/spillover`), OpenTelemetry observer (`@premierdev/runtime/otel`), and pure WebCrypto signing (`@premierdev/runtime/crypto`: signed RPC, `sealRef`, `ML-DSA-65` manifest signing). |
 | Rollback | Compensations run in LIFO order on failure or cancel, persisted across restarts. |
 | Client (`@premierdev/client`) | `createPremierClient().call(...)` with request batching, idempotency keys, and Standard Schema validation. |
 | Testing (`@premierdev/testing`) | `createTestRuntime` on in-memory `node:sqlite` with simulated clock, cold-eviction simulation, and `verifyCrashSafety`. |
@@ -52,7 +52,7 @@ npm test
 
 ### Roadmap / design documents
 
-The specs under `docs/adr` and `docs/specs` cover longer-term work not yet shipped in v0.1: built-in adapters beyond Cloudflare/Node (Postgres, AWS, Fly, self-hosted clusters), state migrations, streaming RPC, durable schedules/limiters as workflow primitives, checkpoint compression/spillover, and a type oracle.
+The specs under `docs/adr` and `docs/specs` cover longer-term work not yet shipped in v0.1: built-in adapters beyond Cloudflare/Node (Postgres, AWS, Fly, self-hosted clusters), state migrations, streaming RPC, durable schedules/limiters as workflow primitives, checkpoint compression, and a type oracle.
 
 ## Developing from source
 

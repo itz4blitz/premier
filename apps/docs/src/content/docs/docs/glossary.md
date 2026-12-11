@@ -17,5 +17,5 @@ description: Core terms used across Premier's compiler, runtime, and storage mod
 - **Step (`ctx.step`):** A function whose result is stored once. It runs at least once.
 - **Turn:** One run of a workflow's state machine from where it was to its next wait or its end.
 - **`types.lock`:** Optional lock file format checked by `premier lock-verify`. Deploy compatibility uses `replayPlanHash`.
-- **`verifyCrashSafety`:** A test helper that crashes a workflow at three points around each step you name and compares the outcome with a run without crashes. See [Testing](/docs/testing).
+- **`verifyCrashSafety`:** A test helper that crashes a workflow at three points around each step (discovering step labels automatically or using `stepLabels`) and compares the outcome structurally with a run without crashes. See [Testing](/docs/testing).
 - **Workflow (`premier.durable`):** An `async` function compiled into a state machine.

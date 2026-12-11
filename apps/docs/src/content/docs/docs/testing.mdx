@@ -89,7 +89,7 @@ A crash at `after-run` is the interesting one: the step's function ran, but its 
 
 ## `verifyCrashSafety`
 
-`verifyCrashSafety` runs a workflow once without crashes, then once per crash point for each label you list, at `before-step`, `after-run` and `after-step`. Each run crashes there, cold-starts and continues. It throws if a run ends with a different status or a different result than the first one.
+`verifyCrashSafety` runs a workflow once without crashes to capture a golden baseline, then once per crash point (`before-step`, `after-run`, and `after-step`) for each step label. Each run crashes there, cold-starts via `simulateEviction`, and continues. It throws if any crash schedule ends with a different status or a different result than the baseline.
 
 ```ts title="test/crash.test.ts"
 import { verifyCrashSafety } from "@premierdev/testing";
@@ -97,20 +97,29 @@ import { verifyCrashSafety } from "@premierdev/testing";
 const report = await verifyCrashSafety({
   workflow: Checkout,
   input: { orderId: "ord_42", amountCents: 5000 },
-  stepLabels: ["charge-hold", "reserve-sku", "capture"],
+  // stepLabels is optional: omitted, labels are discovered automatically from the compiled workflow
   secrets: { STRIPE_KEY: "sk_test_example" },
   onResetSideEffects: () => fakeLedger.reset(),
+  // Optional hooks for workflows that wait on events or timers:
+  onParked: async (rt, executionId) => {
+    const st = rt.runtime.getExecutionState(executionId);
+    if (st?.waitKind === "WaitEvent") {
+      rt.runtime.deliverEvent(executionId, "manager-approval", { approved: true });
+      await rt.runtime.driveTurn(executionId);
+    }
+  },
+  autoAdvanceTimers: true,
 });
-// report.schedulesTested === 9: three points for each of three labels, when every step returns
-// report.goldenResult is the result of the run without crashes
+// report.schedulesTested: number of injected crash schedules that ran
+// report.goldenResult: return value (or recorded error) of the crash-free run
 ```
 
-Its limits:
+How it works and its limits:
 
-- It covers a workflow that runs to an end without waiting. It does not advance the clock or deliver events, so one that sleeps or waits for an event before it ends is refused with an error. Test that one by hand with `createTestRuntime` and `setCrashHook`.
-- A label in `stepLabels` that no step ran is refused with an error.
-- `schedulesTested` counts only the schedules whose crash was injected. A step that throws has no `after-run` point, so that schedule is not counted.
-- It compares the final status and the JSON form of the result. It does not count side effects: a step whose function ran twice still passes if the result is the same. Check that yourself with a fake that records its calls, reset in `onResetSideEffects`.
+- **Automatic `stepLabels` discovery.** When `stepLabels` is omitted, `verifyCrashSafety` discovers static `ctx.step` labels directly from the compiled workflow (including steps inside `ctx.all`, `ctx.race`, and `ctx.map`) and skips labels on untaken branches. If you pass `stepLabels` explicitly, any label that no step ran is refused with an error. Dynamic/computed labels must be listed in `stepLabels`.
+- **Sleeping and waiting workflows.** Pass `onParked(rt, executionId)` to deliver expected events when the execution parks, and/or `autoAdvanceTimers: true` to advance the simulated clock to the next due alarm. A workflow that remains parked after both hooks have run is refused with an error.
+- **Structural result comparison.** Final results (and recorded errors on `FAILED` baselines) are compared structurally with Node's `isDeepStrictEqual`, so `BigInt`, `Map`, `Set`, and `Date` values compare accurately by value.
+- **Side effects and schedule count.** `schedulesTested` counts only schedules whose crash was actually injected (a step that throws has no `after-run` point, so that schedule is not counted). `verifyCrashSafety` does not count external side effects: a step whose function ran twice still passes if the returned result matches. Assert call counts yourself with a fake reset in `onResetSideEffects`.
 
 Other options: `mockAi` and `handlers`, as for `createTestRuntime`.
 

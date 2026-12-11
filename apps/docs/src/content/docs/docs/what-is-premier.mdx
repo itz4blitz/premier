@@ -21,7 +21,7 @@ Premier does not replace your web framework or your database. Your server starts
 
 ```ts title="app/api/signup/route.ts"
 import { createPremierClient } from "@premierdev/client";
-import { signRpcRequest } from "@premierdev/runtime";
+import { signRpcRequest } from "@premierdev/runtime/crypto";
 
 const premier = createPremierClient({
   baseUrl: process.env.PREMIER_URL!,

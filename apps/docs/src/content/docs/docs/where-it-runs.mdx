@@ -26,11 +26,11 @@ rt.close();
 
 ## Calling from your app
 
-Keep your frontend, API, and database wherever they live. Call Premier from your server over signed HTTP with `@premierdev/client`:
+Keep your frontend, API, and database wherever they live. Call Premier from your server over signed HTTP with `@premierdev/client` and `@premierdev/runtime/crypto` (a pure WebCrypto subpath export with zero Node built-ins):
 
 ```ts title="server-side code in your app"
 import { createPremierClient } from "@premierdev/client";
-import { signRpcRequest } from "@premierdev/runtime";
+import { signRpcRequest } from "@premierdev/runtime/crypto";
 
 const workflows = createPremierClient({
   baseUrl: process.env.PREMIER_URL!,

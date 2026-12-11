@@ -9,11 +9,11 @@ Your app talks to a cell over HTTP. `@premierdev/client` sends JSON to one route
 
 A cell made by `createPremierCellClass` rejects a request unless it carries an HMAC signature made with a key from the cell's key ring. Without a key ring it answers every request with status 401 and `PREMIER_E_RPC_AUTH_REQUIRED`. There is no bearer-token check and no user login: the signature proves that the caller holds the key, nothing more.
 
-Make one client and reuse it. `signRpcRequest` from `@premierdev/runtime` produces the headers:
+Make one client and reuse it. Import `signRpcRequest` from `@premierdev/runtime/crypto` — a pure WebCrypto subpath export with zero Node built-ins, so callers outside the cell do not need to pull in the full `@premierdev/runtime` entry:
 
 ```ts title="lib/premier.ts"
 import { createPremierClient } from "@premierdev/client";
-import { signRpcRequest } from "@premierdev/runtime";
+import { signRpcRequest } from "@premierdev/runtime/crypto";
 
 const CELL = "default"; // the cell to call; signRpcRequest sends it as the x-premier-cell header
 
@@ -123,7 +123,8 @@ A call with an `idempotencyKey` runs once per cell for 24 hours. `premier.start`
 - A call that threw is recorded too: the retry gets the same error and the method does not run again.
 - Built-in calls refused before they did anything are not recorded: bad arguments, an unknown method or workflow, an execution id that exists or is not found. A retry of one of those runs normally.
 - The same key with a different method or different arguments is refused with `PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED`. Keyed call arguments are fingerprinted with CDE canonical encoding, so they must be CDE-encodable (no `__proto__`, `constructor`, or `prototype` keys, and depth at most 64); otherwise the call is refused with `PREMIER_E_RPC_ARGS` before running.
-- If the cell is evicted between a method's effect and the recording of its result, a retry runs the method again.
+- For built-in mutating methods (`premier.start`, `premier.deliverEvent`, `premier.cancel`, `premier.retryCompensations`), the idempotency claim commits atomically in the same SQLite transaction as the state change. If the cell is evicted before the turn finishes or the response is recorded, a retry with the same `idempotencyKey` resumes driving the turn without re-applying the mutation.
+- For custom `methods`, the claim is recorded before the handler runs; if the cell stops mid-call before the outcome is saved, a retry is refused with `PREMIER_E_RPC_OUTCOME_UNKNOWN` rather than re-running the method.
 
 ## Batches
 
@@ -175,4 +176,4 @@ export const OrderCell = createPremierCellClass({
 });
 ```
 
-A method with the name of a built-in one replaces it, so wrap `premier.cancel` this way if cancelling needs a check of its own. Set `enableAdminMethods: true` on `createPremierCellClass` (paired with `authorize`) to also enable `"premier.list"`, `"premier.inspect"`, and `"premier.prune"`.
+A method with the name of a built-in one replaces it, so wrap `premier.cancel` this way if cancelling needs a check of its own. Set `enableAdminMethods: true` on `createPremierCellClass` (paired with `authorize`) to also enable `"premier.list"`, `"premier.inspect"`, `"premier.prune"`, and `"premier.retryCompensations"`.

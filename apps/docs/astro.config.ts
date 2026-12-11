@@ -80,6 +80,7 @@ export default defineConfig({
             { label: "Secrets & Security", slug: "docs/security" },
             { label: "Testing", slug: "docs/testing" },
             { label: "Deploy", slug: "docs/deploy" },
+            { label: "Production Operations", slug: "docs/production-operations" },
           ],
         },
         {

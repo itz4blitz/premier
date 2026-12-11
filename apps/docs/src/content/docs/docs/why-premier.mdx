@@ -33,7 +33,7 @@ What does not follow automatically:
 
 1. **Checkpoints and your own SQL in one transaction.** `ctx.mutate` runs SQL against the cell's SQLite database in the same transaction that stores the checkpoint, so the write and the workflow's progress commit together.
 2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime runs the compensations of finished steps in reverse order, and the rollback itself survives a restart. See [Undo and rollback](/docs/sagas).
-3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` crashes a workflow at three points around each step you name and checks that it still ends with the same result. See [Testing](/docs/testing).
+3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` crashes a workflow at three points around each step (discovering step labels automatically) and checks that it still ends with the same result. See [Testing](/docs/testing).
 4. **A deploy check.** `premier inspect <new> --diff <previous>` reports whether a new build can resume what the previous one stored. At run time an execution that does not match its build is blocked instead of run.
 5. **Provider-agnostic core.** `@premierdev/cli` emits plain TypeScript with zero cloud imports, and `@premierdev/runtime` persists through `DoStorageAdapter`. Ships with Cloudflare Durable Objects and Node `node:sqlite`.
 

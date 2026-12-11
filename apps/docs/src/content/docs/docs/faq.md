@@ -21,7 +21,7 @@ Replay engines wake a workflow by re-executing the function from line 1 against 
 
 ## 5. What happens to waiting executions when I deploy new code?
 
-Each compiled workflow carries a `replayPlanHash` of its checkpoint layout. Compatible edits resume seamlessly. If the layout changes, affected executions are marked `BLOCKED` without corrupting state, and `premier inspect <new> --diff <previous>` catches breaking changes in CI before deploy. See [Deploy](/docs/deploy).
+Each compiled workflow carries a `replayPlanHash` of its checkpoint layout. Compatible edits resume seamlessly. When a breaking layout change is needed, pass `[FlowV1, FlowV2]` to `createPremierCellClass({ workflows })` so in-flight runs drain on `FlowV1` while new executions start on `FlowV2`. If an incompatible build is deployed without keeping the old version registered, affected executions are marked `BLOCKED` without corrupting state, and `premier inspect <new> --diff <previous>` catches breaking changes in CI before deploy. See [Deploy](/docs/deploy) and [Production Operations](/docs/production-operations).
 
 ## 6. How are secrets kept out of SQLite?
 

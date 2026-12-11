@@ -26,7 +26,7 @@ export const charge = premier.durable({ name: "charge" }, async (ctx, order: { i
 });
 ```
 
-The raw value exists only while the step runs. On Cloudflare the values come from the Durable Object's `env`: every string in `env` is available by its name, plus anything in the `secrets` option of `createPremierCellClass`.
+The raw value exists only while the step runs. On Cloudflare the values come from the Durable Object's `env` plus anything in the `secrets` option of `createPremierCellClass`. Set `secretNames: ["STRIPE_KEY", ...]` on `createPremierCellClass` to restrict `ctx.secret()` to an explicit allowlist of `env` bindings. Regardless of whether `secretNames` is set, bindings named `PREMIER_RPC_KEY*` (any case) and any value equal to or containing an 8+ character key from `rpcKeyRing` (as text, base64, base64url, or hex) are never exposed to workflows via `ctx.secret()`.
 
 What protects the value:
 
@@ -65,10 +65,10 @@ export const RefundCell = createPremierCellClass({
 
 A `KeyRing` is `{ keys: Record<kid, string | Uint8Array>, activeKid }`. Any key in `keys` verifies, which is how you rotate: add the new key, switch callers, remove the old one.
 
-The caller signs with `signRpcRequest`:
+The caller signs with `signRpcRequest` from `@premierdev/runtime/crypto` (a pure WebCrypto subpath export with zero Node built-ins):
 
 ```ts
-import { signRpcRequest } from "@premierdev/runtime";
+import { signRpcRequest } from "@premierdev/runtime/crypto";
 
 const headers = await signRpcRequest({
   method: "POST",
@@ -97,20 +97,21 @@ The cell checks, in this order of failure codes, all with status 401:
 
 What this is and is not:
 
-- It authenticates a caller that holds the key. It does not identify an end user and there are no roles or permissions. Your server decides who may call what.
+- **Authentication vs. authorization.** The HMAC proves the caller holds a key in `rpcKeyRing`; it does not identify an end user. For per-tenant, per-workflow, or per-method access control (such as gating `enableAdminMethods: true`), pass `authorize` to `createPremierCellClass`. It receives `{ cellId, method, keyId, request, args, executionId, workflow }` and runs per call after signature verification and before execution or idempotency replay. Returning anything other than `true` (or throwing) refuses the call with `PREMIER_E_FORBIDDEN` (HTTP 403 when every call in a batch is refused).
+- **Content-Type and response hardening.** Both `createPremierWorkerHandler` and `createPremierCellClass` enforce `Content-Type: application/json` or `application/premier-cde` on RPC requests (refusing anything else, such as a cross-site `text/plain` form POST, with HTTP 415 `PREMIER_E_RPC_CONTENT_TYPE`) and set `cache-control: no-store` and `x-content-type-options: nosniff` on RPC responses.
 - The signature does not name the cell class or the environment. Give each cell class and each environment its own key: a request signed for one is accepted by any other that shares the key and the cell name.
-- Pass the same `rpcKeyRing` to `createPremierWorkerHandler`. The Worker then refuses an unsigned request before it reaches a Durable Object, so such a request creates none. Without it the cell still refuses the request, but the Durable Object is created to do so. See [Deploy](/docs/deploy#2-the-worker-and-the-cell).
+- Pass the same `rpcKeyRing` to `createPremierWorkerHandler`. By default the Worker fails closed: unsigned RPC requests return 401 and non-RPC paths return 404 (unless `onRequest` or `allowUnauthenticatedPaths: true` is set) before any Durable Object is reached. See [Deploy](/docs/deploy#2-the-worker-and-the-cell).
 - A request body over `maxRpcBodyBytes` (default 1 MiB) is refused with status 413 and `PREMIER_E_RPC_BODY_TOO_LARGE` before it is read in full.
 - `dangerouslyAllowUnauthenticatedRpc: true` turns the check off. Use it only when your own Worker authenticates every request before forwarding it, or in local experiments.
-- The low-level check is exported as `verifyRpcRequest({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce })`. It resolves to `{ ok: true, kid }` or `{ ok: false, code, message }` and does not throw for a bad request. `body` is a string, bytes, or a function that returns the bytes; the function is called only after the headers have passed, so a request that fails them is refused unread.
+- The low-level check is exported as `verifyRpcRequest({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce })` from `@premierdev/runtime/crypto`. It resolves to `{ ok: true, kid }` or `{ ok: false, code, message }` and does not throw for a bad request. `body` is a string, bytes, or a function that returns the bytes; the function is called only after the headers have passed, so a request that fails them is refused unread.
 
 ## 4. `SealedRef`: a signed token, not an encrypted one
 
-`sealRef` signs a value so that another part of your system can check where it came from and that it has not expired:
+`sealRef` provides **HMAC-SHA256 integrity and authenticity — not encryption**. It signs a value with expiry and associated data (`aad`) so another service can verify its origin and detect tampering:
 
 ```ts title="src/tokens.ts"
 import { SealedRef } from "@premierdev/core";
-import { sealRef, verifySealedRef, type KeyRing, type SealedRefAad } from "@premierdev/runtime";
+import { sealRef, verifySealedRef, type KeyRing, type SealedRefAad } from "@premierdev/runtime/crypto";
 
 const keyRing: KeyRing = { activeKid: "k1", keys: { k1: process.env.SEAL_KEY! } };
 const aad: SealedRefAad = { tenantId: "tenant_7", workflowId: "upload", executionId: "up_1", stepSeq: 0, purpose: "upload" };
@@ -163,12 +164,17 @@ For completeness, the other lints that exist for safety rather than style. All a
 
 They resolve names by binding, and see through `const M = Math`, destructuring, constant computed keys and `globalThis.` prefixes. They do not follow a value through a function call, a reassigned `let`, or another file. `function now() { return Date.now(); }` called from a workflow is not flagged.
 
+<Aside type="caution" title="ctx.uuid() and ctx.random() are not cryptographic">
+`ctx.uuid()` and `ctx.random()` are deterministic replay PRNGs seeded from the execution ID and sequence counter so crashes reproduce the same IDs. Never use them for security tokens, session IDs, nonces, or secrets. Generate cryptographic randomness inside a `ctx.step` with `crypto.getRandomValues()` or `crypto.randomUUID()` so the step result is checkpointed once.
+</Aside>
+
 ## 7. Post-quantum cryptography
 
-Premier avoids classical public-key signature schemes (RSA, ECDSA, and Ed25519), which are vulnerable to Shor's algorithm. All signing and authentication primitives target post-quantum security using native WebCrypto in both `workerd` (`webcrypto_modern_algorithms`) and Node 24+:
+Premier avoids classical public-key signature schemes (RSA, ECDSA, and Ed25519), which are vulnerable to Shor's algorithm. All signing and authentication primitives target post-quantum security using native WebCrypto in both `workerd` (`webcrypto_modern_algorithms`) and Node 24+, and are exported from `@premierdev/runtime/crypto` (zero Node built-ins):
 
 - **Symmetric primitives (`HMAC-SHA256`, `HKDF-SHA256`, `AES-256-GCM`):** Used for RPC request authentication, `SealedRef` tokens, and designed blob encryption, retaining 128-bit post-quantum security against Grover's algorithm.
-- **Asymmetric signatures (`ML-DSA-65`, NIST FIPS 204):** Used for post-quantum manifest signing (`generateSigningKeyPair`, `signManifest`, `verifyManifest`) and designed asymmetric artifacts (bundle manifests, erasure certificates, and Premier-native signed webhooks) with algorithm-agile envelopes (`alg: "ML-DSA-65"`, JWK `kty: "AKP"`).
+- **Asymmetric signatures (`ML-DSA-65`, NIST FIPS 204):** Used for post-quantum manifest signing (`generateSigningKeyPair`, `signManifest`, `verifyManifest`) with algorithm-agile envelopes (`alg: "ML-DSA-65"`, JWK `kty: "AKP"`).
+- **Domain separation in `verifyManifest`:** `verifyManifest(signed, { publicKeys, expectedDomain })` verifies the ML-DSA-65 signature before decoding the CDE envelope and enforces strict domain separation. A manifest signed with a `domain` is rejected with `PREMIER_E_MANIFEST_DOMAIN_MISMATCH` if verified without `expectedDomain`, or `PREMIER_E_MANIFEST_DOMAIN` if `expectedDomain` does not match, preventing cross-context replay.
 
 ## Reporting a vulnerability
 
