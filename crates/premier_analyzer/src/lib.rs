@@ -26,6 +26,7 @@ use std::path::Path;
 
 pub mod effect_checks;
 pub mod oracle;
+pub mod repo_checks;
 
 pub use effect_checks::{EffectCheckOptions, oracle_non_storable_bindings, run_oracle_effect_checks};
 pub use oracle::{
@@ -122,6 +123,15 @@ pub fn analyze_typescript_with_oracle(
         &ret.program,
         oracle,
         opts,
+        &mut diagnostics,
+    );
+
+    repo_checks::run_repo_checks(
+        file,
+        source,
+        &line_index,
+        semantic_ret.semantic.scoping(),
+        &ret.program,
         &mut diagnostics,
     );
 

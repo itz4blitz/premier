@@ -1564,7 +1564,8 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
             for (idx, cp) in func.checkpoints.iter().enumerate() {
                 let kind_str = match cp.kind {
                     SuspendKind::Step | SuspendKind::Now | SuspendKind::DurableGenerate => "step",
-                    SuspendKind::Mutate => "mutate",
+                    SuspendKind::Query | SuspendKind::QueryLive => "call",
+                    SuspendKind::Mutate | SuspendKind::MutateBatch => "mutate",
                     SuspendKind::Sleep => "sleep",
                     SuspendKind::WaitEvent => "event",
                     SuspendKind::All

@@ -29,14 +29,19 @@ async function compileAndLoad(name: string, tsSource: string, bindings: Record<s
   // source positions do not move, and the compiled output is loaded exactly as emitted.
   const key = `__premier_bind_${name}_${Math.random().toString(36).slice(2)}`;
   (globalThis as Record<string, unknown>)[key] = bindings;
-  const names = Object.keys(bindings);
-  fs.writeFileSync(
-    path.join(TMP_DIR, `${name}.bindings.ts`),
-    names.map((k) => `export const ${k} = (globalThis as any)[${JSON.stringify(key)}][${JSON.stringify(k)}];`).join("\n"),
-    "utf8",
-  );
+  const hasDurableGenerate = Object.prototype.hasOwnProperty.call(bindings, "durableGenerate");
+  const names = Object.keys(bindings).filter((k) => k !== "durableGenerate");
+  if (names.length) {
+    fs.writeFileSync(
+      path.join(TMP_DIR, `${name}.bindings.ts`),
+      names.map((k) => `export const ${k} = (globalThis as any)[${JSON.stringify(key)}].${k};`).join("\n"),
+      "utf8",
+    );
+  }
+  const aiSpec = path.relative(TMP_DIR, path.resolve("packages/ai/src/index.ts")).replace(/\\/g, "/");
+  const dgImport = hasDurableGenerate ? `\nimport { durableGenerate } from "${aiSpec}";\n` : "";
   const bindingImport = names.length ? `\nimport { ${names.join(", ")} } from "./${name}.bindings.ts";\n` : "";
-  fs.writeFileSync(srcPath, tsSource + bindingImport, "utf8");
+  fs.writeFileSync(srcPath, tsSource + dgImport + bindingImport, "utf8");
 
   const res = compileFile(srcPath, outPath);
   assert.equal(res.ok, true, `Rust compiler rejected ${name}.ts: ${JSON.stringify(res.diagnostics)}`);

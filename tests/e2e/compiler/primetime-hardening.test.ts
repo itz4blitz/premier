@@ -63,13 +63,13 @@ test("wrapped operations, rollback captures and iteration behave as they do nati
   );
   // A rollback closure reads its captures by reference, so it sees the assignment made in the same call.
   const seen: unknown[] = [];
-  (globalThis as { __seen?: unknown[] }).__seen = seen;
+  (globalThis as { __premier_seen?: unknown[] }).__premier_seen = seen;
   const src = W(
     `let x = input.a;
      ctx.onRollback("r", () => { undo(x); }, (x = 2, await ctx.step("a", () => 1)));
      await ctx.step("boom", () => { throw new Error("boom"); });
      return 1;`,
-    "function undo(v: unknown) { (globalThis as any).__seen.push(v); }",
+    "function undo(v: unknown) { (globalThis as any).__premier_seen.push(v); }",
   );
   const { mod } = await compileSource(src);
   await runNative(src, { a: 1 });

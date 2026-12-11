@@ -15,6 +15,50 @@ export {
   type StandardSchemaV1,
 } from "./schema.ts";
 import { createPremierSchema, type PremierSchema, type SchemaNode } from "./schema.ts";
+export {
+  computeMigrationChainChecksum,
+  defineAppMigrations,
+  defineRepository,
+  DomainRollbackError,
+  fromDrizzleMigrations,
+  isSqlFragment,
+  readGenuineSqlFragment,
+  REPO_LIMITS,
+  RepoNotFoundError,
+  sha256HexSync,
+  sql,
+  type AppMigrationInput,
+  type BoundRepoMutation,
+  type BoundRepoQuery,
+  type CompiledAppMigration,
+  type DrizzleLikeDb,
+  type DrizzleMigrationBundle,
+  type PremierDrizzleReadDb,
+  type PremierDrizzleWriteDb,
+  type PremierRepository,
+  type ReadOnlySqlClient,
+  type ReadRepoContext,
+  type RepoColumnContract,
+  type RepoDefinitionInput,
+  type RepoMethodDescriptor,
+  type RepoMethodMeta,
+  type RepoMutationHandler,
+  type RepoMutationSpec,
+  type RepoQueryHandler,
+  type RepoQuerySpec,
+  type SqlClient,
+  type SqlFragment,
+  type SqlRunResult,
+  type SyncValue,
+  type WriteRepoContext,
+} from "./repo.ts";
+import {
+  defineAppMigrations,
+  defineRepository,
+  fromDrizzleMigrations,
+  type BoundRepoMutation,
+  type BoundRepoQuery,
+} from "./repo.ts";
 
 export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
 export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
@@ -96,8 +140,18 @@ export interface DurableContext {
       compensateOnAmbiguousTimeout?: boolean;
     },
   ): DurablePromise<T>;
+  /** Journaled deterministic repository read cached in `_premier_steps` (ADR-0017 §2.1). */
+  query<A extends unknown[], T>(label: string, fn: BoundRepoQuery<A, T>, ...args: A): DurablePromise<T>;
+  /** Opt-in live uncached read-only repository query for polling loops (ADR-0017 §2.1). */
+  queryLive<A extends unknown[], T>(fn: BoundRepoQuery<A, T>, ...args: A): DurablePromise<T>;
   /** `db` reaches the cell's own tables only: SQL naming a `_premier_*` table throws PREMIER_E_INTERNAL_TABLE_ACCESS. */
   mutate<T, A = undefined>(label: string, fn: (db: MutateDb, args: A) => T, args?: A): DurablePromise<T>;
+  mutate<A extends unknown[], T>(label: string, fn: BoundRepoMutation<A, T>, ...args: A): DurablePromise<T>;
+  /** Execute multiple repository mutations atomically inside ONE Phase 3 `transactionSync()` (ADR-0017 §2.1). */
+  mutateBatch<T extends readonly unknown[] = unknown[]>(
+    label: string,
+    ops: readonly { readonly fn: BoundRepoMutation<any[], any> | ((db: MutateDb, args?: any) => any); readonly args?: readonly unknown[] | unknown }[],
+  ): DurablePromise<T>;
   /**
    * Registers an undo that runs if the execution rolls back (it fails or is cancelled), newest first. `fn` gets `args`
    * and a CompensationContext; without `fn`, the runtime handler named `onRollback:<label>` runs.
@@ -440,5 +494,10 @@ export const premier = /* @__PURE__ */ Object.freeze({
     }
     return createPremierSchema<T>(descriptor);
   },
+  repo: defineRepository,
+  migrations: /* @__PURE__ */ Object.freeze({
+    define: defineAppMigrations,
+    fromDrizzle: fromDrizzleMigrations,
+  }),
   error: createRegisteredError,
 });

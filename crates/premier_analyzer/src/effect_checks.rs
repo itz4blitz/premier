@@ -285,6 +285,35 @@ pub fn run_oracle_effect_checks(
         }
     }
 
+    let mut durable_generate_syms: FxHashSet<SymbolId> = FxHashSet::default();
+    let workspace_ai_canon = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|root| std::fs::canonicalize(root.join("packages/ai/src/index.ts")).ok());
+    for stmt in &program.body {
+        if let Statement::ImportDeclaration(imp) = stmt
+            && let Some(src) = imp.source.value.as_str()
+            && let Some(specs) = &imp.specifiers
+        {
+            let is_genuine_ai_pkg = matches!(src, "@premierdev/ai" | "@premierdev/core" | "premier")
+                || workspace_ai_canon.as_ref().is_some_and(|ai_c| {
+                    file.parent()
+                        .and_then(|d| std::fs::canonicalize(d.join(src)).ok())
+                        .is_some_and(|c| c == *ai_c)
+                });
+            if is_genuine_ai_pkg {
+                for spec in specs {
+                    if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                        && s.imported.name() == "durableGenerate"
+                        && let Some(sym) = s.local.symbol_id.get()
+                    {
+                        durable_generate_syms.insert(sym);
+                    }
+                }
+            }
+        }
+    }
+
     let mut visitor = ModuleEffectVisitor {
         file,
         source,
@@ -302,6 +331,7 @@ pub fn run_oracle_effect_checks(
         seen_e203_spans: FxHashSet::default(),
         rpc_target_names,
         rpc_ns_names,
+        durable_generate_syms,
     };
     visitor.visit_program(program);
 }
@@ -370,6 +400,7 @@ struct ModuleEffectVisitor<'a> {
     seen_e203_spans: FxHashSet<(u32, u32)>,
     rpc_target_names: FxHashSet<String>,
     rpc_ns_names: FxHashSet<String>,
+    durable_generate_syms: FxHashSet<SymbolId>,
 }
 
 impl<'a> ModuleEffectVisitor<'a> {
@@ -449,12 +480,27 @@ impl<'a> ModuleEffectVisitor<'a> {
         }
     }
 
+    fn is_verified_durable_generate_ident(&self, id: &IdentifierReference<'_>) -> bool {
+        if id.name != "durableGenerate" {
+            return false;
+        }
+        let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+        else {
+            // Unbound ambient `durableGenerate` (only in legacy snippets without imports)
+            return true;
+        };
+        self.durable_generate_syms.contains(&sym)
+    }
+
     fn is_known_durable_callee(&self, callee: &Expression<'_>) -> bool {
         let inner = callee.get_inner_expression();
         match inner {
             Expression::Identifier(id) => {
                 if id.name == "durableGenerate" {
-                    return true;
+                    return self.is_verified_durable_generate_ident(id);
                 }
                 self.oracle
                     .resolve_name(self.file, id.name.as_str())
@@ -486,15 +532,28 @@ impl<'a> ModuleEffectVisitor<'a> {
             Expression::ConditionalExpression(cond) => {
                 self.expr_is_ctx(&cond.consequent) || self.expr_is_ctx(&cond.alternate)
             }
+            Expression::LogicalExpression(log) => {
+                self.expr_is_ctx(&log.left) || self.expr_is_ctx(&log.right)
+            }
             _ => false,
         }
     }
 
     fn expr_is_ctx_member_extract(&self, expr: &Expression<'_>) -> bool {
-        matches!(
-            expr.get_inner_expression(),
-            Expression::StaticMemberExpression(m) if self.ctx.is_ctx_expr(&m.object)
-        )
+        match expr.get_inner_expression() {
+            Expression::StaticMemberExpression(m) => self.ctx.is_ctx_expr(&m.object),
+            Expression::ComputedMemberExpression(m) => self.ctx.is_ctx_expr(&m.object),
+            Expression::ChainExpression(ch) => match &ch.expression {
+                oxc_ast::ast::ChainElement::StaticMemberExpression(m) => {
+                    self.ctx.is_ctx_expr(&m.object)
+                }
+                oxc_ast::ast::ChainElement::ComputedMemberExpression(m) => {
+                    self.ctx.is_ctx_expr(&m.object)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn check_ctx_escape(&mut self, expr: &Expression<'_>, why: &str) {
@@ -1336,6 +1395,24 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
         walk::walk_return_statement(self, ret);
     }
 
+    fn visit_throw_statement(&mut self, stmt: &oxc_ast::ast::ThrowStatement<'a>) {
+        self.check_ctx_escape(&stmt.argument, "thrown out of durable scope");
+        walk::walk_throw_statement(self, stmt);
+    }
+
+    fn visit_assignment_pattern(&mut self, pat: &oxc_ast::ast::AssignmentPattern<'a>) {
+        self.check_ctx_escape(&pat.right, "used as a destructuring/parameter default");
+        walk::walk_assignment_pattern(self, pat);
+    }
+
+    fn visit_assignment_target_with_default(
+        &mut self,
+        pat: &oxc_ast::ast::AssignmentTargetWithDefault<'a>,
+    ) {
+        self.check_ctx_escape(&pat.init, "used as an assignment destructuring default");
+        walk::walk_assignment_target_with_default(self, pat);
+    }
+
     fn visit_object_property(&mut self, prop: &oxc_ast::ast::ObjectProperty<'a>) {
         self.check_ctx_escape(&prop.value, "stored in an object literal");
         walk::walk_object_property(self, prop);
@@ -1454,14 +1531,24 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
 
         // Inside `premier.durable` orchestrator: handle `ctx.step` / `ctx.onRollback` / combinators / `ctx` escape
         if self.durable_depth > 0 && self.step_depth == 0 {
+            const VALID_CTX_OPS: &[&str] = &[
+                "step", "query", "queryLive", "mutate", "mutateBatch", "onRollback", "sleep",
+                "waitEvent", "now", "random", "uuid", "secret", "all", "allSettled", "race",
+                "any", "map", "retry", "continueAsNew",
+            ];
             let ctx_op = match call.callee.get_inner_expression() {
-                Expression::StaticMemberExpression(m) if self.ctx.is_ctx_expr(&m.object) => {
+                Expression::StaticMemberExpression(m)
+                    if self.ctx.is_ctx_expr(&m.object)
+                        && VALID_CTX_OPS.contains(&m.property.name.as_str()) =>
+                {
                     Some(m.property.name.as_str())
                 }
                 _ => None,
             };
             // `durableGenerate(ctx, label, { provider: async () => ... })`: provider callback runs inside stepBarrierALS!
-            if matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "durableGenerate") {
+            if matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "durableGenerate")
+                && self.is_known_durable_callee(&call.callee)
+            {
                 for arg in &call.arguments {
                     if let Argument::ObjectExpression(obj) = arg {
                         for prop in &obj.properties {
@@ -1522,11 +1609,24 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
                 self.in_combinator_callback = prev;
                 return;
             }
-            // E203: Passing `ctx` as an argument to any call OTHER than a statically known `premier.durable.fn` or `durableGenerate`
-            if ctx_op.is_none() && !self.is_known_durable_callee(&call.callee) {
-                for arg in &call.arguments {
-                    if let Some(e) = arg.as_expression() {
-                        self.check_ctx_escape(e, "passed to an uncompiled function");
+            // E203: Passing `ctx` as an argument to any call OTHER than a statically known `premier.durable.fn` or `durableGenerate`,
+            // or invoking a `ctx` method indirectly via `.call`/`.apply`/`.bind` or optional-chaining `(ctx?.query)(...)`!
+            if ctx_op.is_none() {
+                if let Expression::StaticMemberExpression(m) = call.callee.get_inner_expression()
+                    && self.expr_is_ctx_member_extract(&m.object)
+                {
+                    self.check_ctx_escape(&m.object, "invoked indirectly via method extraction");
+                } else if matches!(
+                    call.callee.get_inner_expression(),
+                    Expression::ChainExpression(_) | Expression::ComputedMemberExpression(_)
+                ) {
+                    self.check_ctx_escape(&call.callee, "invoked via optional chaining or computed key");
+                }
+                if !self.is_known_durable_callee(&call.callee) {
+                    for arg in &call.arguments {
+                        if let Some(e) = arg.as_expression() {
+                            self.check_ctx_escape(e, "passed to an uncompiled function");
+                        }
                     }
                 }
             }

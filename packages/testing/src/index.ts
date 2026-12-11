@@ -13,6 +13,8 @@ import {
 } from "@premierdev/runtime";
 import { validateStandardSchema, type StandardSchemaV1 } from "@premierdev/client";
 
+const testReflectApply = Reflect.apply;
+
 class InMemoryDoStorage implements DoStorageAdapter {
   readonly db = new DatabaseSync(":memory:");
   kvMap = new Map<string, unknown>();
@@ -52,17 +54,20 @@ class InMemoryDoStorage implements DoStorageAdapter {
 
   run(sql: string, params: unknown[] = []): unknown {
     this.sqlLog.push(sql);
-    return this.#prepare(sql).run(...(params as SQLInputValue[]));
+    const stmt = this.#prepare(sql);
+    return testReflectApply(stmt.run, stmt, params as SQLInputValue[]);
   }
 
   get(sql: string, params: unknown[] = []): Record<string, unknown> | undefined {
     this.sqlLog.push(sql);
-    return this.#prepare(sql).get(...(params as SQLInputValue[])) as Record<string, unknown> | undefined;
+    const stmt = this.#prepare(sql);
+    return testReflectApply(stmt.get, stmt, params as SQLInputValue[]) as Record<string, unknown> | undefined;
   }
 
   all(sql: string, params: unknown[] = []): Record<string, unknown>[] {
     this.sqlLog.push(sql);
-    return this.#prepare(sql).all(...(params as SQLInputValue[])) as Record<string, unknown>[];
+    const stmt = this.#prepare(sql);
+    return testReflectApply(stmt.all, stmt, params as SQLInputValue[]) as Record<string, unknown>[];
   }
 
   // One slot, as on a Durable Object: the last call wins.
@@ -163,6 +168,10 @@ type PassThroughOptions = Pick<
   | "compensationBackoffMs"
   | "outboxDispatcher"
   | "upgradeLenses"
+  | "tenantId"
+  | "migrations"
+  | "repositories"
+  | "drizzleDb"
 >;
 
 export async function createTestRuntime({

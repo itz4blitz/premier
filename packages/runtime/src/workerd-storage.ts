@@ -4,6 +4,25 @@
 
 import type { DoStorageAdapter } from "./schema.ts";
 
+// Capture primordials at module load so Array.prototype[Symbol.iterator] and Object.prototype[N] tampering cannot swap SQL bindings.
+const wsFnCall = Function.prototype.call;
+const wsReflectApply = Reflect.apply;
+const wsDefineProp = Object.defineProperty;
+const WsMap = Map;
+const wsStrSlice = /* @__PURE__ */ wsFnCall.bind(String.prototype.slice) as (s: string, a: number, b?: number) => string;
+const wsStrTrim = /* @__PURE__ */ wsFnCall.bind(String.prototype.trim) as (s: string) => string;
+function wsArrPush<T>(a: T[], v: T): void {
+  wsDefineProp(a, a.length, { value: v, writable: true, enumerable: true, configurable: true });
+}
+function buildExecArgs(sql: string, params: readonly unknown[]): unknown[] {
+  const argv: unknown[] = [];
+  wsDefineProp(argv, 0, { value: sql, writable: true, enumerable: true, configurable: true });
+  for (let i = 0; i < params.length; i++) {
+    wsDefineProp(argv, i + 1, { value: params[i], writable: true, enumerable: true, configurable: true });
+  }
+  return argv;
+}
+
 export interface WorkerdSqlCursorLike {
   toArray(): Record<string, unknown>[];
   one?(): Record<string, unknown>;
@@ -93,8 +112,8 @@ export function splitSqlStatements(sql: string): string[] {
     }
     if (ch === ";") {
       if (hasCode) {
-        const stmt = sql.slice(start, i).trim();
-        if (stmt.length > 0) out.push(stmt);
+        const stmt = wsStrTrim(wsStrSlice(sql, start, i));
+        if (stmt.length > 0) wsArrPush(out, stmt);
       }
       start = i + 1;
       hasCode = false;
@@ -104,8 +123,8 @@ export function splitSqlStatements(sql: string): string[] {
   }
 
   if (hasCode) {
-    const tail = sql.slice(start).trim();
-    if (tail.length > 0) out.push(tail);
+    const tail = wsStrTrim(wsStrSlice(sql, start));
+    if (tail.length > 0) wsArrPush(out, tail);
   }
   return out;
 }
@@ -170,7 +189,7 @@ export function createWorkerdStorageAdapter(
       pendingFlushErr = undefined;
     }
   };
-  const fallbackKv = new Map<string, unknown>();
+  const fallbackKv = new WsMap<string, unknown>();
   const isMissingTable = (err: unknown): boolean => err instanceof Error && /no such table/i.test(err.message);
   const kv = storage.kv ?? {
     get: (k: string) => {
@@ -221,19 +240,20 @@ export function createWorkerdStorageAdapter(
   return {
     kv,
     exec(sql: string): void {
-      for (const stmt of splitSqlStatements(sql)) {
-        storage.sql.exec(stmt);
+      const stmts = splitSqlStatements(sql);
+      for (let i = 0; i < stmts.length; i++) {
+        storage.sql.exec(stmts[i]);
       }
     },
     run(sql: string, params: unknown[] = []): unknown {
-      return storage.sql.exec(sql, ...params);
+      return wsReflectApply(storage.sql.exec, storage.sql, buildExecArgs(sql, params));
     },
     get(sql: string, params: unknown[] = []): Record<string, unknown> | undefined {
-      const rows = storage.sql.exec(sql, ...params).toArray();
+      const rows = (wsReflectApply(storage.sql.exec, storage.sql, buildExecArgs(sql, params)) as { toArray(): Record<string, unknown>[] }).toArray();
       return rows.length > 0 ? rows[0] : undefined;
     },
     all(sql: string, params: unknown[] = []): Record<string, unknown>[] {
-      return storage.sql.exec(sql, ...params).toArray();
+      return (wsReflectApply(storage.sql.exec, storage.sql, buildExecArgs(sql, params)) as { toArray(): Record<string, unknown>[] }).toArray();
     },
     setAlarm(tsMs: number): void {
       schedule("setAlarm", () => storage.setAlarm(tsMs));

@@ -15,7 +15,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./schema": "./src/schema.ts"
+    "./schema": "./src/schema.ts",
+    "./repo": "./src/repo.ts",
+    "./internal/repo-bridge": "./src/repo-bridge.ts"
   },
   "files": [
     "dist",
@@ -39,6 +41,14 @@
       "./schema": {
         "types": "./dist/schema.d.ts",
         "default": "./dist/schema.js"
+      },
+      "./repo": {
+        "types": "./dist/repo.d.ts",
+        "default": "./dist/repo.js"
+      },
+      "./internal/repo-bridge": {
+        "types": "./dist/repo-bridge.d.ts",
+        "default": "./dist/repo-bridge.js"
       }
     }
   }

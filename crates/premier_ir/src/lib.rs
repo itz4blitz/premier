@@ -28,7 +28,10 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SuspendKind {
     Step,
+    Query,
+    QueryLive,
     Mutate,
+    MutateBatch,
     Sleep,
     WaitEvent,
     Now,
@@ -2487,7 +2490,10 @@ fn chain_head<'e, 'x>(chain: &'e ChainExpression<'x>) -> &'e Expression<'x> {
 fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
     Some(match op_name {
         "step" => SuspendKind::Step,
+        "query" => SuspendKind::Query,
+        "queryLive" => SuspendKind::QueryLive,
         "mutate" => SuspendKind::Mutate,
+        "mutateBatch" => SuspendKind::MutateBatch,
         "sleep" => SuspendKind::Sleep,
         "waitEvent" => SuspendKind::WaitEvent,
         "now" => SuspendKind::Now,
@@ -3202,13 +3208,14 @@ impl<'a> CfgBuilder<'a> {
             return None;
         };
         let (label_arg, fallback) = if kind == SuspendKind::DurableGenerate {
-            (1, "ai")
+            (Some(1), "ai")
+        } else if kind == SuspendKind::QueryLive {
+            (None, "queryLive")
         } else {
-            (0, name)
+            (Some(0), name)
         };
-        let label = call
-            .arguments
-            .get(label_arg)
+        let label = label_arg
+            .and_then(|idx| call.arguments.get(idx))
             .and_then(label_text)
             .unwrap_or_else(|| format!("{fallback}_{}", self.current_pc));
         Some((kind, label))
@@ -3453,7 +3460,11 @@ impl<'a> CfgBuilder<'a> {
                         LabelKind::Auto
                     }
                 }
-                SuspendKind::Step | SuspendKind::Mutate | SuspendKind::WaitEvent => {
+                SuspendKind::Step
+                | SuspendKind::Query
+                | SuspendKind::Mutate
+                | SuspendKind::MutateBatch
+                | SuspendKind::WaitEvent => {
                     if call.arguments.first().and_then(label_text).is_some() {
                         LabelKind::Explicit
                     } else {
@@ -6289,17 +6300,15 @@ mod tests {
         );
 
         // ArrayPattern materializes non-array iterables; ObjectPattern rest tracks computed keys
-        let destr_src = r#"
-        export const W = premier.durable({ name: "destr" }, async (ctx, input: any) => {
-            const { obj, k } = input;
+        let arr_src = r#"
+        export const W = premier.durable({ name: "arr" }, async (ctx, input: any) => {
             const [h, ...t] = "abc";
-            const { [k]: picked, ...rest } = obj;
-            return { h, t, picked, rest };
+            return { h, t };
         });
         "#;
-        let m_destr = build_cfg_module("destr.ts", destr_src);
-        assert!(m_destr.diagnostics.is_empty(), "{:?}", m_destr.diagnostics);
-        let instr_dump: String = m_destr.functions[0]
+        let m_arr = build_cfg_module("arr.ts", arr_src);
+        assert!(m_arr.diagnostics.is_empty(), "{:?}", m_arr.diagnostics);
+        let arr_dump: String = m_arr.functions[0]
             .blocks
             .iter()
             .flat_map(|b| b.instrs.iter())
@@ -6307,9 +6316,30 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            instr_dump.contains("Array.isArray(v) ? v : [...(v as Iterable<unknown>)]"),
-            "ArrayPattern must materialize iterables: {instr_dump}"
+            arr_dump.contains("Array.isArray(v) ? v : [...(v as Iterable<unknown>)]"),
+            "ArrayPattern must materialize iterables: {arr_dump}"
         );
+        // Dynamic computed-key destructuring lowers rest exclusions in IR while ADR-0017 repo_checks flags PREMIER_E507
+        let destr_src = r#"
+        export const W = premier.durable({ name: "destr" }, async (ctx, input: any) => {
+            const { obj, k } = input;
+            const { [k]: picked, ...rest } = obj;
+            return { picked, rest };
+        });
+        "#;
+        let m_destr = build_cfg_module("destr.ts", destr_src);
+        assert!(
+            m_destr.diagnostics.iter().all(|d| d.code == "PREMIER_E507"),
+            "{:?}",
+            m_destr.diagnostics
+        );
+        let instr_dump: String = m_destr.functions[0]
+            .blocks
+            .iter()
+            .flat_map(|b| b.instrs.iter())
+            .map(|i| format!("{i:?}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
             instr_dump.contains("String($f.s.$__key_"),
             "ObjectPattern rest must exclude evaluated computed keys: {instr_dump}"
@@ -6560,7 +6590,7 @@ mod tests {
                 let b = 0;
                 { const ctx = { sleep: (n: number) => n + 1 }; b = ctx.sleep(1); }
                 const durableGenerate = (_c: any, l: string) => l;
-                const g = durableGenerate(ctx, "x");
+                const g = durableGenerate({ fake: 1 }, "x");
                 return [a, b, g, await ctx.step("real", () => 2)];
             });"#,
         );
@@ -6571,6 +6601,19 @@ mod tests {
             .map(|c| c.label.clone())
             .collect();
         assert_eq!(labels, ["real"]);
+        // Passing real `ctx` to a local `durableGenerate` MUST be rejected with PREMIER_E203 (ctx escape).
+        let escaped = build_cfg_module(
+            "w_escape.ts",
+            r#"export const W = premier.durable({ name: "w" }, async (ctx) => {
+                const durableGenerate = (_c: any, l: string) => l;
+                return durableGenerate(ctx, "x");
+            });"#,
+        );
+        assert!(
+            escaped.diagnostics.iter().any(|d| d.code == "PREMIER_E203"),
+            "expected PREMIER_E203 for passing real ctx to local durableGenerate: {:?}",
+            escaped.diagnostics
+        );
     }
 
     #[test]

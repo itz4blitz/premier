@@ -12,6 +12,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 export {
   defineConfig,
   loadPremierConfig,
+  synthesizeAppendOnlyDoMigrations,
   synthesizeProjectConfig,
   validatePremierConfig,
   writeSynthesizedConfig,
@@ -20,6 +21,7 @@ export {
   type PremierConfig,
   type PremierContainerConfig,
   type SynthesizedArtifact,
+  type WranglerDoMigrationEntry,
 } from "./config.ts";
 
 export interface CompilerEnvelope<T = Record<string, unknown>> {

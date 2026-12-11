@@ -3,6 +3,7 @@
 
 import util from "node:util";
 import { CdeError, decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
+import type { CompiledAppMigration, DrizzleLikeDb, PremierRepository } from "@premierdev/core";
 import { isRegisteredError } from "@premierdev/core";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
 import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type OutboxDispatcher, type PremierLifecycleEvent } from "./index.ts";
@@ -28,6 +29,7 @@ import {
   type ChannelWebSocketLike,
 } from "./channel.ts";
 import { createWorkerdStorageAdapter, type WorkerdDoStorageLike } from "./workerd-storage.ts";
+import { createGuardedDrizzleStorage } from "./repo.ts";
 
 /** Conservative UTF-8 byte ceiling leaving headroom for V8 structured-clone binary framing inside Cloudflare's 2,048 B cap. */
 export const MAX_WS_ATTACHMENT_BYTES = 1536;
@@ -457,6 +459,14 @@ export interface PremierCellClassOptions {
   };
   /** Optional Tier-2 stateless streaming handler (`/__premier/stream`, `/__premier/stream/*`, ADR-0019 §1.2). */
   streams?: PremierStreamHandlerOptions;
+  /** Declarative SQLite app migrations run via Premier's 3-tier `ctx.storage.kv` watermark engine (ADR-0017 §2.3). */
+  migrations?: readonly CompiledAppMigration[];
+  /** Typed `premier.repo(...)` definitions attached to this cell (ADR-0017 §2.1). */
+  repositories?: readonly PremierRepository<any, any>[];
+  /** Optional Drizzle Durable SQLite factory receiving this cell's `DoStorageAdapter` (wrapped read/write). */
+  createDrizzleDb?: (storage: DoStorageAdapter) => DrizzleLikeDb;
+  /** Immutable host tenant ID injected into repository contexts (defaults to cell DO id). */
+  tenantId?: string | ((cellId: string) => string);
 }
 
 const FORBIDDEN_PIPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -746,6 +756,10 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         }
 
         const outboxDispatcher = opts.outboxDispatcher ?? opts.createOutboxDispatcher?.(this.env);
+        const tenantId = typeof opts.tenantId === "function" ? opts.tenantId(cellId) : opts.tenantId ?? cellId;
+        // Defense-in-depth (ADR-0017): separate read-only and read-write SQL-sandboxed storage adapters for Drizzle!
+        const drizzleDb = opts.createDrizzleDb ? opts.createDrizzleDb(createGuardedDrizzleStorage(this.#storage, "write")) : undefined;
+        const drizzleReadDb = opts.createDrizzleDb ? opts.createDrizzleDb(createGuardedDrizzleStorage(this.#storage, "read")) : undefined;
         this.#runtime = new PremierCellRuntime({
           storage: this.#storage,
           clock: this.#clock,
@@ -758,6 +772,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           compressCheckpoints: opts.compressCheckpoints,
           pitrSafeMode: opts.pitrSafeMode,
           doId: cellId,
+          tenantId,
           jurisdiction,
           memoryLeaseTable: opts.memoryLeaseTable,
           maxExecutionSteps: opts.maxExecutionSteps,
@@ -770,6 +785,10 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS,
           outboxDispatcher,
           upgradeLenses: opts.upgradeLenses,
+          migrations: opts.migrations,
+          repositories: opts.repositories,
+          drizzleDb,
+          drizzleReadDb,
         });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
         // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.

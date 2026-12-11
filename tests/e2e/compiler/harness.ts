@@ -35,7 +35,11 @@ export type Outcome = { ok: true; value: unknown; steps: string[] } | { ok: fals
 function writeModule(tsSource: string, files: Record<string, string> = {}): string {
   const dir = path.join(TMP, `m${++seq}`);
   fs.mkdirSync(dir);
-  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text, "utf8");
+  for (const [name, text] of Object.entries(files)) {
+    const target = path.join(dir, name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, text, "utf8");
+  }
   const srcPath = path.join(dir, "source.ts");
   fs.writeFileSync(srcPath, tsSource, "utf8");
   return srcPath;

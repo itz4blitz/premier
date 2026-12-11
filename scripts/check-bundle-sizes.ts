@@ -26,17 +26,18 @@ interface Gate {
 
 const NO_EVAL = ["eval(", "new Function"];
 const GATES: Gate[] = [
-  // Measured 2026-12-11 after ADR-0006/0019 (Standard Schema v1.1 + JSON Schema w/ $defs, channel v2, stream v2, premier.config.ts):
-  // core 5182, core/schema 3894, cde 5610, client 2635, ai 853, runtime 76307, testing 57651, cli 4613, vite 2257, create-premier 3272.
-  { name: "@premierdev/core", dir: "core", platform: "browser", maxGzipBytes: 6_000, forbid: NO_EVAL },
+  // Measured 2026-12-11 after ADR-0017 (Repository layer, sql template, Drizzle adapter, 3-tier migrations, append-only DO migrations):
+  // core 8539, core/schema 4224, core/repo, runtime/repo, cli 5483.
+  { name: "@premierdev/core", dir: "core", platform: "browser", maxGzipBytes: 10_500, forbid: NO_EVAL },
   { name: "@premierdev/core/schema", dir: "core", entry: "src/schema.ts", platform: "browser", maxGzipBytes: 4_500, forbid: NO_EVAL },
+  { name: "@premierdev/core/repo", dir: "core", entry: "src/repo.ts", platform: "browser", maxGzipBytes: 5_200, forbid: NO_EVAL },
   // Measured 2026-12-10 after inline deflate-raw + streaming zip-bomb inflate (ADR-0007): 5590 B.
   { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 6_500, forbid: NO_EVAL },
   { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 3_100, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/channel", dir: "client", entry: "src/channel.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/stream", dir: "client", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_250, forbid: NO_EVAL },
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 88_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 99_500, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
   // Measured 2026-12-10/11: crypto 8370, spillover 9234, otel 1560, channel 10766, stream 3853.
   { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_900, forbid: NO_EVAL },
@@ -44,8 +45,9 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/otel", dir: "runtime", entry: "src/otel.ts", platform: "browser", maxGzipBytes: 1_800, forbid: NO_EVAL },
   { name: "@premierdev/runtime/channel", dir: "runtime", entry: "src/channel.ts", platform: "browser", maxGzipBytes: 12_500, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   { name: "@premierdev/runtime/stream", dir: "runtime", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 5_400, forbid: NO_EVAL },
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 66_000, forbid: ["PRAGMA user_version"] },
-  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 5_400, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/repo", dir: "runtime", entry: "src/repo.ts", platform: "browser", maxGzipBytes: 9_800, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 78_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 6_400, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
 ];

@@ -2,7 +2,11 @@
 // DO SQLite runtime schema and its versioned migrations (ADR-0010, ADR-0017)
 // Uses synchronous ctx.storage.kv("_premier:schema_watermark") - never unsupported DO SQLite pragmas!
 
+import { computeMigrationChainChecksum, REPO_LIMITS, type CompiledAppMigration } from "@premierdev/core";
+import { isReservedInternalName, tokenizeSqlite, type SqlToken } from "./repo.ts";
+
 export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
+export const APP_SCHEMA_WATERMARK_KEY = "_premier:app_schema_watermark";
 
 export interface DoStorageAdapter {
   kv: {
@@ -360,9 +364,308 @@ CREATE TABLE IF NOT EXISTS _premier_channel_tickets (
 CREATE INDEX IF NOT EXISTS idx_channel_tickets_exp
   ON _premier_channel_tickets (expires_at_ms);
 `),
+  // Migration #12: ADR-0017 declarative SQLite app migration checksum ledger (`_premier_schema_migrations`).
+  (s) =>
+    s.exec(`
+CREATE TABLE IF NOT EXISTS _premier_schema_migrations (
+  scope         TEXT    NOT NULL,
+  version       INTEGER NOT NULL,
+  name          TEXT    NOT NULL,
+  checksum      TEXT    NOT NULL,
+  applied_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (scope, version)
+) WITHOUT ROWID;
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;
+
+export interface AppSchemaWatermark {
+  readonly app: number;
+  readonly appChecksum: string;
+}
+
+const ALLOWED_MIGRATION_VERBS = new Set(["create", "alter", "drop", "insert", "update", "delete", "replace", "with"]);
+const FORBIDDEN_MIGRATION_VERBS = new Set([
+  "pragma",
+  "attach",
+  "detach",
+  "vacuum",
+  "reindex",
+  "begin",
+  "commit",
+  "rollback",
+  "savepoint",
+  "release",
+  "analyze",
+  "explain",
+]);
+
+/** Split a migration SQL body into discrete statements respecting `CREATE TRIGGER ... BEGIN ... END;` blocks. */
+const scFnCall = Function.prototype.call;
+const scDefineProp = Object.defineProperty;
+const scSetHas = /* @__PURE__ */ scFnCall.bind(Set.prototype.has) as <T>(s: ReadonlySet<T>, v: T) => boolean;
+const scStrStartsWith = /* @__PURE__ */ scFnCall.bind(String.prototype.startsWith) as (s: string, p: string) => boolean;
+const scCharCodeAt = /* @__PURE__ */ scFnCall.bind(String.prototype.charCodeAt) as (s: string, i: number) => number;
+const scIsInteger = Number.isInteger;
+const scAssign = Object.assign;
+
+function escapeDoubleQuotedIdent(name: string): string {
+  let out = "";
+  for (let i = 0; i < name.length; i++) {
+    const c = scCharCodeAt(name, i);
+    out += c === 34 ? '""' : name[i];
+  }
+  return out;
+}
+
+function scArrPush<T>(a: T[], v: T): number {
+  const len = a.length;
+  scDefineProp(a, len, { value: v, writable: true, enumerable: true, configurable: true });
+  return len + 1;
+}
+
+function scTokAt<T>(arr: readonly T[], idx: number): T | undefined {
+  return idx >= 0 && idx < arr.length ? arr[idx] : undefined;
+}
+
+function splitMigrationStatements(tokens: readonly SqlToken[]): SqlToken[][] {
+  const stmts: SqlToken[][] = [];
+  let cur: SqlToken[] = [];
+  let inTriggerBody = false;
+  let beginDepth = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (cur.length === 0 && t.kind === "punct" && t.value === ";") continue;
+    scArrPush(cur, t);
+    // Detect `CREATE [TEMP] TRIGGER ... BEGIN ... END`
+    if (
+      !inTriggerBody &&
+      cur.length >= 2 &&
+      cur[0].kind === "word" &&
+      cur[0].value === "create" &&
+      t.kind === "word" &&
+      t.value === "trigger"
+    ) {
+      inTriggerBody = true;
+    }
+    if (inTriggerBody && t.kind === "word" && t.value === "begin") {
+      beginDepth++;
+    } else if (inTriggerBody && t.kind === "word" && t.value === "end" && beginDepth > 0) {
+      beginDepth--;
+      if (beginDepth === 0) inTriggerBody = false;
+    } else if (!inTriggerBody && t.kind === "punct" && t.value === ";") {
+      scArrPush(stmts, cur);
+      cur = [];
+    }
+  }
+  if (cur.length > 0) scArrPush(stmts, cur);
+  return stmts;
+}
+
+function validateAppMigrationDdl(m: CompiledAppMigration): void {
+  const tokens = tokenizeSqlite(m.sql);
+  const stmts = splitMigrationStatements(tokens);
+  if (stmts.length === 0) {
+    throw scAssign(
+      new Error(`PREMIER_E506: Migration v${m.version} ("${m.name}") contains no SQL statements`),
+      { code: "PREMIER_E506" },
+    );
+  }
+  for (let si = 0; si < stmts.length; si++) {
+    const stmt = stmts[si];
+    const first = scTokAt(stmt, 0);
+    const verb = first?.kind === "word" ? first.value : "";
+    if (!verb || scSetHas(FORBIDDEN_MIGRATION_VERBS, verb) || !scSetHas(ALLOWED_MIGRATION_VERBS, verb)) {
+      throw scAssign(
+        new Error(
+          `PREMIER_E506: Migration v${m.version} ("${m.name}") contains forbidden SQL statement "${verb.toUpperCase() || "UNKNOWN"}" (ADR-0017 §2.3)`,
+        ),
+        { code: "PREMIER_E506" },
+      );
+    }
+    // Reject `CREATE TEMP / TEMPORARY ...` and `CREATE TABLE temp.*`
+    if (verb === "create") {
+      const second = scTokAt(stmt, 1);
+      if (second?.kind === "word" && (second.value === "temp" || second.value === "temporary")) {
+        throw scAssign(
+          new Error(`PREMIER_E506: Migration v${m.version} ("${m.name}") cannot create TEMP/TEMPORARY objects in DO SQLite`),
+          { code: "PREMIER_E506" },
+        );
+      }
+    }
+    // Scan every token in the statement (including inside triggers, CTAS, DROP, DELETE, UPDATE, single-quoted table names!)
+    let isTrigger = false;
+    if (verb === "create") {
+      for (let ti = 0; ti < stmt.length; ti++) {
+        if (stmt[ti].kind === "word" && stmt[ti].value === "trigger") {
+          isTrigger = true;
+          break;
+        }
+      }
+    }
+    for (let i = 0; i < stmt.length; i++) {
+      const t = stmt[i];
+      if (t.kind === "word" || t.kind === "ident") {
+        if (isReservedInternalName(t.value)) {
+          throw scAssign(
+            new Error(
+              `PREMIER_E303: Migration v${m.version} ("${m.name}") cannot access or modify internal identifier "${t.value}"`,
+            ),
+            { code: "PREMIER_E303" },
+          );
+        }
+        if (t.value === "load_extension" || scStrStartsWith(t.value, "pragma_")) {
+          throw scAssign(
+            new Error(`PREMIER_E506: Migration v${m.version} ("${m.name}") uses forbidden function "${t.value}"`),
+            { code: "PREMIER_E506" },
+          );
+        }
+        // Reject schema-qualified `temp.*` or attached schemas
+        const nextTok = scTokAt(stmt, i + 1);
+        if (nextTok?.kind === "punct" && nextTok.value === "." && (t.value === "temp" || isReservedInternalName(t.value))) {
+          throw scAssign(
+            new Error(
+              `${t.value === "temp" ? "PREMIER_E506" : "PREMIER_E303"}: Migration v${m.version} ("${m.name}") uses forbidden schema "${t.value}"`,
+            ),
+            { code: t.value === "temp" ? "PREMIER_E506" : "PREMIER_E303" },
+          );
+        }
+        // Reject transaction/PRAGMA/ATTACH verbs even inside multi-clause bodies (except BEGIN/END inside CREATE TRIGGER)
+        if (t.kind === "word" && scSetHas(FORBIDDEN_MIGRATION_VERBS, t.value)) {
+          if (isTrigger && t.value === "begin") continue;
+          if (t.value === "pragma" || t.value === "attach" || t.value === "detach" || t.value === "vacuum" || t.value === "reindex" || t.value === "begin" || t.value === "commit" || t.value === "rollback" || t.value === "savepoint" || t.value === "release") {
+            throw scAssign(
+              new Error(`PREMIER_E506: Migration v${m.version} ("${m.name}") contains forbidden keyword "${t.value.toUpperCase()}"`),
+              { code: "PREMIER_E506" },
+            );
+          }
+        }
+      }
+      // Guard single-quoted table/object names everywhere SQLite accepts them (`main.'_premier_steps'`,
+      // `ON '_premier_steps'`, `RENAME TO '_premier_evil'`, comma-joins `, '_premier_steps'`, `FROM/JOIN/INTO/UPDATE/TABLE/...`)!
+      if (t.kind === "string" && isReservedInternalName(t.value)) {
+        const prev = scTokAt(stmt, i - 1);
+        if (
+          (prev?.kind === "punct" && (prev.value === "." || prev.value === ",")) ||
+          (prev?.kind === "word" &&
+            (prev.value === "from" ||
+              prev.value === "join" ||
+              prev.value === "into" ||
+              prev.value === "update" ||
+              prev.value === "table" ||
+              prev.value === "index" ||
+              prev.value === "view" ||
+              prev.value === "trigger" ||
+              prev.value === "exists" ||
+              prev.value === "on" ||
+              prev.value === "to" ||
+              prev.value === "rename" ||
+              prev.value === "references"))
+        ) {
+          throw scAssign(
+            new Error(`PREMIER_E303: Migration v${m.version} ("${m.name}") cannot touch internal table "${t.value}"`),
+            { code: "PREMIER_E303" },
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 3-Tier Zero-Waste App Schema Migration Engine backed by synchronous `ctx.storage.kv` (ADR-0017 §2.3):
+ * - Tier 1 (Cold Boot, Already Migrated): single `kv.get` -> 1 rowsRead, 0 rowsWritten, 0 SQL parses.
+ * - Tier 2 (Fresh / Upgrade): verifies host downgrade (`PREMIER_E513`) & historical checksum immutability (`PREMIER_E512`),
+ *   applies pending DDL inside one `transactionSync`, enforces 100-column DO SQLite cap (`PREMIER_E515`), updates watermark
+ *   atomically, and runs `PRAGMA optimize` ONLY when DDL actually changed.
+ */
+export function ensureAppSchema(
+  storage: DoStorageAdapter,
+  migrations: readonly CompiledAppMigration[],
+  nowMs: number = Date.now(),
+): { applied: number; tier: 1 | 2 } {
+  const expectedChain = computeMigrationChainChecksum(migrations);
+  const rawWm = storage.kv.get(APP_SCHEMA_WATERMARK_KEY) as AppSchemaWatermark | undefined;
+  const currentApp = rawWm?.app ?? 0;
+  if (!scIsInteger(currentApp) || currentApp < 0) {
+    throw Object.assign(new Error(`PREMIER_E_SCHEMA_WATERMARK: unreadable app schema version ${String(currentApp)}`), {
+      code: "PREMIER_E_SCHEMA_WATERMARK",
+    });
+  }
+  // Host downgrade guard (ADR-0017 §2.3 -> PREMIER_E513)
+  if (currentApp > migrations.length) {
+    throw Object.assign(
+      new Error(`PREMIER_E513: DO app schema is at version ${currentApp}, but this host build only knows up to ${migrations.length}`),
+      { code: "PREMIER_E513" },
+    );
+  }
+  // Tier 1 cold-boot fast path: 1 kv.get, 0 SQL queries, 0 writes!
+  if (currentApp === migrations.length && (currentApp === 0 || rawWm?.appChecksum === expectedChain)) {
+    return { applied: 0, tier: 1 };
+  }
+
+  let applied = 0;
+  storage.transactionSync(() => {
+    // Verify historical checksum immutability (`PREMIER_E512`)
+    const history = storage.all(
+      `SELECT version, name, checksum FROM _premier_schema_migrations WHERE scope = 'app' ORDER BY version ASC`,
+    );
+    for (let hi = 0; hi < history.length; hi++) {
+      const row = history[hi];
+      const v = Number(row.version);
+      const expected = scTokAt(migrations, v - 1);
+      if (!expected || expected.checksum !== String(row.checksum)) {
+        throw scAssign(
+          new Error(
+            `PREMIER_E512: Historical migration v${v} ("${String(row.name)}") checksum drifted (stored=${String(row.checksum)}, host=${expected?.checksum ?? "missing"})`,
+          ),
+          { code: "PREMIER_E512" },
+        );
+      }
+    }
+    if (currentApp === migrations.length && rawWm?.appChecksum !== expectedChain) {
+      throw scAssign(
+        new Error(`PREMIER_E512: App schema watermark checksum mismatch at v${currentApp}`),
+        { code: "PREMIER_E512" },
+      );
+    }
+
+    for (let i = currentApp; i < migrations.length; i++) {
+      const m = migrations[i];
+      validateAppMigrationDdl(m);
+      storage.exec(m.sql);
+      // Enforce Cloudflare DO SQLite 100 columns/table cap (`PREMIER_E515`) — escape `_` wildcards properly!
+      const userTables = storage.all(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_premier\\_%' ESCAPE '\\' AND name NOT LIKE '\\_\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`,
+      );
+      for (let ti = 0; ti < userTables.length; ti++) {
+        const tbl = userTables[ti];
+        const tname = String(tbl.name);
+        const cols = storage.all(`PRAGMA table_info("${escapeDoubleQuotedIdent(tname)}")`);
+        if (cols.length > REPO_LIMITS.maxColumnsPerTable) {
+          throw scAssign(
+            new Error(`PREMIER_E515: Table "${tname}" has ${cols.length} columns (Cloudflare DO SQLite limit is ${REPO_LIMITS.maxColumnsPerTable})`),
+            { code: "PREMIER_E515" },
+          );
+        }
+      }
+      storage.run(
+        `INSERT INTO _premier_schema_migrations (scope, version, name, checksum, applied_at_ms) VALUES ('app', ?, ?, ?, ?)`,
+        [m.version, m.name, m.checksum, nowMs],
+      );
+      applied++;
+    }
+    storage.kv.put(APP_SCHEMA_WATERMARK_KEY, { app: migrations.length, appChecksum: expectedChain } satisfies AppSchemaWatermark);
+  });
+
+  if (applied > 0) {
+    // Run PRAGMA optimize ONLY when DDL actually changed (ADR-0017 §2.3)
+    storage.exec(`PRAGMA optimize`);
+  }
+  return { applied, tier: 2 };
+}
 
 /** Bring the database up to `migrations.length`: the missing steps run in order in one transaction. Returns whether any ran. */
 export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: readonly Migration[] = MIGRATIONS): boolean {

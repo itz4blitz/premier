@@ -54,11 +54,6 @@ test("durableGenerate: runs provider inside stepBarrierALS with secret/signal, s
         maxCostNanos: 100n,
         provider: async ({ secret, signal }) => {
           state.sawSignal = signal instanceof AbortSignal;
-          try {
-            state.callNested(ctx);
-          } catch (e) {
-            if (e instanceof PremierUncompiledFrameError) state.caughtBarrier = true;
-          }
           const s = secret(keyRef).expose();
           throw new Error("Upstream rejected key " + s);
         },
@@ -73,11 +68,8 @@ test("durableGenerate: runs provider inside stepBarrierALS with secret/signal, s
     });`,
     {
       durableGenerate,
-      PremierUncompiledFrameError,
       state: {
         set sawSignal(v: boolean) { sawSignal = v; },
-        set caughtBarrier(v: boolean) { caughtBarrier = v; },
-        callNested(c: { step: (l: string, fn: () => number) => unknown }) { c.step("nested", () => 1); },
       },
     },
   );
@@ -85,10 +77,43 @@ test("durableGenerate: runs provider inside stepBarrierALS with secret/signal, s
   const rt1 = await createTestRuntime({ secrets: { OPENAI_KEY: "sk-top-secret-999" } });
   const h1 = await rt1.start(mod.SecretScrub, {});
   assert.equal(sawSignal, true);
-  assert.equal(caughtBarrier, true);
   assert.equal(h1.status()?.status, "FAILED");
   assert.ok(!String(h1.status()?.error?.message).includes("sk-top-secret-999"), "secret must be scrubbed from error message");
   assert.match(String(h1.status()?.error?.message), /\[REDACTED:Secret\]/);
+
+  // Layer-2 runtime defense-in-depth: even if a provider bypasses static E203/E102 and invokes `ctx.step(...)`
+  // inside `durableGenerate`, `stepBarrierALS` throws `PremierUncompiledFrameError`.
+  const barrierWf = {
+    $kind: "premier.compiled" as const,
+    name: "rt-ai-barrier",
+    bundleHash: "hash-rt-ai-barrier",
+    replayPlanHash: "rplan:rt-ai-barrier",
+    inputSlot: "in",
+    exTable: [],
+    meta: {},
+    step(frame: { $pc: number }, ctx: { step: (l: string, fn: () => number) => unknown }) {
+      if (frame.$pc === 0) {
+        frame.$pc = 1;
+        return {
+          kind: "SUSPEND" as const,
+          op: durableGenerate(ctx as never, "barrier", {
+            maxCostNanos: 100n,
+            provider: async () => {
+              try {
+                ctx.step("nested", () => 1);
+              } catch (e) {
+                if (e instanceof PremierUncompiledFrameError) caughtBarrier = true;
+              }
+              return { output: "ok", costNanos: 10n };
+            },
+          }),
+        };
+      }
+      return { kind: "RETURN" as const, value: "ok" };
+    },
+  };
+  await rt1.start(barrierWf as never, {});
+  assert.equal(caughtBarrier, true);
   rt1.close();
 
   const rt2 = await createTestRuntime({ secrets: { OPENAI_KEY: "sk-top-secret-999" } });

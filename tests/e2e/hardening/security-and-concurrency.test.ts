@@ -35,7 +35,7 @@ const COMPILER_BIN = resolveCompilerBinary();
 const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "premier-hardening-"));
 
 let modSeq = 0;
-async function compileTs(source: string, exportName: string, preamble = ""): Promise<CompiledWorkflow> {
+async function compileTsMod(source: string, preamble = ""): Promise<Record<string, any>> {
   const id = ++modSeq;
   const srcPath = path.join(TMP_DIR, `h_${id}.ts`);
   const outPath = path.join(TMP_DIR, `h_${id}.compiled.ts`);
@@ -43,65 +43,20 @@ async function compileTs(source: string, exportName: string, preamble = ""): Pro
   // source (placed last, keeping line numbers) and the output is loaded exactly as emitted.
   fs.writeFileSync(srcPath, `${source}\n${preamble}\n`, "utf8");
   execFileSync(COMPILER_BIN, ["compile", srcPath, "--out", outPath], { cwd: ROOT, stdio: "pipe" });
-  const mod = (await import(pathToFileURL(outPath).href)) as Record<string, CompiledWorkflow>;
-  return mod[exportName];
+  return (await import(pathToFileURL(outPath).href)) as Record<string, any>;
+}
+
+async function compileTs(source: string, exportName: string, preamble = ""): Promise<CompiledWorkflow> {
+  const mod = await compileTsMod(source, preamble);
+  return mod[exportName] as CompiledWorkflow;
 }
 
 test("Compiler + Runtime: SymbolId shadowing, for..of, switch fallthrough, destructuring, short-circuit &&, and try-return + durable finally", async () => {
   let neverCalled = 0;
   let finallyRan = 0;
-  const wf = await compileTs(
+  const modTracked = await compileTsMod(
     `
-    export const RichControl = premier.durable({ name: "rich-control" }, async (ctx, req) => {
-      const e = "outer-preserved";
-      const { base, bonus = 5, ...extra } = await ctx.step("load", () => ({ base: req.n, tag: "ok" }));
-      const [first, ...rest] = await ctx.step("pair", () => [10, 2, 3, 4]);
-      let total = base + bonus + first;
-
-      for (const x of rest) {
-        if (x === 3) continue;
-        const v = await ctx.step("add", () => x * 10);
-        total = total + v;
-      }
-
-      // Short-circuit MUST skip ctx.step when LHS is falsy
-      const skipped = false && (await ctx.step("must-not-run", () => { neverCalled++; return 999; }));
-
-      // Switch with mid-positioned default and fallthrough across step
-      let swOut = "";
-      switch (req.mode) {
-        default:
-          swOut = "default";
-          break;
-        case "a":
-          swOut = swOut + (await ctx.step("sw-a", () => "A"));
-        case "b":
-          swOut = swOut + (await ctx.step("sw-b", () => "B"));
-          break;
-      }
-
-      // Shadowed catch(e) MUST NOT clobber outer \`e\`
-      let caughtMsg = "";
-      try {
-        throw new Error("inner-boom");
-      } catch (e) {
-        caughtMsg = await ctx.step("catch-step", () => e.message);
-      }
-
-      // try { return } finally { await ctx.step(...) } MUST run finally before returning!
-      try {
-        return { e, total, extra, skipped, swOut, caughtMsg };
-      } finally {
-        await ctx.step("fin-step", () => { finallyRan++; return "cleaned"; });
-      }
-    });
-    `,
-    "RichControl",
-    `globalThis.__hTrack = { never: () => {}, fin: () => {} };`,
-  );
-  // Compile with clean side-effect tracking via shared global hooks
-  const wfTracked = await compileTs(
-    `
+    export const hooks: { never?: () => number; fin?: () => string } = {};
     export const RichControl2 = premier.durable({ name: "rich-control-2" }, async (ctx, req) => {
       const e = "outer-preserved";
       const { base, bonus = 5, ...extra } = await ctx.step("load", () => ({ base: req.n, tag: "ok" }));
@@ -112,7 +67,7 @@ test("Compiler + Runtime: SymbolId shadowing, for..of, switch fallthrough, destr
         const v = await ctx.step("add", () => x * 10);
         total = total + v;
       }
-      const skipped = false && (await ctx.step("must-not-run", () => globalThis.__hNever()));
+      const skipped = false && (await ctx.step("must-not-run", () => hooks.never!()));
       let swOut = "";
       switch (req.mode) {
         default:
@@ -133,15 +88,14 @@ test("Compiler + Runtime: SymbolId shadowing, for..of, switch fallthrough, destr
       try {
         return { e, total, extra, skipped, swOut, caughtMsg };
       } finally {
-        await ctx.step("fin-step", () => globalThis.__hFin());
+        await ctx.step("fin-step", () => hooks.fin!());
       }
     });
     `,
-    "RichControl2",
   );
-  void wf;
-  (globalThis as Record<string, unknown>).__hNever = () => { neverCalled++; return 999; };
-  (globalThis as Record<string, unknown>).__hFin = () => { finallyRan++; return "cleaned"; };
+  const wfTracked = modTracked.RichControl2 as CompiledWorkflow;
+  modTracked.hooks.never = () => { neverCalled++; return 999; };
+  modTracked.hooks.fin = () => { finallyRan++; return "cleaned"; };
 
   const rt = await createTestRuntime();
   try {
@@ -167,17 +121,18 @@ test("True concurrent ctx.all, ctx.race, and bounded ctx.map with deterministic 
   let maxInFlight = 0;
   let curInFlight = 0;
 
-  const allFailWf = await compileTs(
+  const allFailMod = await compileTsMod(
     `
+    export const hooks: { record?: (s: string) => void } = {};
     export const AllFail = premier.durable({ name: "all-fail" }, async (ctx) => {
       await ctx.all([
         ctx.step("slow-a", {
           run: async () => { await new Promise((r) => setTimeout(r, 35)); return "A"; },
-          compensate: () => globalThis.__unwindLog.push("comp-0"),
+          compensate: () => hooks.record!("comp-0"),
         }),
         ctx.step("fast-b", {
           run: async () => { await new Promise((r) => setTimeout(r, 5)); return "B"; },
-          compensate: () => globalThis.__unwindLog.push("comp-1"),
+          compensate: () => hooks.record!("comp-1"),
         }),
         ctx.step("fail-c", async () => {
           await new Promise((r) => setTimeout(r, 50));
@@ -187,9 +142,9 @@ test("True concurrent ctx.all, ctx.race, and bounded ctx.map with deterministic 
       return "unreachable";
     });
     `,
-    "AllFail",
   );
-  (globalThis as Record<string, unknown>).__unwindLog = unwindOrder;
+  allFailMod.hooks.record = (s: string) => unwindOrder.push(s);
+  const allFailWf = allFailMod.AllFail as CompiledWorkflow;
 
   const rt1 = await createTestRuntime();
   try {
@@ -203,22 +158,22 @@ test("True concurrent ctx.all, ctx.race, and bounded ctx.map with deterministic 
 
   // ctx.race persists winner across eviction even when latencies invert
   let raceRound = 0;
-  (globalThis as Record<string, unknown>).__raceDelay = (branch: number) =>
-    raceRound === 0 ? (branch === 0 ? 5 : 40) : (branch === 0 ? 40 : 5);
-
-  const raceWf = await compileTs(
+  const raceMod = await compileTsMod(
     `
+    export const hooks: { delay?: (b: number) => number } = {};
     export const RaceWf = premier.durable({ name: "race-wf" }, async (ctx) => {
       const winner = await ctx.race([
-        ctx.step("r0", async () => { await new Promise((r) => setTimeout(r, globalThis.__raceDelay(0))); return "win-0"; }),
-        ctx.step("r1", async () => { await new Promise((r) => setTimeout(r, globalThis.__raceDelay(1))); return "win-1"; }),
+        ctx.step("r0", async () => { await new Promise((r) => setTimeout(r, hooks.delay!(0))); return "win-0"; }),
+        ctx.step("r1", async () => { await new Promise((r) => setTimeout(r, hooks.delay!(1))); return "win-1"; }),
       ]);
       await ctx.sleep("pause", "1s");
       return winner;
     });
     `,
-    "RaceWf",
   );
+  raceMod.hooks.delay = (branch: number) =>
+    raceRound === 0 ? (branch === 0 ? 5 : 40) : (branch === 0 ? 40 : 5);
+  const raceWf = raceMod.RaceWf as CompiledWorkflow;
 
   const rt2 = await createTestRuntime();
   try {
@@ -232,21 +187,22 @@ test("True concurrent ctx.all, ctx.race, and bounded ctx.map with deterministic 
   }
 
   // Bounded ctx.map({ concurrency: 2 })
-  (globalThis as Record<string, unknown>).__mapWork = async (n: number) => {
+  const mapMod = await compileTsMod(
+    `
+    export const hooks: { work?: (n: number) => Promise<number> } = {};
+    export const MapWf = premier.durable({ name: "map-wf" }, async (ctx, items) => {
+      return await ctx.map(items, (item, idx) => ctx.step("m-" + idx, () => hooks.work!(item)), { concurrency: 2 });
+    });
+    `,
+  );
+  mapMod.hooks.work = async (n: number) => {
     curInFlight++;
     if (curInFlight > maxInFlight) maxInFlight = curInFlight;
     await new Promise((r) => setTimeout(r, 15));
     curInFlight--;
     return n * 3;
   };
-  const mapWf = await compileTs(
-    `
-    export const MapWf = premier.durable({ name: "map-wf" }, async (ctx, items) => {
-      return await ctx.map(items, (item, idx) => ctx.step("m-" + idx, () => globalThis.__mapWork(item)), { concurrency: 2 });
-    });
-    `,
-    "MapWf",
-  );
+  const mapWf = mapMod.MapWf as CompiledWorkflow;
 
   const rt3 = await createTestRuntime();
   try {
@@ -397,17 +353,18 @@ test("Purity Guard (PREMIER_E231 static + PREMIER_E221 runtime): Mutating outer 
   );
 
   // 2. Indirect deep nested mutation bypassing static AST is caught on live run by deep CDE PREMIER_E221!
-  (globalThis as Record<string, unknown>).__sneakyMutate = (obj: { nested: number[] }) => { obj.nested[0] = 999; return "mutated"; };
-  const impureWf = await compileTs(
+  const impureMod = await compileTsMod(
     `
+    export const hooks: { sneaky?: (obj: { nested: number[] }) => string } = {};
     export const ImpureRuntime = premier.durable({ name: "impure-runtime" }, async (ctx) => {
       const state = { nested: [1, 2] };
-      await ctx.step("bad", () => globalThis.__sneakyMutate(state));
+      await ctx.step("bad", () => hooks.sneaky!(state));
       return state;
     });
     `,
-    "ImpureRuntime",
   );
+  impureMod.hooks.sneaky = (obj: { nested: number[] }) => { obj.nested[0] = 999; return "mutated"; };
+  const impureWf = impureMod.ImpureRuntime as CompiledWorkflow;
   // 3. R29A #4 & #5 regressions: module `const cache = new Map()` mutation (E202) + step-local alias mutation (E231)!
   await assert.rejects(
     () =>

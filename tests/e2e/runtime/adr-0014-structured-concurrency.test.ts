@@ -6,10 +6,10 @@ import { createInMemoryBlobStore } from "../../../packages/runtime/src/index.ts"
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { compileSource } from "../compiler/harness.ts";
 
-async function compileOrFail(src: string) {
+async function compileOrFail(src: string): Promise<Record<string, any>> {
   const { mod, envelope } = await compileSource(src);
   assert.ok(mod, `compileSource failed: ${JSON.stringify(envelope.diagnostics)}`);
-  return mod;
+  return mod as Record<string, any>;
 }
 
 function childFiberCount(rt: Awaited<ReturnType<typeof createTestRuntime>>, executionId: string): number {
@@ -76,31 +76,30 @@ test("ADR-0014: ctx.race(waitEvent, sleep) — approval wins on day 2 and timeou
 });
 
 test("ADR-0014: ctx.all mixes step, sleep, and waitEvent across evictions; branch failure cancels siblings and runs LIFO compensations", async () => {
-  const g = globalThis as Record<string, unknown>;
   const log: string[] = [];
-  g.__adr14Log = log;
+  const mod = await compileOrFail(`
+    export const hooks: { log?: (s: string) => void } = {};
+    export const MixedAll = premier.durable({ name: "adr14-mixed-all" }, async (ctx) => {
+      return await ctx.all([
+        ctx.step("fast", () => { hooks.log!("fast"); return "F"; }),
+        ctx.sleep("nap", "1h"),
+        ctx.waitEvent("sig", "go"),
+      ]);
+    });
 
+    export const FailingAll = premier.durable({ name: "adr14-failing-all" }, async (ctx) => {
+      return await ctx.all([
+        ctx.step("charge", {
+          run: () => { hooks.log!("charge"); return "tx-1"; },
+          compensate: (tx) => { hooks.log!("refund:" + tx); },
+        }),
+        ctx.sleep("slow-sibling", "24h"),
+        ctx.waitEvent("fail-on-timeout", "never", { timeout: "10s" }),
+      ]);
+    });
+  `);
+  mod.hooks.log = (s: string) => log.push(s);
   try {
-    const mod = await compileOrFail(`
-      export const MixedAll = premier.durable({ name: "adr14-mixed-all" }, async (ctx) => {
-        return await ctx.all([
-          ctx.step("fast", () => { (globalThis as any).__adr14Log.push("fast"); return "F"; }),
-          ctx.sleep("nap", "1h"),
-          ctx.waitEvent("sig", "go"),
-        ]);
-      });
-
-      export const FailingAll = premier.durable({ name: "adr14-failing-all" }, async (ctx) => {
-        return await ctx.all([
-          ctx.step("charge", {
-            run: () => { (globalThis as any).__adr14Log.push("charge"); return "tx-1"; },
-            compensate: (tx) => { (globalThis as any).__adr14Log.push("refund:" + tx); },
-          }),
-          ctx.sleep("slow-sibling", "24h"),
-          ctx.waitEvent("fail-on-timeout", "never", { timeout: "10s" }),
-        ]);
-      });
-    `);
 
     // Happy path: fast executes once, event arrives at 30m, sleep finishes at 1h
     {
@@ -144,7 +143,7 @@ test("ADR-0014: ctx.all mixes step, sleep, and waitEvent across evictions; branc
       rt.close();
     }
   } finally {
-    delete g.__adr14Log;
+    log.length = 0;
   }
 });
 
@@ -189,49 +188,48 @@ test("ADR-0014: ctx.allSettled collects fulfilled and rejected branches across e
 });
 
 test("ADR-0014: ctx.any ignores early rejections until a branch fulfills, settles loser compensations, and throws AggregateError if all fail", async () => {
-  const g = globalThis as Record<string, unknown>;
   const log: string[] = [];
-  g.__adr14AnyLog = log;
+  const mod = await compileOrFail(`
+    export const hooks: { log?: (s: string) => void } = {};
+    export const AnyWin = premier.durable({ name: "adr14-any-win" }, async (ctx) => {
+      return await ctx.any([
+        ctx.step("primary-fail", () => { throw new Error("primary down"); }),
+        ctx.waitEvent("backup", "backup-ready"),
+        ctx.sleep("never", "10d"),
+      ]);
+    });
 
+    export const AnyAllFail = premier.durable({ name: "adr14-any-all-fail" }, async (ctx) => {
+      try {
+        return await ctx.any([
+          ctx.step("e1", () => { throw new Error("first-err"); }),
+          ctx.waitEvent("e2", "never", { timeout: "3s" }),
+        ]);
+      } catch (err) {
+        const agg = err as AggregateError;
+        return {
+          name: agg.name,
+          count: agg.errors.length,
+          messages: agg.errors.map((e: Error) => e.message),
+        };
+      }
+    });
+
+    export const AnyLoserComp = premier.durable({ name: "adr14-any-loser-comp" }, async (ctx) => {
+      return await ctx.any([
+        ctx.all([
+          ctx.step("reserve", {
+            run: () => { hooks.log!("reserve"); return "r1"; },
+            compensate: (r) => { hooks.log!("release:" + r); },
+          }),
+          ctx.sleep("slow-confirm", "1h"),
+        ]),
+        ctx.sleep("fast-fallback", "5s"),
+      ]);
+    });
+  `);
+  mod.hooks.log = (s: string) => log.push(s);
   try {
-    const mod = await compileOrFail(`
-      export const AnyWin = premier.durable({ name: "adr14-any-win" }, async (ctx) => {
-        return await ctx.any([
-          ctx.step("primary-fail", () => { throw new Error("primary down"); }),
-          ctx.waitEvent("backup", "backup-ready"),
-          ctx.sleep("never", "10d"),
-        ]);
-      });
-
-      export const AnyAllFail = premier.durable({ name: "adr14-any-all-fail" }, async (ctx) => {
-        try {
-          return await ctx.any([
-            ctx.step("e1", () => { throw new Error("first-err"); }),
-            ctx.waitEvent("e2", "never", { timeout: "3s" }),
-          ]);
-        } catch (err) {
-          const agg = err as AggregateError;
-          return {
-            name: agg.name,
-            count: agg.errors.length,
-            messages: agg.errors.map((e: Error) => e.message),
-          };
-        }
-      });
-
-      export const AnyLoserComp = premier.durable({ name: "adr14-any-loser-comp" }, async (ctx) => {
-        return await ctx.any([
-          ctx.all([
-            ctx.step("reserve", {
-              run: () => { (globalThis as any).__adr14AnyLog.push("reserve"); return "r1"; },
-              compensate: (r) => { (globalThis as any).__adr14AnyLog.push("release:" + r); },
-            }),
-            ctx.sleep("slow-confirm", "1h"),
-          ]),
-          ctx.sleep("fast-fallback", "5s"),
-        ]);
-      });
-    `);
 
     // AnyWin: primary fails immediately, backup event wins after eviction
     {
@@ -279,7 +277,7 @@ test("ADR-0014: ctx.any ignores early rejections until a branch fulfills, settle
       rt.close();
     }
   } finally {
-    delete g.__adr14AnyLog;
+    log.length = 0;
   }
 });
 
@@ -346,39 +344,38 @@ test("ADR-0014: ctx.map enforces sliding-window concurrency with durable sleeps 
 });
 
 test("ADR-0014: ctx.retry durable supervisor runs fresh child fiber per attempt with exponential backoff across evictions and respects retryIf", async () => {
-  const g = globalThis as Record<string, unknown>;
   const attempts: number[] = [];
-  g.__adr14RetryAttempts = attempts;
+  const mod = await compileOrFail(`
+    export const hooks: { attempt?: (a: number) => void } = {};
+    export const RetrySupervisor = premier.durable({ name: "adr14-retry" }, async (ctx) => {
+      return await ctx.retry(
+        { maxAttempts: 4, backoffMs: 1000, backoffMultiplier: 2 },
+        (attempt) =>
+          ctx.step("call", () => {
+            hooks.attempt!(attempt);
+            if (attempt < 3) throw new Error("fail-" + attempt);
+            return "ok-on-" + attempt;
+          }),
+      );
+    });
 
+    export const RetryStopEarly = premier.durable({ name: "adr14-retry-if" }, async (ctx) => {
+      return await ctx.retry(
+        {
+          maxAttempts: 5,
+          backoffMs: 1000,
+          retryIf: (err) => !(err as Error).message.includes("fatal"),
+        },
+        (attempt) =>
+          ctx.step("call", () => {
+            hooks.attempt!(attempt);
+            throw new Error(attempt === 2 ? "fatal-stop" : "transient");
+          }),
+      );
+    });
+  `);
+  mod.hooks.attempt = (a: number) => attempts.push(a);
   try {
-    const mod = await compileOrFail(`
-      export const RetrySupervisor = premier.durable({ name: "adr14-retry" }, async (ctx) => {
-        return await ctx.retry(
-          { maxAttempts: 4, backoffMs: 1000, backoffMultiplier: 2 },
-          (attempt) =>
-            ctx.step("call", () => {
-              (globalThis as any).__adr14RetryAttempts.push(attempt);
-              if (attempt < 3) throw new Error("fail-" + attempt);
-              return "ok-on-" + attempt;
-            }),
-        );
-      });
-
-      export const RetryStopEarly = premier.durable({ name: "adr14-retry-if" }, async (ctx) => {
-        return await ctx.retry(
-          {
-            maxAttempts: 5,
-            backoffMs: 1000,
-            retryIf: (err) => !(err as Error).message.includes("fatal"),
-          },
-          (attempt) =>
-            ctx.step("call", () => {
-              (globalThis as any).__adr14RetryAttempts.push(attempt);
-              throw new Error(attempt === 2 ? "fatal-stop" : "transient");
-            }),
-        );
-      });
-    `);
 
     // Succeeds on attempt 3 with 1s then 2s backoff across evictions
     {
@@ -418,38 +415,37 @@ test("ADR-0014: ctx.retry durable supervisor runs fresh child fiber per attempt 
       rt.close();
     }
   } finally {
-    delete g.__adr14RetryAttempts;
+    attempts.length = 0;
   }
 });
 
 test("ADR-0014: nested combinators and requestCancel during Join clean up grandchild fibers, run finally, and unwind compensations", async () => {
-  const g = globalThis as Record<string, unknown>;
   const log: string[] = [];
-  g.__adr14CancelLog = log;
+  const mod = await compileOrFail(`
+    export const hooks: { log?: (s: string) => void } = {};
+    export const NestedRaceAll = premier.durable({ name: "adr14-nested" }, async (ctx) => {
+      return await ctx.race([
+        ctx.all([ctx.sleep("a", "10s"), ctx.sleep("b", "20s")]),
+        ctx.sleep("timeout", "15s"),
+      ]);
+    });
 
-  try {
-    const mod = await compileOrFail(`
-      export const NestedRaceAll = premier.durable({ name: "adr14-nested" }, async (ctx) => {
-        return await ctx.race([
-          ctx.all([ctx.sleep("a", "10s"), ctx.sleep("b", "20s")]),
-          ctx.sleep("timeout", "15s"),
+    export const CancelInJoin = premier.durable({ name: "adr14-cancel-join" }, async (ctx) => {
+      try {
+        await ctx.all([
+          ctx.step("charge", {
+            run: () => { hooks.log!("charge"); return "c1"; },
+            compensate: (c) => { hooks.log!("undo:" + c); },
+          }),
+          ctx.sleep("wait", "1h"),
         ]);
-      });
-
-      export const CancelInJoin = premier.durable({ name: "adr14-cancel-join" }, async (ctx) => {
-        try {
-          await ctx.all([
-            ctx.step("charge", {
-              run: () => { (globalThis as any).__adr14CancelLog.push("charge"); return "c1"; },
-              compensate: (c) => { (globalThis as any).__adr14CancelLog.push("undo:" + c); },
-            }),
-            ctx.sleep("wait", "1h"),
-          ]);
-        } finally {
-          await ctx.step("cleanup", () => { (globalThis as any).__adr14CancelLog.push("finally"); });
-        }
-      });
-    `);
+      } finally {
+        await ctx.step("cleanup", () => { hooks.log!("finally"); });
+      }
+    });
+  `);
+  mod.hooks.log = (s: string) => log.push(s);
+  try {
 
     // Nested race(all(10s, 20s), 15s): timeout wins at 15s and deletes all grandchild fibers
     {
@@ -489,19 +485,17 @@ test("ADR-0014: nested combinators and requestCancel during Join clean up grandc
       rt.close();
     }
   } finally {
-    delete g.__adr14CancelLog;
+    log.length = 0;
   }
 });
 
 test("ADR-0014 regressions: nested all/retry preserves child state, no lost wakeup on mid-turn event, concurrent same-name waitEvent preserves both payloads, race losers never steal events, and race settles on first failure", async () => {
-  const g = globalThis as Record<string, unknown>;
   let deliverHook: (() => void) | null = null;
   let retryCalls = 0;
-  g.__adr14DeliverMidTurn = () => deliverHook?.();
-  g.__adr14RetryCall = () => ++retryCalls;
 
   try {
     const mod = await compileOrFail(`
+      export const hooks: { retryCall?: () => number; deliverMidTurn?: () => void } = {};
       export const NestedSleeps = premier.durable({ name: "adr14-p0-1a" }, async (ctx) => {
         return await ctx.all([
           ctx.all([ctx.sleep("s1", "1s")]),
@@ -520,7 +514,7 @@ test("ADR-0014 regressions: nested all/retry preserves child state, no lost wake
         return await ctx.all([
           ctx.retry({ maxAttempts: 2, backoffMs: 1000 }, (a) =>
             ctx.step("r", () => {
-              const n = (globalThis as any).__adr14RetryCall();
+              const n = hooks.retryCall!();
               if (n === 1) throw new Error("try-again");
               return "retried:" + a;
             }),
@@ -534,7 +528,7 @@ test("ADR-0014 regressions: nested all/retry preserves child state, no lost wake
           ctx.waitEvent("wx", "x"),
           ctx.step("slow", async () => {
             await new Promise((r) => setTimeout(r, 15));
-            (globalThis as any).__adr14DeliverMidTurn();
+            hooks.deliverMidTurn!();
             return "step-done";
           }),
         ]);
@@ -573,8 +567,8 @@ test("ADR-0014 regressions: nested all/retry preserves child state, no lost wake
         );
       });
     `);
-
-    // P0-1A: nested all([all([sleep 1s]), all([sleep 2s])]) completes at 2s (no livelock)
+    mod.hooks.deliverMidTurn = () => deliverHook?.();
+    mod.hooks.retryCall = () => ++retryCalls;
     {
       const rt = await createTestRuntime();
       const h = await rt.start(mod.NestedSleeps, {});
@@ -698,8 +692,7 @@ test("ADR-0014 regressions: nested all/retry preserves child state, no lost wake
       rt.close();
     }
   } finally {
-    delete g.__adr14DeliverMidTurn;
-    delete g.__adr14RetryCall;
+    deliverHook = null;
   }
 });
 

@@ -25,6 +25,16 @@ export interface PremierCellConfig {
   jurisdiction?: "global" | "eu" | "fedramp";
 }
 
+/** Append-only Wrangler Durable Object SQLite/KV class migration tag (ADR-0017 §2.3). */
+export interface WranglerDoMigrationEntry {
+  tag: string;
+  new_sqlite_classes?: readonly string[];
+  new_classes?: readonly string[];
+  renamed_classes?: readonly { from: string; to: string }[];
+  deleted_classes?: readonly string[];
+  transferred_classes?: readonly { from: string; from_script: string; to: string }[];
+}
+
 export interface PremierBindingsConfig {
   r2?: Record<string, { bucketName: string; jurisdiction?: "eu" | "fedramp" }>;
   kv?: Record<string, { id: string }>;
@@ -48,6 +58,8 @@ export interface PremierConfig {
     allowedOrigins?: readonly string[];
   };
   cells?: readonly PremierCellConfig[];
+  /** Explicit append-only Wrangler Durable Object `migrations` tags (historical tags are immutable; `PREMIER_E516`). */
+  doMigrations?: readonly WranglerDoMigrationEntry[];
   actors?: {
     codeUpdateStrategy?: "strict-pin" | "rolling";
   };
@@ -151,6 +163,134 @@ export interface SynthesizeOptions {
   projectRoot?: string;
   /** Compiled cell artifacts emitted by `premier build` to wire into `.premier/generated/cells.ts`. */
   compiledCells?: readonly { className: string; entry: string; outPath: string }[];
+  /** Previously deployed/synthesized DO migrations history used to enforce append-only immutability (`PREMIER_E516`). */
+  previousDoMigrations?: readonly WranglerDoMigrationEntry[];
+}
+
+function canonicalMigrationEntry(e: WranglerDoMigrationEntry): string {
+  return JSON.stringify({
+    tag: e.tag,
+    new_sqlite_classes: e.new_sqlite_classes?.length ? [...e.new_sqlite_classes] : undefined,
+    new_classes: e.new_classes?.length ? [...e.new_classes] : undefined,
+    renamed_classes: e.renamed_classes?.length ? e.renamed_classes.map((r) => ({ from: r.from, to: r.to })) : undefined,
+    deleted_classes: e.deleted_classes?.length ? [...e.deleted_classes] : undefined,
+    transferred_classes: e.transferred_classes?.length
+      ? e.transferred_classes.map((t) => ({ from: t.from, from_script: t.from_script, to: t.to }))
+      : undefined,
+  });
+}
+
+function cloneMigrationEntry(e: WranglerDoMigrationEntry): WranglerDoMigrationEntry {
+  return {
+    tag: e.tag,
+    ...(e.new_sqlite_classes?.length ? { new_sqlite_classes: [...e.new_sqlite_classes] } : {}),
+    ...(e.new_classes?.length ? { new_classes: [...e.new_classes] } : {}),
+    ...(e.renamed_classes?.length ? { renamed_classes: e.renamed_classes.map((r) => ({ from: r.from, to: r.to })) } : {}),
+    ...(e.deleted_classes?.length ? { deleted_classes: [...e.deleted_classes] } : {}),
+    ...(e.transferred_classes?.length
+      ? { transferred_classes: e.transferred_classes.map((t) => ({ from: t.from, from_script: t.from_script, to: t.to })) }
+      : {}),
+  };
+}
+
+function migrationError(message: string): Error & { code: string; exitCode: number } {
+  return Object.assign(new Error(`PREMIER_E516: ${message}`), {
+    code: "PREMIER_E516",
+    exitCode: 3,
+  });
+}
+
+/**
+ * Synthesize and validate append-only Cloudflare Durable Object `migrations` tags (ADR-0017 §2.3).
+ * Refuses any mutation, reordering, or deletion of historical tags (`PREMIER_E516`).
+ */
+export function synthesizeAppendOnlyDoMigrations(
+  cells: readonly PremierCellConfig[],
+  configured?: readonly WranglerDoMigrationEntry[],
+  previous?: readonly WranglerDoMigrationEntry[],
+): WranglerDoMigrationEntry[] {
+  const base: WranglerDoMigrationEntry[] = configured
+    ? configured.map(cloneMigrationEntry)
+    : previous
+      ? previous.map(cloneMigrationEntry)
+      : [];
+
+  // Validate tag uniqueness and valid class identifiers
+  const seenTags = new Set<string>();
+  const activeClasses = new Set<string>();
+  for (const entry of base) {
+    if (!entry.tag || typeof entry.tag !== "string") {
+      throw migrationError("Every DO migration entry must have a non-empty string tag");
+    }
+    if (seenTags.has(entry.tag)) {
+      throw migrationError(`Duplicate DO migration tag "${entry.tag}"`);
+    }
+    seenTags.add(entry.tag);
+    for (const cls of [...(entry.new_sqlite_classes ?? []), ...(entry.new_classes ?? [])]) {
+      if (!JS_IDENT.test(cls)) throw migrationError(`Invalid class name "${cls}" in migration tag "${entry.tag}"`);
+      if (activeClasses.has(cls)) throw migrationError(`Class "${cls}" already registered before tag "${entry.tag}"`);
+      activeClasses.add(cls);
+    }
+    for (const r of entry.renamed_classes ?? []) {
+      if (!JS_IDENT.test(r.from) || !JS_IDENT.test(r.to)) {
+        throw migrationError(`Invalid rename "${r.from}" -> "${r.to}" in migration tag "${entry.tag}"`);
+      }
+      if (!activeClasses.has(r.from)) {
+        throw migrationError(`Cannot rename unknown class "${r.from}" in migration tag "${entry.tag}"`);
+      }
+      activeClasses.delete(r.from);
+      activeClasses.add(r.to);
+    }
+    for (const cls of entry.deleted_classes ?? []) {
+      if (!activeClasses.has(cls)) {
+        throw migrationError(`Cannot delete unknown class "${cls}" in migration tag "${entry.tag}"`);
+      }
+      activeClasses.delete(cls);
+    }
+    for (const t of entry.transferred_classes ?? []) {
+      if (!JS_IDENT.test(t.from) || !JS_IDENT.test(t.to) || !t.from_script) {
+        throw migrationError(`Invalid transfer "${t.from}" -> "${t.to}" in migration tag "${entry.tag}"`);
+      }
+      activeClasses.add(t.to);
+    }
+  }
+
+  // Enforce strict append-only prefix match against `previous`
+  if (previous && previous.length > 0) {
+    if (base.length < previous.length) {
+      throw migrationError(
+        `Historical DO migration tags cannot be deleted (expected at least ${previous.length} tags, got ${base.length})`,
+      );
+    }
+    for (let i = 0; i < previous.length; i++) {
+      if (canonicalMigrationEntry(base[i]) !== canonicalMigrationEntry(previous[i])) {
+        throw migrationError(
+          `Historical DO migration tag at index ${i} ("${previous[i].tag}") was mutated or reordered; Wrangler DO migrations are strictly append-only`,
+        );
+      }
+    }
+  }
+
+  // Verify no active class was silently removed from `cells` without an explicit deleted_classes / renamed_classes entry
+  const cellClasses = new Set(cells.map((c) => c.className));
+  if (previous && previous.length > 0) {
+    for (const active of activeClasses) {
+      if (!cellClasses.has(active)) {
+        throw migrationError(
+          `Active DO SQLite class "${active}" was removed from cells without an explicit deleted_classes or renamed_classes entry in doMigrations`,
+        );
+      }
+    }
+  }
+
+  // Auto-append any newly added cell classes into the next version tag
+  const added = cells.map((c) => c.className).filter((cls) => !activeClasses.has(cls));
+  if (added.length > 0) {
+    let nextNum = base.length + 1;
+    while (seenTags.has(`v${nextNum}`)) nextNum++;
+    base.push({ tag: `v${nextNum}`, new_sqlite_classes: added });
+  }
+  return base;
 }
 
 function toPosixRelativeImport(fromDir: string, targetPath: string): string {
@@ -223,11 +363,16 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
       compatibility_flags: [...flags],
       placement: { mode: multiJurisdiction ? "off" : "smart" },
     };
-    if (cells.length > 0) {
-      wrangler.durable_objects = {
-        bindings: cells.map((c) => ({ name: c.binding, class_name: c.className })),
-      };
-      wrangler.migrations = [{ tag: "v1", new_sqlite_classes: cells.map((c) => c.className) }];
+    if (cells.length > 0 || (config.doMigrations && config.doMigrations.length > 0) || (synthOpts.previousDoMigrations && synthOpts.previousDoMigrations.length > 0)) {
+      if (cells.length > 0) {
+        wrangler.durable_objects = {
+          bindings: cells.map((c) => ({ name: c.binding, class_name: c.className })),
+        };
+      }
+      const migrations = synthesizeAppendOnlyDoMigrations(cells, config.doMigrations, synthOpts.previousDoMigrations);
+      if (migrations.length > 0) {
+        wrangler.migrations = migrations;
+      }
     }
     if (Object.keys(r2Map).length > 0) {
       wrangler.r2_buckets = Object.entries(r2Map).map(([binding, cfg]) => ({
@@ -341,17 +486,134 @@ export async function loadPremierConfig(cwd: string, configPath?: string): Promi
   return { path: found, config };
 }
 
+/** Strip JSONC line comments, block comments, and trailing commas without touching string literals. */
+function stripJsonc(raw: string): string {
+  // Pass 1: strip // and /* */ comments while preserving string literals verbatim.
+  let noComments = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1] ?? "";
+    if (inStr) {
+      noComments += ch;
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      noComments += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i++;
+      if (i < raw.length) noComments += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    noComments += ch;
+  }
+  // Pass 2: strip trailing commas before `}` or `]` ONLY outside string literals.
+  let out = "";
+  inStr = false;
+  esc = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j])) j++;
+      if (noComments[j] === "}" || noComments[j] === "]") {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function readCommittedDoMigrations(absRoot: string): {
+  lockPath: string;
+  previous?: readonly WranglerDoMigrationEntry[];
+} {
+  // Store lockfile at committed project root (`premier.do-migrations.lock.json`), NOT gitignored `.premier/generated/`!
+  const lockPath = path.join(absRoot, "premier.do-migrations.lock.json");
+  if (fs.existsSync(lockPath)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(lockPath, "utf8"));
+    } catch (err) {
+      throw migrationError(
+        `Corrupt or unreadable "${path.basename(lockPath)}": ${(err as Error).message}. Refusing to overwrite append-only DO migration history`,
+      );
+    }
+    if (!Array.isArray(parsed)) {
+      throw migrationError(`"${path.basename(lockPath)}" must contain a JSON array of DO migration entries`);
+    }
+    return { lockPath, previous: parsed as WranglerDoMigrationEntry[] };
+  }
+  // Fallback: derive historical DO migrations from committed `wrangler.jsonc` / `wrangler.json` if present!
+  for (const fname of ["wrangler.jsonc", "wrangler.json"]) {
+    const candidate = path.join(absRoot, fname);
+    if (!fs.existsSync(candidate)) continue;
+    try {
+      const parsed = JSON.parse(stripJsonc(fs.readFileSync(candidate, "utf8"))) as { migrations?: unknown };
+      if (parsed && Array.isArray(parsed.migrations)) {
+        return { lockPath, previous: parsed.migrations as WranglerDoMigrationEntry[] };
+      }
+    } catch (err) {
+      throw migrationError(
+        `Unable to parse committed "${fname}" to verify append-only DO migration history: ${(err as Error).message}`,
+      );
+    }
+  }
+  return { lockPath };
+}
+
 /** Write synthesized `.premier/generated/cloudflare.config.ts` (or `wrangler.jsonc`) and compiled cells barrel to disk. */
 export function writeSynthesizedConfig(
   projectRoot: string,
   config: PremierConfig,
   synthOpts: Omit<SynthesizeOptions, "projectRoot"> = {},
-): { outPath: string; artifact: SynthesizedArtifact; cellsBarrelPath?: string } {
+): { outPath: string; artifact: SynthesizedArtifact; cellsBarrelPath?: string; migrationLockPath?: string } {
   const absRoot = path.resolve(projectRoot);
-  const artifact = synthesizeProjectConfig(config, { ...synthOpts, projectRoot: absRoot });
+  const generatedDir = path.join(absRoot, ".premier", "generated");
+  const { lockPath: migLockPath, previous: diskPrevious } = synthOpts.previousDoMigrations
+    ? { lockPath: path.join(absRoot, "premier.do-migrations.lock.json"), previous: synthOpts.previousDoMigrations }
+    : readCommittedDoMigrations(absRoot);
+  const previousDoMigrations = synthOpts.previousDoMigrations ?? diskPrevious;
+  // Always enforce append-only DO migrations (even in `cf` 1.0 mode so class renames/deletes are guarded)
+  const resolvedMigrations =
+    (config.cells?.length ?? 0) > 0 || (config.doMigrations?.length ?? 0) > 0 || (previousDoMigrations?.length ?? 0) > 0
+      ? synthesizeAppendOnlyDoMigrations(config.cells ?? [], config.doMigrations, previousDoMigrations)
+      : [];
+  const artifact = synthesizeProjectConfig(config, { ...synthOpts, projectRoot: absRoot, previousDoMigrations });
   const outPath = path.resolve(absRoot, artifact.relativePath);
-  const generatedDir = path.dirname(outPath);
-  fs.mkdirSync(generatedDir, { recursive: true });
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  let migrationLockPath: string | undefined;
+  if (resolvedMigrations.length > 0) {
+    fs.writeFileSync(migLockPath, `${JSON.stringify(resolvedMigrations, null, 2)}\n`, "utf8");
+    migrationLockPath = migLockPath;
+  }
   let cellsBarrelPath: string | undefined;
   if (synthOpts.compiledCells && synthOpts.compiledCells.length > 0) {
     cellsBarrelPath = path.join(generatedDir, "cells.ts");
@@ -366,5 +628,10 @@ export function writeSynthesizedConfig(
     fs.writeFileSync(cellsBarrelPath, barrelLines.join("\n"), "utf8");
   }
   fs.writeFileSync(outPath, artifact.content, "utf8");
-  return { outPath, artifact, ...(cellsBarrelPath ? { cellsBarrelPath } : {}) };
+  return {
+    outPath,
+    artifact,
+    ...(cellsBarrelPath ? { cellsBarrelPath } : {}),
+    ...(migrationLockPath ? { migrationLockPath } : {}),
+  };
 }
