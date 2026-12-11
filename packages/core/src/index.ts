@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premierdev/core - Zero-dependency decorator-free TypeScript API & Secret<T> / DurableOp guards (ADR-0004, ADR-0013, ADR-0016)
 
+export {
+  createPremierSchema,
+  UnsupportedJsonSchemaTypeError,
+  type JsonSchemaTarget,
+  type PremierSchema,
+  type SchemaNode,
+  type SchemaPropNode,
+  type StandardJSONSchemaOptions,
+  type StandardJSONSchemaV1,
+  type StandardSchemaIssue,
+  type StandardSchemaResult,
+  type StandardSchemaV1,
+} from "./schema.ts";
+import { createPremierSchema, type PremierSchema, type SchemaNode } from "./schema.ts";
+
 export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
 export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
 /** Same symbol as `CDE_TAG` in @premierdev/cde: the codec writes a CBOR tag only for objects with a method under it, which data cannot carry. */
@@ -249,6 +264,15 @@ export function getRegisteredError(code: string): RegisteredErrorConstructor | u
   return REGISTERED_ERRORS.get(code);
 }
 
+/** True iff `err` is an instance of a public error registered via `premier.error(...)`. */
+export function isRegisteredError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code !== "string") return false;
+  const ctor = REGISTERED_ERRORS.get(code);
+  return ctor !== undefined && err instanceof ctor;
+}
+
 export interface CoercedCause {
   name: string;
   message: string;
@@ -382,7 +406,7 @@ export interface UpgradeLensDefinition<O = Record<string, unknown>, N = Record<s
   readonly lens: (oldState: O, meta: UpgradeLensMeta) => N;
 }
 
-export const premier = Object.freeze({
+export const premier = /* @__PURE__ */ Object.freeze({
   durable,
   cell<T>(config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" }, definition: T) {
     return Object.freeze({ $kind: "premier.cell" as const, config, definition });
@@ -401,6 +425,20 @@ export const premier = Object.freeze({
     lens: (oldState: O, meta: UpgradeLensMeta) => N,
   ): UpgradeLensDefinition<O, N> {
     return Object.freeze({ $kind: "premier.upgrade" as const, config, lens });
+  },
+  /**
+   * Dual `StandardSchemaV1` & `StandardJSONSchemaV1` factory (ADR-0006 §2.3).
+   * `premier-compile` lowers `premier.schema<MyType>()` by injecting its static `SchemaNode` descriptor;
+   * callers may also pass an explicit `SchemaNode` at runtime.
+   */
+  schema<T = unknown>(descriptor?: SchemaNode): PremierSchema<T, T> {
+    if (!descriptor) {
+      throw Object.assign(
+        new Error("premier.schema<T>() requires compilation by premier-compile or an explicit SchemaNode descriptor"),
+        { code: "PREMIER_E_SCHEMA_UNCOMPILED" },
+      );
+    }
+    return createPremierSchema<T>(descriptor);
   },
   error: createRegisteredError,
 });

@@ -75,15 +75,19 @@ test("VS-01: crash mid-ctx.step recovery & O(1) resume (<20ms, zero replay)", as
   assert.equal(chargeCalls, 1);
   assert.equal(shipCalls, 0);
 
+  const tResume = performance.now();
   await rt.simulateEviction(handle);
   const result = await handle.result();
+  const resumeMs = performance.now() - tResume;
   const elapsedMs = performance.now() - t0;
 
   assert.deepEqual(result, { charged: true, shipped: true });
   assert.equal(chargeCalls, 1, "charge step MUST NOT replay after eviction!");
   assert.equal(shipCalls, 1);
   const maxResumeMs = process.env.CI ? 100 : 20;
-  assert.ok(elapsedMs < maxResumeMs, `Expected <${maxResumeMs}ms runtime execution, got ${elapsedMs.toFixed(2)}ms`);
+  const maxTotalMs = process.env.CI ? 150 : 60;
+  assert.ok(resumeMs < maxResumeMs, `Expected <${maxResumeMs}ms O(1) resume, got ${resumeMs.toFixed(2)}ms`);
+  assert.ok(elapsedMs < maxTotalMs, `Expected <${maxTotalMs}ms total cold-start + resume, got ${elapsedMs.toFixed(2)}ms`);
   rt.close();
 });
 

@@ -319,6 +319,47 @@ CREATE TABLE IF NOT EXISTS _premier_inbox (
 CREATE INDEX IF NOT EXISTS idx_inbox_expires
   ON _premier_inbox (expires_at_ms);
 `),
+  // Migration #11: ADR-0006 & ADR-0019 hibernatable WS channel v2 bounded ring buffer,
+  // watermarks, single-use channel tickets, and Dual-Gate revoked session ledger.
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_channel_log ADD COLUMN scope_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE _premier_channel_log ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_channel_log ADD COLUMN authz_tag TEXT;
+CREATE INDEX IF NOT EXISTS idx_pcl_ch_scope_seq
+  ON _premier_channel_log (channel_name, scope_hash, seq);
+
+CREATE TABLE IF NOT EXISTS _premier_channel_watermarks (
+  channel_name TEXT NOT NULL,
+  scope_hash   TEXT NOT NULL,
+  min_seq      INTEGER NOT NULL,
+  max_seq      INTEGER NOT NULL,
+  event_count  INTEGER NOT NULL,
+  total_bytes  INTEGER NOT NULL,
+  PRIMARY KEY (channel_name, scope_hash)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS _premier_revoked_sessions (
+  session_id    TEXT PRIMARY KEY,
+  revoked_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_revoked_sessions_exp
+  ON _premier_revoked_sessions (expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS _premier_channel_tickets (
+  ticket_hash   TEXT PRIMARY KEY,
+  actor_kind    TEXT NOT NULL,
+  actor_id      TEXT NOT NULL,
+  principal_id  TEXT NOT NULL,
+  session_id    TEXT NOT NULL,
+  auth_epoch    INTEGER NOT NULL,
+  auth_exp_ms   INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_channel_tickets_exp
+  ON _premier_channel_tickets (expires_at_ms);
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;

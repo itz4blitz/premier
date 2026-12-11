@@ -2,9 +2,11 @@
 // Cloudflare (`exports.durableObject({ storage: "sqlite" })`): Durable Object cell class, signed HTTP batch RPC, Worker router.
 
 import util from "node:util";
-import { decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
+import { CdeError, decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
+import { isRegisteredError } from "@premierdev/core";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
 import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type OutboxDispatcher, type PremierLifecycleEvent } from "./index.ts";
+import { createPremierStreamHandler, type PremierStreamHandlerOptions } from "./stream.ts";
 import {
   createR2BlobStore,
   normalizeJurisdiction,
@@ -19,6 +21,12 @@ import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.
 /** The W3C traceparent of the request each RPC call arrived in. */
 const TRACE = new WeakMap<object, string>();
 import { SCHEMA_WATERMARK_KEY, type DoStorageAdapter } from "./schema.ts";
+import {
+  PremierChannelHub,
+  type ChannelAuthContext,
+  type ChannelHubOptions,
+  type ChannelWebSocketLike,
+} from "./channel.ts";
 import { createWorkerdStorageAdapter, type WorkerdDoStorageLike } from "./workerd-storage.ts";
 
 /** Conservative UTF-8 byte ceiling leaving headroom for V8 structured-clone binary framing inside Cloudflare's 2,048 B cap. */
@@ -84,7 +92,12 @@ type KeyRingOption = KeyRing | ((env: Record<string, unknown>) => KeyRing | unde
 const refuse = (status: number, code: string, message: string): Response =>
   new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
 
-const rpcError = (code: string, message: string): Error => Object.assign(new Error(message), { code });
+const TRUSTED_RPC_ERR = Symbol("premier.trustedRpcError");
+const rpcError = (code: string, message: string): Error => Object.assign(new Error(message), { code, [TRUSTED_RPC_ERR]: true });
+const isTrustedPremierError = (err: unknown): boolean =>
+  Boolean(err && typeof err === "object" && TRUSTED_RPC_ERR in err) ||
+  err instanceof CdeError ||
+  isRegisteredError(err);
 
 /** The request body, or null once it turns out longer than `max`: the rest is not read. */
 async function readCapped(request: Request, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -183,7 +196,7 @@ function assertSafeArgs(method: string, args: unknown): void {
 /** Built-in methods refuse with these before they change anything, so such a failure is not remembered under an idempotency key. */
 const REFUSED_BEFORE_ANY_EFFECT = new Set(["PREMIER_E_RPC_ARGS", "PREMIER_E_RPC_METHOD", "PREMIER_E_UNKNOWN_WORKFLOW", "PREMIER_E_EXECUTION_EXISTS", "PREMIER_E_EXECUTION_NOT_FOUND"]);
 
-type RpcOutcome = Omit<RpcBatchResult, "id">;
+type RpcOutcome = Omit<RpcBatchResult, "id"> & { trusted?: boolean };
 
 /**
  * What a method threw, as the caller is told it. A thrown value can be anything, so reading it must not throw.
@@ -200,7 +213,9 @@ function failureOf(err: unknown, secrets: readonly string[] = []): RpcOutcome {
       !code?.startsWith("PREMIER_E_") &&
       !message.startsWith("PREMIER_E_") &&
       ((bug && code === undefined) || /^(ERR_|SQLITE)/.test(code ?? "") || /_premier_|SQLITE_|no such (table|column)|constraint failed/i.test(message));
-    if (!internal) return { ok: false, error: { code, message } };
+    if (!internal) {
+      return isTrustedPremierError(err) ? { ok: false, error: { code, message }, trusted: true } : { ok: false, error: { code, message } };
+    }
     console.error("Premier RPC: internal error", err);
     return { ok: false, error: { code: "PREMIER_E_INTERNAL", message: "Internal error" } };
   } catch {
@@ -237,7 +252,7 @@ export interface RpcBatchResult {
   id: string | number;
   ok: boolean;
   result?: unknown;
-  error?: { code?: string; message: string };
+  error?: { code?: string; message: string; correlationId?: string };
 }
 
 export interface MultiplexedTimer {
@@ -418,6 +433,140 @@ export interface PremierCellClassOptions {
   createOutboxDispatcher?: (env: Record<string, unknown>) => OutboxDispatcher | undefined;
   /** Pure forward frame upgrade lenses (`premier.upgrade`, ADR-0008 §2.2). */
   upgradeLenses?: readonly import("@premierdev/core").UpgradeLensDefinition<any, any>[];
+  /** Hibernatable WebSocket `channel` v2 configuration (ADR-0006 §2.2 & ADR-0019 §1). */
+  channels?: {
+    /** Authenticate `POST /__premier/ch-ticket` and direct browser `GET /__premier/ch/...` upgrades. */
+    authenticate?: (request: Request, env: Record<string, unknown>) => ChannelAuthContext | null | Promise<ChannelAuthContext | null>;
+    /** CSWSH Origin allowlist for browser WebSocket upgrades (`Origin ∈ allowedOrigins`). */
+    allowedOrigins?: readonly string[];
+    authorizeSubscribe?: ChannelHubOptions["authorizeSubscribe"];
+    onAuthRefresh?: ChannelHubOptions["onAuthRefresh"];
+    matchAuthzTag?: ChannelHubOptions["matchAuthzTag"];
+    /** Optional admin/delegated revocation policy; without it callers may only revoke their own `auth.sessionId`. */
+    canRevokeSession?: (auth: ChannelAuthContext, targetSessionId: string) => boolean | Promise<boolean>;
+    maxActorRingBytes?: number;
+    defaultMaxEvents?: number;
+    defaultTtlMs?: number;
+  };
+  /** Anti-exhaustion RPC limits & safe error redaction (ADR-0006 §2.2(4)). */
+  rpcLimits?: {
+    maxBatchCalls?: number;
+    maxJsonDepth?: number;
+    /** Strip raw messages from non-Premier/unregistered internal errors and emit a structured `correlationId`. */
+    redactErrors?: boolean;
+  };
+  /** Optional Tier-2 stateless streaming handler (`/__premier/stream`, `/__premier/stream/*`, ADR-0019 §1.2). */
+  streams?: PremierStreamHandlerOptions;
+}
+
+const FORBIDDEN_PIPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function assertJsonDepth(value: unknown, maxDepth: number, depth = 0, code = "PREMIER_E_RPC_DEPTH"): void {
+  if (depth > maxDepth) {
+    throw rpcError(code, `RPC payload nesting exceeds maximum depth of ${maxDepth}`);
+  }
+  if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) assertJsonDepth(value[i], maxDepth, depth + 1, code);
+  } else {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return;
+    for (const v of Object.values(value as Record<string, unknown>)) assertJsonDepth(v, maxDepth, depth + 1, code);
+  }
+}
+
+function hasPipeRef(value: unknown, depth = 0): boolean {
+  if (depth > 64 || value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return false;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) if (hasPipeRef(value[i], depth + 1)) return true;
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const rec = value as Record<string, unknown>;
+  if (
+    Object.prototype.hasOwnProperty.call(rec, "$premierPipeRef") &&
+    (typeof rec.$premierPipeRef === "string" || typeof rec.$premierPipeRef === "number")
+  ) {
+    return true;
+  }
+  for (const v of Object.values(rec)) if (hasPipeRef(v, depth + 1)) return true;
+  return false;
+}
+
+function resolvePipeRefs(
+  value: unknown,
+  resolvedById: ReadonlyMap<string | number, RpcOutcome>,
+  depth = 0,
+): unknown {
+  if (depth > 64) throw rpcError("PREMIER_E_RPC_ARGS", "RPC argument nesting exceeded maximum depth");
+  if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i++) {
+      const next = resolvePipeRefs(value[i], resolvedById, depth + 1);
+      if (next !== value[i]) changed = true;
+      out[i] = next;
+    }
+    return changed ? out : value;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const rec = value as Record<string, unknown>;
+  if (
+    Object.prototype.hasOwnProperty.call(rec, "$premierPipeRef") &&
+    (typeof rec.$premierPipeRef === "string" || typeof rec.$premierPipeRef === "number")
+  ) {
+    const refId = rec.$premierPipeRef;
+    const upstream = resolvedById.get(refId);
+    if (!upstream) {
+      throw rpcError(
+        "PREMIER_E_PIPELINE_REF",
+        `Pipelined call references unknown or non-preceding call id "${String(refId)}"`,
+      );
+    }
+    if (!upstream.ok) {
+      throw rpcError(
+        "PREMIER_E_PIPELINE_UPSTREAM",
+        `Pipelined upstream call "${String(refId)}" failed: ${upstream.error?.message ?? "unknown error"}`,
+      );
+    }
+    let cur: unknown = upstream.result;
+    const path = Array.isArray(rec.path) ? rec.path : [];
+    for (const seg of path) {
+      if (typeof seg !== "string" && typeof seg !== "number") {
+        throw rpcError("PREMIER_E_PIPELINE_REF", "Pipeline path segments must be strings or numbers");
+      }
+      if (typeof seg === "string" && FORBIDDEN_PIPE_KEYS.has(seg)) {
+        throw rpcError("PREMIER_E_PIPELINE_REF", `Forbidden pipeline path segment "${seg}"`);
+      }
+      if (cur === null || typeof cur !== "object") {
+        cur = undefined;
+        break;
+      }
+      if (Array.isArray(cur)) {
+        cur = typeof seg === "number" ? cur[seg] : undefined;
+      } else {
+        const obj = cur as Record<string, unknown>;
+        cur = Object.prototype.hasOwnProperty.call(obj, String(seg)) ? obj[String(seg)] : undefined;
+      }
+    }
+    // Deep-clone on extraction so a downstream handler mutating the ref'd value cannot mutate call 0's response!
+    return cur !== null && typeof cur === "object" ? structuredClone(cur) : cur;
+  }
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (FORBIDDEN_PIPE_KEYS.has(k)) {
+      throw rpcError("PREMIER_E_RPC_ARGS", `The RPC arguments use the forbidden key "${k}"`);
+    }
+    const next = resolvePipeRefs(v, resolvedById, depth + 1);
+    if (next !== v) changed = true;
+    // Use Object.defineProperty (never `out[k] = next`) so prototype setters can never trigger!
+    Object.defineProperty(out, k, { value: next, enumerable: true, writable: true, configurable: true });
+  }
+  return changed ? out : value;
 }
 
 /**
@@ -443,6 +592,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     readonly #scrub: string[];
     #runtime: PremierCellRuntime | undefined;
     #alarms: SingleAlarmMultiplexer | undefined;
+    #channels: PremierChannelHub | undefined;
+    #streamHandler: ReturnType<typeof createPremierStreamHandler> | undefined;
     /** Keyed calls that are still running, so a repeat that overlaps the first call waits for it instead of running too. */
     readonly #inFlight = new Map<string, { fingerprint: string; outcome: Promise<RpcOutcome> }>();
 
@@ -489,11 +640,43 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           .catch((err) => console.error("Premier cell constructor alarm flush failed", err));
       }
 
-      // Configure Hibernatable WebSocket auto-response so ping/pong keepalives NEVER wake the DO ($0 CPU)!
+      // Configure Hibernatable WebSocket auto-response so ping/pong keepalives NEVER wake the DO ($0 CPU, ADR-0019 §1.1)!
+      // Channel v2 uses JSON {"t":"ping"}/{"t":"pong"} (also set when `this.channels` initializes); legacy sockets use "ping"/"pong".
       if (typeof state.setWebSocketAutoResponse === "function") {
         const PairCtor = (globalThis as { WebSocketRequestResponsePair?: new (req: string, res: string) => unknown }).WebSocketRequestResponsePair;
-        state.setWebSocketAutoResponse(PairCtor ? new PairCtor("ping", "pong") : { request: "ping", response: "pong" });
+        const [reqMsg, resMsg] = opts.channels ? ['{"t":"ping"}', '{"t":"pong"}'] : ["ping", "pong"];
+        state.setWebSocketAutoResponse(PairCtor ? new PairCtor(reqMsg, resMsg) : { request: reqMsg, response: resMsg });
       }
+    }
+
+    /** Hibernatable WebSocket `channel` v2 hub (bounded SQLite ring buffer, Dual-Gate auth revocation, single-use tickets). */
+    get channels(): PremierChannelHub {
+      if (!this.#channels) {
+        const cellId = this.state.id?.name ?? this.state.id?.toString() ?? "default";
+        this.#channels = new PremierChannelHub({
+          actorName: cellId,
+          storage: this.runtime.storage,
+          state: this.state,
+          clock: this.#clock,
+          authorizeSubscribe: opts.channels?.authorizeSubscribe,
+          onAuthRefresh: opts.channels?.onAuthRefresh,
+          matchAuthzTag: opts.channels?.matchAuthzTag,
+          maxActorRingBytes: opts.channels?.maxActorRingBytes,
+          defaultMaxEvents: opts.channels?.defaultMaxEvents,
+          defaultTtlMs: opts.channels?.defaultTtlMs,
+        });
+      }
+      return this.#channels;
+    }
+
+    /** Cloudflare Hibernatable WebSockets `webSocketMessage` wake handler. */
+    async webSocketMessage(ws: ChannelWebSocketLike, message: string | ArrayBuffer | Uint8Array): Promise<void> {
+      await this.channels.handleMessage(ws, message);
+    }
+
+    /** Cloudflare Hibernatable WebSockets `webSocketClose` handler. */
+    webSocketClose(_ws: ChannelWebSocketLike, _code: number, _reason: string): void {
+      // Attachments are automatically discarded by the platform on close.
     }
 
     /** The cell's storage, with Premier's tables ready. The first use initializes the runtime and schema. */
@@ -621,7 +804,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       if (typeof afterSeq === "number" && Number.isFinite(afterSeq)) {
         const missed = this.runtime.storage.all(
           // shortcut: the oldest `limit` missed messages only; a client further behind reconnects with the last seq it got.
-          `SELECT seq, payload_cde FROM _premier_channel_log WHERE channel_name = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+          // P0 #13: never replay v2 scoped (`scope_hash != ''`) or tagged (`authz_tag IS NOT NULL`) events on legacy sockets!
+          `SELECT seq, payload_cde FROM _premier_channel_log WHERE channel_name = ? AND scope_hash = '' AND authz_tag IS NULL AND seq > ? ORDER BY seq ASC LIMIT ?`,
           [channelName, afterSeq, Math.max(0, Math.trunc(limit))],
         );
         for (const row of missed) {
@@ -671,10 +855,13 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         }
       }
       await this.runtime.alarm();
+      this.#channels?.sweepExpired();
       this.storage.transactionSync(() => {
         this.storage.run(`DELETE FROM _premier_timers WHERE fired = 1 AND due_at_ms < ?`, [now - 86_400_000]);
         this.storage.run(`DELETE FROM _premier_idempotency WHERE expires_at_ms <= ?`, [now]);
         this.storage.run(`DELETE FROM _premier_rpc_nonces WHERE expires_at_ms <= ?`, [now]);
+        this.storage.run(`DELETE FROM _premier_channel_tickets WHERE expires_at_ms <= ?`, [now]);
+        this.storage.run(`DELETE FROM _premier_revoked_sessions WHERE expires_at_ms <= ?`, [now]);
       });
       const retentionMs = opts.retentionMs ?? DEFAULT_RETENTION_MS;
       // flushAlarms below also waits for the pruned executions' spilled blobs to be deleted.
@@ -683,7 +870,133 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     }
 
     async fetch(request: Request): Promise<Response> {
-      const isRpcPath = new URL(request.url).pathname.endsWith(withLeadingSlash(opts.rpcPath ?? RPC_PATH));
+      const url = new URL(request.url);
+      // Stateless Tier-2 streaming route: `/__premier/stream` & `/__premier/stream/*` (ADR-0019 §1.2)
+      if (opts.streams && (url.pathname === "/__premier/stream" || url.pathname.startsWith("/__premier/stream/"))) {
+        if (!this.#streamHandler) this.#streamHandler = createPremierStreamHandler(opts.streams);
+        return this.#streamHandler.fetch(request);
+      }
+      // Hibernatable WS channel ticket endpoint: `POST /__premier/ch-ticket` (Zero-JWT-in-URL, ADR-0019 §1.1)
+      if (url.pathname.endsWith("/__premier/ch-ticket") && request.method === "POST") {
+        if (!opts.channels?.authenticate) {
+          return refuse(403, "PREMIER_E_CHANNEL_AUTH_REQUIRED", "Channel authentication is not configured");
+        }
+        const auth = await opts.channels.authenticate(request, this.env);
+        if (!auth) return refuse(401, "PREMIER_E_UNAUTHORIZED", "Channel ticket authentication failed");
+        const boundActorId = this.state.id?.name ?? this.state.id?.toString() ?? "default";
+        let actorKind = "cell";
+        try {
+          const text = await request.text();
+          if (text) {
+            const body = JSON.parse(text) as { actorKind?: unknown; actorId?: unknown };
+            if (typeof body.actorKind === "string" && body.actorKind) actorKind = body.actorKind;
+            // Ticket actorId MUST match this DO's own identity; refuse attempts to mint a ticket for another actorId!
+            if (typeof body.actorId === "string" && body.actorId && body.actorId !== boundActorId) {
+              return refuse(403, "PREMIER_E_CHANNEL_ACTOR_MISMATCH", `Ticket actorId "${body.actorId}" does not match this cell "${boundActorId}"`);
+            }
+          }
+        } catch {
+          return refuse(400, "PREMIER_E_CHANNEL_BODY", "Malformed JSON body for channel ticket request");
+        }
+        try {
+          const minted = await this.channels.mintTicket(actorKind, boundActorId, auth);
+          return new Response(JSON.stringify(minted), { status: 200, headers: { "content-type": "application/json" } });
+        } catch (err) {
+          return refuse(401, "PREMIER_E_AUTH_EXPIRED", (err as Error).message);
+        }
+      }
+      // Dual-Gate immediate session revocation endpoint: `POST /__premier/ch-revoke` (ADR-0019 §1.1)
+      if (url.pathname.endsWith("/__premier/ch-revoke") && request.method === "POST") {
+        if (!opts.channels?.authenticate) {
+          return refuse(403, "PREMIER_E_CHANNEL_AUTH_REQUIRED", "Channel authentication is not configured");
+        }
+        const auth = await opts.channels.authenticate(request, this.env);
+        if (!auth) return refuse(401, "PREMIER_E_UNAUTHORIZED", "Channel revoke authentication failed");
+        let targetSid = auth.sessionId;
+        let ttlMs: number | undefined;
+        try {
+          const text = await request.text();
+          if (text) {
+            const body = JSON.parse(text) as { sessionId?: unknown; ttlMs?: unknown };
+            if (typeof body.sessionId === "string" && body.sessionId) targetSid = body.sessionId;
+            if (typeof body.ttlMs === "number" && Number.isFinite(body.ttlMs)) {
+              ttlMs = Math.max(1_000, Math.min(86_400_000, Math.trunc(body.ttlMs)));
+            }
+          }
+        } catch {
+          return refuse(400, "PREMIER_E_CHANNEL_BODY", "Malformed JSON body for channel revoke request");
+        }
+        // N2: callers may ONLY revoke their own session unless `canRevokeSession` explicitly authorizes revoking another!
+        if (targetSid !== auth.sessionId) {
+          let allowed = false;
+          if (opts.channels.canRevokeSession) {
+            try {
+              allowed = (await opts.channels.canRevokeSession(auth, targetSid)) === true;
+            } catch {
+              allowed = false;
+            }
+          }
+          if (!allowed) {
+            return refuse(403, "PREMIER_E_FORBIDDEN", "Caller is not authorized to revoke another session");
+          }
+        }
+        const closed = this.channels.revokeSession(targetSid, ttlMs);
+        return new Response(JSON.stringify({ revoked: targetSid, closed }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      // Hibernatable WS channel upgrade: `GET /__premier/ch/<actorKind>/<actorId>?v=2&codec=json|cde`
+      const chMatch = /\/__premier\/ch\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+      if (chMatch && request.method === "GET") {
+        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+          return new Response("Expected WebSocket upgrade", { status: 426 });
+        }
+        // CSWSH protection: fail closed when Origin is missing or not explicitly allowed (defaults to same-origin when allowedOrigins is omitted/empty).
+        const origin = request.headers.get("origin");
+        const allowedOrigins = opts.channels?.allowedOrigins;
+        const effectiveOrigins = allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : [url.origin];
+        if (!origin || !effectiveOrigins.includes(origin)) {
+          return refuse(403, "PREMIER_E_ORIGIN_FORBIDDEN", `Origin "${origin ?? "<missing>"}" is not allowed for channel upgrades`);
+        }
+        let actorKind: string;
+        let actorId: string;
+        try {
+          actorKind = decodeURIComponent(chMatch[1]);
+          actorId = decodeURIComponent(chMatch[2]);
+        } catch {
+          return refuse(400, "PREMIER_E_CHANNEL_PATH", "Malformed percent-encoding in channel path");
+        }
+        const boundActorId = this.state.id?.name ?? this.state.id?.toString() ?? "default";
+        if (actorId !== boundActorId) {
+          return refuse(403, "PREMIER_E_CHANNEL_ACTOR_MISMATCH", `Channel path actorId "${actorId}" does not match this cell "${boundActorId}"`);
+        }
+        const ticket = url.searchParams.get("ticket");
+        let auth: ChannelAuthContext | null = null;
+        if (ticket) {
+          auth = await this.channels.redeemTicket(ticket, actorKind, actorId);
+        } else if (opts.channels?.authenticate) {
+          auth = await opts.channels.authenticate(request, this.env);
+        }
+        if (!auth) return refuse(401, "PREMIER_E_UNAUTHORIZED", "Channel upgrade authentication failed");
+        const WsPairCtor = (globalThis as unknown as { WebSocketPair?: new () => { 0: WebSocket; 1: ChannelWebSocketLike } }).WebSocketPair;
+        if (!WsPairCtor) {
+          return refuse(501, "PREMIER_E_WS_UNAVAILABLE", "WebSocketPair unavailable in this runtime");
+        }
+        const pair = new WsPairCtor();
+        const codec = url.searchParams.get("codec") === "cde" ? "cde" : "json";
+        try {
+          this.channels.acceptConnection(pair[1], auth, { codec });
+        } catch (err) {
+          return refuse(401, "PREMIER_E_CHANNEL_REJECTED", (err as Error).message);
+        }
+        const proto = codec === "cde" ? "premier.v2.cde" : "premier.v2.json";
+        const headers: Record<string, string> = {};
+        if (request.headers.get("sec-websocket-protocol")?.includes(proto)) headers["sec-websocket-protocol"] = proto;
+        return new Response(null, { status: 101, webSocket: pair[0], headers } as ResponseInit & { webSocket: WebSocket });
+      }
+
+      const isRpcPath = url.pathname.endsWith(withLeadingSlash(opts.rpcPath ?? RPC_PATH));
       if (isRpcPath && request.method === "OPTIONS" && opts.cors) return rpcResponse(new Response(null, { status: 204 }), request, opts.cors);
       if (!isRpcPath || request.method !== "POST") return new Response("Not Found", { status: 404 });
       // The caller's trace, continued (a new span in it), or a new trace: executions this request starts report into it.
@@ -724,9 +1037,14 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       const { body: rawBody, kid: keyId } = read;
 
       const isCde = RPC_CONTENT_TYPE.exec(request.headers.get("content-type") ?? "")?.[1]?.toLowerCase() === "premier-cde";
+      const maxBatchCalls = opts.rpcLimits?.maxBatchCalls ?? MAX_RPC_BATCH_CALLS;
+      const explicitMaxJsonDepth = opts.rpcLimits?.maxJsonDepth;
+      const redactErrors = opts.rpcLimits?.redactErrors === true;
       let batch: RpcBatchItem[];
       try {
         const parsed: unknown = isCde ? cdeDecode(rawBody, "WIRE_EXTERNAL") : JSON.parse(new TextDecoder().decode(rawBody));
+        // Enforce `maxJsonDepth` on BOTH JSON and CDE payloads!
+        if (explicitMaxJsonDepth !== undefined) assertJsonDepth(parsed, explicitMaxJsonDepth);
         if (!Array.isArray(parsed) || !parsed.every((c) => c !== null && typeof c === "object" && typeof (c as RpcBatchItem).method === "string")) {
           throw new Error("expected an array of { id, method, args }");
         }
@@ -737,10 +1055,13 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           throw new Error("every call needs its own string or number id");
         }
       } catch (err) {
-        return refuse(400, "PREMIER_E_RPC_BODY", `Malformed RPC batch: ${(err as Error).message}`);
+        const code = err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
+          ? String((err as { code: string }).code)
+          : "PREMIER_E_RPC_BODY";
+        return refuse(400, code, `Malformed RPC batch: ${(err as Error).message}`);
       }
-      if (batch.length > MAX_RPC_BATCH_CALLS) {
-        return refuse(400, "PREMIER_E_RPC_BATCH_TOO_LARGE", `An RPC request carries at most ${MAX_RPC_BATCH_CALLS} calls, this one has ${batch.length}; none of them ran`);
+      if (batch.length > maxBatchCalls) {
+        return refuse(400, "PREMIER_E_RPC_BATCH_TOO_LARGE", `An RPC request carries at most ${maxBatchCalls} calls, this one has ${batch.length}; none of them ran`);
       }
 
       const encodeResponse = (v: unknown): Uint8Array<ArrayBuffer> => {
@@ -760,8 +1081,14 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         return keyed ? (JSON.parse(encoded) as { result?: unknown }).result : value;
       };
       const forbidden = new Set<RpcBatchItem>();
+      const deferredAuth = new Set<RpcBatchItem>();
       if (opts.authorize) {
         for (const item of batch) {
+          // Pipelined items carrying `$premierPipeRef` are authorized ONCE after refs resolve so auth rules see real arguments!
+          if (hasPipeRef(item.args)) {
+            deferredAuth.add(item);
+            continue;
+          }
           let allowed = false;
           try {
             const a = item.method.startsWith("premier.") && item.args !== null && typeof item.args === "object" ? (item.args as Record<string, unknown>) : {};
@@ -773,19 +1100,81 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           }
           if (!allowed) forbidden.add(item);
         }
-        if (batch.length && forbidden.size === batch.length) return refuse(403, "PREMIER_E_FORBIDDEN", "None of these calls is allowed for this caller");
+        if (batch.length && deferredAuth.size === 0 && forbidden.size === batch.length) {
+          return refuse(403, "PREMIER_E_FORBIDDEN", "None of these calls is allowed for this caller");
+        }
       }
 
       const results: RpcBatchResult[] = [];
+      const resolvedById = new Map<string | number, RpcOutcome>();
       for (const item of batch) {
         let outcome: RpcOutcome;
+        let thrownErr: unknown = undefined;
+        let hadThrow = false;
         try {
           if (forbidden.has(item)) throw rpcError("PREMIER_E_FORBIDDEN", `This caller may not call "${item.method}"`);
-          outcome = await this.#callOnce(item, prepareResult);
+          // Resolve any 1-RTT HTTP batch promise-pipelined `$premierPipeRef` arguments against earlier calls in this batch!
+          const resolvedArgs = resolvePipeRefs(item.args, resolvedById);
+          // Re-check depth AFTER pipe ref substitution so splicing deep upstream results cannot bypass depth caps!
+          if (resolvedArgs !== item.args) {
+            if (explicitMaxJsonDepth !== undefined) assertJsonDepth(resolvedArgs, explicitMaxJsonDepth);
+            else assertJsonDepth(resolvedArgs, MAX_ARG_DEPTH, 0, "PREMIER_E_RPC_ARGS");
+          }
+          const resolvedItem = resolvedArgs === item.args ? item : { ...item, args: resolvedArgs };
+          if (resolvedItem !== item) TRACE.set(resolvedItem, traceparent);
+          if (deferredAuth.has(item) && opts.authorize) {
+            let allowed = false;
+            try {
+              const a =
+                resolvedItem.method.startsWith("premier.") && resolvedArgs !== null && typeof resolvedArgs === "object"
+                  ? (resolvedArgs as Record<string, unknown>)
+                  : {};
+              const executionId = typeof a.executionId === "string" ? a.executionId : undefined;
+              const workflow = typeof a.workflow === "string" ? a.workflow : undefined;
+              allowed =
+                (await opts.authorize({ cellId: cellId ?? "", method: resolvedItem.method, keyId, request, args: resolvedArgs, executionId, workflow })) === true;
+            } catch (err) {
+              console.error(`Premier RPC: authorize threw for "${resolvedItem.method}"`, err);
+            }
+            if (!allowed) throw rpcError("PREMIER_E_FORBIDDEN", `This caller may not call "${resolvedItem.method}"`);
+          }
+          outcome = await this.#callOnce(resolvedItem, prepareResult);
         } catch (err) {
+          hadThrow = true;
+          thrownErr = err;
           outcome = failureOf(err, this.#scrub);
         }
-        results.push({ id: item.id, ...outcome });
+        if (redactErrors && !outcome.ok) {
+          const trusted = hadThrow ? isTrustedPremierError(thrownErr) : outcome.trusted === true;
+          if (!trusted) {
+            const correlationId = crypto.randomUUID();
+            console.error(`Premier RPC: redacted error (${correlationId})`, hadThrow ? thrownErr : outcome.error);
+            outcome = {
+              ok: false,
+              error: { code: "PREMIER_E_INTERNAL", message: "Internal error", correlationId },
+            };
+          }
+        }
+        // Wire-normalize successful results before storing in `resolvedById` so `toJSON()` hides private fields
+        // AND downstream ref extraction sees an isolated wire copy (P0 #7 & P0 #8)!
+        if (outcome.ok) {
+          let wireResult: unknown = outcome.result;
+          try {
+            if (isCde) {
+              wireResult = cdeDecode(cdeEncode(outcome.result, "WIRE_EXTERNAL"), "WIRE_EXTERNAL");
+            } else if (outcome.result !== undefined) {
+              const json = JSON.stringify(outcome.result);
+              wireResult = json === undefined ? undefined : JSON.parse(json);
+            }
+          } catch {
+            wireResult = outcome.result;
+          }
+          resolvedById.set(item.id, { ok: true, result: wireResult });
+        } else {
+          resolvedById.set(item.id, outcome);
+        }
+        const cleanOutcome: RpcOutcome = outcome.ok ? { ok: true, result: outcome.result } : { ok: false, error: outcome.error };
+        results.push({ id: item.id, ...cleanOutcome });
       }
 
       try {
@@ -889,7 +1278,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         return { outcome, record: true };
       } catch (err) {
         const message = `"${item.method}" ran, but its result cannot be sent back: ${(err as Error).message}`;
-        return { outcome: { ok: false, error: { code: "PREMIER_E_RPC_RESULT", message } }, record: true };
+        return { outcome: { ok: false, error: { code: "PREMIER_E_RPC_RESULT", message }, trusted: true }, record: true };
       }
     }
 
@@ -983,6 +1372,8 @@ export interface PremierWorkerHandlerOptions {
   allowUnauthenticatedPaths?: boolean;
   /** Answers every request that is not for the RPC path; the handler reaches no Durable Object for it. */
   onRequest?: (request: Request, env: Record<string, unknown>) => Response | Promise<Response>;
+  /** Optional Tier-2 stateless streaming handler (`/__premier/stream`, `/__premier/stream/*`, ADR-0019 §1.2). */
+  streams?: PremierStreamHandlerOptions;
 }
 
 /**
@@ -996,8 +1387,13 @@ export interface PremierWorkerHandlerOptions {
  * `dangerouslyAllowUnauthenticatedRpc` says to forward them unchecked.
  */
 export function createPremierWorkerHandler(opts: PremierWorkerHandlerOptions) {
+  const streamHandler = opts.streams ? createPremierStreamHandler(opts.streams) : undefined;
   return {
     async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
+      const reqUrl = new URL(request.url);
+      if (streamHandler && (reqUrl.pathname === "/__premier/stream" || reqUrl.pathname.startsWith("/__premier/stream/"))) {
+        return streamHandler.fetch(request);
+      }
       const ns = env[opts.cellBindingName] as {
         idFromName(name: string): unknown;
         get(id: unknown): { fetch(req: Request): Promise<Response> };

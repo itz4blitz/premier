@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premierdev/testing - Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
 
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import { inspect, isDeepStrictEqual } from "node:util";
 import {
   PremierCellRuntime,
@@ -19,33 +19,50 @@ class InMemoryDoStorage implements DoStorageAdapter {
   readonly sqlLog: string[] = [];
   alarmAtMs: number | null = null;
   txDepth = 0;
+  #stmts = new Map<string, StatementSync>();
+
+  #prepare(sql: string): StatementSync {
+    let stmt = this.#stmts.get(sql);
+    if (!stmt) {
+      if (this.#stmts.size >= 256) this.#stmts.clear();
+      stmt = this.db.prepare(sql);
+      this.#stmts.set(sql, stmt);
+    }
+    return stmt;
+  }
 
   // Values are copied in and out, as real storage serializes them: a caller that mutates what it put or got changes nothing stored.
   readonly kv = {
-    get: (k: string) => structuredClone(this.kvMap.get(k)),
-    put: (k: string, v: unknown) => { this.kvMap.set(k, structuredClone(v)); },
+    get: (k: string) => {
+      const v = this.kvMap.get(k);
+      return typeof v === "object" && v !== null ? structuredClone(v) : v;
+    },
+    put: (k: string, v: unknown) => {
+      this.kvMap.set(k, typeof v === "object" && v !== null ? structuredClone(v) : v);
+    },
     delete: (k: string) => { this.kvMap.delete(k); },
     snapshot: () => structuredClone(Object.fromEntries(this.kvMap.entries())),
   };
 
   exec(sql: string): void {
     this.sqlLog.push(sql);
+    this.#stmts.clear();
     this.db.exec(sql);
   }
 
   run(sql: string, params: unknown[] = []): unknown {
     this.sqlLog.push(sql);
-    return this.db.prepare(sql).run(...(params as SQLInputValue[]));
+    return this.#prepare(sql).run(...(params as SQLInputValue[]));
   }
 
   get(sql: string, params: unknown[] = []): Record<string, unknown> | undefined {
     this.sqlLog.push(sql);
-    return this.db.prepare(sql).get(...(params as SQLInputValue[])) as Record<string, unknown> | undefined;
+    return this.#prepare(sql).get(...(params as SQLInputValue[])) as Record<string, unknown> | undefined;
   }
 
   all(sql: string, params: unknown[] = []): Record<string, unknown>[] {
     this.sqlLog.push(sql);
-    return this.db.prepare(sql).all(...(params as SQLInputValue[])) as Record<string, unknown>[];
+    return this.#prepare(sql).all(...(params as SQLInputValue[])) as Record<string, unknown>[];
   }
 
   // One slot, as on a Durable Object: the last call wins.
@@ -77,6 +94,7 @@ class InMemoryDoStorage implements DoStorageAdapter {
   }
 
   close(): void {
+    this.#stmts.clear();
     this.db.close();
   }
 }

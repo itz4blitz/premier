@@ -605,6 +605,7 @@ pub fn build_cfg_module_with_oracle(
     // Calls that were lowered, or refused with their own diagnostic.
     let mut handled: Vec<Span> = Vec::new();
     let mut seen_durable_names: FxHashSet<String> = FxHashSet::default();
+    let mut lowered_schema_count = 0usize;
     for stmt in &ret.program.body {
         let (vd_opt, exported) = match stmt {
             Statement::ExportDeclaration(exp) => match &exp.declaration {
@@ -625,10 +626,11 @@ pub fn build_cfg_module_with_oracle(
             })
         });
         let Some((kind, decl, call, declarators)) = durable else {
-            module.passthrough.push((
-                module.functions.len(),
-                stmt.span().source_text(source).to_owned(),
-            ));
+            let (rewritten, count, schema_diags) =
+                lower_premier_schema_calls(stmt, source, file_path, oracle, &line_index);
+            module.diagnostics.extend(schema_diags);
+            lowered_schema_count += count;
+            module.passthrough.push((module.functions.len(), rewritten));
             module
                 .passthrough_lines
                 .push(line_index.line_col(source, stmt.span().start).line);
@@ -697,7 +699,7 @@ pub fn build_cfg_module_with_oracle(
             DURABLE_SHAPE_FIX,
         ));
     }
-    if module.functions.is_empty() && module.diagnostics.is_empty() {
+    if module.functions.is_empty() && lowered_schema_count == 0 && module.diagnostics.is_empty() {
         module.diagnostics.push(diag(
             source,
             &line_index,
@@ -708,6 +710,114 @@ pub fn build_cfg_module_with_oracle(
         ));
     }
     module
+}
+
+/// Collect every zero-arg `premier.schema<T>()` call inside an AST node (`(call_span, type_arg_span)`).
+struct SchemaCallFinder {
+    edits: Vec<(Span, Span)>,
+}
+
+impl<'v> Visit<'v> for SchemaCallFinder {
+    fn visit_call_expression(&mut self, call: &CallExpression<'v>) {
+        if call.arguments.is_empty()
+            && let Some(ta) = &call.type_arguments
+            && ta.params.len() == 1
+            && let Expression::StaticMemberExpression(m) = call.callee.get_inner_expression()
+            && m.property.name == "schema"
+            && let Expression::Identifier(id) = m.object.get_inner_expression()
+            && id.name == "premier"
+        {
+            self.edits.push((call.span, ta.params[0].span()));
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// Apply `premier.schema<T>()` lowering across a source slice starting at `base_start`.
+fn apply_schema_call_edits(
+    base_start: usize,
+    base_text: &str,
+    mut edits: Vec<(Span, Span)>,
+    source: &str,
+    file_path: &std::path::Path,
+    oracle: &premier_analyzer::ProjectTypeOracle,
+    line_index: &LineIndex,
+) -> (String, usize, Vec<PremierDiagnostic>) {
+    if edits.is_empty() {
+        return (base_text.to_owned(), 0, Vec::new());
+    }
+    let mut out = base_text.to_owned();
+    let mut diags = Vec::new();
+    let count = edits.len();
+    // Apply right-to-left so byte offsets remain valid
+    edits.sort_by_key(|(call_span, _)| std::cmp::Reverse(call_span.end));
+    for (call_span, ty_span) in edits {
+        let close_paren = call_span.end.saturating_sub(1) as usize;
+        let rel = close_paren.saturating_sub(base_start);
+        if rel <= out.len() {
+            let ty_text = ty_span.source_text(source);
+            match oracle.lower_type_text_to_schema_json(file_path, ty_text) {
+                Ok(schema_json) => {
+                    out.insert_str(rel, &schema_json.to_string());
+                }
+                Err(err) => {
+                    diags.push(diag(
+                        source,
+                        line_index,
+                        "PREMIER_E301",
+                        ty_span,
+                        format!("Cannot lower `premier.schema<{ty_text}>()`: {err}"),
+                        "Use a concrete Storable/Wire type (interfaces, primitives, unions, arrays, Date, URL, Uint8Array) or pass an explicit SchemaNode descriptor",
+                    ));
+                }
+            }
+        }
+    }
+    (out, count, diags)
+}
+
+/// Rewrite every zero-arg `premier.schema<T>()` call inside a passthrough statement into
+/// `premier.schema<T>(<static SchemaNode JSON>)` using `ProjectTypeOracle` (ADR-0006 §2.3).
+fn lower_premier_schema_calls(
+    stmt: &Statement<'_>,
+    source: &str,
+    file_path: &std::path::Path,
+    oracle: &premier_analyzer::ProjectTypeOracle,
+    line_index: &LineIndex,
+) -> (String, usize, Vec<PremierDiagnostic>) {
+    let mut finder = SchemaCallFinder { edits: Vec::new() };
+    finder.visit_statement(stmt);
+    apply_schema_call_edits(
+        stmt.span().start as usize,
+        stmt.span().source_text(source),
+        finder.edits,
+        source,
+        file_path,
+        oracle,
+        line_index,
+    )
+}
+
+/// Rewrite every zero-arg `premier.schema<T>()` call inside an expression (e.g., `premier.durable` config).
+fn lower_premier_schema_calls_in_expr(
+    expr: &Expression<'_>,
+    source: &str,
+    file_path: &std::path::Path,
+    oracle: &premier_analyzer::ProjectTypeOracle,
+    line_index: &LineIndex,
+) -> (String, Vec<PremierDiagnostic>) {
+    let mut finder = SchemaCallFinder { edits: Vec::new() };
+    finder.visit_expression(expr);
+    let (out, _, diags) = apply_schema_call_edits(
+        expr.span().start as usize,
+        expr.span().source_text(source),
+        finder.edits,
+        source,
+        file_path,
+        oracle,
+        line_index,
+    );
+    (out, diags)
 }
 
 struct DeclCx<'s> {
@@ -780,7 +890,8 @@ fn lower_durable_decl(
         return Err(Vec::new()); // destructured context parameter: Tier 1 already reported E107
     };
 
-    let (durable_name, config_fields) = match extract_config(cx.source, call) {
+    let mut config_schema_diags = Vec::new();
+    let (durable_name, config_fields) = match extract_config(cx, call, &mut config_schema_diags) {
         Ok(config) => config,
         Err(None) => {
             return refuse(
@@ -791,6 +902,8 @@ fn lower_durable_decl(
         Err(Some((span, why))) => return refuse(span, &why),
     };
     let mut builder = CfgBuilder::new(
+        cx.file_path,
+        cx.oracle,
         cx.source,
         cx.scoping,
         cx.line_index,
@@ -798,6 +911,7 @@ fn lower_durable_decl(
         durable_name,
         op_ctx,
     );
+    builder.diagnostics.extend(config_schema_diags);
     builder.non_storable = premier_analyzer::non_storable_bindings_with_oracle(
         Some(cx.file_path),
         Some(cx.oracle),
@@ -958,9 +1072,11 @@ type ConfigFields = Vec<(String, String)>;
 /// must be refused, never replaced by a guess. `Err(Some(..))` is a config key the compiled object
 /// cannot carry: it is refused rather than dropped.
 fn extract_config(
-    source: &str,
+    cx: &DeclCx<'_>,
     call: &CallExpression<'_>,
+    schema_diags: &mut Vec<PremierDiagnostic>,
 ) -> Result<(String, ConfigFields), Option<(Span, String)>> {
+    let source = cx.source;
     let Some(Expression::ObjectExpression(obj)) = call
         .arguments
         .first()
@@ -992,7 +1108,14 @@ fn extract_config(
                 let key = p.key.static_name().map(|k| k.display().to_string());
                 match key {
                     Some(key) if DURABLE_CONFIG_KEYS.contains(&key.as_str()) => {
-                        let value = p.value.span().source_text(source).to_owned();
+                        let (value, diags) = lower_premier_schema_calls_in_expr(
+                            &p.value,
+                            source,
+                            cx.file_path,
+                            cx.oracle,
+                            cx.line_index,
+                        );
+                        schema_diags.extend(diags);
                         fields.retain(|(k, _)| *k != key);
                         fields.push((key, value));
                     }
@@ -2422,6 +2545,8 @@ struct FinallyExit {
 }
 
 struct CfgBuilder<'a> {
+    file_path: &'a std::path::Path,
+    oracle: &'a premier_analyzer::ProjectTypeOracle,
     source: &'a str,
     scoping: &'a Scoping,
     line_index: &'a LineIndex,
@@ -2528,6 +2653,8 @@ impl<'a> Visit<'a> for WriteFinder<'_> {
 
 impl<'a> CfgBuilder<'a> {
     fn new(
+        file_path: &'a std::path::Path,
+        oracle: &'a premier_analyzer::ProjectTypeOracle,
         source: &'a str,
         scoping: &'a Scoping,
         line_index: &'a LineIndex,
@@ -2550,6 +2677,8 @@ impl<'a> CfgBuilder<'a> {
             term_pos: None,
         };
         Self {
+            file_path,
+            oracle,
             source,
             scoping,
             line_index,
@@ -2845,6 +2974,32 @@ impl<'a> CfgBuilder<'a> {
         for sp in matching {
             if let Some((descriptor, slots)) = self.pending_comp_sites.remove(&sp) {
                 replaced.push((sp, descriptor, slots));
+            }
+        }
+        // Lower any zero-arg `premier.schema<T>()` calls inside durable bodies (ADR-0006 §2.3)!
+        let mut schema_finder = SchemaCallFinder { edits: Vec::new() };
+        schema_finder.visit_expression(expr);
+        for (call_span, ty_span) in schema_finder.edits {
+            if replaced.iter().any(|(sp, ..)| call_span.start >= sp.start && call_span.end <= sp.end) {
+                continue;
+            }
+            let ty_text = ty_span.source_text(self.source);
+            match self.oracle.lower_type_text_to_schema_json(self.file_path, ty_text) {
+                Ok(schema_json) => {
+                    replaced.push((
+                        call_span,
+                        format!("premier.schema<{ty_text}>({schema_json})"),
+                        Vec::new(),
+                    ));
+                }
+                Err(err) => {
+                    self.refuse(
+                        "PREMIER_E301",
+                        ty_span,
+                        &format!("Cannot lower `premier.schema<{ty_text}>()`: {err}"),
+                        "Use a concrete Storable/Wire type (interfaces, primitives, unions, arrays, Date, URL, Uint8Array) or pass an explicit SchemaNode descriptor",
+                    );
+                }
             }
         }
         let mut collector = FreeSlotCollector {
@@ -6717,5 +6872,61 @@ mod tests {
             .map(|e| (e.kind.as_str(), e.line))
             .collect();
         assert_eq!(kinds, [("Step", 3), ("Return", 3)]);
+    }
+
+    #[test]
+    fn premier_schema_lowers_recursive_dag_durable_body_and_fails_closed_on_unresolved() {
+        // 1. Recursive Tree emits `defs` + `$d0` ref (never degrades to `{k:"unknown"}`).
+        let tree_src = r#"
+interface Tree { val: number; kids: Tree[]; }
+export const TreeSchema = premier.schema<Tree>();
+"#;
+        let tree_mod = build_cfg_module("tree.ts", tree_src);
+        assert!(tree_mod.diagnostics.is_empty(), "{:?}", tree_mod.diagnostics);
+        let passthrough_js = &tree_mod.passthrough[1].1;
+        assert!(passthrough_js.contains(r#""k":"ref""#), "expected recursive ref: {passthrough_js}");
+        assert!(passthrough_js.contains(r#""defs":{"$d0""#), "expected defs table: {passthrough_js}");
+
+        // 2. Shared diamond DAG (20 levels) lowers in linear time without exponential blowup.
+        let mut diamond = String::from("interface L0 { x: string; }\n");
+        for i in 1..=20 {
+            diamond.push_str(&format!("interface L{i} {{ a: L{}; b: L{}; }}\n", i - 1, i - 1));
+        }
+        diamond.push_str("export const D = premier.schema<L20>();\n");
+        let t0 = std::time::Instant::now();
+        let d_mod = build_cfg_module("diamond.ts", &diamond);
+        assert!(d_mod.diagnostics.is_empty(), "{:?}", d_mod.diagnostics);
+        assert!(t0.elapsed().as_millis() < 500, "diamond lowering took {:?}", t0.elapsed());
+
+        // 3. `premier.schema<T>()` inside a durable body (both variable init and inline `waitEvent` option) is lowered.
+        let durable_src = r#"
+interface Ev { ok: boolean; }
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const s = premier.schema<Ev>();
+  const ev = await ctx.waitEvent("go", { schema: premier.schema<Ev>() });
+  return { s, ev };
+});
+"#;
+        let d2 = build_cfg_module("durable_schema.ts", durable_src);
+        assert!(d2.diagnostics.is_empty(), "{:?}", d2.diagnostics);
+        let rendered = instrs_and_terms(&d2.functions[0]);
+        assert!(
+            rendered.matches(r#"\"k\":\"object\""#).count() >= 2,
+            "expected both durable-body premier.schema<Ev>() calls lowered, got:\n{rendered}"
+        );
+
+        // 4. Unresolved / unsupported / Secret types MUST fail closed with PREMIER_E301 (never emit accept-all unknown).
+        for bad in [
+            "export const S = premier.schema<DoesNotExist>();",
+            "export const S = premier.schema<ReturnType<() => number>>();",
+            "export const S = premier.schema<Secret<string>>();",
+        ] {
+            let m = build_cfg_module("bad.ts", bad);
+            assert!(
+                m.diagnostics.iter().any(|d| d.code == "PREMIER_E301"),
+                "expected PREMIER_E301 for `{bad}`, got {:?}",
+                m.diagnostics
+            );
+        }
     }
 }

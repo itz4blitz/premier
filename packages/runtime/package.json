@@ -17,7 +17,9 @@
     ".": "./src/index.ts",
     "./crypto": "./src/crypto.ts",
     "./spillover": "./src/spillover.ts",
-    "./otel": "./src/otel.ts"
+    "./otel": "./src/otel.ts",
+    "./channel": "./src/channel.ts",
+    "./stream": "./src/stream.ts"
   },
   "files": [
     "dist",
@@ -49,6 +51,14 @@
       "./otel": {
         "types": "./dist/otel.d.ts",
         "default": "./dist/otel.js"
+      },
+      "./channel": {
+        "types": "./dist/channel.d.ts",
+        "default": "./dist/channel.js"
+      },
+      "./stream": {
+        "types": "./dist/stream.d.ts",
+        "default": "./dist/stream.js"
       }
     }
   },

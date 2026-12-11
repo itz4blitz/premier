@@ -1,10 +1,8 @@
 # ADR-0006: Wire RPC (`capnweb`), Hibernation Split, Security Hardening & Dual Standard Schema v1.1 Codegen
 
-> **Status: design document, partly implemented.** In the code: a signed JSON batch RPC route (`POST /_premier/rpc`) and Standard Schema validation in `@premierdev/client`. No promise pipelining, `stream`, `channel` route or lease renewal. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`).
+> **Status: implemented.** In the code: `packages/core/src/schema.ts` & `crates/premier_ir` lower `premier.schema<T>()` into zero-`eval` dual `StandardSchemaV1` & `StandardJSONSchemaV1` (`draft-2020-12`, `draft-07`, `openapi-3.0`, throwing `UnsupportedJsonSchemaTypeError` on `Map`/`Set`/`BigInt`/`RegExp`/`RpcStub`); `packages/client` & `packages/runtime/src/cloudflare.ts` implement 1-RTT HTTP batch promise pipelining (`client.pipe(...).ref(...)` / `$premierPipeRef` with authz re-check & prototype-pollution guard), anti-exhaustion RPC limits (`maxBatchCalls`, `maxJsonDepth`), and safe error redaction; `crates/premier_analyzer` enforces `PREMIER_E304` (banning TS `private`/`protected` methods/fields on `RpcTarget`), `PREMIER_E305`, and `PREMIER_E306`; `packages/runtime/src/channel.ts` & `stream.ts` enforce the hibernation split (hibernatable DO WebSockets `<= 2 KiB` attachment + Dual-Gate inbound/outbound auth revocation vs stateless Edge Worker credit-based streams). Note: HTTP batch pipelining uses Premier's signed JSON batch protocol rather than the external `capnweb` npm package.
 
-- **Status:** Proposed
+- **Status:** Implemented
 - **Date:** 2026-12-09
 - **Deciders:** Premier Wire & Ecosystem Interop Architecture
 - **Depends On:** [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md), [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md)

@@ -1460,4 +1460,60 @@ export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
             .unwrap_err();
         assert!(matches!(err, OracleError::BackendUnavailable(_)), "{err:?}");
     }
+
+    #[test]
+    fn e304_catches_aliased_transitive_mixin_param_prop_and_accessor_on_rpc_target() {
+        let dir = std::env::temp_dir().join(format!("premier-e304-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let base_path = dir.join("base.ts");
+        let main_path = dir.join("main.ts");
+        std::fs::write(&base_path, "export class RpcBase extends RpcTarget { ok() { return 1; } }\n").unwrap();
+        let dflt_path = dir.join("dflt.ts");
+        std::fs::write(&dflt_path, "export default class D extends RpcTarget { ok() { return 1; } }\n").unwrap();
+        let reexp_path = dir.join("reexp.ts");
+        std::fs::write(&reexp_path, "export { RpcTarget as Base } from 'cloudflare:workers';\n").unwrap();
+        let constexp_path = dir.join("constexp.ts");
+        std::fs::write(
+            &constexp_path,
+            "import { RpcTarget as R } from 'cloudflare:workers';\nexport const CE = class extends RpcTarget {};\nexport const CA = RpcTarget;\nexport { R as LBase };\n",
+        )
+        .unwrap();
+
+        let cases = [
+            ("aliased", "import { RpcTarget as R } from 'cloudflare:workers'; export class A extends R { private secret() { return 1; } }"),
+            ("transitive-local", "class Base extends RpcTarget {} export class Sub extends Base { protected leak() { return 1; } }"),
+            ("transitive-crossfile", "import { RpcBase } from './base'; export class Sub2 extends RpcBase { private badField = 1; }"),
+            ("default-import", "import D from './dflt'; export class SubD extends D { private leak() { return 1; } }"),
+            ("reexport-alias", "import { Base } from './reexp'; export class SubR extends Base { private leak() { return 1; } }"),
+            ("crossfile-class-expr", "import { CE } from './constexp'; export class X1 extends CE { private a = 1; }"),
+            ("crossfile-const-alias", "import { CA } from './constexp'; export class X2 extends CA { protected b() {} }"),
+            ("crossfile-local-reexport", "import { LBase } from './constexp'; export class X3 extends LBase { private c = 1; }"),
+            ("class-expr", "const A = class extends RpcTarget {}; export class B extends A { private leak() { return 1; } }"),
+            ("const-alias", "const R = RpcTarget; export class B2 extends R { private leak() { return 1; } }"),
+            ("mixin", "declare function Mix<T>(c: T): T; export class M extends Mix(RpcTarget) { private m() {} }"),
+            ("param-prop", "export class P extends RpcTarget { constructor(private apiKey: string) { super(); } }"),
+            ("getter", "export class G extends RpcTarget { private get hidden() { return 1; } }"),
+            ("accessor", "export class Ac extends RpcTarget { private accessor token = 'x'; }"),
+        ];
+        for (label, src) in cases {
+            std::fs::write(&main_path, src).unwrap();
+            let res = analyze_typescript_source(&main_path.to_string_lossy(), src);
+            assert!(
+                res.diagnostics.iter().any(|d| d.code == "PREMIER_E304"),
+                "expected PREMIER_E304 for {label}, got {:?}",
+                res.diagnostics
+            );
+        }
+
+        // ECMAScript #private members must pass cleanly with 0 E304 diagnostics.
+        let ok_src = "export class Good extends RpcTarget { #k = 'x'; #internal() { return this.#k; } pub() { return this.#internal(); } }";
+        std::fs::write(&main_path, ok_src).unwrap();
+        let ok_res = analyze_typescript_source(&main_path.to_string_lossy(), ok_src);
+        assert!(
+            !ok_res.diagnostics.iter().any(|d| d.code == "PREMIER_E304"),
+            "unexpected E304 on #private: {:?}",
+            ok_res.diagnostics
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

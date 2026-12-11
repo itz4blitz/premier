@@ -14,7 +14,9 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./channel": "./src/channel.ts",
+    "./stream": "./src/stream.ts"
   },
   "files": [
     "dist",
@@ -34,6 +36,14 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./channel": {
+        "types": "./dist/channel.d.ts",
+        "default": "./dist/channel.js"
+      },
+      "./stream": {
+        "types": "./dist/stream.d.ts",
+        "default": "./dist/stream.js"
       }
     }
   }

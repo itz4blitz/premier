@@ -140,7 +140,7 @@ test("F12: an AbortSignal reaches fetch, and aborting one call leaves the rest o
 
 test("F3: the client has no method without a server route", () => {
   const client = createPremierClient({ baseUrl: "https://app.example" });
-  assert.deepEqual(Object.keys(client), ["call"]);
+  assert.deepEqual(Object.keys(client), ["call", "pipe"]);
 });
 
 test("security R8: more calls in one tick than a cell accepts in a request go out as several requests, and every call is answered", async () => {

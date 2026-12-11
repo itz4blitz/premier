@@ -3,14 +3,22 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { inspectFile, resolveLspBinary, runCompiler, type CompilerEnvelope } from "./index.ts";
+import {
+  inspectFile,
+  loadPremierConfig,
+  resolveLspBinary,
+  runCompiler,
+  writeSynthesizedConfig,
+  type CompilerEnvelope,
+} from "./index.ts";
 
-const HELP = `Usage: premier <command> <file> [options]
+const HELP = `Usage: premier <command> [file...] [options]
 
 Commands:
   check <file...>                 Report every diagnostic the compiler has for one or more cell files
   compile <file...> [-o <out>]    Compile cell files to their durable state machines (TypeScript), written to <out>
                                   (one file only) or printed. --sourcemap also writes <out>.map
+  build [--config <path>]         Load premier.config.ts, compile declared cells, and synthesize cf 1.0 / wrangler config
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
                                   executions that were started on <prev>
   lock-gen <file...> [-o <out>]   Generate a canonical types.lock v1 file from one or more source files
@@ -21,14 +29,17 @@ Commands:
 
 Options:
   --json         Print the result as one JSON object (a JSON array of them for several files)
+  --strict       Fail closed on unknown/any types during check or compile
+  --config <p>   Path to premier.config.ts (for build)
+  --cwd <dir>    Working directory override
   --db           Enable Expand-and-Contract DB gate on lock-diff (PREMIER_E404 / PREMIER_W302)
   --security     Enable security gate on lock-diff (PREMIER_E301 / PREMIER_E306)
   -h, --help     Show this help
   -v, --version  Print the version of @premierdev/cli
 
-Exit codes: 0 ok, 1 diagnostics, 2 usage or I/O error.
+Exit codes: 0 ok, 1 diagnostics/runtime, 2 usage/config/I/O, 3 lock/DB gate, 4 security gate.
 `;
-const COMMANDS = ["check", "compile", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify"];
+const COMMANDS = ["check", "compile", "build", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify"];
 // The commands that take several files: each is run on its own, and the worst exit code wins.
 const MULTI_FILE = ["check", "compile"];
 
@@ -95,6 +106,110 @@ if (args[0] === "lsp") {
   await new Promise<never>(() => {});
 }
 if (!COMMANDS.includes(args[0])) usage(`Unknown command: ${args[0]}`);
+if (args[0] === "build") {
+  const startMs = Date.now();
+  const asJson = args.includes("--json");
+  let cwd = process.cwd();
+  let configPath: string | undefined;
+  let target = "cloudflare";
+  const emitBuildError = (exitCode: number, code: string, message: string, diags?: unknown[], data: unknown = null): never => {
+    if (asJson) {
+      process.stdout.write(
+        `${JSON.stringify({ schemaVersion: "2.0", command: "build", ok: false, exitCode, durationMs: Date.now() - startMs, data, diagnostics: diags ?? [{ code, severity: "error", message }] }, null, 2)}\n`,
+      );
+    } else {
+      process.stderr.write(`${message}\n`);
+    }
+    process.exit(exitCode);
+  };
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--json" || a === "--no-color" || a === "--quiet" || a === "--verbose") continue;
+    if (a === "--config" && args[i + 1]) {
+      configPath = args[++i];
+      continue;
+    }
+    if (a === "--cwd" && args[i + 1]) {
+      cwd = path.resolve(args[++i]);
+      continue;
+    }
+    if (a === "--target" && args[i + 1]) {
+      target = args[++i];
+      continue;
+    }
+    emitBuildError(2, "PREMIER_E_CLI_USAGE", `Unexpected argument for build: ${a}`);
+  }
+  if (target !== "cloudflare") {
+    emitBuildError(2, "PREMIER_E_UNSUPPORTED_TARGET", `Unsupported build target "${target}". Supported target: "cloudflare".`);
+  }
+  try {
+    const loaded = await loadPremierConfig(cwd, configPath);
+    const projectRoot = path.dirname(loaded.path);
+    const compiledCells: Array<{ className: string; entry: string; outPath: string }> = [];
+    const strictFlag = loaded.config.typeOracle?.strictLocks ? ["--strict"] : [];
+    for (const cell of loaded.config.cells ?? []) {
+      if (!cell.entry) continue;
+      const entryAbs = path.resolve(projectRoot, cell.entry);
+      const outAbs = path.resolve(projectRoot, ".premier/generated", `${cell.className}.compiled.ts`);
+      fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+      const res = runCompiler(["compile", entryAbs, "-o", outAbs, "--json", ...strictFlag]);
+      if (res.exitCode !== 0) {
+        let diags: unknown[] = [];
+        try {
+          diags = (JSON.parse(res.stdout) as { diagnostics?: unknown[] }).diagnostics ?? [];
+        } catch {
+          // ignore
+        }
+        const codes = diags.map((d) => String((d as { code?: string }).code ?? ""));
+        const exitCode = codes.some((c) => c === "PREMIER_E306" || c === "PREMIER_E304" || c === "PREMIER_E509")
+          ? 4
+          : codes.some((c) => c.startsWith("PREMIER_E40"))
+            ? 3
+            : 2;
+        emitBuildError(
+          exitCode,
+          codes[0] ?? "PREMIER_E_COMPILE",
+          `premier build failed compiling ${cell.entry} (exit ${exitCode})\n${res.stdout || res.stderr}`,
+          diags,
+          { configPath: loaded.path, target },
+        );
+      }
+      compiledCells.push({ className: cell.className, entry: cell.entry, outPath: outAbs });
+    }
+    const synthesized = writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells });
+    const envelope = {
+      schemaVersion: "2.0",
+      command: "build",
+      ok: true,
+      exitCode: 0,
+      durationMs: Date.now() - startMs,
+      data: {
+        configPath: loaded.path,
+        projectRoot,
+        target,
+        tool: synthesized.artifact.tool,
+        generatedConfig: synthesized.outPath,
+        ...(synthesized.cellsBarrelPath ? { cellsBarrel: synthesized.cellsBarrelPath } : {}),
+        compiledCells,
+      },
+      diagnostics: [],
+    };
+    if (asJson) process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);
+    else process.stdout.write(`[premier build] OK (${envelope.durationMs} ms) -> ${synthesized.artifact.relativePath}\n`);
+    process.exit(0);
+  } catch (err) {
+    const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code) : "PREMIER_E_CONFIG";
+    const isFsIo = code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "EISDIR";
+    const exitCode =
+      err && typeof err === "object" && "exitCode" in err
+        ? Number((err as { exitCode?: unknown }).exitCode) || 2
+        : isFsIo
+          ? 1
+          : 2;
+    const message = err instanceof Error ? err.message : String(err);
+    emitBuildError(exitCode, code, message);
+  }
+}
 if (args[1] === undefined || args[1].startsWith("-")) usage(`${args[0]} needs a file.`);
 const files = [args[1]];
 const opts: string[] = [];

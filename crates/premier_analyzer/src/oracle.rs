@@ -570,6 +570,276 @@ fn check_wire_rec(
     }
 }
 
+/// Convert a `PremierTypeIR` node into a compact static `SchemaNode` JSON descriptor consumed by
+/// `@premierdev/core`'s zero-`eval` `createPremierSchema(...)` (`StandardSchemaV1` + `StandardJSONSchemaV1`).
+///
+/// Uses an O(V + E) reference-counting + cycle-detection pass so recursive types (`Tree`, `LinkedList`,
+/// mutually recursive interfaces) and shared DAG sub-types emit a root `defs` map with `{ "k": "ref", "id": "$dN" }`
+/// references instead of blowing up exponentially or degrading cycles to `unknown`.
+/// Fails closed (`Err`) on unresolvable/unsupported/secret/poison types rather than emitting accept-all `unknown`.
+fn ir_to_schema_root(
+    root_tid: PremierTypeId,
+    arena: &TypeIrArena,
+) -> Result<serde_json::Value, String> {
+    fn unwrap_rec(mut tid: PremierTypeId, arena: &TypeIrArena) -> PremierTypeId {
+        let mut seen = HashSet::new();
+        while let PremierTypeIR::RecursiveRef(inner) = arena.get(tid) {
+            if !seen.insert(tid) {
+                break;
+            }
+            tid = *inner;
+        }
+        tid
+    }
+
+    fn is_composite(ir: &PremierTypeIR) -> bool {
+        matches!(
+            ir,
+            PremierTypeIR::Array { .. }
+                | PremierTypeIR::Tuple(_)
+                | PremierTypeIR::Object { .. }
+                | PremierTypeIR::Union(_)
+                | PremierTypeIR::Intersection(_)
+                | PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::Map { .. } | StorableBuiltinKind::Set(_)
+                )
+        )
+    }
+
+    // Pass 1: O(V + E) count references & detect cycles across reachable composite nodes.
+    let mut ref_counts: HashMap<PremierTypeId, usize> = HashMap::new();
+    let mut cyclic: HashSet<PremierTypeId> = HashSet::new();
+    let mut visited: HashSet<PremierTypeId> = HashSet::new();
+    let mut in_stack: HashSet<PremierTypeId> = HashSet::new();
+
+    fn count_dfs(
+        raw_tid: PremierTypeId,
+        arena: &TypeIrArena,
+        ref_counts: &mut HashMap<PremierTypeId, usize>,
+        cyclic: &mut HashSet<PremierTypeId>,
+        visited: &mut HashSet<PremierTypeId>,
+        in_stack: &mut HashSet<PremierTypeId>,
+    ) {
+        let tid = unwrap_rec(raw_tid, arena);
+        if is_composite(arena.get(tid)) {
+            *ref_counts.entry(tid).or_insert(0) += 1;
+        }
+        if in_stack.contains(&tid) {
+            cyclic.insert(tid);
+            return;
+        }
+        if !visited.insert(tid) {
+            return;
+        }
+        in_stack.insert(tid);
+        match arena.get(tid) {
+            PremierTypeIR::Array { elem, .. } => {
+                count_dfs(*elem, arena, ref_counts, cyclic, visited, in_stack);
+            }
+            PremierTypeIR::Tuple(elems) => {
+                for &e in elems.iter() {
+                    count_dfs(e, arena, ref_counts, cyclic, visited, in_stack);
+                }
+            }
+            PremierTypeIR::Object { props, index_sig, .. } => {
+                for p in props.iter() {
+                    count_dfs(p.ty, arena, ref_counts, cyclic, visited, in_stack);
+                }
+                if let Some(idx) = index_sig {
+                    count_dfs(*idx, arena, ref_counts, cyclic, visited, in_stack);
+                }
+            }
+            PremierTypeIR::Union(ms) | PremierTypeIR::Intersection(ms) => {
+                for &m in ms.iter() {
+                    count_dfs(m, arena, ref_counts, cyclic, visited, in_stack);
+                }
+            }
+            PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map { key, value }) => {
+                count_dfs(*key, arena, ref_counts, cyclic, visited, in_stack);
+                count_dfs(*value, arena, ref_counts, cyclic, visited, in_stack);
+            }
+            PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(e)) => {
+                count_dfs(*e, arena, ref_counts, cyclic, visited, in_stack);
+            }
+            _ => {}
+        }
+        in_stack.remove(&tid);
+    }
+
+    count_dfs(
+        root_tid,
+        arena,
+        &mut ref_counts,
+        &mut cyclic,
+        &mut visited,
+        &mut in_stack,
+    );
+
+    // Pass 2: Emit DAG with shared/cyclic nodes hoisted into `defs` and referenced by `{ k: "ref", id }`.
+    struct EmitState {
+        defs: serde_json::Map<String, serde_json::Value>,
+        tid_to_id: HashMap<PremierTypeId, String>,
+        next_id: usize,
+    }
+
+    fn emit_body(
+        tid: PremierTypeId,
+        arena: &TypeIrArena,
+        ref_counts: &HashMap<PremierTypeId, usize>,
+        cyclic: &HashSet<PremierTypeId>,
+        st: &mut EmitState,
+    ) -> Result<serde_json::Value, String> {
+        match arena.get(tid) {
+            PremierTypeIR::Null => Ok(serde_json::json!({ "k": "null" })),
+            PremierTypeIR::Undefined => Ok(serde_json::json!({ "k": "undefined" })),
+            PremierTypeIR::Boolean => Ok(serde_json::json!({ "k": "boolean" })),
+            PremierTypeIR::Number => Ok(serde_json::json!({ "k": "number" })),
+            PremierTypeIR::String => Ok(serde_json::json!({ "k": "string" })),
+            PremierTypeIR::BigInt => Ok(serde_json::json!({ "k": "bigint" })),
+            PremierTypeIR::Literal(lit) => match lit {
+                IrLiteral::Bool(b) => Ok(serde_json::json!({ "k": "literal", "v": b })),
+                IrLiteral::String(s) => Ok(serde_json::json!({ "k": "literal", "v": s.as_ref() })),
+                IrLiteral::NumberBits(bits) => {
+                    let n = f64::from_bits(*bits);
+                    if n.is_finite() {
+                        Ok(serde_json::json!({ "k": "literal", "v": n }))
+                    } else {
+                        Ok(serde_json::json!({ "k": "number" }))
+                    }
+                }
+                IrLiteral::BigInt(s) => Ok(serde_json::json!({ "k": "bigintLiteral", "v": s.as_ref() })),
+            },
+            PremierTypeIR::RecursiveRef(t) => emit_ref_or_inline(*t, arena, ref_counts, cyclic, st),
+            PremierTypeIR::Array { elem, .. } => Ok(serde_json::json!({
+                "k": "array",
+                "e": emit_ref_or_inline(*elem, arena, ref_counts, cyclic, st)?,
+            })),
+            PremierTypeIR::Tuple(elems) => {
+                let mut out_elems = Vec::with_capacity(elems.len());
+                for &e in elems.iter() {
+                    out_elems.push(emit_ref_or_inline(e, arena, ref_counts, cyclic, st)?);
+                }
+                Ok(serde_json::json!({ "k": "tuple", "e": out_elems }))
+            }
+            PremierTypeIR::Object { props, index_sig, .. } => {
+                let mut p = Vec::with_capacity(props.len());
+                for prop in props.iter() {
+                    let mut m = serde_json::Map::new();
+                    m.insert("n".into(), serde_json::Value::String(prop.name.to_string()));
+                    if prop.optional {
+                        m.insert("o".into(), serde_json::Value::Bool(true));
+                    }
+                    m.insert("s".into(), emit_ref_or_inline(prop.ty, arena, ref_counts, cyclic, st)?);
+                    p.push(serde_json::Value::Object(m));
+                }
+                let mut obj = serde_json::Map::new();
+                obj.insert("k".into(), serde_json::Value::String("object".into()));
+                obj.insert("p".into(), serde_json::Value::Array(p));
+                if let Some(idx) = index_sig {
+                    obj.insert("a".into(), emit_ref_or_inline(*idx, arena, ref_counts, cyclic, st)?);
+                }
+                Ok(serde_json::Value::Object(obj))
+            }
+            PremierTypeIR::Union(members) => {
+                let mut out_ms = Vec::with_capacity(members.len());
+                for &m in members.iter() {
+                    out_ms.push(emit_ref_or_inline(m, arena, ref_counts, cyclic, st)?);
+                }
+                Ok(serde_json::json!({ "k": "union", "m": out_ms }))
+            }
+            PremierTypeIR::Intersection(members) => {
+                let mut out_ms = Vec::with_capacity(members.len());
+                for &m in members.iter() {
+                    out_ms.push(emit_ref_or_inline(m, arena, ref_counts, cyclic, st)?);
+                }
+                Ok(serde_json::json!({ "k": "intersection", "m": out_ms }))
+            }
+            PremierTypeIR::StorableBuiltin(b) => match b {
+                StorableBuiltinKind::Date => Ok(serde_json::json!({ "k": "date" })),
+                StorableBuiltinKind::Url => Ok(serde_json::json!({ "k": "url" })),
+                StorableBuiltinKind::Uint8Array | StorableBuiltinKind::ArrayBuffer => {
+                    Ok(serde_json::json!({ "k": "bytes" }))
+                }
+                StorableBuiltinKind::RegExp => Ok(serde_json::json!({ "k": "regexp" })),
+                StorableBuiltinKind::Map { key, value } => Ok(serde_json::json!({
+                    "k": "map",
+                    "key": emit_ref_or_inline(*key, arena, ref_counts, cyclic, st)?,
+                    "val": emit_ref_or_inline(*value, arena, ref_counts, cyclic, st)?,
+                })),
+                StorableBuiltinKind::Set(e) => Ok(serde_json::json!({
+                    "k": "set",
+                    "e": emit_ref_or_inline(*e, arena, ref_counts, cyclic, st)?,
+                })),
+                StorableBuiltinKind::SecretRef(_)
+                | StorableBuiltinKind::SealedRef(_)
+                | StorableBuiltinKind::InternalDurableRef(_) => Ok(serde_json::json!({ "k": "string" })),
+                other => Err(format!(
+                    "builtin type `{other:?}` cannot be lowered into a static Premier schema"
+                )),
+            },
+            PremierTypeIR::WireOpaque(w) => match w {
+                WireOpaqueKind::RpcStub | WireOpaqueKind::RpcTarget => Ok(serde_json::json!({ "k": "rpcStub" })),
+                WireOpaqueKind::Function => Ok(serde_json::json!({ "k": "function" })),
+                WireOpaqueKind::UnknownWire(tag) if matches!(tag.as_ref(), "unknown" | "any") => {
+                    Ok(serde_json::json!({ "k": "unknown" }))
+                }
+                WireOpaqueKind::Secret(_) => Err(
+                    "`Secret<T>` cannot be lowered into a static wire schema (`premier.schema<T>()`)".into(),
+                ),
+                WireOpaqueKind::ClassWithPrivate(name) => Err(format!(
+                    "class `{name}` cannot be lowered into a static Premier schema"
+                )),
+                WireOpaqueKind::UnknownWire(reason) => Err(format!(
+                    "unresolved or unsupported type `{reason}` cannot be lowered into a static Premier schema"
+                )),
+                other => Err(format!(
+                    "wire-opaque type `{other:?}` cannot be lowered into a static Premier schema"
+                )),
+            },
+            PremierTypeIR::Poison => Err(
+                "unresolved or invalid type cannot be lowered into a static Premier schema".into(),
+            ),
+        }
+    }
+
+    fn emit_ref_or_inline(
+        raw_tid: PremierTypeId,
+        arena: &TypeIrArena,
+        ref_counts: &HashMap<PremierTypeId, usize>,
+        cyclic: &HashSet<PremierTypeId>,
+        st: &mut EmitState,
+    ) -> Result<serde_json::Value, String> {
+        let tid = unwrap_rec(raw_tid, arena);
+        let hoist = is_composite(arena.get(tid))
+            && (cyclic.contains(&tid) || ref_counts.get(&tid).copied().unwrap_or(0) > 1);
+        if !hoist {
+            return emit_body(tid, arena, ref_counts, cyclic, st);
+        }
+        if let Some(id) = st.tid_to_id.get(&tid) {
+            return Ok(serde_json::json!({ "k": "ref", "id": id }));
+        }
+        let id = format!("$d{}", st.next_id);
+        st.next_id += 1;
+        st.tid_to_id.insert(tid, id.clone());
+        let body = emit_body(tid, arena, ref_counts, cyclic, st)?;
+        st.defs.insert(id.clone(), body);
+        Ok(serde_json::json!({ "k": "ref", "id": id }))
+    }
+
+    let mut st = EmitState {
+        defs: serde_json::Map::new(),
+        tid_to_id: HashMap::new(),
+        next_id: 0,
+    };
+    let mut root = emit_ref_or_inline(root_tid, arena, &ref_counts, &cyclic, &mut st)?;
+    if !st.defs.is_empty()
+        && let serde_json::Value::Object(ref mut map) = root
+    {
+        map.insert("defs".into(), serde_json::Value::Object(st.defs));
+    }
+    Ok(root)
+}
+
 /// Returns `true` iff `ty` is definitively a `DurablePromise<T>`.
 pub fn is_durable_promise_ir(ty: PremierTypeId, arena: &TypeIrArena) -> bool {
     match arena.get(ty) {
@@ -898,6 +1168,57 @@ impl ProjectTypeOracle {
         Ok(check_wire_safe_ir(tid, arena, strict_unknown))
     }
 
+    /// Lower a TypeScript type text in `file`'s module scope into a static zero-`eval`
+    /// `SchemaNode` JSON descriptor for `premier.schema<T>()` (`ADR-0006 §2.3`).
+    pub fn lower_type_text_to_schema_json(
+        &self,
+        file: &Path,
+        type_text: &str,
+    ) -> Result<serde_json::Value, OracleError> {
+        let key = normalize_path(file);
+        let mut inner = self.inner.lock().unwrap();
+        let mut loading = HashSet::new();
+        ensure_module_loaded(&mut inner, &key, &mut loading)?;
+        let snippet = format!("type __SchemaTarget = {type_text};");
+        let alloc = Allocator::default();
+        let parsed = Parser::new(&alloc, &snippet, SourceType::ts()).parse();
+        if !parsed.diagnostics.is_empty() {
+            return Err(OracleError::ParseError(format!(
+                "invalid schema type `{type_text}`"
+            )));
+        }
+        let Some(Statement::TSTypeAliasDeclaration(a)) = parsed.program.body.first() else {
+            return Err(OracleError::ParseError(format!(
+                "failed to parse schema type `{type_text}`"
+            )));
+        };
+        let scope = inner.module_scopes.get(&key).cloned().unwrap_or_default();
+        let OracleInner {
+            arena,
+            module_scopes,
+            generic_inst_cache,
+            ..
+        } = &mut *inner;
+        let mut budget = LowerBudget::new();
+        let mut ctx = LowerCtx {
+            arena,
+            type_decls: &scope.type_decls,
+            ns_type_maps: &scope.ns_type_maps,
+            generic_templates: &scope.generic_templates,
+            val_decls: &scope.val_decls,
+            ns_val_maps: &scope.ns_val_maps,
+            brand_aliases: &scope.brand_aliases,
+            brand_namespaces: &scope.brand_namespaces,
+            all_scopes: module_scopes,
+            inst_cache: generic_inst_cache,
+            budget: &mut budget,
+            type_param_bindings: HashMap::new(),
+            depth: 0,
+        };
+        let tid = ctx.lower_ts_type(&a.type_annotation);
+        ir_to_schema_root(tid, arena).map_err(OracleError::ParseError)
+    }
+
     /// Resolve a top-level or imported binding name in `file` to its `SymbolDecl`.
     pub fn resolve_name(&self, file: &Path, name: &str) -> Result<Option<SymbolDecl>, OracleError> {
         let key = normalize_path(file);
@@ -1133,6 +1454,7 @@ fn load_module_pass(
     let mut reexport_all: Vec<PathBuf> = Vec::new();
     let mut reexport_named: Vec<(String, PathBuf, String, bool)> = Vec::new();
     let mut local_named_exports: Vec<(String, String, bool)> = Vec::new();
+    let mut external_rpc_reexports: Vec<String> = Vec::new();
     let mut brand_aliases: HashMap<String, String> = HashMap::new();
     let mut brand_namespaces: HashSet<String> = HashSet::new();
     let mut saw_cycle_edge = false;
@@ -1217,13 +1539,17 @@ fn load_module_pass(
                                 ef.export_kind.is_type() || s.export_kind.is_type(),
                             ));
                         }
-                    } else if spec.starts_with("@premierdev/") || spec == "premier" {
-                        // External re-export of Premier brand (e.g. `export type { Secret as S } from "@premierdev/core"`)
+                    } else {
                         for s in &ef.specifiers {
                             let local = s.local.name().as_str();
                             let exported = s.exported.name().as_str();
-                            if is_premier_brand_name(local) {
+                            if (spec.starts_with("@premierdev/") || spec == "premier")
+                                && is_premier_brand_name(local)
+                            {
                                 brand_aliases.insert(exported.to_owned(), local.to_owned());
+                            }
+                            if local == "RpcTarget" {
+                                external_rpc_reexports.push(exported.to_owned());
                             }
                         }
                     }
@@ -1310,6 +1636,11 @@ fn load_module_pass(
                 Declaration::VariableDeclaration(v) => local_vars.push((v.as_ref(), true)),
                 _ => {}
             },
+            Statement::ExportDefaultDeclaration(ed) => {
+                if let oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) = &ed.declaration {
+                    local_classes.push((c.as_ref(), true));
+                }
+            }
             _ => {}
         }
     }
@@ -1391,7 +1722,169 @@ fn load_module_pass(
         }
     }
 
-    // Step 4: Patch classes (detecting `#private` fields and `extends RpcTarget`!), interfaces, and aliases.
+    // Step 4: Patch classes (detecting `#private` fields and direct/transitive/aliased/mixin/default/const `extends RpcTarget`!),
+    // interfaces, and aliases.
+    let mut rpc_target_names: HashSet<String> = HashSet::from(["RpcTarget".to_owned()]);
+    let rpc_target_ty = inner.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget));
+    for exp_name in &external_rpc_reexports {
+        rpc_target_names.insert(exp_name.clone());
+        decls.insert(
+            exp_name.clone(),
+            SymbolDecl {
+                file: canonical.clone(),
+                span_start: 0,
+                span_end: 0,
+                name: exp_name.clone(),
+                kind: SymbolKind::RpcTargetClass,
+                is_exported: true,
+                ty: rpc_target_ty,
+            },
+        );
+    }
+    for stmt in &ret.program.body {
+        if let Statement::ImportDeclaration(imp) = stmt
+            && let Some(specs) = &imp.specifiers
+        {
+            for spec in specs {
+                if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                    && s.imported.name() == "RpcTarget"
+                {
+                    rpc_target_names.insert(s.local.name.as_str().to_owned());
+                }
+            }
+        }
+    }
+    for (name, decl) in &decls {
+        if decl.kind == SymbolKind::RpcTargetClass {
+            rpc_target_names.insert(name.clone());
+        }
+    }
+    let mut ns_rpc_target_members: HashMap<String, HashSet<String>> = HashMap::new();
+    for (ns, members) in &ns_val_maps {
+        for (mname, mdecl) in members {
+            if mdecl.kind == SymbolKind::RpcTargetClass
+                || matches!(inner.arena.get(mdecl.ty), PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget))
+            {
+                ns_rpc_target_members.entry(ns.clone()).or_default().insert(mname.clone());
+            }
+        }
+    }
+    fn expr_extends_rpc_target_local(
+        expr: &Expression<'_>,
+        rpc_names: &HashSet<String>,
+        ns_rpc: &HashMap<String, HashSet<String>>,
+    ) -> bool {
+        match expr.get_inner_expression() {
+            Expression::Identifier(sid) => rpc_names.contains(sid.name.as_str()),
+            Expression::StaticMemberExpression(m) => {
+                if m.property.name == "RpcTarget" {
+                    return true;
+                }
+                if let Expression::Identifier(obj) = m.object.get_inner_expression() {
+                    return ns_rpc
+                        .get(obj.name.as_str())
+                        .is_some_and(|set| set.contains(m.property.name.as_str()));
+                }
+                false
+            }
+            Expression::ClassExpression(ce) => ce
+                .heritage
+                .as_ref()
+                .is_some_and(|h| expr_extends_rpc_target_local(&h.expression, rpc_names, ns_rpc)),
+            Expression::CallExpression(call) => {
+                expr_extends_rpc_target_local(&call.callee, rpc_names, ns_rpc)
+                    || call.arguments.iter().any(|arg| {
+                        arg.as_expression()
+                            .is_some_and(|e| expr_extends_rpc_target_local(e, rpc_names, ns_rpc))
+                    })
+            }
+            _ => false,
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (cls, _) in &local_classes {
+            let Some(id) = &cls.id else { continue };
+            let cname = id.name.as_str();
+            if !rpc_target_names.contains(cname)
+                && cls
+                    .heritage
+                    .as_ref()
+                    .is_some_and(|h| expr_extends_rpc_target_local(&h.expression, &rpc_target_names, &ns_rpc_target_members))
+            {
+                rpc_target_names.insert(cname.to_owned());
+                changed = true;
+            }
+        }
+        for (vd, _) in &local_vars {
+            for d in &vd.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &d.id
+                    && let Some(init) = &d.init
+                    && !rpc_target_names.contains(id.name.as_str())
+                    && expr_extends_rpc_target_local(init, &rpc_target_names, &ns_rpc_target_members)
+                {
+                    rpc_target_names.insert(id.name.as_str().to_owned());
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Record exported `const A = class extends RpcTarget {}` / `export const R = RpcTarget` in `decls` for cross-file imports!
+    for (vd, is_exp) in &local_vars {
+        if !*is_exp {
+            continue;
+        }
+        for d in &vd.declarations {
+            if let BindingPattern::BindingIdentifier(id) = &d.id {
+                let name = id.name.as_str().to_owned();
+                if rpc_target_names.contains(&name) {
+                    decls.insert(
+                        name.clone(),
+                        SymbolDecl {
+                            file: canonical.clone(),
+                            span_start: d.span.start,
+                            span_end: d.span.end,
+                            name,
+                            kind: SymbolKind::RpcTargetClass,
+                            is_exported: true,
+                            ty: rpc_target_ty,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    // Record `export default class ... extends RpcTarget {}` / `export default RpcBase` under `"default"`!
+    for stmt in &ret.program.body {
+        if let Statement::ExportDefaultDeclaration(ed) = stmt {
+            let default_is_rpc = match &ed.declaration {
+                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) => c
+                    .heritage
+                    .as_ref()
+                    .is_some_and(|h| expr_extends_rpc_target_local(&h.expression, &rpc_target_names, &ns_rpc_target_members)),
+                other => other
+                    .as_expression()
+                    .is_some_and(|e| expr_extends_rpc_target_local(e, &rpc_target_names, &ns_rpc_target_members)),
+            };
+            if default_is_rpc {
+                decls.insert(
+                    "default".to_owned(),
+                    SymbolDecl {
+                        file: canonical.clone(),
+                        span_start: ed.span.start,
+                        span_end: ed.span.end,
+                        name: "default".to_owned(),
+                        kind: SymbolKind::RpcTargetClass,
+                        is_exported: true,
+                        ty: rpc_target_ty,
+                    },
+                );
+            }
+        }
+    }
     for (cls, is_exp) in &local_classes {
         let Some(id) = &cls.id else { continue };
         let name = id.name.as_str().to_owned();
@@ -1401,11 +1894,7 @@ fn load_module_pass(
             ClassElement::AccessorProperty(a) => matches!(a.key, PropertyKey::PrivateIdentifier(_)),
             _ => false,
         });
-        let extends_rpc_target = cls.heritage.as_ref().is_some_and(|h| match h.expression.get_inner_expression() {
-            Expression::Identifier(sid) => sid.name == "RpcTarget",
-            Expression::StaticMemberExpression(m) => m.property.name == "RpcTarget",
-            _ => false,
-        });
+        let extends_rpc_target = rpc_target_names.contains(&name);
         let node = if extends_rpc_target {
             PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget)
         } else if has_private {
@@ -1753,6 +2242,11 @@ fn load_module_pass(
                 if let Some(init) = &d.init {
                     span_types.insert((init.span().start, init.span().end), ty);
                 }
+                let (final_kind, final_ty) = if rpc_target_names.contains(&name) {
+                    (SymbolKind::RpcTargetClass, rpc_target_ty)
+                } else {
+                    (kind, ty)
+                };
                 decls.insert(
                     name.clone(),
                     SymbolDecl {
@@ -1760,9 +2254,9 @@ fn load_module_pass(
                         span_start: d.span.start,
                         span_end: d.span.end,
                         name,
-                        kind,
+                        kind: final_kind,
                         is_exported: *is_exp,
-                        ty,
+                        ty: final_ty,
                     },
                 );
             }
@@ -1875,6 +2369,31 @@ fn load_module_pass(
             re.name = exp_name.clone();
             re.is_exported = true;
             decls.insert(exp_name.clone(), re);
+        } else if rpc_target_names.contains(&local_name) {
+            // Re-export of a local alias of `RpcTarget` (e.g. `import { RpcTarget as R } from 'cloudflare:workers'; export { R as LBase }`)
+            if exported_names.insert(exp_name.clone()) {
+                exports.push(ExportedSymbol {
+                    name: exp_name.clone(),
+                    kind: SymbolKind::RpcTargetClass,
+                    is_type_only,
+                    file: canonical.clone(),
+                    span_start: 0,
+                    span_end: 0,
+                    ty: rpc_target_ty,
+                });
+            }
+            decls.insert(
+                exp_name.clone(),
+                SymbolDecl {
+                    file: canonical.clone(),
+                    span_start: 0,
+                    span_end: 0,
+                    name: exp_name.clone(),
+                    kind: SymbolKind::RpcTargetClass,
+                    is_exported: true,
+                    ty: rpc_target_ty,
+                },
+            );
         }
         if let Some(&tid) = type_decls.get(&local_name) {
             type_decls.insert(exp_name.clone(), tid);

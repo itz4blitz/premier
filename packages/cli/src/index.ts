@@ -9,6 +9,19 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
+export {
+  defineConfig,
+  loadPremierConfig,
+  synthesizeProjectConfig,
+  validatePremierConfig,
+  writeSynthesizedConfig,
+  type PremierBindingsConfig,
+  type PremierCellConfig,
+  type PremierConfig,
+  type PremierContainerConfig,
+  type SynthesizedArtifact,
+} from "./config.ts";
+
 export interface CompilerEnvelope<T = Record<string, unknown>> {
   schemaVersion: string;
   command: string;

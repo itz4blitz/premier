@@ -184,6 +184,107 @@ pub fn run_oracle_effect_checks(
     opts: EffectCheckOptions,
     diagnostics: &mut Vec<PremierDiagnostic>,
 ) {
+    // Pre-pass: collect direct, aliased, imported, mixin, and transitive `RpcTarget` subclasses (ADR-0006 §2.2).
+    let mut rpc_target_names: FxHashSet<String> = FxHashSet::default();
+    rpc_target_names.insert("RpcTarget".to_owned());
+    let mut rpc_ns_names: FxHashSet<String> = FxHashSet::default();
+    for stmt in &program.body {
+        if let Statement::ImportDeclaration(imp) = stmt
+            && let Some(specs) = &imp.specifiers
+        {
+            for spec in specs {
+                match spec {
+                    oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                        let local = s.local.name.as_str();
+                        if s.imported.name() == "RpcTarget"
+                            || matches!(
+                                oracle.resolve_name(file, local),
+                                Ok(Some(d)) if d.kind == SymbolKind::RpcTargetClass
+                            )
+                        {
+                            rpc_target_names.insert(local.to_owned());
+                        }
+                    }
+                    oxc_ast::ast::ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                        let local = s.local.name.as_str();
+                        if matches!(
+                            oracle.resolve_name(file, local),
+                            Ok(Some(d)) if d.kind == SymbolKind::RpcTargetClass
+                        ) {
+                            rpc_target_names.insert(local.to_owned());
+                        }
+                    }
+                    oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                        rpc_ns_names.insert(s.local.name.as_str().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    // Propagate local `RpcTarget` subclasses to a fixed point via AST walk (covers `export class`,
+    // `export default class`, nested classes, mixins, and `B extends A extends RpcTarget`).
+    struct ClassRpcPropagator<'p> {
+        rpc_target_names: &'p mut FxHashSet<String>,
+        rpc_ns_names: &'p FxHashSet<String>,
+        file: &'p Path,
+        oracle: &'p ProjectTypeOracle,
+        changed: bool,
+    }
+    impl<'v> Visit<'v> for ClassRpcPropagator<'_> {
+        fn visit_class(&mut self, c: &oxc_ast::ast::Class<'v>) {
+            if let (Some(id), Some(h)) = (&c.id, &c.heritage) {
+                let cname = id.name.as_str();
+                if !self.rpc_target_names.contains(cname)
+                    && expr_inherits_rpc_target(
+                        &h.expression,
+                        self.rpc_target_names,
+                        self.rpc_ns_names,
+                        self.file,
+                        self.oracle,
+                    )
+                {
+                    self.rpc_target_names.insert(cname.to_owned());
+                    self.changed = true;
+                }
+            }
+            walk::walk_class(self, c);
+        }
+
+        fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'v>) {
+            if let BindingPattern::BindingIdentifier(id) = &decl.id
+                && let Some(init) = &decl.init
+            {
+                let vname = id.name.as_str();
+                if !self.rpc_target_names.contains(vname)
+                    && expr_inherits_rpc_target(
+                        init,
+                        self.rpc_target_names,
+                        self.rpc_ns_names,
+                        self.file,
+                        self.oracle,
+                    )
+                {
+                    self.rpc_target_names.insert(vname.to_owned());
+                    self.changed = true;
+                }
+            }
+            walk::walk_variable_declarator(self, decl);
+        }
+    }
+    loop {
+        let mut prop = ClassRpcPropagator {
+            rpc_target_names: &mut rpc_target_names,
+            rpc_ns_names: &rpc_ns_names,
+            file,
+            oracle,
+            changed: false,
+        };
+        prop.visit_program(program);
+        if !prop.changed {
+            break;
+        }
+    }
+
     let mut visitor = ModuleEffectVisitor {
         file,
         source,
@@ -199,8 +300,55 @@ pub fn run_oracle_effect_checks(
         durable_outer_syms: FxHashSet::default(),
         widened_var_syms: FxHashSet::default(),
         seen_e203_spans: FxHashSet::default(),
+        rpc_target_names,
+        rpc_ns_names,
     };
     visitor.visit_program(program);
+}
+
+fn expr_inherits_rpc_target(
+    expr: &Expression<'_>,
+    rpc_names: &FxHashSet<String>,
+    rpc_ns: &FxHashSet<String>,
+    file: &Path,
+    oracle: &ProjectTypeOracle,
+) -> bool {
+    match expr.get_inner_expression() {
+        Expression::Identifier(id) => {
+            rpc_names.contains(id.name.as_str())
+                || matches!(
+                    oracle.resolve_name(file, id.name.as_str()),
+                    Ok(Some(d)) if d.kind == SymbolKind::RpcTargetClass
+                )
+        }
+        Expression::StaticMemberExpression(m) => {
+            if m.property.name == "RpcTarget" {
+                return true;
+            }
+            if let Expression::Identifier(obj) = m.object.get_inner_expression()
+                && rpc_ns.contains(obj.name.as_str())
+                && matches!(
+                    oracle.resolve_namespace_member(file, obj.name.as_str(), m.property.name.as_str()),
+                    Ok(Some(d)) if d.kind == SymbolKind::RpcTargetClass
+                )
+            {
+                return true;
+            }
+            false
+        }
+        Expression::ClassExpression(ce) => ce
+            .heritage
+            .as_ref()
+            .is_some_and(|h| expr_inherits_rpc_target(&h.expression, rpc_names, rpc_ns, file, oracle)),
+        Expression::CallExpression(call) => {
+            expr_inherits_rpc_target(&call.callee, rpc_names, rpc_ns, file, oracle)
+                || call.arguments.iter().any(|arg| {
+                    arg.as_expression()
+                        .is_some_and(|e| expr_inherits_rpc_target(e, rpc_names, rpc_ns, file, oracle))
+                })
+        }
+        _ => false,
+    }
 }
 
 struct ModuleEffectVisitor<'a> {
@@ -220,6 +368,8 @@ struct ModuleEffectVisitor<'a> {
     /// Variables declared with a widened function/any/unknown type (`let f: any; f = Wf`).
     widened_var_syms: FxHashSet<SymbolId>,
     seen_e203_spans: FxHashSet<(u32, u32)>,
+    rpc_target_names: FxHashSet<String>,
+    rpc_ns_names: FxHashSet<String>,
 }
 
 impl<'a> ModuleEffectVisitor<'a> {
@@ -992,23 +1142,115 @@ fn prop_key_str(key: &PropertyKey<'_>) -> String {
 
 impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
     fn visit_class(&mut self, cls: &oxc_ast::ast::Class<'a>) {
-        let is_rpc_target = cls.heritage.as_ref().is_some_and(|h| match h.expression.get_inner_expression() {
-            Expression::Identifier(id) => id.name == "RpcTarget",
-            Expression::StaticMemberExpression(m) => m.property.name == "RpcTarget",
-            _ => false,
+        let is_rpc_target = cls.heritage.as_ref().is_some_and(|h| {
+            expr_inherits_rpc_target(
+                &h.expression,
+                &self.rpc_target_names,
+                &self.rpc_ns_names,
+                self.file,
+                self.oracle,
+            )
         });
         if is_rpc_target {
             for el in &cls.body.body {
-                if let ClassElement::MethodDefinition(m) = el
-                    && !matches!(m.key, PropertyKey::PrivateIdentifier(_))
-                    && m.kind == oxc_ast::ast::MethodDefinitionKind::Method
-                {
-                    self.check_cell_or_rpc_class(
-                        &m.value.params,
-                        m.value.return_type.as_deref(),
-                        m.value.body.as_deref(),
-                        m.span,
-                    );
+                match el {
+                    ClassElement::MethodDefinition(m) => {
+                        if m.kind == oxc_ast::ast::MethodDefinitionKind::Constructor {
+                            // ADR-0006 §2.2: TS parameter properties (`constructor(private x: string)`)
+                            // emit plain enumerable `this.x = x` properties accessible on the wire!
+                            for p in &m.value.params.items {
+                                if matches!(
+                                    p.accessibility,
+                                    Some(
+                                        oxc_ast::ast::TSAccessibility::Private
+                                            | oxc_ast::ast::TSAccessibility::Protected
+                                    )
+                                ) {
+                                    let pname = match &p.pattern {
+                                        BindingPattern::BindingIdentifier(id) => id.name.as_str(),
+                                        _ => "param",
+                                    };
+                                    self.push_err(
+                                        "PREMIER_E304",
+                                        p.span,
+                                        format!(
+                                            "TypeScript `private`/`protected` constructor parameter property `{pname}` on `RpcTarget` is erased at runtime and remains accessible on the wire"
+                                        ),
+                                        Some(&format!("Assign to an ECMAScript private field `#{pname}` inside the constructor")),
+                                    );
+                                }
+                            }
+                        } else if !matches!(m.key, PropertyKey::PrivateIdentifier(_)) {
+                            // ADR-0006 §2.2: TS `private`/`protected` methods, getters, and setters compile
+                            // to remotely callable prototype members on `RpcTarget`! Must use `#private`.
+                            if matches!(
+                                m.accessibility,
+                                Some(
+                                    oxc_ast::ast::TSAccessibility::Private
+                                        | oxc_ast::ast::TSAccessibility::Protected
+                                )
+                            ) {
+                                let mname = prop_key_str(&m.key);
+                                self.push_err(
+                                    "PREMIER_E304",
+                                    m.span,
+                                    format!(
+                                        "TypeScript `private`/`protected` method `{mname}` on `RpcTarget` compiles to a remotely callable prototype member"
+                                    ),
+                                    Some(&format!("Rename to ECMAScript private member `#{mname}`")),
+                                );
+                            }
+                            if m.kind == oxc_ast::ast::MethodDefinitionKind::Method {
+                                self.check_cell_or_rpc_class(
+                                    &m.value.params,
+                                    m.value.return_type.as_deref(),
+                                    m.value.body.as_deref(),
+                                    m.span,
+                                );
+                            }
+                        }
+                    }
+                    ClassElement::PropertyDefinition(p)
+                        if !matches!(p.key, PropertyKey::PrivateIdentifier(_))
+                            && matches!(
+                                p.accessibility,
+                                Some(
+                                    oxc_ast::ast::TSAccessibility::Private
+                                        | oxc_ast::ast::TSAccessibility::Protected
+                                )
+                            ) =>
+                    {
+                        let pname = prop_key_str(&p.key);
+                        self.push_err(
+                            "PREMIER_E304",
+                            p.span,
+                            format!(
+                                "TypeScript `private`/`protected` field `{pname}` on `RpcTarget` is erased at runtime and remains accessible on the wire"
+                            ),
+                            Some(&format!("Rename to ECMAScript private field `#{pname}`")),
+                        );
+                    }
+                    ClassElement::AccessorProperty(a)
+                        if !matches!(a.key, PropertyKey::PrivateIdentifier(_))
+                            && matches!(
+                                a.accessibility,
+                                Some(
+                                    oxc_ast::ast::TSAccessibility::Private
+                                        | oxc_ast::ast::TSAccessibility::Protected
+                                )
+                            ) =>
+                    {
+                        let aname = prop_key_str(&a.key);
+                        self.push_err(
+                            "PREMIER_E304",
+                            a.span,
+                            format!(
+                                "TypeScript `private`/`protected` accessor `{aname}` on `RpcTarget` is erased at runtime and remains accessible on the wire"
+                            ),
+                            Some(&format!("Rename to ECMAScript private accessor `accessor #{aname}`")),
+                        );
+                    }
+                    _ => {}
                 }
             }
         }
