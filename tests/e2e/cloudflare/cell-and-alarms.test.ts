@@ -151,5 +151,7 @@ test("alarm: a turn an eviction cut off is picked up at the next cold start, wit
   await fireAlarms(state, cell, clock, clock.nowMs);
   assert.deepEqual(woke, ["charge:o", "ship:o"]);
   assert.equal((await call(cell, "premier.status", { executionId: "e" })).status, "COMPLETED");
-  assert.equal(state.alarmAtMs, null);
+  assert.equal(state.alarmAtMs, clock.nowMs + 30 * 24 * 60 * 60 * 1000 + 1, "only the 30-day retention GC alarm remains");
+  await fireAlarms(state, cell, clock, state.alarmAtMs!);
+  assert.equal(state.alarmAtMs, null, "once retention prunes the terminal execution, no alarm remains");
 });

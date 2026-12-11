@@ -325,7 +325,7 @@ test("security R3: an execution that comes due while another's slow step keeps t
   release();
   await alarm;
   assert.equal(statusOf("a-slow"), "COMPLETED");
-  assert.equal(state.alarmAtMs, null, "nothing is left to wake");
+  assert.ok(state.alarmAtMs != null && state.alarmAtMs > Date.now() + 29 * 24 * 60 * 60 * 1000, "only the 30-day retention GC alarm remains");
 });
 
 test("RPC-1: unkeyed JSON RPC calls are not restricted by CDE storage limits", async () => {

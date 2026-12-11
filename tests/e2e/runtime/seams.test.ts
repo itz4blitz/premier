@@ -48,7 +48,7 @@ test("alarm: a cell evicted in the middle of a rollback finishes it at the next 
   await fireAlarms(state, cell, clock, clock.nowMs);
   assert.deepEqual(log, ["unship:s1", "refund:p1"]);
   assert.equal(execRow(state, "e"), "FAILED");
-  assert.equal(state.alarmAtMs, null);
+  assert.equal(state.alarmAtMs, clock.nowMs + 30 * 24 * 60 * 60 * 1000 + 1, "only the 30-day retention GC alarm remains");
 });
 
 test("alarm: a blocked execution is checked once when a build loads, never in a loop, and the old build resumes it by itself", async () => {
@@ -85,7 +85,7 @@ test("alarm: a blocked execution is checked once when a build loads, never in a 
   assert.equal(execRow(state, "e"), "COMPLETED");
   assert.deepEqual(log, ["reserve", "charge"]);
   assert.deepEqual((await call(onA, "premier.status", { executionId: "e" })).result.result, 20);
-  assert.equal(state.alarmAtMs, null);
+  assert.equal(state.alarmAtMs, clock.nowMs + 30 * 24 * 60 * 60 * 1000 + 1, "only the 30-day retention GC alarm remains");
 });
 
 test("alarm: an execution whose workflow the build no longer has is blocked with a code, not thrown about, and continues when it is back", async () => {
@@ -191,7 +191,7 @@ test("alarm: a turn that keeps failing is retried with a growing, capped delay, 
       // A rollback that cannot run leaves its compensations PENDING on a FAILED execution: recorded, not hidden.
       assert.deepEqual(log, variant === "rollback runs" ? ["refund:p1"] : []);
       assert.deepEqual(state.rows(`SELECT status FROM _premier_compensations`).map((r) => r.status), [variant === "rollback runs" ? "EXECUTED" : "PENDING"]);
-      assert.equal(state.alarmAtMs, null, "it is over: nothing is retried any more");
+      assert.ok(state.alarmAtMs != null && state.alarmAtMs > clock.nowMs, "it is over: only the future 30-day retention GC alarm remains");
     }
   } finally {
     console.error = realError;

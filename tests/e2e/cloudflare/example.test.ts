@@ -99,7 +99,7 @@ test("example worker: its cell serves signed RPC on the real storage shape and w
   const done = await send("premier.status", { executionId: "refund:ord_1" });
   assert.equal(done.status, "COMPLETED");
   assert.deepEqual([done.result.status, done.result.holdId], ["refunded", "hold_ord_1_4900"]);
-  assert.equal(state.alarmAtMs, null, "nothing is left to wake");
+  assert.equal(state.alarmAtMs, approved.wakeAtMs + 30 * 24 * 60 * 60 * 1000 + 1, "only the 30-day retention GC alarm remains");
 });
 
 test("RPC-4: example worker rejects unsigned non-POST /_premier/rpc without creating a Durable Object", async () => {
