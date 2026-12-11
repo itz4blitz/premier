@@ -143,6 +143,7 @@ type PassThroughOptions = Pick<
   | "onLifecycleEvent"
   | "lifecycleEvents"
   | "compensationBackoffMs"
+  | "outboxDispatcher"
 >;
 
 export async function createTestRuntime({
@@ -166,8 +167,16 @@ export async function createTestRuntime({
 
   const clock = {
     now: () => currentNowMs,
-    async advance(duration: string | number): Promise<void> {
-      const targetMs = currentNowMs + parseDurationMs(duration);
+    async advance(durationOrIso: string | number): Promise<void> {
+      let targetMs: number;
+      if (typeof durationOrIso === "string" && /^\d{4}-\d{2}-\d{2}T/.test(durationOrIso.trim())) {
+        const parsed = Date.parse(durationOrIso.trim());
+        if (!Number.isFinite(parsed)) throw new Error(`Invalid ISO timestamp: "${durationOrIso}"`);
+        if (parsed < currentNowMs) throw new Error(`Cannot advance virtual clock backward from ${new Date(currentNowMs).toISOString()} to ${durationOrIso}`);
+        targetMs = parsed;
+      } else {
+        targetMs = currentNowMs + parseDurationMs(durationOrIso);
+      }
       // The alarm is delivered as the platform delivers it: the slot empties, and the runtime's own alarm() runs.
       while (storage.alarmAtMs !== null && storage.alarmAtMs <= targetMs) {
         const firedAtMs = storage.alarmAtMs;

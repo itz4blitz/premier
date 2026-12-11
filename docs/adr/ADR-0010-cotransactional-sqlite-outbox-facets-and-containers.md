@@ -1,8 +1,6 @@
 # ADR-0010: Authoritative DO SQLite Schema, Co-Transactional Commits, Outbox/Inbox, Facets & Containers
 
-> **Status: design document, partly implemented.** In the code: checkpoints and `ctx.mutate` commit in one SQLite transaction (`packages/runtime`). No outbox, facets or containers. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the 21-table schema (the runtime creates the 13 tables in `packages/runtime/src/schema.ts`); `celld` and `premier serve`; checkpoint compression and R2 spillover; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Status: partly implemented.** In the code: checkpoints and `ctx.mutate` commit in one SQLite transaction (`packages/runtime`), inline deflate-raw + encrypted R2 spillover (`_premier_blob_refs`), durable schedules & limiters (`_premier_schedules`, `_premier_leases`), and co-transactional `_premier_outbox` (via `db.enqueueOutbox` inside `ctx.mutate` + `alarm()` dispatcher with exponential retry & DLQ) and receiver `_premier_inbox` (`OutboxInboxEngine`). Remaining: DO Facets (`ctx.facets`), Cloudflare Containers (`premier.container`), `celld`/`premier serve`, and remaining subsystem tables (`_premier_webhooks`, `_premier_stack_frames`). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

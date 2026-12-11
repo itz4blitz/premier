@@ -4,7 +4,7 @@
 import util from "node:util";
 import { decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
-import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type PremierLifecycleEvent } from "./index.ts";
+import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type OutboxDispatcher, type PremierLifecycleEvent } from "./index.ts";
 import {
   createR2BlobStore,
   normalizeJurisdiction,
@@ -412,6 +412,10 @@ export interface PremierCellClassOptions {
   /** As on `PremierCellRuntime`, e.g. `createOtelLifecycleObserver(...)` with `lifecycleEvents: "all"`. */
   onLifecycleEvent?: (event: PremierLifecycleEvent) => void;
   lifecycleEvents?: "failures" | "all";
+  /** Dispatcher for co-transactional `_premier_outbox` rows pumped on `alarm()` (ADR-0010 §2.3). */
+  outboxDispatcher?: OutboxDispatcher;
+  /** Optional factory building an `outboxDispatcher` from the Cloudflare DO `env` bindings. */
+  createOutboxDispatcher?: (env: Record<string, unknown>) => OutboxDispatcher | undefined;
 }
 
 /**
@@ -556,6 +560,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           }
         }
 
+        const outboxDispatcher = opts.outboxDispatcher ?? opts.createOutboxDispatcher?.(this.env);
         this.#runtime = new PremierCellRuntime({
           storage: this.#storage,
           clock: this.#clock,
@@ -578,6 +583,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           onLifecycleEvent: opts.onLifecycleEvent,
           lifecycleEvents: opts.lifecycleEvents,
           retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS,
+          outboxDispatcher,
         });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
         // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.

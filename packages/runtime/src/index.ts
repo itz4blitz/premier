@@ -9,6 +9,7 @@ import {
   DurableOp,
   type DurablePromise,
   type MutateDb,
+  type OutboxEnqueueInput,
   PREMIER_TRACK_OP,
   PremierUncompiledFrameError,
   Secret,
@@ -38,6 +39,55 @@ import {
   type SpilloverEncryptionContext,
 } from "./spillover.ts";
 import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.ts";
+import {
+  LimiterEngine,
+  OutboxInboxEngine,
+  ScheduleEngine,
+  fnv1a32,
+  parseFlowDurationMs,
+  partitionShardedLimit,
+  routeShardKey,
+  type AcquirePermitOptions,
+  type AcquirePermitResult,
+  type DebounceOptions,
+  type LimiterHost,
+  type OutboxDispatcher,
+  type OutboxHost,
+  type OutboxRecord,
+  type PromotedWaiter,
+  type RateLimitCheckOptions,
+  type RateLimitDecision,
+  type ScheduleHost,
+  type ScheduleInspection,
+  type ThrottleOptions,
+  type UpsertScheduleOptions,
+  type WithPermitOptions,
+} from "./flow-control.ts";
+
+export {
+  LimiterEngine,
+  OutboxInboxEngine,
+  ScheduleEngine,
+  fnv1a32,
+  parseFlowDurationMs,
+  partitionShardedLimit,
+  routeShardKey,
+  type AcquirePermitOptions,
+  type AcquirePermitResult,
+  type DebounceOptions,
+  type LimiterHost,
+  type OutboxDispatcher,
+  type OutboxHost,
+  type OutboxRecord,
+  type PromotedWaiter,
+  type RateLimitCheckOptions,
+  type RateLimitDecision,
+  type ScheduleHost,
+  type ScheduleInspection,
+  type ThrottleOptions,
+  type UpsertScheduleOptions,
+  type WithPermitOptions,
+};
 
 export { ensureRuntimeSchema, MIGRATIONS, PREMIER_SCHEMA_VERSION, RUNTIME_CORE_DDL, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, type DoStorageAdapter, type Migration } from "./schema.ts";
 export {
@@ -471,7 +521,7 @@ const SQL_CONTROL = /(?:^|;)\s*(?:EXPLAIN\s+(?:QUERY\s+PLAN\s+)?)?(?:BEGIN|COMMI
  * Fails SQL that names Premier's own tables or SQLite's catalog, or that controls the transaction or the database:
  * user code reaches only the cell's tables, inside the runtime's transaction.
  */
-function sandboxedDb(storage: DoStorageAdapter): MutateDb {
+function sandboxedDb(storage: DoStorageAdapter, enqueueOutbox?: (item: OutboxEnqueueInput) => void): MutateDb {
   const guard = (sql: unknown): string => {
     const text = String(sql);
     const code = text.replace(SQL_NOISE, (m) => (m[0] === "'" ? "''" : m[0] === '"' || m[0] === "[" || m[0] === "`" ? m : " "));
@@ -498,6 +548,7 @@ function sandboxedDb(storage: DoStorageAdapter): MutateDb {
     run: (sql: string, params?: unknown[]) => storage.run(guard(sql), params),
     get: (sql: string, params?: unknown[]) => storage.get(guard(sql), params),
     all: (sql: string, params?: unknown[]) => storage.all(guard(sql), params),
+    ...(enqueueOutbox ? { enqueueOutbox } : {}),
   });
 }
 
@@ -546,7 +597,9 @@ export interface PremierLifecycleEvent {
     | "circuit_breaker_duration"
     | "circuit_breaker_spill"
     | "memory_limit_exceeded"
-    | "alarm_spin_loop";
+    | "alarm_spin_loop"
+    | "outbox_dead_letter"
+    | "schedule_target_error";
   error?: { name: string; message: string; code?: string };
 }
 
@@ -602,6 +655,8 @@ export interface PremierCellRuntimeOptions {
   maxExecutionDurationMs?: number;
   /** Max zero-progress alarms within 60 seconds before applying exponential cooldown (ADR-0015 §2.4, default 120). */
   alarmSpinLimit?: number;
+  /** Optional dispatcher invoked by `alarm()` for due co-transactional `_premier_outbox` rows (ADR-0010 §2.3). */
+  outboxDispatcher?: OutboxDispatcher;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -915,6 +970,12 @@ export class PremierCellRuntime {
   #opTracker: DurableOp[] | null = null;
   /** False from construction (a cold start) until its first alarm has picked up the turns the eviction cut off. */
   #recovered = false;
+  readonly schedules: ScheduleEngine;
+  readonly limiters: LimiterEngine;
+  readonly outbox: OutboxInboxEngine;
+  readonly #outboxDispatcher?: OutboxDispatcher;
+  #lastFlowSweepMs = 0;
+  #lastAlarmAtMs: number | null = null;
 
   constructor({
     storage,
@@ -946,6 +1007,7 @@ export class PremierCellRuntime {
     maxSpilledBytesPerExecution = 50 * 1024 * 1024,
     maxExecutionDurationMs = Number.POSITIVE_INFINITY,
     alarmSpinLimit = 120,
+    outboxDispatcher,
   }: PremierCellRuntimeOptions) {
     const atLeastOne = (name: string, n: number): number => {
       if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be a finite number of at least 1, got ${n}`);
@@ -1003,7 +1065,78 @@ export class PremierCellRuntime {
     this.maxSpilledBytesPerExecution = atLeastOneOrInf("maxSpilledBytesPerExecution", maxSpilledBytesPerExecution);
     this.maxExecutionDurationMs = atLeastOneOrInf("maxExecutionDurationMs", maxExecutionDurationMs);
     this.alarmSpinLimit = atLeastOne("alarmSpinLimit", alarmSpinLimit);
+    this.#outboxDispatcher = outboxDispatcher;
+    this.#lastFlowSweepMs = this.clock.now();
     ensureRuntimeSchema(this.storage);
+    this.schedules = new ScheduleEngine({
+      storage: this.storage,
+      clock: this.clock,
+      isExecutionRunning: (id) => this.storage.get(`SELECT status FROM _premier_executions WHERE execution_id = ?`, [id])?.status === "RUNNING",
+      startScheduledWorkflowInTx: (targetName, input, executionId) => {
+        const wf = this.workflows.get(targetName);
+        if (!wf) {
+          return { ok: false, code: "PREMIER_E_WORKFLOW_NOT_FOUND", message: `Scheduled target workflow "${targetName}" is not registered on this cell` };
+        }
+        try {
+          this.startExecution(executionId, wf, input);
+          return { ok: true };
+        } catch (err) {
+          const code = typeof codeOf(err) === "string" ? String(codeOf(err)) : "PREMIER_E_SCHEDULE_START_FAILED";
+          return { ok: false, code, message: err instanceof Error ? err.message : String(err) };
+        }
+      },
+      driveScheduledWorkflow: async (executionId) => {
+        await this.driveTurn(executionId);
+      },
+      cancelScheduledWorkflow: (id) => {
+        try {
+          this.requestCancel(id);
+        } catch {
+          // ignore if already terminal/missing
+        }
+      },
+      onScheduleError: (scheduleId, targetName, code, message) => {
+        this.#emit("dead_letter", scheduleId, {
+          reason: "schedule_target_error",
+          code,
+          label: targetName,
+          error: { name: "ScheduleError", message, code },
+        });
+      },
+      syncAlarm: () => this.syncAlarm(),
+      getScheduledAlarmMs: () => this.#lastAlarmAtMs,
+    });
+    this.limiters = new LimiterEngine({
+      storage: this.storage,
+      clock: this.clock,
+      deliverLimiterEvent: (executionId, eventName, payload) => {
+        try {
+          this.deliverEvent(executionId, eventName, payload);
+        } catch {
+          // target execution may have completed/cancelled before promotion
+        }
+      },
+      syncAlarm: () => this.syncAlarm(),
+    });
+    this.outbox = new OutboxInboxEngine({
+      storage: this.storage,
+      clock: this.clock,
+      // P1-10 + N1: enforce secret-leakage guard AND standard inline STORAGE_LOCAL cap (never spillover cap) so every enqueued outbox row decodes cleanly.
+      encodePayload: (execId, payload, label) => {
+        const blob = encodeSafe(payload);
+        this.#checkSecrets(execId, blob, label);
+        return blob;
+      },
+      syncAlarm: () => this.syncAlarm(),
+      onOutboxDeadLetter: (item, errMsg) => {
+        this.#emit("dead_letter", item.executionId, {
+          reason: "outbox_dead_letter",
+          code: "PREMIER_E_OUTBOX_DLQ",
+          label: `${item.targetKind}:${item.targetRef}`,
+          error: { name: "OutboxError", message: errMsg, code: "PREMIER_E_OUTBOX_DLQ" },
+        });
+      },
+    });
   }
 
   /** Max single-blob raw byte size that can be both written and leased back under the DO/isolate memory cap (ADR-0007/0015). */
@@ -2071,7 +2204,21 @@ export class PremierCellRuntime {
             } else {
               this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = NULL WHERE execution_id = ? AND retry_at_ms IS NOT NULL`, [executionId]);
             }
+            // ADR-0023 §2.1 + P1-5: synchronously enqueue any coalesced `bufferOne` fire (never blocking A's turn or skipping syncAlarm).
+            let bufferedIds: string[] = [];
+            if (state && (state.status === "COMPLETED" || state.status === "FAILED" || state.status === "CANCELLED")) {
+              try {
+                bufferedIds = this.schedules.onExecutionTerminal(executionId);
+              } catch (err) {
+                console.error(`Premier: failed to launch buffered schedule after "${executionId}" ended`, err);
+              }
+            }
             this.syncAlarm();
+            for (const nextId of bufferedIds) {
+              void this.driveTurn(nextId).catch((err) => {
+                if (!isCrash(err)) console.error(`Premier: buffered scheduled run "${nextId}" failed`, err);
+              });
+            }
             return state;
           },
           (err) => {
@@ -2178,9 +2325,18 @@ export class PremierCellRuntime {
         at = at === null ? gcAt : Math.min(at, gcAt);
       }
     }
+    const schedDue = this.schedules.nextDueMs();
+    if (schedDue !== null) at = at === null ? schedDue : Math.min(at, schedDue);
+    const leaseDue = this.limiters.nextDueMs();
+    if (leaseDue !== null) at = at === null ? leaseDue : Math.min(at, leaseDue);
+    if (this.#outboxDispatcher) {
+      const outboxDue = this.outbox.nextDueMs();
+      if (outboxDue !== null) at = at === null ? outboxDue : Math.min(at, outboxDue);
+    }
     if (this.#alarmCooldownUntilMs > now && at !== null && at < this.#alarmCooldownUntilMs) {
       at = this.#alarmCooldownUntilMs;
     }
+    this.#lastAlarmAtMs = at;
     if (at === null) this.storage.deleteAlarm?.();
     else this.storage.setAlarm(at);
   }
@@ -2199,12 +2355,19 @@ export class PremierCellRuntime {
    */
   async alarm(): Promise<number> {
     const alarmStartNow = this.clock.now();
+    this.#lastAlarmAtMs = null;
     // ADR-0015 §2.4: Alarm spin-loop cooldown guard.
     if (this.#alarmCooldownUntilMs > alarmStartNow) {
       this.syncAlarm();
       await this.flushAlarms();
       return 0;
     }
+    // ADR-0023 (P1-3, P1-4): synchronously pump due schedules/debounce/throttle and reap expired leases BEFORE driveDue(),
+    // so every launched workflow and woken fair-queue waiter runs side-by-side concurrently in the alarm's drive loop.
+    const schedFired = this.schedules.pumpSchedules();
+    const reaped = this.limiters.reapExpiredLeases();
+    const flushedSoft = this.limiters.flushSoftRateLimits(false);
+
     const running = new Set<Promise<void>>();
     /** Yielded during this alarm: due again at once, but left to the next alarm so this one ends. */
     const deferred = new Set<string>();
@@ -2212,8 +2375,8 @@ export class PremierCellRuntime {
     /** Turns this alarm launched (already in `running`) or already waits on: one waiter per busy execution. */
     const mine = new Set<string>();
     let active = 0;
-    let driven = 0;
-    let progressed = 0;
+    let driven = schedFired + reaped.reapedPermits + reaped.expiredWaiters + flushedSoft;
+    let progressed = driven;
     let crashed: unknown;
     const max = this.maxConcurrentAlarmTurns;
     const candidate = (id: string): boolean => !this.#turnQueues.has(id) && !deferred.has(id);
@@ -2271,20 +2434,68 @@ export class PremierCellRuntime {
       while (waiting.length && active < max) launch(waiting.shift()!);
       backlog.push(...waiting);
     };
+    // Run outbox dispatch INSIDE `running` so while a slow webhook is open, `while (running.size)` keeps driving
+    // any workflows, schedules, or lease reaps that become due in the meantime (N2 + P1-4, zero unhandled rejections).
+    if (this.#outboxDispatcher) {
+      const dispatcher = this.#outboxDispatcher;
+      const outboxTurn: Promise<void> = this.outbox
+        .pumpOutbox(dispatcher)
+        .then(
+          (ob) => {
+            const moved = ob.delivered + ob.retried + ob.deadLettered;
+            driven += moved;
+            progressed += moved;
+          },
+          (err) => {
+            if (isCrash(err)) crashed ??= err;
+            else console.error("Premier alarm: outbox pump failed", err);
+          },
+        )
+        .finally(() => {
+          running.delete(outboxTurn);
+        });
+      running.add(outboxTurn);
+    }
     driveDue();
-    // The platform delivers no second alarm while this one is open. So while a slow step keeps it open, whatever
-    // comes due meanwhile is driven from here, at its time, instead of waiting for that step.
+    // The platform delivers no second alarm while this one is open. So while a slow step or webhook keeps it open,
+    // whatever comes due meanwhile (executions, schedules, leases) is driven from here instead of waiting.
     while (running.size && !crashed) {
-      const next = dueRows(Number.MAX_SAFE_INTEGER, 1).find((r) => candidate(String(r.id)))?.t;
+      const nowLoop = this.clock.now();
+      const nextExec = dueRows(Number.MAX_SAFE_INTEGER, 1).find((r) => candidate(String(r.id)))?.t;
+      const nextSched = this.schedules.nextDueMs();
+      const nextLease = this.limiters.nextDueMs();
+      let nextDue: number | null = nextExec != null && active < max ? Number(nextExec) : null;
+      if (nextSched !== null) nextDue = nextDue === null ? nextSched : Math.min(nextDue, nextSched);
+      if (nextLease !== null) nextDue = nextDue === null ? nextLease : Math.min(nextDue, nextLease);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const racers: Promise<void>[] = [...running];
-      // At the cap only a turn ending makes room, so there is no time to wait for.
-      if (next != null && active < max) racers.push(new Promise((wake) => (timer = setTimeout(wake, Math.min(Math.max(0, Number(next) - this.clock.now()), 0x7fffffff)))));
+      if (nextDue !== null) {
+        racers.push(new Promise((wake) => (timer = setTimeout(wake, Math.min(Math.max(0, nextDue - nowLoop), 0x7fffffff)))));
+      }
       await Promise.race(racers);
       clearTimeout(timer);
-      if (!crashed) driveDue();
+      if (!crashed) {
+        const moreSched = this.schedules.pumpSchedules();
+        const moreReap = this.limiters.reapExpiredLeases();
+        const moreWork = moreSched + moreReap.reapedPermits + moreReap.expiredWaiters;
+        driven += moreWork;
+        progressed += moreWork;
+        driveDue();
+      }
     }
     if (crashed) throw crashed;
+    // Persist sweep watermark in _premier_meta so cold-starting DOs still sweep expired inbox & idle GCRA buckets every 5m (P1-8).
+    const sweepNow = this.clock.now();
+    const metaSweep = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'last_flow_sweep_ms'`);
+    const lastSweep = metaSweep ? Number(metaSweep.value) : this.#lastFlowSweepMs;
+    if (!metaSweep) {
+      this.storage.run(`INSERT OR IGNORE INTO _premier_meta (key, value) VALUES ('last_flow_sweep_ms', ?)`, [String(sweepNow)]);
+    } else if (sweepNow - lastSweep >= 300_000) {
+      this.#lastFlowSweepMs = sweepNow;
+      this.storage.run(`UPDATE _premier_meta SET value = ? WHERE key = 'last_flow_sweep_ms'`, [String(sweepNow)]);
+      this.outbox.pruneExpiredInbox(1000);
+      this.limiters.sweepIdleRateLimits();
+    }
     if (this.retentionMs > 0) this.pruneTerminalExecutions(this.clock.now() - this.retentionMs);
     if (this.blobStore) await this.#reapOrphanBlobs();
 
@@ -3483,7 +3694,11 @@ export class PremierCellRuntime {
     }
 
     if (kind === "mutate") {
-      const apply = (): unknown => (payload.fn as (s: MutateDb, a: unknown) => unknown)(sandboxedDb(this.storage), payload.args);
+      const apply = (): unknown =>
+        (payload.fn as (s: MutateDb, a: unknown) => unknown)(
+          sandboxedDb(this.storage, (item) => this.outbox.enqueueInTx(executionId, item)),
+          payload.args,
+        );
       const stepKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, String(payload.label));
       const where = [executionId, fiberId, stepKey];
       // The root fiber commits the effect together with its frame checkpoint. A frame too large for its row commits

@@ -243,6 +243,82 @@ ALTER TABLE _premier_executions ADD COLUMN last_step_label TEXT;
 ALTER TABLE _premier_executions ADD COLUMN consecutive_same_label INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE _premier_executions ADD COLUMN spilled_bytes INTEGER NOT NULL DEFAULT 0;
 `),
+  // ADR-0023 + ADR-0010: durable schedules/debounce/throttle (_premier_schedules), concurrency semaphores/fair queues/GCRA (_premier_leases),
+  // and co-transactional outbox/inbox (_premier_outbox, _premier_inbox).
+  (s) =>
+    s.exec(`
+CREATE TABLE IF NOT EXISTS _premier_schedules (
+  schedule_id      TEXT    PRIMARY KEY,
+  tenant_id        TEXT    NOT NULL,
+  name             TEXT    NOT NULL,
+  kind             INTEGER NOT NULL,
+  spec             TEXT    NOT NULL,
+  tz               TEXT    NOT NULL DEFAULT 'UTC',
+  overlap_policy   INTEGER NOT NULL DEFAULT 0,
+  catchup_ms       INTEGER NOT NULL DEFAULT 0,
+  jitter_bps       INTEGER NOT NULL DEFAULT 0,
+  dst_gap_policy   INTEGER NOT NULL DEFAULT 0,
+  state            INTEGER NOT NULL DEFAULT 1,
+  next_fire_ms     INTEGER,
+  nominal_fire_ms  INTEGER,
+  last_wall_key    TEXT,
+  active_run_id    TEXT,
+  buffered_fire_ms INTEGER,
+  target_name      TEXT    NOT NULL,
+  payload          BLOB,
+  version          INTEGER NOT NULL DEFAULT 1,
+  updated_ms       INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_schedules_next
+  ON _premier_schedules (next_fire_ms, schedule_id)
+  WHERE state = 1 AND next_fire_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_schedules_buffered
+  ON _premier_schedules (active_run_id)
+  WHERE buffered_fire_ms IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS _premier_leases (
+  limiter_key   TEXT    NOT NULL,
+  lease_id      TEXT    NOT NULL,
+  tenant_id     TEXT    NOT NULL,
+  kind          INTEGER NOT NULL,
+  weight        INTEGER NOT NULL DEFAULT 1,
+  expires_at_ms INTEGER NOT NULL,
+  vtime         REAL,
+  callback_ref  TEXT,
+  PRIMARY KEY (limiter_key, lease_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_leases_expiry
+  ON _premier_leases (expires_at_ms, limiter_key, lease_id)
+  WHERE kind IN (0, 1);
+CREATE INDEX IF NOT EXISTS idx_leases_waiters
+  ON _premier_leases (limiter_key, vtime, lease_id)
+  WHERE kind = 1;
+
+CREATE TABLE IF NOT EXISTS _premier_outbox (
+  idempotency_key TEXT PRIMARY KEY,
+  execution_id    TEXT NOT NULL,
+  target_kind     TEXT NOT NULL,
+  target_ref      TEXT NOT NULL,
+  payload_cde     BLOB NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DLQ')),
+  available_at_ms INTEGER NOT NULL,
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  max_attempts    INTEGER NOT NULL DEFAULT 8,
+  last_error      TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_outbox_due
+  ON _premier_outbox (available_at_ms)
+  WHERE status = 'PENDING';
+
+CREATE TABLE IF NOT EXISTS _premier_inbox (
+  idempotency_key TEXT PRIMARY KEY,
+  received_at_ms  INTEGER NOT NULL,
+  expires_at_ms   INTEGER NOT NULL,
+  response_cde    BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_inbox_expires
+  ON _premier_inbox (expires_at_ms);
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;

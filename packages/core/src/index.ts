@@ -27,12 +27,23 @@ export interface DurableStepContext {
   readonly traceparent?: string;
 }
 
+export interface OutboxEnqueueInput {
+  idempotencyKey: string;
+  targetKind: "cell_rpc" | "child_start" | "child_cancel" | "registry_sync" | "webhook" | "container" | "event";
+  targetRef: string;
+  payload: unknown;
+  maxAttempts?: number;
+  availableAtMs?: number;
+}
+
 /** The cell's SQLite database as a `ctx.mutate` callback gets it. */
 export interface MutateDb {
   exec(sql: string): void;
   run(sql: string, params?: unknown[]): unknown;
   get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
+  /** Co-transactional ADR-0010 outbox insert committed in the same SQLite transaction as the domain write. */
+  enqueueOutbox?(item: OutboxEnqueueInput): void;
 }
 
 /** What a compensation (a step's `compensate`, or an `onRollback` handler) gets as its last argument. */
@@ -301,6 +312,48 @@ durable.fn = function durableFn<A extends unknown[], O>(
   return Object.freeze({ $kind: "premier.durable.fn" as const, name, handler });
 };
 
+export type ScheduleOverlapPolicy = "skip" | "bufferOne" | "cancelOther" | "allowAll";
+export type ScheduleDstGapPolicy = "shiftForward" | "skip";
+
+export interface ScheduleConfig {
+  name: string;
+  target: string;
+  cron?: string;
+  every?: string | number;
+  tz?: string;
+  defaults?: {
+    overlapPolicy?: ScheduleOverlapPolicy;
+    catchupWindow?: string | number;
+    jitterPct?: number;
+    dstGapPolicy?: ScheduleDstGapPolicy;
+  };
+  placement?: "tenant-cell" | { poolShards: number };
+}
+
+export interface ScheduleDefinition {
+  readonly $kind: "premier.schedule";
+  readonly config: ScheduleConfig;
+}
+
+export interface LimiterConfig {
+  name: string;
+  strategy: "concurrency" | "rateLimit" | "fairQueue";
+  scope?: "entity" | "sharded";
+  shards?: number;
+  maxConcurrent?: number;
+  leaseTtl?: string | number;
+  heartbeatEvery?: string | number;
+  limit?: number;
+  window?: string | number;
+  burst?: number;
+  durability?: "exact" | "soft";
+}
+
+export interface LimiterDefinition {
+  readonly $kind: "premier.limiter";
+  readonly config: LimiterConfig;
+}
+
 export const premier = Object.freeze({
   durable,
   cell<T>(config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" }, definition: T) {
@@ -308,6 +361,12 @@ export const premier = Object.freeze({
   },
   worker<T>(config: { name: string }, handler: T) {
     return Object.freeze({ $kind: "premier.worker" as const, config, handler });
+  },
+  schedule(config: ScheduleConfig): ScheduleDefinition {
+    return Object.freeze({ $kind: "premier.schedule" as const, config });
+  },
+  limiter(config: LimiterConfig): LimiterDefinition {
+    return Object.freeze({ $kind: "premier.limiter" as const, config });
   },
   upgrade<O, N>(config: { from: string; to: string }, lens: (oldState: O) => N) {
     return Object.freeze({ $kind: "premier.upgrade" as const, config, lens });
