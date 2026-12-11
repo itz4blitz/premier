@@ -6,16 +6,21 @@
 use premier_oxc::{DiagnosticSeverity, LineCol, PremierDiagnostic};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::process::ExitCode;
 
 const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
 
+type CtxRanges = Vec<(LineCol, LineCol, String)>;
+/// Every function: (start, end, is_async).
+type FnRanges = Vec<(LineCol, LineCol, bool)>;
+
 struct CachedDoc {
+    text: String,
     diagnostics: Vec<PremierDiagnostic>,
-    ctx_ranges: Vec<(LineCol, LineCol, String)>,
-    /// Every function: (start, end, is_async).
-    fn_ranges: Vec<(LineCol, LineCol, bool)>,
+    /// What the quick fixes need besides the diagnostics. Parsed on the first code action that
+    /// has a fix to offer, not on every keystroke.
+    ranges: Option<(CtxRanges, FnRanges)>,
 }
 
 #[derive(Default)]
@@ -37,18 +42,17 @@ impl LspState {
     }
 
     fn update_doc(&mut self, uri: String, text: &str) -> Value {
-        let diags = diagnostics(&uri, text);
-        let ctx_ranges = premier_oxc::durable_handler_ctx_ranges(&uri, text);
-        let fn_ranges = premier_oxc::function_ranges(&uri, text);
-        let lsp_diags: Vec<Value> = diags.iter().map(to_lsp_diagnostic).collect();
-        self.docs.insert(
-            uri.clone(),
-            CachedDoc {
-                diagnostics: diags,
-                ctx_ranges,
-                fn_ranges,
+        // The same text (a save, an undo back to it) is not compiled again.
+        let doc = match self.docs.remove(&uri) {
+            Some(doc) if doc.text == text => doc,
+            _ => CachedDoc {
+                text: text.to_owned(),
+                diagnostics: diagnostics(&uri, text),
+                ranges: None,
             },
-        );
+        };
+        let lsp_diags: Vec<Value> = doc.diagnostics.iter().map(to_lsp_diagnostic).collect();
+        self.docs.insert(uri.clone(), doc);
         json!({
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
@@ -117,13 +121,26 @@ impl LspState {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 let actions = self
                     .docs
-                    .get(uri)
+                    .get_mut(uri)
                     .map(|doc| {
+                        if doc.ranges.is_none()
+                            && doc.diagnostics.iter().any(|d| d.code == "PREMIER_E243")
+                        {
+                            doc.ranges = Some((
+                                premier_oxc::durable_handler_ctx_ranges(uri, &doc.text),
+                                premier_oxc::function_ranges(uri, &doc.text),
+                            ));
+                        }
+                        let (ctx_ranges, fn_ranges) = doc
+                            .ranges
+                            .as_ref()
+                            .map_or((&[][..], &[][..]), |(c, f)| (c.as_slice(), f.as_slice()));
                         build_quick_fixes(
                             uri,
+                            &doc.text,
                             &doc.diagnostics,
-                            &doc.ctx_ranges,
-                            &doc.fn_ranges,
+                            ctx_ranges,
+                            fn_ranges,
                             &params["range"],
                         )
                     })
@@ -213,6 +230,7 @@ fn ctx_name_at(ctx_ranges: &[(LineCol, LineCol, String)], pos: LineCol) -> &str 
 /// of them. Uses each enclosing durable handler's actual context parameter name.
 fn build_quick_fixes(
     uri: &str,
+    text: &str,
     diags: &[PremierDiagnostic],
     ctx_ranges: &[(LineCol, LineCol, String)],
     fn_ranges: &[(LineCol, LineCol, bool)],
@@ -233,9 +251,19 @@ fn build_quick_fixes(
             && d.message.contains("Date.now")
             && can_await_at(fn_ranges, ctx_ranges, d.start)
         {
+            // `await` binds looser than what can follow a call: `(await ctx.now()).toString()`.
+            let after = text_after(text, d.end).trim_start();
+            let wrap = after.starts_with(['.', '[', '(', '`'])
+                || after.starts_with("?.")
+                || after.starts_with("**")
+                || (after.starts_with('!') && !after.starts_with("!="));
             Some((
                 format!("Replace Date.now() with await {ctx}.now()"),
-                format!("await {ctx}.now()"),
+                if wrap {
+                    format!("(await {ctx}.now())")
+                } else {
+                    format!("await {ctx}.now()")
+                },
             ))
         } else if d.code == "PREMIER_E243" && d.message.contains("Math.random") {
             Some((
@@ -271,6 +299,21 @@ fn build_quick_fixes(
     actions
 }
 
+/// The text of the document from an LSP position (line, UTF-16 column) on.
+fn text_after(text: &str, pos: LineCol) -> &str {
+    let Some(line) = text.split_inclusive('\n').nth(pos.line as usize) else {
+        return "";
+    };
+    let mut units = 0;
+    for (i, ch) in line.char_indices() {
+        if units >= pos.col_utf16 {
+            return &line[i..];
+        }
+        units += ch.len_utf16() as u32;
+    }
+    ""
+}
+
 fn parse_content_length(line: &str) -> Option<usize> {
     let (name, value) = line.split_once(':')?;
     if name.trim().eq_ignore_ascii_case("content-length") {
@@ -294,23 +337,33 @@ fn main() -> ExitCode {
 fn serve() -> ExitCode {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut out = stdout.lock();
+    serve_io(&mut BufReader::new(stdin.lock()), &mut stdout.lock())
+}
+
+/// The JSON-RPC loop. The input ending between messages is a normal end (an editor that closed
+/// the pipe); ending inside one (headers without their body, or a short body) is a failure.
+fn serve_io(reader: &mut impl BufRead, out: &mut impl Write) -> ExitCode {
     let mut state = LspState::new();
 
     loop {
         let mut content_len: usize = 0;
+        let mut in_headers = false;
         let mut line = String::new();
         loop {
             line.clear();
             let n = reader.read_line(&mut line).unwrap_or(0);
             if n == 0 {
-                return ExitCode::SUCCESS;
+                return if in_headers {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                };
             }
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 break;
             }
+            in_headers = true;
             if let Some(len) = parse_content_length(trimmed) {
                 content_len = len;
             }
@@ -323,7 +376,7 @@ fn serve() -> ExitCode {
         }
         let mut buf = vec![0u8; content_len];
         if reader.read_exact(&mut buf).is_err() {
-            return ExitCode::SUCCESS;
+            return ExitCode::from(1); // the body was cut short
         }
         if let Ok(msg) = serde_json::from_slice::<Value>(&buf) {
             if msg.get("method").and_then(Value::as_str) == Some("exit") {
@@ -606,6 +659,7 @@ mod tests {
         );
         let fixes = build_quick_fixes(
             "file:///w.ts",
+            src,
             &diags,
             &premier_oxc::durable_handler_ctx_ranges("file:///w.ts", src),
             &premier_oxc::function_ranges("file:///w.ts", src),
@@ -627,6 +681,7 @@ mod tests {
         );
         build_quick_fixes(
             "file:///w.ts",
+            src,
             &diags,
             &premier_oxc::durable_handler_ctx_ranges("file:///w.ts", src),
             &premier_oxc::function_ranges("file:///w.ts", src),
@@ -652,5 +707,153 @@ mod tests {
         assert!(!await_fix_offered(
             "export const W = premier.durable({ name: \"w\" }, async (ctx) => {\n  const f = (t = Date.now()) => t;\n  return f();\n});"
         ));
+    }
+
+    fn framed(msgs: &[Value]) -> Vec<u8> {
+        msgs.iter()
+            .flat_map(|m| {
+                let body = m.to_string();
+                format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+            })
+            .collect()
+    }
+
+    fn run(input: &[u8]) -> (ExitCode, String) {
+        let mut out = Vec::new();
+        let code = serve_io(&mut io::Cursor::new(input), &mut out);
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn exit_codes_follow_shutdown_and_a_cut_off_message_is_a_failure() {
+        let shutdown = json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown", "params": null });
+        let exit = json!({ "jsonrpc": "2.0", "method": "exit" });
+        let (code, out) = run(&framed(&[shutdown.clone(), exit.clone()]));
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(out.contains("\"id\":1"), "shutdown is answered: {out}");
+        assert_eq!(
+            run(&framed(&[exit])).0,
+            ExitCode::from(1),
+            "exit without shutdown"
+        );
+        assert_eq!(
+            run(b"").0,
+            ExitCode::SUCCESS,
+            "the editor closed the pipe between messages"
+        );
+        let whole = framed(&[shutdown]);
+        assert_eq!(
+            run(&whole[..whole.len() - 3]).0,
+            ExitCode::from(1),
+            "a body cut short"
+        );
+        assert_eq!(
+            run(b"Content-Length: 10\r\n").0,
+            ExitCode::from(1),
+            "headers without a body"
+        );
+    }
+
+    #[test]
+    fn did_change_republishes_and_unchanged_text_is_not_compiled_again() {
+        let mut lsp = LspState::new();
+        let uri = "file:///app/w.cell.ts";
+        let bad = "export const W = premier.durable({ name: \"w\" }, async (ctx) => {\n  return Date.now();\n});";
+        let good = "export const W = premier.durable({ name: \"w\" }, async (ctx) => {\n  return await ctx.now();\n});";
+        let change = |lsp: &mut LspState, text: &str| {
+            lsp.handle_message(&json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": { "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [{ "text": text }] }
+            }))
+        };
+        let count = |notifs: &[Value]| notifs[0]["params"]["diagnostics"].as_array().unwrap().len();
+        assert_eq!(count(&open(&mut lsp, uri, bad)), 1);
+        assert_eq!(count(&change(&mut lsp, good)), 0);
+        assert_eq!(count(&change(&mut lsp, bad)), 1);
+        // A fix asks for the ranges once; the same text keeps them.
+        let actions = |lsp: &mut LspState| {
+            lsp.handle_message(&json!({
+                "jsonrpc": "2.0", "id": 9, "method": "textDocument/codeAction",
+                "params": { "textDocument": { "uri": uri } }
+            }))[0]["result"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(actions(&mut lsp), 1);
+        assert!(lsp.docs[uri].ranges.is_some());
+        assert_eq!(count(&change(&mut lsp, bad)), 1);
+        assert!(
+            lsp.docs[uri].ranges.is_some(),
+            "same text: nothing recomputed"
+        );
+        assert_eq!(count(&change(&mut lsp, good)), 0);
+        assert!(lsp.docs[uri].ranges.is_none());
+        // No change content leaves the document as it was.
+        assert!(
+            lsp.handle_message(&json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": { "textDocument": { "uri": uri }, "contentChanges": [] }
+            }))
+            .is_empty()
+        );
+    }
+
+    /// Apply each quick fix to the source and compile the result again.
+    fn fixed(src: &str) -> Vec<String> {
+        let mut lsp = LspState::new();
+        let uri = "file:///app/fix.cell.ts";
+        open(&mut lsp, uri, src);
+        let out = lsp.handle_message(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction",
+            "params": { "textDocument": { "uri": uri } }
+        }));
+        let edits = out[0]["result"].as_array().unwrap();
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        let edit = &edits[0]["edit"]["changes"][uri][0];
+        let offset = |pos: &Value| -> usize {
+            let (line, col) = position(pos);
+            let start: usize = src
+                .split_inclusive('\n')
+                .take(line as usize)
+                .map(str::len)
+                .sum();
+            start + col as usize // ASCII sources only
+        };
+        let (from, to) = (
+            offset(&edit["range"]["start"]),
+            offset(&edit["range"]["end"]),
+        );
+        let text = format!(
+            "{}{}{}",
+            &src[..from],
+            edit["newText"].as_str().unwrap(),
+            &src[to..]
+        );
+        assert!(
+            diagnostics(uri, &text).is_empty(),
+            "{text}\n{:?}",
+            diagnostics(uri, &text)
+        );
+        vec![edit["newText"].as_str().unwrap().to_owned(), text]
+    }
+
+    #[test]
+    fn date_now_fix_is_parenthesized_where_a_bare_await_would_change_the_meaning() {
+        let src = |expr: &str| {
+            format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx) => {{\n  const t = {expr};\n  return t;\n}});"
+            )
+        };
+        assert_eq!(fixed(&src("Date.now().toString()"))[0], "(await ctx.now())");
+        assert_eq!(fixed(&src("Date.now() ** 2"))[0], "(await ctx.now())");
+        assert_eq!(
+            fixed(&src("Date.now()[\"valueOf\"]()"))[0],
+            "(await ctx.now())"
+        );
+        assert_eq!(fixed(&src("Date.now() + 1"))[0], "await ctx.now()");
+        assert_eq!(fixed(&src("Date.now()"))[0], "await ctx.now()");
     }
 }

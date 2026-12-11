@@ -96,6 +96,8 @@ struct ParsedOpts {
     as_json: bool,
     out_path: Option<String>,
     diff_path: Option<String>,
+    /// `--sourcemap`: write `<out>.map` next to `-o <out>` and point the module at it.
+    sourcemap: bool,
 }
 
 fn parse_opts(args: &[String], allow_out: bool, allow_diff: bool) -> Result<ParsedOpts, String> {
@@ -114,6 +116,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_diff: bool) -> Result<Pars
                 }
                 opts.out_path = Some(val.clone());
             }
+            "--sourcemap" if allow_out => opts.sourcemap = true,
             "--diff" if allow_diff => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -127,6 +130,11 @@ fn parse_opts(args: &[String], allow_out: bool, allow_diff: bool) -> Result<Pars
             other => return Err(format!("Unexpected argument: {other}")),
         }
         i += 1;
+    }
+    if opts.sourcemap && opts.out_path.is_none() {
+        return Err(
+            "--sourcemap needs -o <out> (without it the map is in the --json result)".to_owned(),
+        );
     }
     Ok(opts)
 }
@@ -258,7 +266,7 @@ fn run() -> ExitCode {
                 );
             }
             let out_path = parsed_opts.out_path;
-            let lowered = lower_cfg_module(&cfg, out_path.as_deref());
+            let mut lowered = lower_cfg_module(&cfg, out_path.as_deref());
             if !lowered.diagnostics.is_empty() {
                 return emit(
                     cmd,
@@ -274,7 +282,26 @@ fn run() -> ExitCode {
                 if let Some(parent) = std::path::Path::new(p).parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                if let Err(e) = fs::write(p, &lowered.js_code) {
+                let map_path = format!("{p}.map");
+                if parsed_opts.sourcemap {
+                    let map_name = std::path::Path::new(&map_path)
+                        .file_name()
+                        .map_or_else(|| map_path.clone(), |n| n.to_string_lossy().into_owned());
+                    if !lowered.js_code.ends_with('\n') {
+                        lowered.js_code.push('\n');
+                    }
+                    lowered
+                        .js_code
+                        .push_str(&format!("//# sourceMappingURL={map_name}\n"));
+                }
+                let written = fs::write(p, &lowered.js_code).and_then(|()| {
+                    if parsed_opts.sourcemap {
+                        fs::write(&map_path, &lowered.source_map)
+                    } else {
+                        Ok(())
+                    }
+                });
+                if let Err(e) = written {
                     return emit(
                         cmd,
                         false,
@@ -571,6 +598,7 @@ mod tests {
                 as_json: true,
                 out_path: None,
                 diff_path: Some("prev.ts".to_owned()),
+                sourcemap: false,
             }
         );
         // Empty string after --diff is passed through so inspect fails closed on IO.
