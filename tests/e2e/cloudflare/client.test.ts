@@ -21,7 +21,7 @@ async function setup() {
   );
   const Cell = createPremierCellClass({ workflows: [mod.Approval], rpcKeyRing: keyRing });
   const ns = createNamespace((name) => new Cell(createWorkerdShapedState(name), {}));
-  const worker = createPremierWorkerHandler({ cellBindingName: "CELL" });
+  const worker = createPremierWorkerHandler({ cellBindingName: "CELL", rpcKeyRing: keyRing });
   let requests = 0;
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
     requests++;

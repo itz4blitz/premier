@@ -62,7 +62,7 @@ test("a path-prefixed deployment verifies against the whole pathname, in the han
   const request = async (signedPath: string, nonce: string) =>
     new Request("https://app.example/api/v1/_premier/rpc", {
       method: "POST",
-      headers: await signRpcRequest({ ...signer, method: "POST", pathname: signedPath, body, nonce }),
+      headers: { "content-type": "application/json", ...(await signRpcRequest({ ...signer, method: "POST", pathname: signedPath, body, nonce })) },
       body,
     });
   const ok = await worker.fetch(await request("/api/v1/_premier/rpc", "p1"), { CELL: ns });

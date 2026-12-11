@@ -535,7 +535,8 @@ test("WebCrypto SealedRef (Tag 40964) with dual-kid rotation & Signed HTTP Batch
     },
   });
   const cell = new CellClass(doState, {});
-  const worker = createPremierWorkerHandler({ cellBindingName: "PREMIER_CELL" });
+  // Forwarded unchecked: the cell verifies the signature itself.
+  const worker = createPremierWorkerHandler({ cellBindingName: "PREMIER_CELL", dangerouslyAllowUnauthenticatedRpc: true });
   const env = { PREMIER_CELL: { idFromName: () => "id1", get: () => cell } };
 
   const body = JSON.stringify([{ id: 1, method: "orders.charge", args: { amount: 4200 }, idempotencyKey: "idem-order-42" }]);

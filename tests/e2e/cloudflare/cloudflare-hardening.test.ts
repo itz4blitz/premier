@@ -188,7 +188,7 @@ test("Max RPC body size enforced directly on PremierDurableCell.fetch (413 PREMI
   });
   const cell = new Cell(createWorkerdShapedState("cap"), {});
   const big = JSON.stringify([{ id: 1, method: "ping", args: { s: "a".repeat(300) } }]);
-  const res = await cell.fetch(new Request("https://app.example/_premier/rpc", { method: "POST", body: big }));
+  const res = await cell.fetch(new Request("https://app.example/_premier/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: big }));
   assert.equal(res.status, 413);
   assert.equal(((await res.json()) as { error: { code: string } }).error.code, "PREMIER_E_RPC_BODY_TOO_LARGE");
 });
