@@ -638,6 +638,7 @@ dependencies = [
  "premier_oxc",
  "rustc-hash",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -708,6 +709,7 @@ dependencies = [
 name = "premier_lsp"
 version = "0.1.0"
 dependencies = [
+ "premier_analyzer",
  "premier_ir",
  "premier_lower",
  "premier_oxc",

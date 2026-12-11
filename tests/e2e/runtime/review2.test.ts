@@ -4,6 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { registerCompiledWorkflow, type CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { crash, load } from "./helpers.ts";
 
@@ -251,17 +252,43 @@ test("RT3-6: alarm waits on an in-flight caller turn instead of spinning on a pa
 
 test("C3 runtime: aliased or dropped DurableOps fail with PREMIER_E_OP_NOT_AWAITED instead of being silently skipped", async () => {
   const ran: string[] = [];
-  const mod = await load(
-    `const fire = (c: any) => { c.step("email", () => { hit("email"); }); };
-    export const Alias = premier.durable({ name: "c3-alias" }, async (ctx) => {
-      fire(ctx);
-      await ctx.step("last", () => { hit("last"); return "ok"; });
-      return "done";
-    });`,
-    { hit: (s: string) => void ran.push(s) },
-  );
+  // ADR-0004: `fire(ctx)` is now statically rejected with PREMIER_E203; exercise the runtime's
+  // unawaited-op safety net directly via a hand-built compiled workflow (as any / JS bypass).
+  const aliasWf: CompiledWorkflow = {
+    $kind: "premier.compiled",
+    name: "c3-alias",
+    inputSlot: "input",
+    bundleHash: "b-c3-alias",
+    replayPlanHash: "rplan:c3-alias",
+    exTable: [],
+    compensations: {},
+    meta: { checkpoints: [], pcMap: [], slots: [] },
+    step(f, ctx) {
+      if (f.$pc === 0) {
+        const fire = (c: typeof ctx) => {
+          c.step("email", () => {
+            ran.push("email");
+          });
+        };
+        fire(ctx);
+        f.$pc = 1;
+        return {
+          kind: "SUSPEND",
+          suspendKind: "Step",
+          label: "last",
+          nextPc: 1,
+          op: ctx.step("last", () => {
+            ran.push("last");
+            return "ok";
+          }),
+        };
+      }
+      return { kind: "RETURN", value: "done" };
+    },
+  };
+  registerCompiledWorkflow(aliasWf);
   const rt = await createTestRuntime();
-  const h = await rt.start(mod.Alias, {});
+  const h = await rt.start(aliasWf, {});
   assert.equal(h.status()?.status, "FAILED");
   assert.equal(h.status()?.error?.code, "PREMIER_E_OP_NOT_AWAITED");
   assert.deepEqual(ran, []);

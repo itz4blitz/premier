@@ -22,6 +22,17 @@ use premier_oxc::{
 };
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub mod effect_checks;
+pub mod oracle;
+
+pub use effect_checks::{EffectCheckOptions, oracle_non_storable_bindings, run_oracle_effect_checks};
+pub use oracle::{
+    CorsaIpcOracle, ExportedSymbol, OracleError, OracleMode, PremierTypeIR, PremierTypeId,
+    ProjectTypeOracle, StorableBuiltinKind, SymbolDecl, SymbolKind, TypeIrArena, TypeOracle,
+    WireOpaqueKind,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueKind {
@@ -49,10 +60,34 @@ pub struct AnalysisReport {
     pub durable_functions_found: usize,
 }
 
-/// Run Tier-1 (`premier_oxc`) + Tier-2 value-kind & effect lints (`PREMIER_E101`, `PREMIER_E301`
-/// on step results). `premier_ir::build_cfg_module` adds everything that needs the CFG.
+/// Run Tier-1 (`premier_oxc`) + Tier-2 `TypeOracle`-backed value-kind & effect lattice checks
+/// (`PREMIER_E101`, `E102`, `E201`–`E243`, `E301`, `E303`–`E306`).
+/// `premier_ir::build_cfg_module` adds everything that needs exact CFG liveness.
 pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport {
-    let base = check_typescript_source(filename, source);
+    analyze_typescript_source_with_options(filename, source, EffectCheckOptions::default())
+}
+
+/// Like [`analyze_typescript_source`], with explicit strictness options (e.g., `strict_unknown` for `--strict`).
+pub fn analyze_typescript_source_with_options(
+    filename: &str,
+    source: &str,
+    opts: EffectCheckOptions,
+) -> AnalysisReport {
+    let oracle = ProjectTypeOracle::new(OracleMode::Strict);
+    oracle.set_overlay(filename, source);
+    analyze_typescript_with_oracle(Path::new(filename), source, &oracle, opts)
+}
+
+/// Run Tier-1 + Tier-2 analysis using a caller-owned [`ProjectTypeOracle`] (e.g., persistent LSP
+/// oracle holding unsaved editor overlays and cross-file imports).
+pub fn analyze_typescript_with_oracle(
+    file: &Path,
+    source: &str,
+    oracle: &ProjectTypeOracle,
+    opts: EffectCheckOptions,
+) -> AnalysisReport {
+    let filename = file.to_string_lossy();
+    let base = check_typescript_source(&filename, source);
     let mut diagnostics = base.diagnostics;
     if !base.parse_errors.is_empty() {
         // Unparseable or too deeply nested: there is no sound AST to analyze.
@@ -64,18 +99,31 @@ pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport
     }
 
     let allocator = Allocator::default();
-    let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::ts());
+    let source_type = SourceType::from_path(file).unwrap_or_else(|_| SourceType::ts());
     let ret = Parser::new(&allocator, source, source_type).parse();
     let semantic_ret = SemanticBuilder::new().build(&ret.program);
     let line_index = LineIndex::new(source);
 
     let mut finder = DurableBodyFinder {
+        file: Some(file),
+        oracle: Some(oracle),
         source,
         line_index: &line_index,
         scoping: semantic_ret.semantic.scoping(),
         diagnostics: &mut diagnostics,
     };
     finder.visit_program(&ret.program);
+
+    run_oracle_effect_checks(
+        file,
+        source,
+        &line_index,
+        semantic_ret.semantic.scoping(),
+        &ret.program,
+        oracle,
+        opts,
+        &mut diagnostics,
+    );
 
     AnalysisReport {
         parse_errors: base.parse_errors,
@@ -85,8 +133,7 @@ pub fn analyze_typescript_source(filename: &str, source: &str) -> AnalysisReport
 }
 
 /// Why each binding of a durable handler `body` that may hold a value no checkpoint can store
-/// cannot be stored, by symbol. A lint: it sees `new Secret(...)`, `.expose()`, closures and
-/// `Wire` constructors in the source, not types, and is not flow-sensitive.
+/// cannot be stored, by symbol (combines syntactic + `TypeOracle` cross-file type checks).
 pub fn non_storable_bindings(
     source: &str,
     line_index: &LineIndex,
@@ -107,8 +154,26 @@ pub fn non_storable_bindings_with_params(
     body: Result<&FunctionBody<'_>, &Expression<'_>>,
     ctx: OpCtx<'_>,
 ) -> FxHashMap<SymbolId, String> {
+    non_storable_bindings_with_oracle(None, None, source, line_index, scoping, params, body, ctx, false)
+}
+
+/// Type-directed + syntactic non-Storable binding collector backed by [`ProjectTypeOracle`].
+#[allow(clippy::too_many_arguments)]
+pub fn non_storable_bindings_with_oracle(
+    file: Option<&Path>,
+    oracle: Option<&ProjectTypeOracle>,
+    source: &str,
+    line_index: &LineIndex,
+    scoping: &Scoping,
+    params: Option<&FormalParameters<'_>>,
+    body: Result<&FunctionBody<'_>, &Expression<'_>>,
+    ctx: OpCtx<'_>,
+    strict_unknown: bool,
+) -> FxHashMap<SymbolId, String> {
     let mut unused = Vec::new();
     let mut collector = BodyCollector {
+        file,
+        oracle,
         source,
         line_index,
         scoping,
@@ -126,14 +191,23 @@ pub fn non_storable_bindings_with_params(
         Ok(b) => collector.visit_function_body(b),
         Err(e) => collector.visit_expression(e),
     }
-    collector
+    let mut out: FxHashMap<SymbolId, String> = collector
         .kinds
         .iter()
         .filter_map(|(sym, kind)| Some((*sym, kind.non_storable_reason()?)))
-        .collect()
+        .collect();
+    if let (Some(f), Some(o)) = (file, oracle) {
+        let typed = oracle_non_storable_bindings(f, o, params, body, ctx, strict_unknown);
+        for (sym, reason) in typed {
+            out.entry(sym).or_insert(reason);
+        }
+    }
+    out
 }
 
 struct DurableBodyFinder<'a> {
+    file: Option<&'a Path>,
+    oracle: Option<&'a ProjectTypeOracle>,
     source: &'a str,
     line_index: &'a LineIndex,
     scoping: &'a Scoping,
@@ -148,6 +222,8 @@ impl<'a> DurableBodyFinder<'a> {
         ctx: OpCtx<'_>,
     ) {
         let mut collector = BodyCollector {
+            file: self.file,
+            oracle: self.oracle,
             source: self.source,
             line_index: self.line_index,
             scoping: self.scoping,
@@ -250,6 +326,8 @@ impl<'a> Visit<'a> for ExposureFinder<'_> {
 }
 
 struct BodyCollector<'a> {
+    file: Option<&'a Path>,
+    oracle: Option<&'a ProjectTypeOracle>,
     source: &'a str,
     line_index: &'a LineIndex,
     scoping: &'a Scoping,
@@ -966,6 +1044,11 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
 
     fn visit_await_expression(&mut self, aw: &AwaitExpression<'a>) {
         if !self.in_step && durable_op_name(&aw.argument, self.ctx).is_none() {
+            let is_durable_promise = self
+                .file
+                .zip(self.oracle)
+                .and_then(|(f, o)| o.is_span_durable_promise(f, aw.argument.span()).ok())
+                .unwrap_or(false);
             // Unknown `ctx.*` calls look durable but are not in DURABLE_CTX_OPS.
             let unknown_ctx_op = match &aw.argument {
                 Expression::CallExpression(call) => match &call.callee {
@@ -979,13 +1062,17 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
             self.diagnostics.push(PremierDiagnostic {
                 code: "PREMIER_E101".into(),
                 severity: DiagnosticSeverity::Error,
-                message: match unknown_ctx_op {
-                    Some(op) => format!(
+                message: match (unknown_ctx_op, is_durable_promise) {
+                    (Some(op), _) => format!(
                         "`{}.{op}` is not a durable operation (supported: {})",
                         self.ctx,
                         premier_oxc::DURABLE_CTX_OPS.join(", ")
                     ),
-                    None => {
+                    (None, true) => {
+                        "Direct `await` on a `DurablePromise` variable/helper is not supported; await a `ctx.*` durable operation directly"
+                            .into()
+                    }
+                    (None, false) => {
                         "Raw `await` on non-durable Promise is forbidden inside `premier.durable`"
                             .into()
                     }
@@ -1308,5 +1395,69 @@ mod tests {
         ] {
             assert!(codes(fine).is_empty(), "{fine}: {:?}", codes(fine));
         }
+    }
+
+    #[test]
+    fn type_oracle_resolves_cross_file_exports_decls_spans_and_corsa_fails_honestly() {
+        let oracle = ProjectTypeOracle::new(OracleMode::Strict);
+        let types_path = Path::new("/virtual/types.ts");
+        let main_path = Path::new("/virtual/main.ts");
+        oracle.set_overlay(
+            types_path,
+            r#"
+export interface Order { id: string; stream: ReadableStream; }
+export async function remote(): Promise<number> { return 1; }
+export const Helper = premier.durable.fn("helper", async (ctx, x: number): Promise<string> => String(x));
+"#,
+        );
+        let main_src = r#"
+import { Order, remote, Helper } from "./types";
+export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
+  const x = await remote();
+  const y = await Helper(ctx, 1);
+  return [o.id, x, y];
+});
+"#;
+        oracle.set_overlay(main_path, main_src);
+
+        // 1. module_exports lists exported types & values from `types.ts`
+        let exports = oracle.module_exports(types_path).unwrap();
+        assert!(exports.iter().any(|e| e.name == "Order" && e.is_type_only));
+        assert!(exports.iter().any(|e| e.name == "remote" && e.kind == SymbolKind::AsyncFunction));
+        assert!(exports.iter().any(|e| e.name == "Helper" && e.kind == SymbolKind::DurableFn));
+
+        // 2. symbol_decl resolves imported `remote` back to `/virtual/types.ts`
+        let remote_offset = main_src.find("remote()").unwrap() as u32;
+        let decl = oracle
+            .symbol_decl(main_path, oxc_span::Span::new(remote_offset, remote_offset + 6))
+            .unwrap()
+            .expect("symbol_decl for imported remote");
+        assert_eq!(decl.name, "remote");
+        assert_eq!(decl.file, types_path);
+
+        // 3. type_of_span classifies `Helper(ctx, 1)` as `DurablePromise<string>` and `remote()` as `Promise<number>`
+        let helper_call_start = main_src.find("Helper(ctx, 1)").unwrap() as u32;
+        let helper_ty = oracle
+            .type_of_span(main_path, oxc_span::Span::new(helper_call_start, helper_call_start + 14))
+            .unwrap();
+        assert!(matches!(
+            oracle.get_type(helper_ty),
+            PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(_))
+        ));
+
+        let remote_call_ty = oracle
+            .type_of_span(main_path, oxc_span::Span::new(remote_offset, remote_offset + 8))
+            .unwrap();
+        assert!(matches!(
+            oracle.get_type(remote_call_ty),
+            PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))
+        ));
+
+        // 4. CorsaIpcOracle honestly reports BackendUnavailable when binary is missing (never fakes!)
+        let corsa = CorsaIpcOracle::new("/definitely/nonexistent/tsgo-binary");
+        let err = corsa
+            .type_of_span(main_path, oxc_span::Span::new(0, 1))
+            .unwrap_err();
+        assert!(matches!(err, OracleError::BackendUnavailable(_)), "{err:?}");
     }
 }

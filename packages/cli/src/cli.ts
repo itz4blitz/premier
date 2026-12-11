@@ -106,7 +106,10 @@ for (let i = 2; i < args.length; i++) {
     continue;
   }
   const takesValue = ["--diff", "-o", "--out"].includes(opt);
-  if (!takesValue && opt !== "--json" && opt !== "--sourcemap" && opt !== "--db" && opt !== "--security") usage(`Unexpected argument: ${opt}`);
+  if (!takesValue && opt !== "--json" && opt !== "--sourcemap" && opt !== "--db" && opt !== "--security" && opt !== "--strict") {
+    usage(`Unexpected argument: ${opt}`);
+  }
+  if (opt === "--strict" && args[0] !== "check" && args[0] !== "compile") usage("--strict is only for check or compile");
   if (opt === "--diff" && args[0] !== "inspect" && args[0] !== "lock-diff") usage(`${opt} is only for inspect or lock-diff`);
   if ((opt === "-o" || opt === "--out") && args[0] !== "compile" && args[0] !== "lock-gen" && args[0] !== "lock-fix") {
     usage(`${opt} is only for compile, lock-gen or lock-fix`);

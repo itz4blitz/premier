@@ -3,10 +3,12 @@
 //! Advertises only what it handles: full-text sync with diagnostics (`source: "premier"`) and
 //! quick-fix code actions (plain LSP `TextEdit`s). Every other request is answered with -32601.
 
+use premier_analyzer::{EffectCheckOptions, OracleMode, ProjectTypeOracle};
 use premier_oxc::{DiagnosticSeverity, LineCol, PremierDiagnostic};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const MAX_CONTENT_LENGTH: usize = 16 * 1024 * 1024;
@@ -23,16 +25,23 @@ struct CachedDoc {
     ranges: Option<(CtxRanges, FnRanges)>,
 }
 
-#[derive(Default)]
 pub struct LspState {
     docs: HashMap<String, CachedDoc>,
+    oracle: ProjectTypeOracle,
     shutdown_received: bool,
+}
+
+impl Default for LspState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LspState {
     pub fn new() -> Self {
         Self {
             docs: HashMap::new(),
+            oracle: ProjectTypeOracle::new(OracleMode::DevLsp),
             shutdown_received: false,
         }
     }
@@ -42,14 +51,18 @@ impl LspState {
     }
 
     fn update_doc(&mut self, uri: String, text: &str) -> Value {
+        let path = uri_to_path(&uri);
         // The same text (a save, an undo back to it) is not compiled again.
         let doc = match self.docs.remove(&uri) {
             Some(doc) if doc.text == text => doc,
-            _ => CachedDoc {
-                text: text.to_owned(),
-                diagnostics: diagnostics(&uri, text),
-                ranges: None,
-            },
+            _ => {
+                self.oracle.set_overlay(&path, text);
+                CachedDoc {
+                    text: text.to_owned(),
+                    diagnostics: diagnostics_with_oracle(&path, text, &self.oracle),
+                    ranges: None,
+                }
+            }
         };
         let lsp_diags: Vec<Value> = doc.diagnostics.iter().map(to_lsp_diagnostic).collect();
         self.docs.insert(uri.clone(), doc);
@@ -75,6 +88,10 @@ impl LspState {
                 "result": {
                     "capabilities": {
                         "textDocumentSync": 1,
+                        "diagnosticProvider": {
+                            "interFileDependencies": true,
+                            "workspaceDiagnostics": false
+                        },
                         "codeActionProvider": { "codeActionKinds": ["quickfix"] }
                     },
                     "serverInfo": { "name": "premier-lsp", "version": env!("CARGO_PKG_VERSION") }
@@ -108,12 +125,32 @@ impl LspState {
                     .unwrap_or("")
                     .to_owned();
                 self.docs.remove(&uri);
+                self.oracle.remove_overlay(uri_to_path(&uri));
                 vec![json!({
                     "jsonrpc": "2.0",
                     "method": "textDocument/publishDiagnostics",
                     "params": {
                         "uri": uri,
                         "diagnostics": []
+                    }
+                })]
+            }
+            "textDocument/diagnostic" => {
+                // LSP 3.17 Pull Diagnostics (`ADR-0003 §2.3`), re-evaluating against live cross-file oracle overlays!
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+                let items: Vec<Value> = if let Some(doc) = self.docs.get_mut(uri) {
+                    let path = uri_to_path(uri);
+                    doc.diagnostics = diagnostics_with_oracle(&path, &doc.text, &self.oracle);
+                    doc.diagnostics.iter().map(to_lsp_diagnostic).collect()
+                } else {
+                    Vec::new()
+                };
+                vec![json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "kind": "full",
+                        "items": items
                     }
                 })]
             }
@@ -124,7 +161,7 @@ impl LspState {
                     .get_mut(uri)
                     .map(|doc| {
                         if doc.ranges.is_none()
-                            && doc.diagnostics.iter().any(|d| d.code == "PREMIER_E243")
+                            && doc.diagnostics.iter().any(|d| matches!(d.code.as_str(), "PREMIER_E243" | "PREMIER_E101" | "PREMIER_E210"))
                         {
                             doc.ranges = Some((
                                 premier_oxc::durable_handler_ctx_ranges(uri, &doc.text),
@@ -162,12 +199,79 @@ impl LspState {
     }
 }
 
-/// What `premier-compile compile` would report, minus "nothing to compile": most files an
-/// editor opens are not Cells.
-fn diagnostics(uri: &str, text: &str) -> Vec<PremierDiagnostic> {
-    let mut all = premier_lower::compile_diagnostics(uri, text);
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn uri_to_path(uri: &str) -> PathBuf {
+    let rest = if let Some(r) = uri.strip_prefix("file://localhost") {
+        r
+    } else if let Some(r) = uri.strip_prefix("file://") {
+        r
+    } else {
+        uri
+    };
+    let decoded = percent_decode(rest);
+    // Windows `file:///C:/foo/bar.ts` or `file:///c%3A/foo%20bar/main.ts` -> `C:/foo bar/main.ts`
+    let cleaned = if decoded.starts_with('/')
+        && decoded.as_bytes().get(2) == Some(&b':')
+    {
+        &decoded[1..]
+    } else {
+        decoded.as_str()
+    };
+    PathBuf::from(cleaned)
+}
+
+/// What `premier-compile compile` would report using the shared cross-file `ProjectTypeOracle`,
+/// minus "nothing to compile": most files an editor opens are not Cells.
+fn diagnostics_with_oracle(
+    path: &std::path::Path,
+    text: &str,
+    oracle: &ProjectTypeOracle,
+) -> Vec<PremierDiagnostic> {
+    let path_str = path.to_string_lossy();
+    let cfg = premier_ir::build_cfg_module_with_oracle(
+        &path_str,
+        text,
+        oracle,
+        EffectCheckOptions::default(),
+    );
+    let mut all = premier_lower::lower_cfg_module(&cfg, None).diagnostics;
     all.retain(|d| d.message != premier_ir::NO_DURABLE_DECLARATION);
     all
+}
+
+#[cfg(test)]
+fn diagnostics(uri: &str, text: &str) -> Vec<PremierDiagnostic> {
+    let path = uri_to_path(uri);
+    let oracle = ProjectTypeOracle::new(OracleMode::DevLsp);
+    oracle.set_overlay(&path, text);
+    diagnostics_with_oracle(&path, text, &oracle)
 }
 
 fn to_lsp_diagnostic(d: &PremierDiagnostic) -> Value {
@@ -275,6 +379,25 @@ fn build_quick_fixes(
                 format!("Replace crypto.randomUUID() with {ctx}.uuid()"),
                 format!("{ctx}.uuid()"),
             ))
+        } else if d.code == "PREMIER_E101" {
+            let slice = text_slice(text, d.start, d.end).trim();
+            slice.strip_prefix("await").map(|rest| {
+                let expr = rest.trim();
+                (
+                    format!("Wrap raw await in await {ctx}.step(...)"),
+                    format!("await {ctx}.step(\"step\", async () => {expr})"),
+                )
+            })
+        } else if d.code == "PREMIER_E210" {
+            let slice = text_slice(text, d.start, d.end).trim();
+            if !slice.is_empty() {
+                Some((
+                    "Materialize iterable with Array.from(...)".to_owned(),
+                    format!("Array.from({slice})"),
+                ))
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -297,6 +420,31 @@ fn build_quick_fixes(
         }
     }
     actions
+}
+
+/// Extract the exact UTF-8 slice between two LSP (line, UTF-16 col) positions.
+fn text_slice(text: &str, start: LineCol, end: LineCol) -> &str {
+    fn byte_offset(text: &str, pos: LineCol) -> Option<usize> {
+        let mut offset = 0usize;
+        for (line_idx, line) in text.split_inclusive('\n').enumerate() {
+            if line_idx == pos.line as usize {
+                let mut units = 0u32;
+                for (i, ch) in line.char_indices() {
+                    if units >= pos.col_utf16 {
+                        return Some(offset + i);
+                    }
+                    units += ch.len_utf16() as u32;
+                }
+                return Some(offset + line.len());
+            }
+            offset += line.len();
+        }
+        None
+    }
+    match (byte_offset(text, start), byte_offset(text, end)) {
+        (Some(s), Some(e)) if s <= e && e <= text.len() => &text[s..e],
+        _ => "",
+    }
 }
 
 /// The text of the document from an LSP position (line, UTF-16 column) on.
@@ -497,7 +645,7 @@ mod tests {
         let caps = init[0]["result"]["capabilities"].as_object().unwrap();
         let mut names: Vec<&str> = caps.keys().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["codeActionProvider", "textDocumentSync"]);
+        assert_eq!(names, ["codeActionProvider", "diagnosticProvider", "textDocumentSync"]);
     }
 
     #[test]

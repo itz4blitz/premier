@@ -562,7 +562,26 @@ pub const NO_DURABLE_DECLARATION: &str =
 /// top-level statement is carried through, and every `premier.durable(...)` call that is not
 /// lowered is refused with a diagnostic: a module with diagnostics must not be emitted.
 pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
-    let report = premier_analyzer::analyze_typescript_source(filename, source);
+    let oracle = premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+    oracle.set_overlay(filename, source);
+    build_cfg_module_with_oracle(
+        filename,
+        source,
+        &oracle,
+        premier_analyzer::EffectCheckOptions::default(),
+    )
+}
+
+/// Build verified Small CFG IR using a caller-owned [`premier_analyzer::ProjectTypeOracle`]
+/// (e.g., persistent LSP oracle with unsaved overlays or `--strict` CI checking).
+pub fn build_cfg_module_with_oracle(
+    filename: &str,
+    source: &str,
+    oracle: &premier_analyzer::ProjectTypeOracle,
+    opts: premier_analyzer::EffectCheckOptions,
+) -> CfgModule {
+    let file_path = std::path::Path::new(filename);
+    let report = premier_analyzer::analyze_typescript_with_oracle(file_path, source, oracle, opts);
     let has_parse_errors = !report.parse_errors.is_empty();
     let mut module = CfgModule {
         filename: filename.to_owned(),
@@ -632,6 +651,9 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
             continue;
         }
         let cx = DeclCx {
+            file_path,
+            oracle,
+            strict_unknown: opts.strict_unknown,
             source,
             scoping,
             line_index: &line_index,
@@ -689,6 +711,9 @@ pub fn build_cfg_module(filename: &str, source: &str) -> CfgModule {
 }
 
 struct DeclCx<'s> {
+    file_path: &'s std::path::Path,
+    oracle: &'s premier_analyzer::ProjectTypeOracle,
+    strict_unknown: bool,
     source: &'s str,
     scoping: &'s Scoping,
     line_index: &'s LineIndex,
@@ -773,13 +798,16 @@ fn lower_durable_decl(
         durable_name,
         op_ctx,
     );
-    builder.non_storable = premier_analyzer::non_storable_bindings_with_params(
+    builder.non_storable = premier_analyzer::non_storable_bindings_with_oracle(
+        Some(cx.file_path),
+        Some(cx.oracle),
         cx.source,
         cx.line_index,
         cx.scoping,
         Some(params),
         body,
         op_ctx,
+        cx.strict_unknown,
     );
     builder.check_names_and_operations(params, &body);
     if let Some(param) = params.items.get(1) {

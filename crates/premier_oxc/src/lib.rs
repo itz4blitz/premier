@@ -1646,6 +1646,240 @@ impl<'a> Tier1Visitor<'a> {
             _ => {}
         }
     }
+
+    /// `PREMIER_E222` (`ADR-0004 §2.4`): block-level `ctx.retry(...)` MUST NOT wrap any `ctx.step`
+    /// that reads `stepCtx.idempotencyKey` (or `idempotent: true`), nor wrap a bare single `ctx.step`
+    /// without supervisor options (`retryIf`/`backoffMultiplier`) or an `attempt` parameter.
+    fn check_retry_wraps_step_e222(&mut self, call: &CallExpression<'_>) {
+        let mut has_supervisor_opts = false;
+        let mut cb_expr: Option<&Expression<'_>> = None;
+        for arg in &call.arguments {
+            let Some(expr) = arg.as_expression() else { continue };
+            let inner = Self::unwrap_expr(expr);
+            match inner {
+                Expression::ObjectExpression(obj) => {
+                    for p in &obj.properties {
+                        if let ObjectPropertyKind::ObjectProperty(op) = p
+                            && (op.key.is_specific_static_name("retryIf")
+                                || op.key.is_specific_static_name("backoffMultiplier"))
+                        {
+                            has_supervisor_opts = true;
+                        } else if let ObjectPropertyKind::MethodProperty(m) = p
+                            && (m.key.is_specific_static_name("retryIf")
+                                || m.key.is_specific_static_name("backoffMultiplier"))
+                        {
+                            has_supervisor_opts = true;
+                        }
+                    }
+                }
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
+                    cb_expr = Some(inner);
+                }
+                _ => {}
+            }
+        }
+        let Some(cb) = cb_expr else { return };
+        let has_attempt_param = match cb {
+            Expression::ArrowFunctionExpression(a) => !a.params.items.is_empty(),
+            Expression::FunctionExpression(f) => !f.params.items.is_empty(),
+            _ => false,
+        };
+
+        struct RetryStepInspector<'c> {
+            ctx: OpCtx<'c>,
+            step_calls: usize,
+            other_durable_ops: usize,
+            uses_idempotency_key: bool,
+        }
+        impl<'v> Visit<'v> for RetryStepInspector<'_> {
+            fn visit_call_expression(&mut self, c: &CallExpression<'v>) {
+                if let Expression::StaticMemberExpression(m) = c.callee.get_inner_expression()
+                    && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if self.ctx.is_ctx(id))
+                {
+                    let op = m.property.name.as_str();
+                    if op == "step" {
+                        self.step_calls += 1;
+                        if step_uses_idempotency_key_or_flag(c) {
+                            self.uses_idempotency_key = true;
+                        }
+                        return;
+                    } else if DURABLE_CTX_OPS.contains(&op) {
+                        self.other_durable_ops += 1;
+                    }
+                }
+                walk::walk_call_expression(self, c);
+            }
+        }
+        let mut insp = RetryStepInspector {
+            ctx: self.ctx,
+            step_calls: 0,
+            other_durable_ops: 0,
+            uses_idempotency_key: false,
+        };
+        insp.visit_expression(cb);
+
+        if insp.uses_idempotency_key {
+            self.push_error(
+                "PREMIER_E222",
+                call.span,
+                "Block-level `ctx.retry` wraps a `ctx.step` using `idempotencyKey` (or `idempotent: true`): block retries increment `$f.$loop` and break external API deduplication",
+                Some("Move `{ retry }` directly onto `ctx.step(\"label\", { retry }, fn)` so `idempotencyKey` stays identical across retries"),
+            );
+        } else if insp.step_calls == 1
+            && insp.other_durable_ops == 0
+            && !has_supervisor_opts
+            && !has_attempt_param
+        {
+            self.push_error(
+                "PREMIER_E222",
+                call.span,
+                "Block-level `ctx.retry` wraps a single `ctx.step`: use step-level `{ retry }` so `idempotencyKey` stays identical across retries",
+                Some("Move `{ retry }` directly onto `ctx.step(\"label\", { retry }, fn)`"),
+            );
+        }
+    }
+
+    /// `PREMIER_E230` (`ADR-0004 §2.4`): `using` / `await using` enclosing a suspension point.
+    fn check_using_across_suspend_e230(&mut self, stmts: &[oxc_ast::ast::Statement<'_>]) {
+        let mut using_spans = Vec::new();
+        for stmt in stmts {
+            if let oxc_ast::ast::Statement::VariableDeclaration(vd) = stmt
+                && matches!(
+                    vd.kind,
+                    oxc_ast::ast::VariableDeclarationKind::Using
+                        | oxc_ast::ast::VariableDeclarationKind::AwaitUsing
+                )
+            {
+                using_spans.push(vd.span);
+            } else if !using_spans.is_empty() && self.direct_body_contains_ctx_await(|f| f.visit_statement(stmt)) {
+                for sp in using_spans.drain(..) {
+                    self.push_error(
+                        "PREMIER_E230",
+                        sp,
+                        "`using` / `await using` cannot span a durable suspension point in v0.1",
+                        Some("Scope `using` inside a non-suspending block or use `try/finally` with `ctx.onRollback(...)`"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Checks whether a `ctx.step(...)` call reads `stepCtx.idempotencyKey` or specifies `idempotent: true`.
+fn step_uses_idempotency_key_or_flag(call: &CallExpression<'_>) -> bool {
+    struct IdempFinder {
+        step_param_name: Option<String>,
+        found: bool,
+    }
+    impl<'v> Visit<'v> for IdempFinder {
+        fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'v>) {
+            if m.property.name == "idempotencyKey"
+                && let Expression::Identifier(id) = m.object.get_inner_expression()
+                && self.step_param_name.as_deref() == Some(id.name.as_str())
+            {
+                self.found = true;
+                return;
+            }
+            walk::walk_static_member_expression(self, m);
+        }
+        fn visit_computed_member_expression(&mut self, m: &oxc_ast::ast::ComputedMemberExpression<'v>) {
+            if let Expression::StringLiteral(s) = m.expression.get_inner_expression()
+                && s.value.as_str() == Some("idempotencyKey")
+                && let Expression::Identifier(id) = m.object.get_inner_expression()
+                && self.step_param_name.as_deref() == Some(id.name.as_str())
+            {
+                self.found = true;
+                return;
+            }
+            walk::walk_computed_member_expression(self, m);
+        }
+        fn visit_variable_declarator(&mut self, d: &oxc_ast::ast::VariableDeclarator<'v>) {
+            if let Some(init) = &d.init
+                && let Expression::Identifier(id) = init.get_inner_expression()
+                && self.step_param_name.as_deref() == Some(id.name.as_str())
+                && let BindingPattern::ObjectPattern(obj) = &d.id
+                && obj.properties.iter().any(|p| p.key.is_specific_static_name("idempotencyKey"))
+            {
+                self.found = true;
+                return;
+            }
+            walk::walk_variable_declarator(self, d);
+        }
+    }
+    fn check_cb(params: &oxc_ast::ast::FormalParameters<'_>, walk_body: impl FnOnce(&mut IdempFinder)) -> bool {
+        let Some(first) = params.items.first() else { return false };
+        match &first.pattern {
+            BindingPattern::ObjectPattern(obj) => obj
+                .properties
+                .iter()
+                .any(|p| p.key.is_specific_static_name("idempotencyKey")),
+            BindingPattern::BindingIdentifier(id) => {
+                let mut f = IdempFinder {
+                    step_param_name: Some(id.name.as_str().to_owned()),
+                    found: false,
+                };
+                walk_body(&mut f);
+                f.found
+            }
+            _ => false,
+        }
+    }
+    for arg in &call.arguments {
+        match arg {
+            Argument::ArrowFunctionExpression(a) => {
+                if check_cb(&a.params, |f| f.visit_arrow_function_body(&a.body)) {
+                    return true;
+                }
+            }
+            Argument::FunctionExpression(fn_e) => {
+                if let Some(b) = &fn_e.body
+                    && check_cb(&fn_e.params, |f| f.visit_function_body(b))
+                {
+                    return true;
+                }
+            }
+            Argument::ObjectExpression(obj) => {
+                for p in &obj.properties {
+                    match p {
+                        ObjectPropertyKind::ObjectProperty(op) => {
+                            if op.key.is_specific_static_name("idempotent")
+                                && matches!(op.value.get_inner_expression(), Expression::BooleanLiteral(b) if b.value)
+                            {
+                                return true;
+                            }
+                            if op.key.is_specific_static_name("run") {
+                                match op.value.get_inner_expression() {
+                                    Expression::ArrowFunctionExpression(a) => {
+                                        if check_cb(&a.params, |f| f.visit_arrow_function_body(&a.body)) {
+                                            return true;
+                                        }
+                                    }
+                                    Expression::FunctionExpression(fn_e) => {
+                                        if let Some(b) = &fn_e.body
+                                            && check_cb(&fn_e.params, |f| f.visit_function_body(b))
+                                        {
+                                            return true;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        ObjectPropertyKind::MethodProperty(m) if m.key.is_specific_static_name("run") => {
+                            if let Some(b) = &m.value.body
+                                && check_cb(&m.value.params, |f| f.visit_function_body(b))
+                            {
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Finds `await <ctx>.*` or `await durableGenerate(...)` directly inside one function scope,
@@ -1799,6 +2033,14 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                         Some(&arrow.params)
                     }
                     Argument::FunctionExpression(func) => {
+                        if func.generator {
+                            self.push_error(
+                                "PREMIER_E242",
+                                func.span,
+                                "Generator function passed to `premier.durable` is forbidden; use standard `async` functions",
+                                Some("Replace `function*` / `async function*` with `async (ctx, input) => { ... }`"),
+                            );
+                        }
                         self.allowed_durable_callback_spans.insert(func.span);
                         self.durable_handler_fn_spans.insert(func.span);
                         self.handler_fn = Some(func.span);
@@ -1816,6 +2058,24 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             self.durable_local_symbols = saved_locals;
             self.durable_depth -= 1;
             return;
+        }
+
+        // E102: Durable `ctx.*` op called inside `ctx.step` / `ctx.mutate` / `onRollback` / `compensate`
+        if self.in_step_inside_durable()
+            && let Expression::StaticMemberExpression(m) = Self::unwrap_expr(&call.callee)
+            && matches!(Self::unwrap_expr(&m.object), Expression::Identifier(id) if self.ctx.is_ctx(id))
+            && (DURABLE_CTX_OPS.contains(&m.property.name.as_str())
+                || matches!(m.property.name.as_str(), "onRollback" | "uuid" | "random" | "secret"))
+        {
+            self.push_error(
+                "PREMIER_E102",
+                call.span,
+                format!(
+                    "Durable `{}.{}()` cannot be called inside `ctx.step` / Async scope",
+                    self.ctx, m.property.name
+                ),
+                Some("Move durable `ctx.*` operations into the outer `premier.durable` body"),
+            );
         }
 
         if self.in_durable_orchestrator() && self.is_ctx_step_or_rollback_call(call) {
@@ -1839,6 +2099,9 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         {
             match m.property.name.as_str() {
                 "map" | "retry" => {
+                    if m.property.name == "retry" {
+                        self.check_retry_wraps_step_e222(call);
+                    }
                     for arg in &call.arguments {
                         if let Some(expr) = arg.as_expression() {
                             let inner = Self::unwrap_expr(expr);
@@ -2228,6 +2491,35 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         }
     }
 
+    fn visit_super(&mut self, expr: &oxc_ast::ast::Super) {
+        if (self.in_durable_orchestrator() || self.durable_depth > 0) && self.own_this_depth == 0 {
+            self.push_error(
+                "PREMIER_E204",
+                expr.span,
+                "`super` is forbidden inside `premier.durable` orchestrator scopes",
+                Some("Pass explicit Storable parameters instead of class `super`"),
+            );
+        }
+    }
+
+    fn visit_new_target(&mut self, expr: &oxc_ast::ast::NewTarget) {
+        if self.durable_depth > 0 && self.nested_non_arrow_fn_depth == 0 {
+            self.push_error(
+                "PREMIER_E205",
+                expr.span,
+                "`new.target` is forbidden inside `premier.durable` scopes",
+                Some("Use explicit parameters instead of `new.target`"),
+            );
+        }
+    }
+
+    fn visit_block_statement(&mut self, block: &oxc_ast::ast::BlockStatement<'a>) {
+        if self.in_durable_orchestrator() {
+            self.check_using_across_suspend_e230(&block.body);
+        }
+        walk::walk_block_statement(self, block);
+    }
+
     fn visit_labeled_statement(&mut self, stmt: &LabeledStatement<'a>) {
         let label = stmt.label.name.as_str().to_owned();
         let is_loop = is_loop_stmt(&stmt.body);
@@ -2462,6 +2754,11 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         &mut self,
         arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
     ) {
+        if self.in_durable_orchestrator() {
+            for p in &arrow.params.items {
+                Self::collect_binding_symbols(&p.pattern, &mut self.durable_local_symbols);
+            }
+        }
         if self.in_durable_orchestrator()
             && !self.allowed_durable_callback_spans.contains(&arrow.span)
             && !self.reported_uncompiled_fn_spans.contains(&arrow.span)
@@ -2485,6 +2782,11 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {
+        if self.in_durable_orchestrator() {
+            for p in &func.params.items {
+                Self::collect_binding_symbols(&p.pattern, &mut self.durable_local_symbols);
+            }
+        }
         let is_durable_handler = self.durable_handler_fn_spans.contains(&func.span)
             || self.handler_fn == Some(func.span);
         if !is_durable_handler
@@ -2521,6 +2823,9 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        if self.in_durable_orchestrator() {
+            self.check_using_across_suspend_e230(&body.statements);
+        }
         walk::walk_function_body(self, body);
     }
 

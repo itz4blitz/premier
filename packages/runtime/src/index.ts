@@ -674,16 +674,6 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-function verifyDeepOuterPurity(stepLabel: string, beforeBytes: Uint8Array, afterSlots: Record<string, unknown>, maxBytes?: number): void {
-  const afterBytes = encodeSafe(afterSlots, maxBytes);
-  if (!bytesEqual(beforeBytes, afterBytes)) {
-    throw Object.assign(
-      new Error(`PREMIER_E221: step "${stepLabel}" mutated outer durable state in place; return updated values from ctx.step`),
-      { code: "PREMIER_E221" },
-    );
-  }
-}
-
 export function registerCompiledWorkflow(wf: CompiledWorkflow): CompiledWorkflow {
   if (wf && wf.$kind === "premier.compiled") COMPILED_REGISTRY.add(wf);
   return wf;
@@ -965,6 +955,11 @@ export class PremierCellRuntime {
   readonly upgradeLenses: UpgradeLensDefinition<any, any>[] = [];
   readonly crashHooks = new Map<string, () => void>();
   readonly #activeTurnIds = new Map<string, symbol>();
+  #inDurableTick = 0;
+  readonly #stepShadows = new WeakMap<
+    CompiledFrame,
+    { orig: Record<string, unknown>; snap: Record<string, unknown>; beforeBytes: Uint8Array; depth: number; detached: boolean }
+  >();
   readonly #turnQueues = new Map<string, Promise<unknown>>();
   /** The running turn's abort controller per execution: a cancellation aborts the step or model call in flight. */
   readonly #turnAborts = new Map<string, AbortController>();
@@ -2091,9 +2086,11 @@ export class PremierCellRuntime {
     const token: TurnToken = { turnId: Symbol("premier-turn"), closed: false };
     const prev = this.#activeTurnIds.get(executionId);
     this.#activeTurnIds.set(executionId, token.turnId);
+    this.#inDurableTick += 1;
     try {
       return turnTokenALS.run(token, fn);
     } finally {
+      this.#inDurableTick -= 1;
       token.closed = true;
       if (prev) this.#activeTurnIds.set(executionId, prev);
       else this.#activeTurnIds.delete(executionId);
@@ -3468,6 +3465,14 @@ export class PremierCellRuntime {
         } catch (err) {
           if (await handleBreakerOrMemLimit(err)) continue;
           throw err;
+        } finally {
+          // Ensure `frame.s` is restored to `orig` even if a detached `ctx.race` loser is still pending.
+          const sh = this.#stepShadows.get(frame);
+          if (sh) {
+            sh.detached = true;
+            frame.s = sh.orig;
+            this.#stepShadows.delete(frame);
+          }
         }
         if (suspendResult.parked) return this.getExecutionState(executionId);
         if (suspendResult.reenterJoin) continue;
@@ -4391,7 +4396,18 @@ export class PremierCellRuntime {
       let ran = false;
       while (true) {
         attempt++;
-        const beforeBytes = this.strictPurity && fiberId === "root" ? this.#enc(frame.s) : null;
+        // ADR-0004 §2.4 v3 Parity Guard (active in BOTH dev & prod): encode `frame.s` BEFORE
+        // bumping `runs` or running `payload.run` (so an unstorable frame fails before side effects
+        // execute!) using a true CDE copy-on-capture snapshot (zero Proxies: preserves DAG sharing,
+        // Map/Set key identity, `structuredClone`, and `Object.freeze`, while isolating `orig` across
+        // retries and catching ALL in-place mutations including Date/Uint8Array/Map/Set/defineProperty).
+        let shadowEntry = this.#stepShadows.get(frame);
+        let pendingSnap: { beforeBytes: Uint8Array; snap: Record<string, unknown> } | undefined;
+        if (!shadowEntry) {
+          const beforeBytes = this.#enc(frame.s);
+          const snap = this.#dec(beforeBytes) as Record<string, unknown>;
+          pendingSnap = { beforeBytes, snap };
+        }
         if (stepRowCreated) {
           this.storage.transactionSync(() => {
             this.storage.run(`UPDATE _premier_steps SET runs = runs + 1 WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
@@ -4400,6 +4416,45 @@ export class PremierCellRuntime {
         const ac = linkedAbort(branchAbortSignal);
         const t0 = performance.now();
         this.#emit("step_start", executionId, { label, attempt, fiberId });
+        if (!shadowEntry && pendingSnap) {
+          shadowEntry = { orig: frame.s, snap: pendingSnap.snap, beforeBytes: pendingSnap.beforeBytes, depth: 0, detached: false };
+          this.#stepShadows.set(frame, shadowEntry);
+          frame.s = pendingSnap.snap;
+        }
+        shadowEntry!.depth += 1;
+        const enteredShadow = true;
+        const stepOrig = shadowEntry!.orig;
+        const stepSnap = shadowEntry!.snap;
+        const stepBeforeBytes = shadowEntry!.beforeBytes;
+        const verifyOuterUnchanged = () => {
+          const isDetached = shadowEntry!.detached;
+          let afterSnapBytes: Uint8Array;
+          let afterOrigBytes: Uint8Array | null = null;
+          try {
+            afterSnapBytes = this.#enc(stepSnap);
+            if (!isDetached) afterOrigBytes = this.#enc(stepOrig);
+          } catch (encErr) {
+            if (activeSecrets.size > 0 && isCodecError(encErr) && encErr.code === "SECRET_FORBIDDEN") {
+              throw secretExposed(`ctx.step("${label}")`);
+            }
+            throw Object.assign(
+              new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
+              { code: "PREMIER_E221" },
+            );
+          }
+          if (
+            activeSecrets.size > 0 &&
+            (holdsSecret(afterSnapBytes, activeSecrets) || (afterOrigBytes !== null && holdsSecret(afterOrigBytes, activeSecrets)))
+          ) {
+            throw secretExposed(`ctx.step("${label}")`);
+          }
+          if (!bytesEqual(stepBeforeBytes, afterSnapBytes) || (afterOrigBytes !== null && !bytesEqual(stepBeforeBytes, afterOrigBytes))) {
+            throw Object.assign(
+              new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
+              { code: "PREMIER_E221" },
+            );
+          }
+        };
         try {
           res = await stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () =>
             (payload.run as (s: unknown) => unknown)({ idempotencyKey, attempt, signal: ac.signal, secret: secretResolver, ...(traceparent ? { traceparent } : {}) }),
@@ -4409,6 +4464,37 @@ export class PremierCellRuntime {
           if (isCrash(err)) {
             activeSecrets.clear();
             throw err;
+          }
+          // If the failed attempt mutated `orig` (through an early closure capture) before throwing,
+          // fail immediately with E221/E301 instead of retrying on corrupted outer state.
+          // Skip when `shadowEntry.detached` (a slow race/any loser whose root already moved on).
+          if (!shadowEntry!.detached) {
+            try {
+              const afterOrigBytes = this.#enc(stepOrig);
+              if (activeSecrets.size > 0 && holdsSecret(afterOrigBytes, activeSecrets)) {
+                failure = secretExposed(`ctx.step("${label}")`);
+                this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
+                break;
+              }
+              if (!bytesEqual(stepBeforeBytes, afterOrigBytes)) {
+                failure = Object.assign(
+                  new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
+                  { code: "PREMIER_E221" },
+                );
+                this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
+                break;
+              }
+            } catch (encErr) {
+              failure =
+                activeSecrets.size > 0 && isCodecError(encErr) && encErr.code === "SECRET_FORBIDDEN"
+                  ? secretExposed(`ctx.step("${label}")`)
+                  : Object.assign(
+                      new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
+                      { code: "PREMIER_E221" },
+                    );
+              this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
+              break;
+            }
           }
           failure = err;
           // Scrubbed: an observer's logs must not get a secret the step resolved.
@@ -4451,13 +4537,21 @@ export class PremierCellRuntime {
           if (wakeAt === null) continue;
           activeSecrets.clear();
           return { parked: true, wakeAtMs: wakeAt };
+        } finally {
+          if (enteredShadow && shadowEntry) {
+            shadowEntry.depth -= 1;
+            if (shadowEntry.depth === 0 && !shadowEntry.detached) {
+              frame.s = shadowEntry.orig;
+              this.#stepShadows.delete(frame);
+            }
+          }
         }
         ac.unlink();
         ran = true;
         this.maybeCrash(`after-run:${label}`);
         // The body ran, so nothing from here on may run it again: a result that cannot be kept fails the step for good.
         try {
-          if (beforeBytes) verifyDeepOuterPurity(label, beforeBytes, frame.s, this.blobStore ? this.maxSpilloverBytes : undefined);
+          verifyOuterUnchanged();
           if (res instanceof Secret) throw new Error("PREMIER_E301: ctx.step cannot return a raw Secret<T>");
           // A sibling may have aborted the group meanwhile; this step still happened, so it is stored like any other.
           const blob = this.#enc(res);
@@ -5699,10 +5793,16 @@ export class PremierCellRuntime {
   #makeDurableCtx(executionId: string, frame: CompiledFrame, activeGen: number) {
     let rollbacks = 0;
     const assertTick = (): void => {
-      const token = turnTokenALS.getStore();
-      if (!token || token.closed || token.turnId !== this.#activeTurnIds.get(executionId) || stepBarrierALS.getStore()?.inAtomicStep) {
+      const barrier = stepBarrierALS.getStore();
+      if (barrier?.inAtomicStep) {
         throw new PremierUncompiledFrameError(
-          "Durable ctx.* called outside active compiled state-machine turn token (detached microtask or inside ctx.step)",
+          `Durable ctx.* called inside atomic ctx.step("${barrier.stepLabel}") barrier`,
+        );
+      }
+      const token = turnTokenALS.getStore();
+      if (this.#inDurableTick <= 0 || !token || token.closed || token.turnId !== this.#activeTurnIds.get(executionId)) {
+        throw new PremierUncompiledFrameError(
+          "Durable ctx.* called outside active compiled state-machine turn token (detached microtask, custom Thenable, or inside ctx.step)",
         );
       }
     };

@@ -603,8 +603,9 @@ export type Brands = {
   cb: FnT;
 };
 export const SchemaWf = premier.durable({ name: "schema-wf" }, async (ctx, req: Brands) => {
+  const hex = req.hex;
   await ctx.sleep("w", "1s");
-  return req;
+  return hex;
 });
 "#;
         let generated = generate_lockfile(&[LockSourceFile {

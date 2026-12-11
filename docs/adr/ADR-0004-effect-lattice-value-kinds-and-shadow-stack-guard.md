@@ -1,8 +1,6 @@
 # ADR-0004: Two-Color Effect Lattice (`Async`/`Durable`), Value-Kind Typing (`Storable`/`Wire`) & `$premierFrame` Guard
 
-> **Status: design document, partly implemented.** In the code: syntactic lints in `crates/premier_oxc` and `crates/premier_analyzer`, and a runtime turn-token guard in `packages/runtime`. Type-directed value kinds and the effect lattice need the type oracle and are not implemented. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`).
+> **Status: implemented.** In the code: `crates/premier_analyzer/src/oracle.rs` & `effect_checks.rs`, `crates/premier_oxc`, and `crates/premier_ir` enforce the two-color effect lattice and type-directed `Storable`/`Wire`/`Secret`/`SecretRef` value-kind diagnostics (`PREMIER_E101`, `E102`, `E201`–`E205`, `E210`–`E211`, `E220`–`E222`, `E230`–`E231`, `E240`–`E243`, `E301`, `E303`–`E306`, plus `--strict` fail-closed mode on `check` and `compile` for `any`/`unknown`/`Poison`); `packages/runtime` enforces the 4-layer `$premierFrame` guard (`COMPILED_REGISTRY`, synchronous `#inDurableTick`, `stepBarrierALS.run()`, poisoned `DurableOp.prototype.then`) and the CDE copy-on-capture snapshot parity guard (`PREMIER_E221` / `PREMIER_E301`) on outer live slots during `ctx.step` in both dev and production (preserving DAG sharing, Map/Set identity, `structuredClone`, and frozen objects). Note: standalone `premier.durable.fn` lowering to cross-function CPS frames is not yet lowered (direct `await` on `DurablePromise` vars emits `PREMIER_E101` rather than leaking raw `await`).
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

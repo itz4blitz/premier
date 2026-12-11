@@ -101,6 +101,8 @@ struct ParsedOpts {
     diff_path: Option<String>,
     /// `--sourcemap`: write `<out>.map` next to `-o <out>` and point the module at it.
     sourcemap: bool,
+    /// `--strict`: fail closed on `any`/`unknown`/opaque types (`UnknownWire`) via `TypeOracle`.
+    strict: bool,
 }
 
 fn parse_opts(args: &[String], allow_out: bool, allow_diff: bool) -> Result<ParsedOpts, String> {
@@ -109,6 +111,7 @@ fn parse_opts(args: &[String], allow_out: bool, allow_diff: bool) -> Result<Pars
     while i < args.len() {
         match args[i].as_str() {
             "--json" => opts.as_json = true,
+            "--strict" => opts.strict = true,
             opt @ ("-o" | "--out") if allow_out => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -165,23 +168,50 @@ fn run() -> ExitCode {
     }
 
     let cmd = args[1].as_str();
-    let target = &args[2];
     let as_json = args.iter().any(|a| a == "--json");
-    let rest = &args[3..];
+    // Allow flags like `--strict` or `--json` before OR after the target file for single-target commands!
+    let mut target_owned = args[2].clone();
+    let mut rest_owned: Vec<String> = args[3..].to_vec();
+    if matches!(cmd, "check" | "compile" | "inspect" | "lock-verify" | "lock-fix" | "lock-diff")
+        && target_owned.starts_with('-')
+        && let Some(pos) = args[2..].iter().enumerate().find_map(|(idx, a)| {
+            if a.starts_with('-') {
+                return None;
+            }
+            // Skip value arguments of flags like `-o <out>` or `--diff <prev>`
+            if idx > 0 && matches!(args[2 + idx - 1].as_str(), "-o" | "--out" | "--diff") {
+                return None;
+            }
+            Some(2 + idx)
+        })
+    {
+        target_owned = args[pos].clone();
+        rest_owned = args[2..]
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| 2 + *idx != pos)
+            .map(|(_, a)| a.clone())
+            .collect();
+    }
+    let target = &target_owned;
+    let rest = rest_owned.as_slice();
 
     match cmd {
         "check" => {
-            if let Err(msg) = parse_opts(rest, false, false) {
-                return emit(
-                    cmd,
-                    false,
-                    2,
-                    start,
-                    json!(null),
-                    json!([{"code": "CLI", "message": msg}]),
-                    as_json,
-                );
-            }
+            let parsed_opts = match parse_opts(rest, false, false) {
+                Ok(o) => o,
+                Err(msg) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "CLI", "message": msg}]),
+                        as_json,
+                    );
+                }
+            };
             let source = match fs::read_to_string(target) {
                 Ok(s) => s,
                 Err(e) => {
@@ -196,7 +226,18 @@ fn run() -> ExitCode {
                     );
                 }
             };
-            let cfg = build_cfg_module(target, &source);
+            let cfg = if parsed_opts.strict {
+                let oracle = premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+                oracle.set_overlay(target, &source);
+                premier_ir::build_cfg_module_with_oracle(
+                    target,
+                    &source,
+                    &oracle,
+                    premier_analyzer::EffectCheckOptions { strict_unknown: true },
+                )
+            } else {
+                build_cfg_module(target, &source)
+            };
             let lowered = lower_cfg_module(&cfg, None);
             let diagnostics = lowered.diagnostics;
             let ok = diagnostics.is_empty();
@@ -256,7 +297,18 @@ fn run() -> ExitCode {
                     );
                 }
             };
-            let cfg = build_cfg_module(target, &source);
+            let cfg = if parsed_opts.strict {
+                let oracle = premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+                oracle.set_overlay(target, &source);
+                premier_ir::build_cfg_module_with_oracle(
+                    target,
+                    &source,
+                    &oracle,
+                    premier_analyzer::EffectCheckOptions { strict_unknown: true },
+                )
+            } else {
+                build_cfg_module(target, &source)
+            };
             if !cfg.diagnostics.is_empty() {
                 return emit(
                     cmd,
@@ -809,6 +861,7 @@ mod tests {
                 out_path: None,
                 diff_path: Some("prev.ts".to_owned()),
                 sourcemap: false,
+                strict: false,
             }
         );
         // Empty string after --diff is passed through so inspect fails closed on IO.

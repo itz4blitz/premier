@@ -19,3 +19,4 @@ oxc_span.workspace = true
 premier_oxc = { path = "../premier_oxc" }
 rustc-hash.workspace = true
 serde.workspace = true
+serde_json.workspace = true
