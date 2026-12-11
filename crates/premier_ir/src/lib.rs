@@ -33,8 +33,11 @@ pub enum SuspendKind {
     WaitEvent,
     Now,
     All,
+    AllSettled,
     Race,
+    Any,
     Map,
+    Retry,
     DurableGenerate,
     ContinueAsNew,
 }
@@ -1236,9 +1239,12 @@ impl<'a> Visit<'a> for OpPlacement<'_> {
                 self.found.push((call.span, why));
             }
             for (idx, arg) in call.arguments.iter().enumerate() {
-                let pos = if consumed && matches!(name, "all" | "race") && idx == 0 {
+                let pos = if consumed
+                    && matches!(name, "all" | "allSettled" | "race" | "any")
+                    && idx == 0
+                {
                     BranchPos::List
-                } else if consumed && name == "map" && idx == 1 {
+                } else if consumed && matches!(name, "map" | "retry") && idx == 1 {
                     BranchPos::Single
                 } else {
                     BranchPos::None
@@ -2075,7 +2081,13 @@ impl<'a> Visit<'a> for BranchOpFinder<'_> {
         if let Some((name, label_at)) = op {
             // A nested group has no label; its first argument is its branches.
             let label = match call.arguments.get(label_at) {
-                Some(arg) if !matches!(name, "all" | "race" | "map") => match arg {
+                Some(arg)
+                    if !matches!(
+                        name,
+                        "all" | "allSettled" | "race" | "any" | "map" | "retry"
+                    ) =>
+                {
+                    match arg {
                     Argument::StringLiteral(s) => {
                         serde_json::to_string(s.value.as_str().unwrap_or("")).unwrap()
                     }
@@ -2087,7 +2099,8 @@ impl<'a> Visit<'a> for BranchOpFinder<'_> {
                         .map(|s| serde_json::to_string(s).unwrap())
                         .unwrap_or_else(|| arg.span().source_text(self.source).to_owned()),
                     _ => arg.span().source_text(self.source).to_owned(),
-                },
+                    }
+                }
                 _ => String::new(),
             };
             self.found.push((call.span, name.to_owned(), label));
@@ -2302,8 +2315,11 @@ fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
         "waitEvent" => SuspendKind::WaitEvent,
         "now" => SuspendKind::Now,
         "all" => SuspendKind::All,
+        "allSettled" => SuspendKind::AllSettled,
         "race" => SuspendKind::Race,
+        "any" => SuspendKind::Any,
         "map" => SuspendKind::Map,
+        "retry" => SuspendKind::Retry,
         "continueAsNew" => SuspendKind::ContinueAsNew,
         "durableGenerate" => SuspendKind::DurableGenerate,
         _ => return None,
@@ -3175,7 +3191,12 @@ impl<'a> CfgBuilder<'a> {
         let mut branch_ops = Vec::new();
         if matches!(
             kind,
-            SuspendKind::All | SuspendKind::Race | SuspendKind::Map
+            SuspendKind::All
+                | SuspendKind::AllSettled
+                | SuspendKind::Race
+                | SuspendKind::Any
+                | SuspendKind::Map
+                | SuspendKind::Retry
         ) {
             let mut inner = BranchOpFinder {
                 ctx: self.op_ctx,
@@ -3189,16 +3210,8 @@ impl<'a> CfgBuilder<'a> {
                     self.refuse(
                         "PREMIER_E110",
                         span,
-                        &format!("`{ctx}.continueAsNew` cannot run inside `{ctx}.all`, `{ctx}.race` or `{ctx}.map`: it ends the whole workflow, which a branch cannot do"),
+                        &format!("`{ctx}.continueAsNew` cannot run inside `{ctx}.all`, `{ctx}.allSettled`, `{ctx}.race`, `{ctx}.any`, `{ctx}.map` or `{ctx}.retry`: it ends the whole workflow, which a branch cannot do"),
                         "Await the group first, then call `ctx.continueAsNew(...)` on its own",
-                    );
-                } else if matches!(name.as_str(), "sleep" | "waitEvent") {
-                    let ctx = self.param_ctx.clone();
-                    self.refuse(
-                        "PREMIER_E110",
-                        span,
-                        &format!("`{ctx}.{name}` cannot wait inside `{ctx}.all`, `{ctx}.race` or `{ctx}.map`: a branch has no checkpoint of its own to park at"),
-                        "Await it before or after the group; for a timeout, pass `{ timeout }` to a `waitEvent` awaited on its own",
                     );
                 }
                 branch_ops.push(format!("{name}({label})"));
@@ -6197,15 +6210,29 @@ mod tests {
     }
 
     #[test]
-    fn continue_as_new_in_a_group_is_refused_however_it_is_written() {
+    fn continue_as_new_in_a_group_is_refused_and_branch_waits_are_allowed() {
         for body in [
             r#"return await ctx.all([ctx.step("a", () => 1), ctx["continueAsNew"](input)]);"#,
             r#"return await ctx.race([ctx.step("a", () => 1), (ctx).continueAsNew(input)]);"#,
-            r#"return await ctx.all([ctx.step("a", () => 1), ctx["sleep"]("z", "1s")]);"#,
+            r#"return await ctx.allSettled([ctx.step("a", () => 1), ctx.continueAsNew(input)]);"#,
+            r#"return await ctx.any([ctx.step("a", () => 1), ctx.continueAsNew(input)]);"#,
         ] {
             assert!(
                 codes_of(body).contains(&"PREMIER_E110".to_owned()),
                 "{body}: {:?}",
+                codes_of(body)
+            );
+        }
+        // ADR-0014: durable sleep and waitEvent inside combinators lower cleanly via durable child fibers.
+        for body in [
+            r#"return await ctx.all([ctx.step("a", () => 1), ctx.sleep("z", "1s")]);"#,
+            r#"return await ctx.race([ctx.waitEvent("ev", "approved"), ctx.sleep("timeout", "7d")]);"#,
+            r#"return await ctx.allSettled([ctx.step("a", () => 1), ctx.sleep("z", "1s")]);"#,
+            r#"return await ctx.any([ctx.step("a", () => 1), ctx.waitEvent("b", "ready")]);"#,
+        ] {
+            assert!(
+                codes_of(body).is_empty(),
+                "expected branch wait to compile cleanly: {body}: {:?}",
                 codes_of(body)
             );
         }

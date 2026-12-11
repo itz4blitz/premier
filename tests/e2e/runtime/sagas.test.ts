@@ -324,12 +324,17 @@ test("F6: a ctx.race loser that finishes anyway is compensated at once, also whe
   }
 });
 
-test("F6: ctx.sleep and ctx.waitEvent inside ctx.all/race/map are refused by the compiler, and by the runtime for hand-built operations", async () => {
-  for (const inner of [`ctx.sleep("nap", "1h")`, `ctx.waitEvent("w", "go", { timeout: "1h" })`]) {
-    for (const group of [`ctx.all([${inner}, ctx.step("s", () => 1)])`, `ctx.race([ctx.step("s", () => 1), ${inner}])`, `ctx.map([1], () => ${inner})`]) {
-      const d = await assertRefused(`export const W = premier.durable({ name: "w" }, async (ctx) => { return await ${group}; });`, "PREMIER_E110");
-      assert.match(d.message, /ctx\.(sleep|waitEvent)/);
-    }
+test("F6: ctx.continueAsNew inside ctx.all/allSettled/race/any/map/retry is refused (PREMIER_E110), while durable waits in branches work via child fibers", async () => {
+  for (const group of [
+    `ctx.all([ctx.continueAsNew({}), ctx.step("s", () => 1)])`,
+    `ctx.allSettled([ctx.continueAsNew({}), ctx.step("s", () => 1)])`,
+    `ctx.race([ctx.step("s", () => 1), ctx.continueAsNew({})])`,
+    `ctx.any([ctx.step("s", () => 1), ctx.continueAsNew({})])`,
+    `ctx.map([1], () => ctx.continueAsNew({}))`,
+    `ctx.retry({ maxAttempts: 2 }, () => ctx.continueAsNew({}))`,
+  ]) {
+    const d = await assertRefused(`export const W = premier.durable({ name: "w" }, async (ctx) => { return await ${group}; });`, "PREMIER_E110");
+    assert.match(d.message, /ctx\.continueAsNew/);
   }
   let ran = 0;
   const hand: CompiledWorkflow = {
@@ -344,9 +349,13 @@ test("F6: ctx.sleep and ctx.waitEvent inside ctx.all/race/map are refused by the
   };
   const rt = await createTestRuntime();
   const h = await rt.start(hand, {});
-  assert.equal(h.status()?.status, "FAILED");
-  assert.equal(h.status()?.error?.code, "PREMIER_E_WAIT_IN_BRANCH");
-  assert.equal(h.status()?.waitKind, null, "the root fiber was not parked by a branch");
+  assert.equal(h.status()?.status, "RUNNING");
+  assert.equal(h.status()?.waitKind, "Join", "root fiber parked in durable Join waiting on branch sleep");
+  assert.equal(ran, 1);
+  await rt.clock.advance("1h");
+  assert.equal(h.status()?.status, "COMPLETED");
+  assert.deepEqual(h.status()?.result, [undefined, 1]);
+  assert.equal(ran, 1, "completed step inside branch never re-runs on Join wake");
   rt.close();
 });
 

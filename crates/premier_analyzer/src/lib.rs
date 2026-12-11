@@ -966,7 +966,7 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
 
     fn visit_await_expression(&mut self, aw: &AwaitExpression<'a>) {
         if !self.in_step && durable_op_name(&aw.argument, self.ctx).is_none() {
-            // `ctx.allSettled(...)` and friends look durable but nothing implements them.
+            // Unknown `ctx.*` calls look durable but are not in DURABLE_CTX_OPS.
             let unknown_ctx_op = match &aw.argument {
                 Expression::CallExpression(call) => match &call.callee {
                     Expression::StaticMemberExpression(m) if self.ctx.is_ctx_expr(&m.object) => {

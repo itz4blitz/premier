@@ -47,9 +47,9 @@ export interface CompensationContext {
 }
 
 /**
- * Inside `ctx.all`, `ctx.race` and `ctx.map` a branch cannot park: `sleep` and `waitEvent` there fail with
- * PREMIER_E_WAIT_IN_BRANCH, `continueAsNew` with PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH, and a step's `retry.backoffMs`
- * with PREMIER_E_RETRY_BACKOFF_IN_BRANCH. Await them before or after the group.
+ * Inside `ctx.all`, `ctx.allSettled`, `ctx.race`, `ctx.any` and `ctx.map`, durable waits (`sleep`, `waitEvent`, and
+ * `step` retry backoffs) park on durable child fibers and survive evictions; only `continueAsNew` is refused inside a
+ * branch (`PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH`).
  */
 export interface DurableContext {
   step<T>(label: string, fn: (stepCtx: DurableStepContext) => Promise<T> | T): DurablePromise<T>;
@@ -81,7 +81,7 @@ export interface DurableContext {
   sleep(label: string, duration: string | number, opts?: { jitterPct?: number }): DurablePromise<void>;
   /**
    * Parks until `eventName` is delivered (an event that came earlier is taken at once). With `timeout` (0 included)
-   * it throws PREMIER_E_WAIT_TIMEOUT once that much time has passed. Not allowed inside all/race/map.
+   * it throws PREMIER_E_WAIT_TIMEOUT once that much time has passed. Allowed at root and inside structured combinators.
    */
   waitEvent<T = unknown>(label: string, eventName: string, opts?: { timeout?: string | number }): DurablePromise<T>;
   now(): DurablePromise<number>;
@@ -89,9 +89,24 @@ export interface DurableContext {
   uuid(): string;
   secret(keyName: string): SecretRef;
   all<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T[]>;
+  allSettled<T>(ops: readonly DurablePromise<T>[]): DurablePromise<PromiseSettledResult<T>[]>;
   race<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
+  any<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
   /** `items` must be an array and `concurrency` (default 4) a finite number of at least 1. */
-  map<T, R>(items: readonly T[], fn: (item: T, index: number) => DurablePromise<R>, opts?: { concurrency?: number }): DurablePromise<R[]>;
+  map<T, R>(items: readonly T[], fn: (item: T, index: number) => DurablePromise<R>, opts?: { concurrency?: number; onError?: "fail-fast" }): DurablePromise<R[]>;
+  map<T, R>(items: readonly T[], fn: (item: T, index: number) => DurablePromise<R>, opts: { concurrency?: number; onError: "collect" }): DurablePromise<PromiseSettledResult<R>[]>;
+  /** Durable retry supervisor: runs `fn(attempt)` under a fresh child fiber namespace per attempt with deterministic backoff. */
+  retry<T>(
+    policy: {
+      maxAttempts: number;
+      backoffMs?: number;
+      maxBackoffMs?: number;
+      backoffMultiplier?: number;
+      jitterPct?: number;
+      retryIf?: (error: unknown) => boolean;
+    },
+    fn: (attempt: number) => DurablePromise<T>,
+  ): DurablePromise<T>;
   continueAsNew(nextInput: unknown, opts?: { commitCompensations?: boolean }): DurablePromise<never>;
 }
 

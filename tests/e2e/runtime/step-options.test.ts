@@ -122,22 +122,36 @@ test("F14: without backoffMs retries are immediate, and the attempt count still 
   rt.close();
 });
 
-test("F14: retry.backoffMs inside ctx.all is refused before the step runs, because a branch cannot wait durably", async () => {
-  const T = { calls: 0 };
+test("F14: retry.backoffMs inside ctx.all parks durably via child fiber and succeeds after clock advance", async () => {
+  const T = { calls: 0, bCalls: 0 };
   const mod = await load(
     `export const Fan = premier.durable({ name: "rt-retry-branch" }, async (ctx) => {
       return await ctx.all([
-        ctx.step("a", { retry: { maxAttempts: 2, backoffMs: 1000 }, run: () => { T.calls++; return 1; } }),
-        ctx.step("b", () => 2),
+        ctx.step("a", {
+          retry: { maxAttempts: 2, backoffMs: 1000 },
+          run: () => {
+            T.calls++;
+            if (T.calls === 1) throw new Error("transient");
+            return 1;
+          },
+        }),
+        ctx.step("b", () => { T.bCalls++; return 2; }),
       ]);
     });`,
     { T },
   );
   const rt = await createTestRuntime();
   const h = await rt.start(mod.Fan, {});
-  assert.equal(h.status()?.status, "FAILED");
-  assert.equal(h.status()?.error?.code, "PREMIER_E_RETRY_BACKOFF_IN_BRANCH");
-  assert.equal(T.calls, 0);
+  assert.equal(h.status()?.status, "RUNNING");
+  assert.equal(h.status()?.waitKind, "Join");
+  assert.equal(T.calls, 1);
+  assert.equal(T.bCalls, 1);
+  await rt.simulateEviction(h);
+  await rt.clock.advance(1000);
+  assert.equal(h.status()?.status, "COMPLETED");
+  assert.deepEqual(h.status()?.result, [1, 2]);
+  assert.equal(T.calls, 2);
+  assert.equal(T.bCalls, 1, "completed sibling never re-runs after retry wake");
   rt.close();
 });
 

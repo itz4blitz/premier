@@ -170,7 +170,7 @@ test("await: positions with no lowering rule are refused, never emitted", async 
 });
 
 test("await: only operations the runtime implements are durable (one list for analyzer and compiler)", async () => {
-  for (const op of ["allSettled", "any", "retry", "durableTool"]) {
+  for (const op of ["durableTool", "bogusOp"]) {
     const d = await assertRefused(durable(`return await ctx.${op}([]);`), "PREMIER_E101");
     assert.match(d.message, new RegExp(`ctx\\.${op}.*not a durable operation`));
   }

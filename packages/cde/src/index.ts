@@ -137,7 +137,15 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
       const e = v.cause;
       const rawErrs = (v as { errors?: unknown }).errors;
       const errs = Array.isArray(rawErrs)
-        ? rawErrs.slice(0, 64).map((sub) => (isObj(sub) ? { name: str(sub.name, "Error"), message: str(sub.message, "") } : { name: "Error", message: str(sub, "") }))
+        ? rawErrs.slice(0, 64).map((sub) =>
+            isObj(sub)
+              ? {
+                  name: str(sub.name, "Error"),
+                  message: str(sub.message, ""),
+                  ...(typeof sub.code === "string" ? { code: sub.code } : {}),
+                }
+              : { name: "Error", message: str(sub, "") },
+          )
         : undefined;
       return [40962, {
         code: (v as { code?: unknown }).code ?? v.name,

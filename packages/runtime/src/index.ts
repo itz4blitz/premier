@@ -247,13 +247,14 @@ interface RecordedError {
   message: string;
   code?: string;
   cause?: unknown;
+  errors?: RecordedError[];
 }
 
 /**
  * What is stored for a failed step: plain data with secrets scrubbed. `reviveError` turns it back into what workflow
  * code catches. It never throws: the value is whatever a step threw, and its getters, toString or prototype can be anything.
  */
-function recordableError(err: unknown, scrub: (s: string) => string): RecordedError {
+function recordableError(err: unknown, scrub: (s: string) => string, depth = 0): RecordedError {
   const read = (key: string): unknown => {
     try {
       return (err as Record<string, unknown> | null | undefined)?.[key];
@@ -278,12 +279,20 @@ function recordableError(err: unknown, scrub: (s: string) => string): RecordedEr
   } catch {
     // recorded without its cause
   }
+  let errors: RecordedError[] | undefined;
+  if (depth < 2) {
+    const rawErrors = read("errors");
+    if (Array.isArray(rawErrors)) {
+      errors = rawErrors.slice(0, 64).map((sub) => recordableError(sub, scrub, depth + 1));
+    }
+  }
   const rec: RecordedError = {
     name: typeof name === "string" ? text(name, 256) : "Error",
     message: text(message ?? err),
     // As text: a numeric code (an HTTP status, a DOMException's) reaches a catch as a string, which is what a checkpoint keeps anyway.
     code: code ? text(code, 256) : undefined,
     cause,
+    ...(errors ? { errors } : {}),
   };
   try {
     encodeSafe(rec);
@@ -294,7 +303,14 @@ function recordableError(err: unknown, scrub: (s: string) => string): RecordedEr
   return rec;
 }
 
-const thrown = (e: RecordedError): Error => reviveError(e.code, e.name, e.message, e.cause);
+const thrown = (e: RecordedError): Error => {
+  if (e.name === "AggregateError" && Array.isArray(e.errors)) {
+    const agg = new AggregateError(e.errors.map(thrown), e.message, e.cause !== undefined ? { cause: e.cause } : undefined);
+    if (e.code) (agg as Error & { code?: string }).code = e.code;
+    return agg;
+  }
+  return reviveError(e.code, e.name, e.message, e.cause);
+};
 
 const coded = (code: string, message: string): Error & { code: string } => Object.assign(new Error(`${code}: ${message}`), { code });
 
@@ -316,6 +332,12 @@ function compensationRef(v: unknown, where: string): { handler: string; captures
 
 type OpResult = {
   parked: boolean;
+  /** Earliest wake timestamp when a child branch parked on a timer/timeout/retry (null = untimed WaitEvent). */
+  wakeAtMs?: number | null;
+  /** True when a child became due/deliverable between branch park and root Join commit, so #driveTurn re-enters immediately. */
+  reenterJoin?: boolean;
+  /** True when a failing root combinator's child WaitEvent rows should release their consumed events atomically on #unwind. */
+  releaseChildEventsOnUnwind?: boolean;
   threw?: boolean;
   error?: unknown;
   value?: unknown;
@@ -1680,6 +1702,19 @@ export class PremierCellRuntime {
           [executionId],
         );
         woke = true;
+      } else if (fib && fib.status === "WAITING" && fib.wait_kind === "Join") {
+        // ADR-0014: wake a parent parked in a combinator join when any child fiber is waiting for this event!
+        const waitingChild = this.storage.get(
+          `SELECT 1 AS found FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root' AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? LIMIT 1`,
+          [executionId, eventName],
+        );
+        if (waitingChild) {
+          this.storage.run(
+            `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
+            [executionId],
+          );
+          woke = true;
+        }
       }
     });
     if (woke && !this.#turnQueues.has(executionId)) this.syncAlarm();
@@ -1734,6 +1769,11 @@ export class PremierCellRuntime {
       if (at.fiber !== "READY" && at.fiber !== "WAITING") return;
       this.storage.run(
         `UPDATE _premier_fibers SET status = 'CANCELLING', pending_comp = 'CANCEL', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root' AND status IN ('READY', 'WAITING')`,
+        [executionId],
+      );
+      // ADR-0014: cancel any waiting durable child fibers in the join tree atomically.
+      this.storage.run(
+        `UPDATE _premier_fibers SET status = 'CANCELLED', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id != 'root' AND status IN ('READY', 'WAITING')`,
         [executionId],
       );
       abort = true;
@@ -2316,6 +2356,7 @@ export class PremierCellRuntime {
           executionId,
         ]);
         this.storage.run(`UPDATE _premier_fibers SET status = 'FAILED', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+        this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
         return;
       }
       this.#startRollback(executionId, failedWith(recorded));
@@ -2328,7 +2369,12 @@ export class PremierCellRuntime {
   }
 
   /** From here on the execution only rolls back and then ends: nothing in the workflow gets to handle what `unwindBlob` holds. */
-  #startRollback(executionId: string, unwindBlob: Uint8Array): void {
+  #startRollback(executionId: string, unwindBlob: Uint8Array, releaseChildEvents = false): void {
+    if (releaseChildEvents) {
+      this.#releaseAndDeleteChildFibers(executionId, `fiber_id != 'root'`, []);
+    } else {
+      this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
+    }
     this.storage.run(
       `UPDATE _premier_fibers SET status = 'COMPENSATING', res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, pending_comp = NULL, unwind_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
       [unwindBlob, executionId],
@@ -2560,6 +2606,10 @@ export class PremierCellRuntime {
 
       // Every unwind move is written to storage and the loop carries on from there, so an eviction resumes it.
       if (fib.status === "CANCELLING" || fib.pending_comp === "CANCEL") {
+        // ADR-0014: clear any cancelled/parked child fibers before unwinding so timers and spilled waitEvent blobs are released.
+        this.storage.transactionSync(() => {
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
+        });
         // Only a sleep or an event wait stores the frame where the workflow stands. Otherwise the frame is the last
         // checkpoint and a step after it may have run (it is in backoff, or its turn was cut): try advancing a copy
         // to that operation, adopting it only if it stays inside every try/catch the stored frame is in.
@@ -2609,6 +2659,24 @@ export class PremierCellRuntime {
           continue;
         }
         this.maybeCrash(`after-wake:${String(fib.wait_label)}`);
+      } else if (fib.status === "WAITING" && fib.wait_kind === "Join") {
+        // ADR-0014: parent parked in a combinator join (all/allSettled/race/any/map/retry). Wake when any child timer/retry
+        // is due or any waiting child fiber has a matching unconsumed event; keep wait_kind='Join' until writeFrame/#unwind so
+        // both alarm and deliverEvent wake paths behave identically and circuit breakers never double-count across a crash.
+        const wakeAt = fib.wake_at_ms != null ? Number(fib.wake_at_ms) : null;
+        if (!this.#hasDueChild(executionId, activeGen, wakeAt)) return this.getExecutionState(executionId);
+        let racedCancel = false;
+        this.storage.transactionSync(() => {
+          if (this.#isCancelling(executionId)) {
+            racedCancel = true;
+            return;
+          }
+          this.storage.run(
+            `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
+            [executionId],
+          );
+        });
+        if (racedCancel) continue;
       } else if (fib.status === "WAITING") {
         // Sleep, or the backoff before a step's next attempt.
         if (fib.wake_at_ms != null && this.clock.now() < Number(fib.wake_at_ms)) return this.getExecutionState(executionId);
@@ -2806,8 +2874,8 @@ export class PremierCellRuntime {
           throw new PremierUncompiledFrameError(`Expected cold DurableOp at PC ${frame.$pc}`);
         }
         // ADR-0015 §2.4: Per-execution total steps & consecutive identical step-label spin-loop circuit breakers.
-        // Skip re-counting when re-entering an already-running step on retry backoff!
-        const isRetryReentry = fib.wait_kind === "Retry";
+        // Skip re-counting when re-entering an already-running step on retry backoff or a parked combinator join!
+        const isRetryReentry = fib.wait_kind === "Retry" || fib.wait_kind === "Join";
         if (!isRetryReentry && op.kind !== "now" && op.kind !== "continueAsNew") {
           const curTotal = Number(exec.total_steps ?? 0) + 1;
           if (curTotal > this.maxExecutionSteps) {
@@ -2845,9 +2913,10 @@ export class PremierCellRuntime {
           throw err;
         }
         if (suspendResult.parked) return this.getExecutionState(executionId);
+        if (suspendResult.reenterJoin) continue;
         if (suspendResult.continuedAsNew) continue;
         if (suspendResult.threw) {
-          await this.#unwind(executionId, wf, frame, { t: 2, error: suspendResult.error });
+          await this.#unwind(executionId, wf, frame, { t: 2, error: suspendResult.error }, suspendResult.releaseChildEventsOnUnwind === true);
           continue;
         }
         let compEncoded: string | null;
@@ -2862,11 +2931,15 @@ export class PremierCellRuntime {
           if (await handleBreakerOrMemLimit(err)) continue;
           throw err;
         }
-        const writeFrame = (blob: Uint8Array): void =>
-          void this.storage.run(
-            `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+        const writeFrame = (blob: Uint8Array): void => {
+          // P0: delete root combinator child fibers atomically with committing the new $pc and frame slots so a
+          // spill failure or crash before this transaction never loses completed child sleep/waitEvent/retry state.
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
+          this.storage.run(
+            `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, wait_kind = NULL, wait_label = NULL, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
             [frame.$pc, frame.$loop, frame.$rng, compEncoded, blob, executionId],
           );
+        };
         let spillAfter: Uint8Array | undefined;
         let spillStepVal: Uint8Array | undefined;
         try {
@@ -3035,6 +3108,7 @@ export class PremierCellRuntime {
         );
       }
       this.storage.run(`DELETE FROM _premier_timers WHERE execution_id = ?`, [executionId]);
+      this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
       this.storage.run(
         `UPDATE _premier_executions SET active_generation = ?, generation_started_at_ms = ?, total_steps = 0, last_step_label = NULL, consecutive_same_label = 0, spilled_bytes = 0, updated_at_ms = ? WHERE execution_id = ?`,
         [nextGen, now, now, executionId],
@@ -3076,11 +3150,56 @@ export class PremierCellRuntime {
   }
 
   /** Consume the oldest buffered event of that name, if any. The caller's transaction must also store the payload. */
-  #takeEvent(executionId: string, eventName: string, activeGen: number): { payload: unknown } | null {
+  #takeEvent(executionId: string, eventName: string, activeGen: number): { eventSeq: number; payload: unknown } | null {
     const row = this.#nextEvent(executionId, eventName, activeGen);
     if (!row) return null;
     this.storage.run(`UPDATE _premier_events SET consumed = 1 WHERE event_seq = ?`, [row.event_seq]);
-    return { payload: decodeSafe(row.payload_cde as ArrayLike<number>) };
+    return { eventSeq: Number(row.event_seq), payload: decodeSafe(row.payload_cde as ArrayLike<number>) };
+  }
+
+  #hasDueChild(executionId: string, activeGen: number, wakeAtMs: number | null): boolean {
+    const now = this.clock.now();
+    return Boolean(
+      (wakeAtMs != null && now >= wakeAtMs) ||
+        this.storage.get(
+          `SELECT 1 AS found FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root' AND status = 'WAITING' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ? LIMIT 1`,
+          [executionId, now],
+        ) ||
+        this.storage.get(
+          `SELECT 1 AS found FROM _premier_fibers f JOIN _premier_events e
+            ON e.execution_id = f.execution_id AND e.event_key = f.wait_event AND e.consumed = 0 AND e.visible_gen <= ?
+            WHERE f.execution_id = ? AND f.fiber_id != 'root' AND f.status = 'WAITING' AND f.wait_kind = 'WaitEvent' LIMIT 1`,
+          [activeGen, executionId],
+        ),
+    );
+  }
+
+  #safeSettledReason(executionId: string, err: unknown): unknown {
+    try {
+      const b = encodeSafe(err);
+      if (!this.#holdsKnownSecret(executionId, b)) return err;
+    } catch {
+      // fall through to scrubbed RecordedError
+    }
+    return thrown(recordableError(err, (s) => this.#scrub(s)));
+  }
+
+  /**
+   * Release any events consumed by matching completed child WaitEvent rows (`rng_seq` holds `event_seq`) and delete
+   * those child fiber rows. Must be called inside `this.storage.transactionSync(...)`.
+   */
+  #releaseAndDeleteChildFibers(executionId: string, filterSql: string, filterParams: unknown[]): void {
+    this.storage.run(
+      `UPDATE _premier_events
+          SET consumed = 0
+        WHERE execution_id = ?
+          AND event_seq IN (
+            SELECT rng_seq FROM _premier_fibers
+             WHERE execution_id = ? AND wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0 AND (${filterSql})
+          )`,
+      [executionId, executionId, ...filterParams],
+    );
+    this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (${filterSql})`, [executionId, ...filterParams]);
   }
 
   #makeSecretResolver(executionId: string, activeSecrets?: Set<string>): (ref: unknown) => Secret<string> {
@@ -3099,6 +3218,51 @@ export class PremierCellRuntime {
     };
   }
 
+  #parkRootJoin(executionId: string, label: string, wakeAtMs: number | null, activeGen: number): OpResult {
+    let racedCancel = false;
+    let reenter = false;
+    this.storage.transactionSync(() => {
+      if (this.#isCancelling(executionId)) {
+        racedCancel = true;
+        return;
+      }
+      // P0-2: an event may have arrived or a child timer may have expired while a sibling ran in this turn;
+      // check inside the same transaction so we never park and miss a wakeup.
+      if (this.#hasDueChild(executionId, activeGen, wakeAtMs)) {
+        this.storage.run(
+          `UPDATE _premier_fibers SET status = 'READY', wait_kind = 'Join', wait_label = ?, wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
+          [label, executionId],
+        );
+        reenter = true;
+        return;
+      }
+      this.storage.run(
+        `UPDATE _premier_fibers SET status = 'WAITING', wait_kind = 'Join', wait_label = ?, wake_at_ms = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+        [label, wakeAtMs, executionId],
+      );
+    });
+    if (racedCancel) return { parked: false, threw: true, error: new Error("Cancelled") };
+    if (reenter) return { parked: false, reenterJoin: true };
+    return { parked: true, wakeAtMs };
+  }
+
+  #cancelChildFibers(executionId: string, prefix: string): void {
+    this.storage.transactionSync(() => {
+      this.storage.run(
+        `UPDATE _premier_fibers SET status = 'CANCELLED', wake_at_ms = NULL WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND status IN ('READY', 'WAITING')`,
+        [executionId, prefix, `${prefix}.%`],
+      );
+    });
+  }
+
+  #minWakeAt(results: ReadonlyArray<OpResult | undefined>): number | null {
+    let min: number | null = null;
+    for (const r of results) {
+      if (r?.parked && r.wakeAtMs != null) min = min === null ? r.wakeAtMs : Math.min(min, r.wakeAtMs);
+    }
+    return min;
+  }
+
   async #handleSuspendOp(
     executionId: string,
     wf: CompiledWorkflow,
@@ -3114,13 +3278,58 @@ export class PremierCellRuntime {
     const payload = op.payload as Record<string, unknown>;
     if (kind === "now") return { parked: false, value: this.clock.now() };
 
-    // Parking writes the root fiber; a branch has no fiber of its own to park.
-    if ((kind === "sleep" || kind === "waitEvent") && fiberId !== "root") {
-      const err = coded("PREMIER_E_WAIT_IN_BRANCH", `ctx.${kind}("${String(payload.label)}") cannot wait inside ctx.all/race/map; await it before or after the group`);
-      return { parked: false, threw: true, error: err };
-    }
-
     if (kind === "sleep") {
+      if (fiberId !== "root") {
+        // ADR-0014: durable child fiber timer inside all/allSettled/race/any/map.
+        const existing = this.storage.get(
+          `SELECT status, wake_at_ms FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+          [executionId, fiberId],
+        );
+        if (existing?.status === "COMPLETED") return { parked: false, value: undefined };
+        if (existing?.status === "CANCELLED") return { parked: false, threw: true, error: new Error("Cancelled") };
+        if (branchAbortSignal?.aborted) return { parked: false, threw: true, error: new Error("Cancelled") };
+        if (existing?.status === "WAITING") {
+          const wake = Number(existing.wake_at_ms);
+          if (this.clock.now() >= wake) {
+            this.storage.transactionSync(() => {
+              this.storage.run(
+                `UPDATE _premier_fibers SET status = 'COMPLETED', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING'`,
+                [executionId, fiberId],
+              );
+            });
+            return { parked: false, value: undefined };
+          }
+          return { parked: true, wakeAtMs: wake };
+        }
+        let durMs: number;
+        try {
+          durMs = parseDurationMs(payload.duration as string | number);
+          const jitterPct = payload.jitterPct;
+          if (jitterPct !== undefined) {
+            if (typeof jitterPct !== "number" || !Number.isFinite(jitterPct) || jitterPct < 0 || jitterPct > 1) {
+              throw coded("PREMIER_E_INVALID_DURATION", `sleep jitterPct must be in [0, 1], got ${String(jitterPct)}`);
+            }
+            if (jitterPct > 0 && durMs > 0) {
+              const u = parseInt(deterministicUuid(`${executionId}:g${activeGen}:${fiberId}`, 0).slice(0, 8), 16) / 0x1_0000_0000;
+              durMs = Math.max(0, Math.round(durMs * (1 + (u * 2 - 1) * jitterPct)));
+            }
+          }
+        } catch (error) {
+          return { parked: false, threw: true, error };
+        }
+        const wakeAt = this.clock.now() + durMs;
+        const emptyBlob = encodeSafe(null);
+        const doneNow = durMs === 0;
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT OR IGNORE INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+             VALUES (?, ?, 'root', ?, 0, 0, 0, 1, 'Sleep', ?, ?, ?)`,
+            [fiberId, executionId, doneNow ? "COMPLETED" : "WAITING", payload.label ?? "sleep", doneNow ? null : wakeAt, emptyBlob],
+          );
+        });
+        return doneNow ? { parked: false, value: undefined } : { parked: true, wakeAtMs: wakeAt };
+      }
+
       let wakeAt: number;
       try {
         let durMs = parseDurationMs(payload.duration as string | number);
@@ -3159,6 +3368,91 @@ export class PremierCellRuntime {
 
     if (kind === "waitEvent") {
       const eventName = String(payload.eventName);
+      if (fiberId !== "root") {
+        // ADR-0014: durable child fiber waitEvent inside all/allSettled/race/any/map.
+        const existing = this.storage.get(
+          `SELECT status, wake_at_ms, slots_cde, unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+          [executionId, fiberId],
+        );
+        if (existing?.status === "COMPLETED") {
+          return { parked: false, value: await this.#load(executionId, existing.slots_cde as ArrayLike<number>) };
+        }
+        if (existing?.status === "FAILED") {
+          return { parked: false, threw: true, error: thrown(decodeSafe(existing.unwind_cde as ArrayLike<number>) as RecordedError) };
+        }
+        if (existing?.status === "CANCELLED") {
+          return { parked: false, threw: true, error: new Error("Cancelled") };
+        }
+        if (branchAbortSignal?.aborted) {
+          return { parked: false, threw: true, error: new Error("Cancelled") };
+        }
+        // P0-3 + P1-A: take the event AND store its exact payload + event_seq (in rng_seq) atomically in one transaction.
+        let taken: { eventSeq: number; payload: unknown } | null = null;
+        let rawVal: Uint8Array | null = null;
+        this.storage.transactionSync(() => {
+          if (branchAbortSignal?.aborted) return;
+          taken = this.#takeEvent(executionId, eventName, activeGen);
+          if (!taken) return;
+          rawVal = this.#encFor(executionId, taken.payload, `waitEvent("${eventName}")`);
+          if (existing) {
+            this.storage.run(
+              `UPDATE _premier_fibers SET status = 'COMPLETED', rng_seq = ?, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = ?`,
+              [taken.eventSeq, rawVal, executionId, fiberId],
+            );
+          } else {
+            this.storage.run(
+              `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wait_event, wake_at_ms, slots_cde)
+               VALUES (?, ?, 'root', 'COMPLETED', 0, 0, ?, 1, 'WaitEvent', ?, ?, NULL, ?)`,
+              [fiberId, executionId, taken.eventSeq, payload.label ?? eventName, eventName, rawVal],
+            );
+          }
+        });
+        if (taken) {
+          if (rawVal && this.blobStore && (rawVal as Uint8Array).byteLength > this.spilloverThresholdBytes) {
+            const spilled = await this.#spill(executionId, rawVal);
+            if (this.#genLive(executionId, activeGen)) {
+              this.storage.run(
+                `UPDATE _premier_fibers SET slots_cde = ? WHERE execution_id = ? AND fiber_id = ? AND status = 'COMPLETED'`,
+                [spilled, executionId, fiberId],
+              );
+            }
+          }
+          return { parked: false, value: (taken as { eventSeq: number; payload: unknown }).payload };
+        }
+        if (existing?.status === "WAITING") {
+          if (existing.wake_at_ms != null && this.clock.now() >= Number(existing.wake_at_ms)) {
+            const recorded: RecordedError = {
+              name: "Error",
+              code: "PREMIER_E_WAIT_TIMEOUT",
+              message: `Timeout waiting for event "${eventName}"`,
+            };
+            this.storage.transactionSync(() => {
+              this.storage.run(
+                `UPDATE _premier_fibers SET status = 'FAILED', wake_at_ms = NULL, unwind_cde = ? WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING'`,
+                [encodeSafe(recorded), executionId, fiberId],
+              );
+            });
+            return { parked: false, threw: true, error: thrown(recorded) };
+          }
+          return { parked: true, wakeAtMs: existing.wake_at_ms != null ? Number(existing.wake_at_ms) : null };
+        }
+        let wakeAt: number | null = null;
+        try {
+          if (payload.timeout !== undefined && payload.timeout !== null) wakeAt = this.clock.now() + parseDurationMs(payload.timeout as string | number);
+        } catch (error) {
+          return { parked: false, threw: true, error };
+        }
+        const emptyBlob = encodeSafe(null);
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT OR IGNORE INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wait_event, wake_at_ms, slots_cde)
+             VALUES (?, ?, 'root', 'WAITING', 0, 0, 0, 1, 'WaitEvent', ?, ?, ?, ?)`,
+            [fiberId, executionId, payload.label ?? eventName, eventName, wakeAt, emptyBlob],
+          );
+        });
+        return { parked: true, wakeAtMs: wakeAt };
+      }
+
       if (this.#nextEvent(executionId, eventName, activeGen)) {
         // Only this turn consumes the execution's events, so the one peeked at is the one taken.
         const peek = this.#nextEvent(executionId, eventName, activeGen)!;
@@ -3245,7 +3539,7 @@ export class PremierCellRuntime {
 
     if (kind === "continueAsNew") {
       if (fiberId !== "root") {
-        const err = coded("PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH", "ctx.continueAsNew cannot be called inside ctx.all/race/map");
+        const err = coded("PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH", "ctx.continueAsNew cannot be called inside ctx.all/allSettled/race/any/map/retry");
         return { parked: false, threw: true, error: err };
       }
       const res = await this.#continueAsNew(
@@ -3460,9 +3754,23 @@ export class PremierCellRuntime {
         if (comp) branchComps?.push(stepKey); // a step whose result could not be stored still registered its compensation
         return { parked: false, threw: true, error: thrown(decodeSafe(existing.error_cde as ArrayLike<number>) as RecordedError) };
       }
-      if (backoffMs > 0 && fiberId !== "root") {
-        const msg = `PREMIER_E_RETRY_BACKOFF_IN_BRANCH: step "${label}" uses retry.backoffMs inside ctx.all/race/map, where a step cannot wait durably; drop backoffMs or move the step out`;
-        return { parked: false, threw: true, error: Object.assign(new Error(msg), { code: "PREMIER_E_RETRY_BACKOFF_IN_BRANCH" }) };
+      if (fiberId !== "root" && backoffMs > 0) {
+        // ADR-0014: durable step retry backoff inside a child branch via child fiber row.
+        const childRetry = this.storage.get(
+          `SELECT status, wake_at_ms FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+          [executionId, fiberId],
+        );
+        if (childRetry?.status === "CANCELLED") return { parked: false, threw: true, error: new Error("Cancelled") };
+        if (childRetry?.status === "WAITING" && childRetry.wake_at_ms != null) {
+          const wake = Number(childRetry.wake_at_ms);
+          if (this.clock.now() < wake) return { parked: true, wakeAtMs: wake };
+          this.storage.transactionSync(() => {
+            this.storage.run(
+              `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING'`,
+              [executionId, fiberId],
+            );
+          });
+        }
       }
       // Stored before any row that registers the compensation names it; pin until this step's commit/exit so a turn-end `#collect` cannot delete a detached race loser's capture blob.
       let capPinKey: string | null = null;
@@ -3563,15 +3871,25 @@ export class PremierCellRuntime {
             }
             // The frame stays at this step's PC, so waking re-enters the step with the stored attempt count.
             if (wakeAt !== null) {
-              this.storage.run(
-                `UPDATE _premier_fibers SET status = 'WAITING', wait_kind = 'Retry', wait_label = ?, wake_at_ms = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-                [label, wakeAt, executionId],
-              );
+              if (fiberId === "root") {
+                this.storage.run(
+                  `UPDATE _premier_fibers SET status = 'WAITING', wait_kind = 'Retry', wait_label = ?, wake_at_ms = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+                  [label, wakeAt, executionId],
+                );
+              } else {
+                const emptyBlob = encodeSafe(null);
+                this.storage.run(
+                  `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+                   VALUES (?, ?, 'root', 'WAITING', 0, 0, 0, 1, 'Retry', ?, ?, ?)
+                   ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'WAITING', wait_kind = 'Retry', wait_label = excluded.wait_label, wake_at_ms = excluded.wake_at_ms`,
+                  [fiberId, executionId, label, wakeAt, emptyBlob],
+                );
+              }
             }
           });
           if (wakeAt === null) continue;
           activeSecrets.clear();
-          return { parked: true };
+          return { parked: true, wakeAtMs: wakeAt };
         }
         ac.unlink();
         ran = true;
@@ -3624,6 +3942,7 @@ export class PremierCellRuntime {
           }
           // The body ran (or opt-in compensateOnAmbiguousTimeout), so its undo is owed with no result to hand it.
           if (needsComp && comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true);
+          if (fiberId !== "root") this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`, [executionId, fiberId]);
         });
         if (needsComp) branchComps?.push(stepKey);
         this.maybeCrash(`after-step:${label}`);
@@ -3645,6 +3964,7 @@ export class PremierCellRuntime {
         }
         // In the transaction that commits the result, in a branch too: a completed step is never without its compensation.
         if (comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, storedRes!);
+        if (fiberId !== "root") this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`, [executionId, fiberId]);
       });
       if (comp) branchComps?.push(stepKey);
       activeSecrets.clear();
@@ -3655,12 +3975,36 @@ export class PremierCellRuntime {
       }
     }
 
-    if (kind === "all") {
-      // Concurrent fan-out; the first failure aborts the siblings, and every branch is awaited so nothing runs on unobserved.
+    if (kind === "all" || kind === "allSettled") {
+      // ADR-0014: concurrent fan-out with durable child fibers (sleep, waitEvent, retry backoff).
+      // In `all`, the first failure aborts siblings; in `allSettled`, every branch runs to settlement.
+      const isSettled = kind === "allSettled";
       if (!Array.isArray(payload.ops) || !payload.ops.every((o) => o instanceof DurableOp)) {
-        return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", "ctx.all expects an array of durable operations") };
+        return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", `ctx.${kind} expects an array of durable operations`) };
       }
       const ops = payload.ops as DurableOp[];
+      if (ops.length === 0) return { parked: false, value: [] };
+      const joinPrefix = `${fiberId}.${kind}`;
+      if (fiberId !== "root") {
+        // P1-B: replay memoized non-root combinator settlement so outer Join re-entry never sees stale CANCELLED siblings.
+        const memo = this.storage.get(
+          `SELECT status, slots_cde, unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+          [executionId, joinPrefix],
+        );
+        if (memo?.status === "COMPLETED" || memo?.status === "FAILED") {
+          if (branchComps) {
+            const rows = this.storage.all(
+              `SELECT comp_key FROM _premier_compensations WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' AND comp_key IS NOT NULL ORDER BY comp_seq ASC`,
+              [executionId, `${joinPrefix}.%`],
+            );
+            for (const r of rows) branchComps.push(String(r.comp_key));
+          }
+          if (memo.status === "FAILED") {
+            return { parked: false, threw: true, error: thrown(decodeSafe(memo.unwind_cde as ArrayLike<number>) as RecordedError) };
+          }
+          return { parked: false, value: await this.#load(executionId, memo.slots_cde as ArrayLike<number>) };
+        }
+      }
       const ac = linkedAbort(branchAbortSignal);
       const perBranchComps: string[][] = ops.map(() => []);
       let settled: OpResult[];
@@ -3673,11 +4017,11 @@ export class PremierCellRuntime {
               frame,
               childOp,
               activeGen,
-              `${fiberId}.all.${idx}`,
+              `${joinPrefix}.${idx}`,
               ac.signal,
               perBranchComps[idx],
             ).then((res) => {
-              if (res.threw && !ac.signal.aborted) ac.abort(res.error);
+              if (!isSettled && res.threw && !ac.signal.aborted) ac.abort(res.error);
               return res;
             }),
           ),
@@ -3687,37 +4031,90 @@ export class PremierCellRuntime {
       }
       this.#orderBranchCompensations(executionId, perBranchComps, branchComps);
 
-      const firstFailure = settled.find((r) => r.threw);
-      if (firstFailure) return firstFailure;
-      return { parked: false, value: settled.map((r) => r.value) };
+      if (!isSettled) {
+        const firstFailure = settled.find((r) => r.threw);
+        if (firstFailure) {
+          if (fiberId === "root") {
+            // P0: release child WaitEvent events and delete child fibers atomically inside #unwind's transaction.
+            return { ...firstFailure, releaseChildEventsOnUnwind: true };
+          }
+          // P1-B: non-root fail-fast all — release descendant events, delete descendants, and memoize the real error.
+          const rec = recordableError(firstFailure.error, (s) => this.#scrub(s));
+          const emptyBlob = encodeSafe(null);
+          this.storage.transactionSync(() => {
+            this.#releaseAndDeleteChildFibers(executionId, `fiber_id LIKE ?`, [`${joinPrefix}.%`]);
+            this.storage.run(
+              `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde, unwind_cde)
+               VALUES (?, ?, 'root', 'FAILED', 0, 0, 0, 1, 'Join', ?, NULL, ?, ?)
+               ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'FAILED', wake_at_ms = NULL, unwind_cde = excluded.unwind_cde`,
+              [joinPrefix, executionId, kind, emptyBlob, encodeSafe(rec)],
+            );
+          });
+          return firstFailure;
+        }
+      }
+      if (settled.some((r) => r.parked)) {
+        const minWake = this.#minWakeAt(settled);
+        return fiberId === "root" ? this.#parkRootJoin(executionId, kind, minWake, activeGen) : { parked: true, wakeAtMs: minWake };
+      }
+      const outVal = isSettled
+        ? settled.map((r) =>
+            r.threw
+              ? ({ status: "rejected", reason: this.#safeSettledReason(executionId, r.error) } as const)
+              : ({ status: "fulfilled", value: r.value } as const),
+          )
+        : settled.map((r) => r.value);
+      if (fiberId !== "root") {
+        // Memoize non-root success; keep completed WaitEvent rows with rng_seq > 0 so an enclosing race/any can still un-consume them if this branch loses later.
+        const storedVal = await this.#store(executionId, outVal, `ctx.${kind}`);
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id LIKE ? AND NOT (wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0)`,
+            [executionId, `${joinPrefix}.%`],
+          );
+          this.storage.run(
+            `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+             VALUES (?, ?, 'root', 'COMPLETED', 0, 0, 0, 1, 'Join', ?, NULL, ?)
+             ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'COMPLETED', wake_at_ms = NULL, slots_cde = excluded.slots_cde`,
+            [joinPrefix, executionId, kind, storedVal],
+          );
+        });
+      }
+      // P0: at root, child fibers are deleted atomically inside writeFrame's transactionSync once the new $pc commits.
+      return { parked: false, value: outVal };
     }
 
-    if (kind === "race") {
+    if (kind === "race" || kind === "any") {
+      const isAny = kind === "any";
       if (!Array.isArray(payload.ops) || !payload.ops.every((o) => o instanceof DurableOp)) {
-        return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", "ctx.race expects an array of durable operations") };
+        return { parked: false, threw: true, error: coded("PREMIER_E_OP_NOT_AWAITED", `ctx.${kind} expects an array of durable operations`) };
       }
       const ops = payload.ops as DurableOp[];
-      const raceKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, "__race__");
+      const raceKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, isAny ? "__any__" : "__race__");
       const raceWhere = [executionId, fiberId, raceKey];
-      // The branches' fiber ids name this race site, so two races of one fiber never see each other's rows. No `_`
+      // The branches' fiber ids name this race/any site, so two sites of one fiber never see each other's rows. No `_`
       // in it: that is a LIKE wildcard.
-      const racePrefix = `${fiberId}.race.g${activeGen}-p${frame.$pc}-l${frame.$loop}`;
+      const racePrefix = `${fiberId}.${kind}.g${activeGen}-p${frame.$pc}-l${frame.$loop}`;
       // A loser that completed anyway did work nobody wants: its compensations run now, not at some later rollback.
       // One that fails is noted on the race's own row, so the race throws for it after a crash as well.
-      const settleLosers = async (value: unknown): Promise<OpResult> => {
+      const settleLosers = async (value: unknown, winnerErr?: unknown): Promise<OpResult> => {
         await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${racePrefix}.%`], new Set(), (failure) =>
-          this.storage.run(`UPDATE _premier_steps SET error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [encodeSafe(failure), ...raceWhere]),
+          this.storage.run(`UPDATE _premier_steps SET error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ? AND status = 'COMPLETED'`, [
+            encodeSafe(failure),
+            ...raceWhere,
+          ]),
         );
+        if (winnerErr !== undefined) return { parked: false, threw: true, error: winnerErr };
         const failed = this.storage.get(`SELECT error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, raceWhere)?.error_cde;
         if (failed) return { parked: false, threw: true, error: thrown(decodeSafe(failed as ArrayLike<number>) as RecordedError) };
         return { parked: false, value };
       };
       const existingWinner = this.storage.get(
-        `SELECT status, idempotency_key, result_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+        `SELECT status, idempotency_key, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
         raceWhere,
       );
-      if (existingWinner && existingWinner.status === "COMPLETED") {
-        // Restore winner compensation keys on crash replay (critical when ctx.race is nested inside ctx.all)
+      if (existingWinner && (existingWinner.status === "COMPLETED" || existingWinner.status === "FAILED")) {
+        // Restore winner compensation keys on crash replay (critical when ctx.race/any is nested inside ctx.all)
         // and mark any late-settling loser compensations as LOSER.
         const pendingRaceComps = this.storage.all(
           `SELECT fiber_id, comp_key FROM _premier_compensations
@@ -3742,9 +4139,19 @@ export class PremierCellRuntime {
             }
           });
         }
+        if (existingWinner.status === "FAILED") {
+          const err = thrown(decodeSafe(existingWinner.error_cde as ArrayLike<number>) as RecordedError);
+          return settleLosers(undefined, err);
+        }
         return settleLosers(await this.#load(executionId, existingWinner.result_cde as ArrayLike<number>));
       }
-      if (ops.length === 0) return { parked: false, threw: true, error: new Error("Empty ctx.race") };
+      if (ops.length === 0) {
+        return {
+          parked: false,
+          threw: true,
+          error: isAny ? new AggregateError([], "All promises were rejected") : new Error("Empty ctx.race"),
+        };
+      }
 
       const ac = linkedAbort(branchAbortSignal);
       const perBranchComps: string[][] = ops.map(() => []);
@@ -3774,9 +4181,12 @@ export class PremierCellRuntime {
           (res) => {
             settled[idx] = res;
             remaining--;
-            if (winnerIdx === -1 && !res.threw) {
+            // P1-2: ctx.race settles on first non-parked settlement (fulfilled OR rejected per ADR-0014 §2.3);
+            // ctx.any settles on first fulfillment, ignoring rejections unless all branches fail.
+            const wins = isAny ? !res.parked && !res.threw : !res.parked;
+            if (winnerIdx === -1 && wins) {
               winnerIdx = idx;
-              ac.abort(new Error(`Lost race to branch ${idx}`));
+              ac.abort(new Error(`Lost ${kind} to branch ${idx}`));
               resolveRace();
             } else if (winnerIdx === -1 && remaining === 0) {
               resolveRace();
@@ -3802,9 +4212,37 @@ export class PremierCellRuntime {
         // Losers were aborted with the winner (or all settled): a later cancel has nothing left to reach through it.
         ac.unlink();
       }
-      if (winnerIdx === -1) return settled[0] ?? { parked: false, threw: true, error: new Error("Empty ctx.race") };
+      if (winnerIdx === -1) {
+        if (settled.some((r) => r?.parked)) {
+          const minWake = this.#minWakeAt(settled);
+          return fiberId === "root" ? this.#parkRootJoin(executionId, kind, minWake, activeGen) : { parked: true, wakeAtMs: minWake };
+        }
+        this.#orderBranchCompensations(executionId, perBranchComps, branchComps);
+        if (isAny) {
+          const aggErr = new AggregateError(
+            settled.map((r) => r?.error ?? new Error("Branch failed")),
+            "All promises were rejected",
+          );
+          if (fiberId === "root") {
+            return { parked: false, threw: true, error: aggErr, releaseChildEventsOnUnwind: true };
+          }
+          // P2-b + P2-c: memoize terminal AggregateError for non-root ctx.any AND release any events taken by failed branches.
+          const rec = recordableError(aggErr, (s) => this.#scrub(s));
+          this.storage.transactionSync(() => {
+            this.#releaseAndDeleteChildFibers(executionId, `fiber_id = ? OR fiber_id LIKE ?`, [racePrefix, `${racePrefix}.%`]);
+            this.storage.run(
+              `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde)
+               VALUES (?, ?, ?, ?, 'FAILED', 1, ?)`,
+              [...raceWhere, `idem:${raceKey}:all-failed`, encodeSafe(rec)],
+            );
+          });
+          return { parked: false, threw: true, error: aggErr };
+        }
+        return settled[0] ?? { parked: false, threw: true, error: new Error("Empty ctx.race") };
+      }
 
-      // Wait briefly for cooperative / fast-settling losers without blocking indefinitely on hung promises.
+      // Cancel durable child fibers of losing branches immediately, then wait briefly for fast-settling async losers.
+      this.#cancelChildFibers(executionId, racePrefix);
       if (remaining > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const grace = new Promise<"timeout">((res) => {
@@ -3820,13 +4258,55 @@ export class PremierCellRuntime {
       }
       winnerCommitted = true;
 
-      const winVal = settled[winnerIdx]!.value;
+      const winRes = settled[winnerIdx]!;
+      const winBranchFiber = `${racePrefix}.${winnerIdx}`;
+
       if (!this.#genLive(executionId, activeGen)) {
-        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `race "${raceKey}" finished after generation ${activeGen} ended`) };
+        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `${kind} "${raceKey}" finished after generation ${activeGen} ended`) };
       }
-      const winBlob = await this.#store(executionId, winVal, "ctx.race");
+
+      if (winRes.threw) {
+        // ctx.race first-failure settlement: persist winner failure, release ALL losing-branch events (including nested/earlier-turn), mark loser comps, delete losers.
+        const winRecorded = recordableError(winRes.error, (s) => this.#scrub(s));
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde)
+             VALUES (?, ?, ?, ?, 'FAILED', 1, ?)`,
+            [...raceWhere, `idem:${raceKey}:win:${winnerIdx}`, encodeSafe(winRecorded)],
+          );
+          this.#releaseAndDeleteChildFibers(
+            executionId,
+            `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ?`,
+            [`${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
+          );
+          this.storage.run(
+            `UPDATE _premier_compensations
+                SET status = 'LOSER'
+              WHERE execution_id = ?
+                AND fiber_id LIKE ?
+                AND fiber_id != ?
+                AND fiber_id NOT LIKE ?
+                AND status = 'PENDING'`,
+            [executionId, `${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
+          );
+          for (const key of perBranchComps.flatMap((keys, idx) => (idx === winnerIdx ? [] : keys))) {
+            this.storage.run(`UPDATE _premier_compensations SET status = 'LOSER' WHERE execution_id = ? AND comp_key = ? AND status = 'PENDING'`, [executionId, key]);
+          }
+          // Delete winning branch's non-WaitEvent rows too (winner is memoized in _premier_steps).
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?)`, [
+            executionId,
+            racePrefix,
+            `${racePrefix}.%`,
+          ]);
+        });
+        branchComps?.push(...perBranchComps[winnerIdx]);
+        return settleLosers(undefined, winRes.error);
+      }
+
+      const winVal = winRes.value;
+      const winBlob = await this.#store(executionId, winVal, `ctx.${kind}`);
       if (!this.#genLive(executionId, activeGen)) {
-        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `race "${raceKey}" finished after generation ${activeGen} ended`) };
+        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `${kind} "${raceKey}" finished after generation ${activeGen} ended`) };
       }
       this.storage.transactionSync(() => {
         this.storage.run(
@@ -3834,8 +4314,38 @@ export class PremierCellRuntime {
            VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?)`,
           [...raceWhere, `idem:${raceKey}:win:${winnerIdx}`, winBlob],
         );
+        // P1-A: atomically un-consume ALL events consumed by ANY losing branch (same-turn, earlier-turn, or nested) and delete losing rows.
+        this.#releaseAndDeleteChildFibers(
+          executionId,
+          `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ?`,
+          [`${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
+        );
+        // Atomically mark ALL losing-branch compensations as LOSER (including any committed on earlier turns before a Join wake).
+        this.storage.run(
+          `UPDATE _premier_compensations
+              SET status = 'LOSER'
+            WHERE execution_id = ?
+              AND fiber_id LIKE ?
+              AND fiber_id != ?
+              AND fiber_id NOT LIKE ?
+              AND status = 'PENDING'`,
+          [executionId, `${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
+        );
         for (const key of perBranchComps.flatMap((keys, idx) => (idx === winnerIdx ? [] : keys))) {
           this.storage.run(`UPDATE _premier_compensations SET status = 'LOSER' WHERE execution_id = ? AND comp_key = ? AND status = 'PENDING'`, [executionId, key]);
+        }
+        // For non-root race/any, keep the winning branch's completed WaitEvent rows (with rng_seq > 0) so an enclosing outer race/any can still un-consume them if THIS race/any loses later!
+        if (fiberId === "root") {
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?)`, [
+            executionId,
+            racePrefix,
+            `${racePrefix}.%`,
+          ]);
+        } else {
+          this.storage.run(
+            `DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND NOT (wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0)`,
+            [executionId, racePrefix, `${racePrefix}.%`],
+          );
         }
       });
       branchComps?.push(...perBranchComps[winnerIdx]);
@@ -3846,18 +4356,45 @@ export class PremierCellRuntime {
       if (!Array.isArray(payload.items)) {
         return { parked: false, threw: true, error: coded("PREMIER_E_MAP_INVALID", "ctx.map items must be an array") };
       }
-      const rawConcurrency = (payload.opts as { concurrency?: unknown } | undefined)?.concurrency ?? 4;
+      const mapOpts = payload.opts as { concurrency?: unknown; onError?: unknown } | undefined;
+      const rawConcurrency = mapOpts?.concurrency ?? 4;
+      const onError = mapOpts?.onError ?? "fail-fast";
+      if (onError !== "fail-fast" && onError !== "collect") {
+        return { parked: false, threw: true, error: coded("PREMIER_E_MAP_INVALID", `ctx.map onError must be "fail-fast" or "collect" (got ${String(onError)})`) };
+      }
       if (typeof payload.fn !== "function" || typeof rawConcurrency !== "number" || !Number.isFinite(rawConcurrency) || rawConcurrency < 1) {
         return { parked: false, threw: true, error: coded("PREMIER_E_MAP_INVALID", `ctx.map needs a callback and a concurrency >= 1 (got ${String(rawConcurrency)})`) };
       }
       const items = payload.items as unknown[];
+      if (items.length === 0) return { parked: false, value: [] };
       const fn = payload.fn as (item: unknown, idx: number) => DurableOp;
       const concurrency = Math.floor(rawConcurrency);
+      const mapPrefix = `${fiberId}.map`;
+      if (fiberId !== "root") {
+        const memo = this.storage.get(
+          `SELECT status, slots_cde, unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+          [executionId, mapPrefix],
+        );
+        if (memo?.status === "COMPLETED" || memo?.status === "FAILED") {
+          if (branchComps) {
+            const rows = this.storage.all(
+              `SELECT comp_key FROM _premier_compensations WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' AND comp_key IS NOT NULL ORDER BY comp_seq ASC`,
+              [executionId, `${mapPrefix}.%`],
+            );
+            for (const r of rows) branchComps.push(String(r.comp_key));
+          }
+          if (memo.status === "FAILED") {
+            return { parked: false, threw: true, error: thrown(decodeSafe(memo.unwind_cde as ArrayLike<number>) as RecordedError) };
+          }
+          return { parked: false, value: await this.#load(executionId, memo.slots_cde as ArrayLike<number>) };
+        }
+      }
       const results: unknown[] = new Array(items.length);
       const perItemComps: string[][] = items.map(() => []);
+      const parkedResults: OpResult[] = [];
       const ac = linkedAbort(branchAbortSignal);
       let cursor = 0;
-      let firstErr: { parked: boolean; threw?: boolean; error?: unknown } | null = null;
+      let firstErr: OpResult | null = null;
 
       const worker = async (): Promise<void> => {
         while (true) {
@@ -3874,6 +4411,10 @@ export class PremierCellRuntime {
             this.#opTracker = prevTracker;
             if ((error as { code?: string } | null)?.code === "INJECTED_CRASH") throw error;
             await this.#flushDeferredRollbacks(executionId);
+            if (onError === "collect") {
+              results[idx] = { status: "rejected", reason: this.#safeSettledReason(executionId, error) };
+              continue;
+            }
             if (!firstErr) firstErr = { parked: false, threw: true, error };
             ac.abort(error);
             return;
@@ -3881,11 +4422,16 @@ export class PremierCellRuntime {
             this.#opTracker = prevTracker;
           }
           await this.#flushDeferredRollbacks(executionId);
+          if (ac.signal.aborted) return;
           const badOp =
             !(childOp instanceof DurableOp)
               ? coded("PREMIER_E_OP_NOT_AWAITED", `ctx.map callback at index ${idx} must return a durable operation`)
               : this.#findDroppedOp(mapOps, childOp);
           if (badOp) {
+            if (onError === "collect") {
+              results[idx] = { status: "rejected", reason: this.#safeSettledReason(executionId, badOp) };
+              continue;
+            }
             if (!firstErr) firstErr = { parked: false, threw: true, error: badOp };
             ac.abort(badOp);
             return;
@@ -3896,16 +4442,25 @@ export class PremierCellRuntime {
             frame,
             childOp,
             activeGen,
-            `${fiberId}.map.${idx}`,
+            `${mapPrefix}.${idx}`,
             ac.signal,
             perItemComps[idx],
           );
+          if (res.parked) {
+            // Sliding window: a parked item occupies this concurrency slot until its timer/event wakes.
+            parkedResults.push(res);
+            return;
+          }
           if (res.threw) {
+            if (onError === "collect") {
+              results[idx] = { status: "rejected", reason: this.#safeSettledReason(executionId, res.error) };
+              continue;
+            }
             if (!firstErr) firstErr = res;
             ac.abort(res.error);
             return;
           }
-          results[idx] = res.value;
+          results[idx] = onError === "collect" ? { status: "fulfilled", value: res.value } : res.value;
         }
       };
 
@@ -3913,8 +4468,256 @@ export class PremierCellRuntime {
       await Promise.all(workers).finally(() => ac.unlink());
       this.#orderBranchCompensations(executionId, perItemComps, branchComps);
 
-      if (firstErr) return firstErr;
+      const mapErr = firstErr as OpResult | null;
+      if (mapErr) {
+        if (fiberId === "root") {
+          return { ...mapErr, releaseChildEventsOnUnwind: true };
+        }
+        const rec = recordableError(mapErr.error, (s) => this.#scrub(s));
+        const emptyBlob = encodeSafe(null);
+        this.storage.transactionSync(() => {
+          this.#releaseAndDeleteChildFibers(executionId, `fiber_id LIKE ?`, [`${mapPrefix}.%`]);
+          this.storage.run(
+            `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde, unwind_cde)
+             VALUES (?, ?, 'root', 'FAILED', 0, 0, 0, 1, 'Join', 'map', NULL, ?, ?)
+             ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'FAILED', wake_at_ms = NULL, unwind_cde = excluded.unwind_cde`,
+            [mapPrefix, executionId, emptyBlob, encodeSafe(rec)],
+          );
+        });
+        return mapErr;
+      }
+      if (parkedResults.length > 0) {
+        const minWake = this.#minWakeAt(parkedResults);
+        return fiberId === "root" ? this.#parkRootJoin(executionId, "map", minWake, activeGen) : { parked: true, wakeAtMs: minWake };
+      }
+      if (fiberId !== "root") {
+        const storedVal = await this.#store(executionId, results, "ctx.map");
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id LIKE ? AND NOT (wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0)`,
+            [executionId, `${mapPrefix}.%`],
+          );
+          this.storage.run(
+            `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+             VALUES (?, ?, 'root', 'COMPLETED', 0, 0, 0, 1, 'Join', 'map', NULL, ?)
+             ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'COMPLETED', wake_at_ms = NULL, slots_cde = excluded.slots_cde`,
+            [mapPrefix, executionId, storedVal],
+          );
+        });
+      }
       return { parked: false, value: results };
+    }
+
+    if (kind === "retry") {
+      // ADR-0014: durable retry supervisor with fresh child fiber namespace per attempt and deterministic jittered backoff.
+      const policy = payload.policy as
+        | {
+            maxAttempts?: unknown;
+            backoffMs?: unknown;
+            maxBackoffMs?: unknown;
+            backoffMultiplier?: unknown;
+            jitterPct?: unknown;
+            retryIf?: unknown;
+          }
+        | undefined;
+      const maxAttempts = policy?.maxAttempts;
+      const backoffMs = policy?.backoffMs ?? 0;
+      const maxBackoffMs = policy?.maxBackoffMs ?? Infinity;
+      const backoffMultiplier = policy?.backoffMultiplier ?? 2;
+      const jitterPct = policy?.jitterPct ?? 0;
+      const retryIf = policy?.retryIf;
+      if (
+        typeof payload.fn !== "function" ||
+        typeof maxAttempts !== "number" ||
+        !Number.isFinite(maxAttempts) ||
+        maxAttempts < 1 ||
+        typeof backoffMs !== "number" ||
+        !Number.isFinite(backoffMs) ||
+        backoffMs < 0 ||
+        typeof maxBackoffMs !== "number" ||
+        Number.isNaN(maxBackoffMs) ||
+        maxBackoffMs < 0 ||
+        typeof backoffMultiplier !== "number" ||
+        !Number.isFinite(backoffMultiplier) ||
+        backoffMultiplier < 1 ||
+        typeof jitterPct !== "number" ||
+        !Number.isFinite(jitterPct) ||
+        jitterPct < 0 ||
+        jitterPct > 1 ||
+        (retryIf !== undefined && typeof retryIf !== "function")
+      ) {
+        return {
+          parked: false,
+          threw: true,
+          error: coded("PREMIER_E_STEP_RETRY_INVALID", "ctx.retry requires a callback and valid retry policy (maxAttempts >= 1, backoffMs >= 0, backoffMultiplier >= 1, jitterPct in [0, 1])"),
+        };
+      }
+      const fn = payload.fn as (attempt: number) => DurableOp;
+      const retryPrefix = `${fiberId}.retry.g${activeGen}-p${frame.$pc}-l${frame.$loop}`;
+      const existing = this.storage.get(
+        `SELECT status, loop_iter, wake_at_ms, slots_cde, unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+        [executionId, retryPrefix],
+      );
+      if (existing?.status === "COMPLETED") {
+        if (branchComps) {
+          const rows = this.storage.all(
+            `SELECT comp_key FROM _premier_compensations WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' AND comp_key IS NOT NULL ORDER BY comp_seq ASC`,
+            [executionId, `${retryPrefix}.%`],
+          );
+          for (const r of rows) branchComps.push(String(r.comp_key));
+        }
+        return { parked: false, value: await this.#load(executionId, existing.slots_cde as ArrayLike<number>) };
+      }
+      if (existing?.status === "FAILED") {
+        if (branchComps) {
+          const rows = this.storage.all(
+            `SELECT comp_key FROM _premier_compensations WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' AND comp_key IS NOT NULL ORDER BY comp_seq ASC`,
+            [executionId, `${retryPrefix}.%`],
+          );
+          for (const r of rows) branchComps.push(String(r.comp_key));
+        }
+        return { parked: false, threw: true, error: thrown(decodeSafe(existing.unwind_cde as ArrayLike<number>) as RecordedError) };
+      }
+      if (existing?.status === "CANCELLED") return { parked: false, threw: true, error: new Error("Cancelled") };
+      if (existing?.status === "WAITING" && existing.wake_at_ms != null) {
+        const wake = Number(existing.wake_at_ms);
+        if (this.clock.now() < wake) {
+          return fiberId === "root" ? this.#parkRootJoin(executionId, "retry", wake, activeGen) : { parked: true, wakeAtMs: wake };
+        }
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING'`,
+            [executionId, retryPrefix],
+          );
+        });
+      }
+      let attempt = existing ? Math.max(1, Number(existing.loop_iter)) : 1;
+      const limit = Math.floor(maxAttempts);
+      const MAX_RETRY_DELAY_MS = 365 * 86_400_000;
+      while (true) {
+        const retryOps: DurableOp[] = [];
+        const prevTracker = this.#opTracker;
+        this.#opTracker = retryOps;
+        let childOp: DurableOp;
+        let cbErr: unknown;
+        let cbThrew = false;
+        try {
+          childOp = this.#runInTurnToken(executionId, () => fn(attempt));
+        } catch (error) {
+          this.#opTracker = prevTracker;
+          if ((error as { code?: string } | null)?.code === "INJECTED_CRASH") throw error;
+          cbErr = error;
+          cbThrew = true;
+          childOp = undefined as unknown as DurableOp;
+        } finally {
+          this.#opTracker = prevTracker;
+        }
+        await this.#flushDeferredRollbacks(executionId);
+        let res: OpResult;
+        if (cbThrew) {
+          res = { parked: false, threw: true, error: cbErr };
+        } else {
+          const badOp =
+            !(childOp instanceof DurableOp)
+              ? coded("PREMIER_E_OP_NOT_AWAITED", `ctx.retry callback at attempt ${attempt} must return a durable operation`)
+              : this.#findDroppedOp(retryOps, childOp);
+          if (badOp) {
+            return { parked: false, threw: true, error: badOp, ...(fiberId === "root" ? { releaseChildEventsOnUnwind: true } : {}) };
+          }
+          res = await this.#handleSuspendOp(
+            executionId,
+            wf,
+            frame,
+            childOp,
+            activeGen,
+            `${retryPrefix}.a${attempt}`,
+            branchAbortSignal,
+            branchComps,
+          );
+        }
+        if (res.parked) {
+          // Persist current attempt ordinal so re-entry resumes this attempt rather than restarting at attempt 1.
+          const emptyBlob = encodeSafe(null);
+          this.storage.transactionSync(() => {
+            this.storage.run(
+              `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+               VALUES (?, ?, 'root', 'READY', 0, ?, 0, 1, 'Retry', 'retry', NULL, ?)
+               ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'READY', loop_iter = excluded.loop_iter, wake_at_ms = NULL`,
+              [retryPrefix, executionId, attempt, emptyBlob],
+            );
+          });
+          return fiberId === "root" ? this.#parkRootJoin(executionId, "retry", res.wakeAtMs ?? null, activeGen) : { parked: true, wakeAtMs: res.wakeAtMs ?? null };
+        }
+        if (!res.threw) {
+          if (fiberId !== "root") {
+            // P0-1 + P1-A: memoize non-root ctx.retry success while keeping completed WaitEvent rows with rng_seq > 0 so an enclosing race/any can un-consume them if this retry loses.
+            const storedVal = await this.#store(executionId, res.value, "ctx.retry");
+            this.storage.transactionSync(() => {
+              this.storage.run(
+                `DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id LIKE ? AND NOT (wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0)`,
+                [executionId, `${retryPrefix}.%`],
+              );
+              this.storage.run(
+                `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+                 VALUES (?, ?, 'root', 'COMPLETED', 0, ?, 0, 1, 'Retry', 'retry', NULL, ?)
+                 ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'COMPLETED', loop_iter = excluded.loop_iter, wake_at_ms = NULL, slots_cde = excluded.slots_cde`,
+                [retryPrefix, executionId, attempt, storedVal],
+              );
+            });
+          }
+          // P0: at root, writeFrame deletes child fibers atomically with committing the new $pc and result.
+          return res;
+        }
+        const prevAttemptPrefix = `${retryPrefix}.a${attempt}`;
+        let shouldRetry = attempt < limit && !branchAbortSignal?.aborted;
+        if (shouldRetry && retryIf) {
+          try {
+            shouldRetry = Boolean((retryIf as (e: unknown) => boolean)(res.error));
+          } catch {
+            shouldRetry = false;
+          }
+        }
+        if (!shouldRetry) {
+          if (fiberId === "root") {
+            return { ...res, releaseChildEventsOnUnwind: true };
+          }
+          const rec = recordableError(res.error, (s) => this.#scrub(s));
+          const emptyBlob = encodeSafe(null);
+          this.storage.transactionSync(() => {
+            this.#releaseAndDeleteChildFibers(executionId, `fiber_id LIKE ?`, [`${retryPrefix}.%`]);
+            this.storage.run(
+              `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde, unwind_cde)
+               VALUES (?, ?, 'root', 'FAILED', 0, ?, 0, 1, 'Retry', 'retry', NULL, ?, ?)
+               ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'FAILED', loop_iter = excluded.loop_iter, wake_at_ms = NULL, unwind_cde = excluded.unwind_cde`,
+              [retryPrefix, executionId, attempt, emptyBlob, encodeSafe(rec)],
+            );
+          });
+          return res;
+        }
+        const capMs = Number.isFinite(maxBackoffMs) ? maxBackoffMs : MAX_RETRY_DELAY_MS;
+        const rawDelay = backoffMs * Math.pow(backoffMultiplier, attempt - 1);
+        let delayMs = Number.isFinite(rawDelay) ? Math.min(capMs, rawDelay) : capMs;
+        if (jitterPct > 0 && delayMs > 0) {
+          const u = parseInt(deterministicUuid(`${executionId}:g${activeGen}:${retryPrefix}:a${attempt}`, 0).slice(0, 8), 16) / 0x1_0000_0000;
+          delayMs = Math.max(0, Math.round(delayMs * (1 + (u * 2 - 1) * jitterPct)));
+        }
+        attempt++;
+        const wakeAt = delayMs > 0 ? this.clock.now() + delayMs : null;
+        const emptyBlob = encodeSafe(null);
+        // P1-3: atomically release failed attempt's events, delete its rows, and persist the new attempt ordinal (even when delayMs === 0).
+        this.storage.transactionSync(() => {
+          this.#releaseAndDeleteChildFibers(executionId, `fiber_id = ? OR fiber_id LIKE ?`, [prevAttemptPrefix, `${prevAttemptPrefix}.%`]);
+          this.storage.run(
+            `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
+             VALUES (?, ?, 'root', ?, 0, ?, 0, 1, 'Retry', 'retry', ?, ?)
+             ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = excluded.status, loop_iter = excluded.loop_iter, wake_at_ms = excluded.wake_at_ms`,
+            [retryPrefix, executionId, wakeAt !== null ? "WAITING" : "READY", attempt, wakeAt, emptyBlob],
+          );
+        });
+        if (wakeAt !== null) {
+          return fiberId === "root" ? this.#parkRootJoin(executionId, "retry", wakeAt, activeGen) : { parked: true, wakeAtMs: wakeAt };
+        }
+      }
     }
 
     throw new Error(`Unsupported DurableOp kind: ${kind}`);
@@ -3956,15 +4759,18 @@ export class PremierCellRuntime {
    * segment names the race (its fiber id before the segment, generation, pc, loop) and the branch B taken in it.
    */
   #onWinningPath(executionId: string, fid: string, from: number): boolean {
-    const seg = /\.race\.g(\d+)-p(\d+)-l(\d+)\.(\d+)/g;
+    const seg = /\.(race|any)\.g(\d+)-p(\d+)-l(\d+)\.(\d+)/g;
     seg.lastIndex = from;
     for (let m = seg.exec(fid); m; m = seg.exec(fid)) {
       const raceFiber = fid.slice(0, m.index);
-      const key = deterministicStepKey(executionId, Number(m[1]), raceFiber, Number(m[2]), Number(m[3]), "__race__");
+      const key = deterministicStepKey(executionId, Number(m[2]), raceFiber, Number(m[3]), Number(m[4]), m[1] === "any" ? "__any__" : "__race__");
       const row = this.storage.get(`SELECT status, idempotency_key FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [executionId, raceFiber, key]);
-      const win = row?.status === "COMPLETED" ? /:win:(\d+)$/.exec(String(row.idempotency_key ?? ""))?.[1] : undefined;
-      // An undecided inner race has no loser yet; a decided one that picked another branch makes this one a loser.
-      if (win !== undefined && win !== m[4]) return false;
+      const win =
+        row && (row.status === "COMPLETED" || row.status === "FAILED")
+          ? /:win:(\d+)$/.exec(String(row.idempotency_key ?? ""))?.[1]
+          : undefined;
+      // An undecided inner race/any has no loser yet; a decided one that picked another branch makes this one a loser.
+      if (win !== undefined && win !== m[5]) return false;
     }
     return true;
   }
@@ -4154,7 +4960,7 @@ export class PremierCellRuntime {
    * stays on the fiber until that block ends), else into the rollback. Nothing is run here; the turn loop carries on
    * from what was stored, so an eviction at any point resumes the unwind and never the code that threw.
    */
-  async #unwind(executionId: string, wf: CompiledWorkflow, frame: CompiledFrame, comp: Unwind): Promise<void> {
+  async #unwind(executionId: string, wf: CompiledWorkflow, frame: CompiledFrame, comp: Unwind, releaseChildEvents = false): Promise<void> {
     // A cancel requested while the operation that threw was in flight outranks the throw, so no catch takes it.
     if (comp.t === 2) {
       const f = this.storage.get(`SELECT status, pending_comp FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
@@ -4176,13 +4982,19 @@ export class PremierCellRuntime {
             return;
           }
         }
+        // P0 + P2-d: atomically clean up child fibers (and release aborted fail-fast events if flagged) when leaving a Join via catch/finally.
+        if (releaseChildEvents) {
+          this.#releaseAndDeleteChildFibers(executionId, `fiber_id != 'root'`, []);
+        } else {
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
+        }
         this.storage.run(
           `UPDATE _premier_fibers SET status = 'READY', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, pending_comp = NULL, slots_cde = ?, unwind_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
           [targetPc, frame.$loop, frame.$rng, slotsBlob, unwindBlob, executionId],
         );
       });
       if (racedCancel) {
-        await this.#unwind(executionId, wf, frame, { t: 4, error: new Error("Cancelled") });
+        await this.#unwind(executionId, wf, frame, { t: 4, error: new Error("Cancelled") }, releaseChildEvents);
       }
     };
     // A thrown value no checkpoint can hold (or one containing a secret) is replaced with its scrubbed RecordedError form.
@@ -4254,12 +5066,12 @@ export class PremierCellRuntime {
     }
 
     if (cancel) {
-      await this.#unwind(executionId, wf, frame, cancel);
+      await this.#unwind(executionId, wf, frame, cancel, releaseChildEvents);
       return;
     }
 
     // Nothing in the workflow handles it.
-    this.#startRollback(executionId, encodeUnwind());
+    this.storage.transactionSync(() => this.#startRollback(executionId, encodeUnwind(), releaseChildEvents));
   }
 
   /** The durable rollback: run what is left of the execution's compensations, then end it. Returns true if parked for retry backoff. */
@@ -4308,7 +5120,7 @@ export class PremierCellRuntime {
       if (!(v instanceof DurableOp) || used.has(v)) return;
       used.add(v);
       const p = v.payload as Record<string, unknown> | null | undefined;
-      if ((v.kind === "all" || v.kind === "race") && Array.isArray(p?.ops)) {
+      if ((v.kind === "all" || v.kind === "allSettled" || v.kind === "race" || v.kind === "any") && Array.isArray(p?.ops)) {
         for (const child of p.ops) visit(child);
       }
     };
@@ -4400,13 +5212,28 @@ export class PremierCellRuntime {
         assertTick();
         return this.#trackOp(new DurableOp("all", { ops }));
       },
+      allSettled: (ops: readonly DurableOp[]) => {
+        assertTick();
+        return this.#trackOp(new DurableOp("allSettled", { ops }));
+      },
       race: (ops: readonly DurableOp[]) => {
         assertTick();
         return this.#trackOp(new DurableOp("race", { ops }));
       },
-      map: (items: readonly unknown[], fn: (item: unknown, idx: number) => DurableOp, opts?: { concurrency?: number }) => {
+      any: (ops: readonly DurableOp[]) => {
+        assertTick();
+        return this.#trackOp(new DurableOp("any", { ops }));
+      },
+      map: (items: readonly unknown[], fn: (item: unknown, idx: number) => DurableOp, opts?: { concurrency?: number; onError?: "fail-fast" | "collect" }) => {
         assertTick();
         return this.#trackOp(new DurableOp("map", { items, fn, opts }));
+      },
+      retry: (
+        policy: { maxAttempts: number; backoffMs?: number; maxBackoffMs?: number; backoffMultiplier?: number; jitterPct?: number; retryIf?: (error: unknown) => boolean },
+        fn: (attempt: number) => DurableOp,
+      ) => {
+        assertTick();
+        return this.#trackOp(new DurableOp("retry", { policy, fn }));
       },
       continueAsNew: (nextInput: unknown, opts?: { commitCompensations?: boolean }) => {
         assertTick();

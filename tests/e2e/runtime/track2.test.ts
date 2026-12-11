@@ -201,8 +201,9 @@ test("ctx.race at the same site in two loop iterations: replaying the second nev
     f.$pc = 1;
     f.$resSlot = "r";
     const win = ctx.step(`w${i}`, { run: () => `won${i}`, compensate: "undo" });
-    const lose = ctx.step(`l${i}`, () => {
-      throw new Error("lost");
+    const lose = ctx.step(`l${i}`, async () => {
+      await delay(20);
+      return "lost";
     });
     const slow = ctx.step(`x${i}`, async () => {
       await delay(30);
@@ -596,9 +597,7 @@ test("a nested race's loser left PENDING by a crash is undone on replay of the o
       f.$resSlot = "r";
       const a = ctx.step("a", { run: () => "a", compensate: "undo" });
       const b = ctx.step("b", { run: async () => (await delay(10), "b"), compensate: "undo" });
-      const c = ctx.step("c", () => {
-        throw new Error("c loses");
-      });
+      const c = ctx.step("c", async () => (await delay(30), "c"));
       const x = ctx.step("x", async () => (await delay(120), "x"));
       return { kind: "SUSPEND", op: ctx.all([ctx.race([ctx.race([a, b]), c]), x]) };
     }

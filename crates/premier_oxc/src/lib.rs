@@ -111,8 +111,11 @@ pub const DURABLE_CTX_OPS: &[&str] = &[
     "waitEvent",
     "now",
     "all",
+    "allSettled",
     "race",
+    "any",
     "map",
+    "retry",
     "continueAsNew",
 ];
 pub const DURABLE_FREE_OPS: &[&str] = &["durableGenerate"];
@@ -1835,7 +1838,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             && matches!(&m.object, Expression::Identifier(id) if self.ctx.is_ctx(id))
         {
             match m.property.name.as_str() {
-                "map" => {
+                "map" | "retry" => {
                     for arg in &call.arguments {
                         if let Some(expr) = arg.as_expression() {
                             let inner = Self::unwrap_expr(expr);
@@ -1849,7 +1852,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                         }
                     }
                 }
-                "all" | "race" => {
+                "all" | "allSettled" | "race" | "any" => {
                     for arg in &call.arguments {
                         if let Some(expr) = arg.as_expression() {
                             let inner = Self::unwrap_expr(expr);

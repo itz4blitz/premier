@@ -1,6 +1,6 @@
 # ADR-0014: Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Cancellation
 
-> **Status: design document, partly implemented.** In the code: `ctx.all`, `ctx.race`, `ctx.map`, cancellation and LIFO compensations. A wait inside a branch is refused at compile time (`PREMIER_E110`). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: largely implemented.** In the code: `ctx.all`, `ctx.allSettled`, `ctx.race` (first-settlement), `ctx.any` (with `AggregateError`), sliding-window `ctx.map` (`onError: "fail-fast" | "collect"`), durable `ctx.retry` supervisor, durable child fibers in `_premier_fibers` for `sleep`/`waitEvent`/`step` retry backoff inside combinators (with race-loser event preservation and atomic Join wakeup), cancellation, and LIFO compensations. `ctx.continueAsNew` inside a combinator branch remains refused (`PREMIER_E110`). Remaining: vertical nested `premier.durable.fn` multi-frame call stacks (`_premier_stack_frames`). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

@@ -190,14 +190,14 @@ test("security R3: one alarm drives every due execution side by side, so a slow 
 export const documentedMutate = (ctx: import("../../../packages/core/src/index.ts").DurableContext, invoiceId: string, chargedAt: number) =>
   ctx.mutate("record-invoice", (db, row) => db.run("INSERT INTO invoices (id, at) VALUES (?, ?)", [row.id, row.at]), { id: invoiceId, at: chargedAt });
 
-test("RT3-5: an unstorable step inside ctx.race still settles its compensation after a crash", async () => {
+test("RT3-5: an unstorable step inside ctx.any still settles its compensation after a crash", async () => {
   class Unstorable {
     readonly id = "u1";
   }
   const log: string[] = [];
   const mod = await load(
     `export const Race = premier.durable({ name: "rt3-5-race" }, async (ctx) => {
-      const winner = await ctx.race([
+      const winner = await ctx.any([
         ctx.step("charge-a", {
           run: () => { fx("charge-a"); return mk(); },
           compensate: (r, c) => { fx("REFUND-a:" + String(c.resultUnavailable)); },
