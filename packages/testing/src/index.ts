@@ -172,6 +172,13 @@ type PassThroughOptions = Pick<
   | "migrations"
   | "repositories"
   | "drizzleDb"
+  | "replayKeyRing"
+  | "replayRecorder"
+  | "capabilityInterceptor"
+  | "channelHub"
+  | "maxContinuationsPerMinute"
+  | "maxConsecutiveZeroStepContinuations"
+  | "maxGenBudgetNanos"
 >;
 
 export async function createTestRuntime({

@@ -3390,6 +3390,18 @@ impl<'a> CfgBuilder<'a> {
                         });
                     s
                 });
+                let ctx_name = &self.param_ctx;
+                let preflight_expr = opts_slot
+                    .as_ref()
+                    .map(|s| format!("{ctx_name}.__preflightContinueAsNew?.($f.s.{s})"))
+                    .unwrap_or_else(|| format!("{ctx_name}.__preflightContinueAsNew?.(undefined)"));
+                let preflight_used = opts_slot.iter().cloned().collect();
+                self.blocks[self.current_pc]
+                    .instrs
+                    .push(CfgInstr::ExecExpr {
+                        expr_js: preflight_expr,
+                        used_slots: preflight_used,
+                    });
                 self.lower_exit(0, ExitDest::ContinueAsNew(can_slot, opts_slot), false);
             } else {
                 let opts_js = opts_pair.map(|(oj, ou)| {

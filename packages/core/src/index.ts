@@ -14,7 +14,7 @@ export {
   type StandardSchemaResult,
   type StandardSchemaV1,
 } from "./schema.ts";
-import { createPremierSchema, type PremierSchema, type SchemaNode } from "./schema.ts";
+import { createPremierSchema, type PremierSchema, type SchemaNode, type StandardSchemaV1 } from "./schema.ts";
 export {
   computeMigrationChainChecksum,
   defineAppMigrations,
@@ -187,7 +187,40 @@ export interface DurableContext {
     },
     fn: (attempt: number) => DurablePromise<T>,
   ): DurablePromise<T>;
-  continueAsNew(nextInput: unknown, opts?: { commitCompensations?: boolean }): DurablePromise<never>;
+  continueAsNew(nextInput: unknown, opts?: ContinueAsNewOptions): DurablePromise<never>;
+}
+
+export interface ContinueAsNewOptions {
+  /** Commit Gen `g` compensations (transitioning them to REAPING) instead of failing with PendingCompensationsError. */
+  commitCompensations?: boolean;
+  /** Optional agent transcript / summary to scrub, compress, encrypt, and archive to R2 before Phase-2 CAS swap. */
+  archiveTranscript?: unknown;
+  /** Optional Standard Schema (`~standard.validate`) validating `nextInput` before rollover. */
+  inputSchema?: StandardSchemaV1<unknown, unknown>;
+}
+
+export class PendingCompensationsError extends Error {
+  readonly code = "PREMIER_E_PENDING_COMPENSATIONS" as const;
+  constructor(message = "PendingCompensationsError: cannot continueAsNew with active compensations") {
+    super(message);
+    this.name = "PendingCompensationsError";
+  }
+}
+
+export class ContinuationLoopError extends Error {
+  readonly code = "PREMIER_E_CONTINUATION_LOOP" as const;
+  constructor(message = "ContinuationLoopError: continuation loop circuit breaker tripped") {
+    super(message);
+    this.name = "ContinuationLoopError";
+  }
+}
+
+export class IllegalStateError extends Error {
+  readonly code = "PREMIER_E_ILLEGAL_STATE" as const;
+  constructor(message = "IllegalStateError: illegal operation during continueAsNew unwind") {
+    super(message);
+    this.name = "IllegalStateError";
+  }
 }
 
 export class PremierUncompiledFrameError extends Error {
@@ -460,6 +493,51 @@ export interface UpgradeLensDefinition<O = Record<string, unknown>, N = Record<s
   readonly lens: (oldState: O, meta: UpgradeLensMeta) => N;
 }
 
+export interface McpToolAnnotations {
+  readonly readOnlyHint?: boolean;
+  readonly idempotentHint?: boolean;
+  readonly destructiveHint?: boolean;
+  readonly longRunningHint?: boolean;
+}
+
+export interface McpToolDefinition<I = any, O = any> {
+  readonly description?: string;
+  readonly inputSchema?: StandardSchemaV1<I, I> & {
+    readonly "~standard": StandardSchemaV1<I, I>["~standard"] & {
+      readonly jsonSchema?: {
+        readonly input?: (opts: { readonly target: "draft-2020-12" | "draft-07" | "openapi-3.0" }) => Record<string, unknown>;
+      };
+    };
+  };
+  /** Explicit TypeScript parameter signature override for Code Mode `premier.d.ts`. */
+  readonly tsSignature?: string;
+  readonly requiredScopes?: readonly string[];
+  readonly tags?: readonly string[];
+  readonly annotations?: McpToolAnnotations;
+  readonly handler: (args: I, ctx: { tenantId: string; principalId: string; scopes: readonly string[]; sealedRef?: SealedRef<unknown> }) => O | Promise<O>;
+}
+
+export interface McpAuthConfig {
+  readonly issuer: string;
+  readonly audience: string;
+  readonly scopesSupported?: readonly string[];
+}
+
+export interface McpServerConfig {
+  readonly name: string;
+  readonly version?: string;
+  readonly mountPath?: string;
+  readonly auth?: McpAuthConfig;
+  readonly tools: Readonly<Record<string, McpToolDefinition>>;
+  /** `"direct"` | `"codemode"` | `"auto"` (default `"auto"`: switches to Code Mode when tools >= 16). */
+  readonly mode?: "direct" | "codemode" | "auto";
+}
+
+export interface McpServerDefinition {
+  readonly $kind: "premier.mcp";
+  readonly config: McpServerConfig;
+}
+
 export const premier = /* @__PURE__ */ Object.freeze({
   durable,
   cell<T>(config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" }, definition: T) {
@@ -473,6 +551,9 @@ export const premier = /* @__PURE__ */ Object.freeze({
   },
   limiter(config: LimiterConfig): LimiterDefinition {
     return Object.freeze({ $kind: "premier.limiter" as const, config });
+  },
+  mcp(config: McpServerConfig): McpServerDefinition {
+    return Object.freeze({ $kind: "premier.mcp" as const, config });
   },
   upgrade<O = Record<string, unknown>, N = Record<string, unknown>>(
     config: UpgradeLensConfig,

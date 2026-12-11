@@ -19,7 +19,10 @@
     "./spillover": "./src/spillover.ts",
     "./otel": "./src/otel.ts",
     "./channel": "./src/channel.ts",
-    "./stream": "./src/stream.ts"
+    "./stream": "./src/stream.ts",
+    "./repo": "./src/repo.ts",
+    "./mcp": "./src/mcp.ts",
+    "./replay": "./src/replay.ts"
   },
   "files": [
     "dist",
@@ -59,6 +62,18 @@
       "./stream": {
         "types": "./dist/stream.d.ts",
         "default": "./dist/stream.js"
+      },
+      "./repo": {
+        "types": "./dist/repo.d.ts",
+        "default": "./dist/repo.js"
+      },
+      "./mcp": {
+        "types": "./dist/mcp.d.ts",
+        "default": "./dist/mcp.js"
+      },
+      "./replay": {
+        "types": "./dist/replay.d.ts",
+        "default": "./dist/replay.js"
       }
     }
   },

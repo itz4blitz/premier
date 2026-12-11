@@ -3,10 +3,15 @@
 
 import util from "node:util";
 import { CdeError, decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
-import type { CompiledAppMigration, DrizzleLikeDb, PremierRepository } from "@premierdev/core";
+import type { CompiledAppMigration, DrizzleLikeDb, McpServerDefinition, PremierRepository } from "@premierdev/core";
 import { isRegisteredError } from "@premierdev/core";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
 import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type OutboxDispatcher, type PremierLifecycleEvent } from "./index.ts";
+import {
+  createPremierMcpHandler,
+  type CreatePremierMcpHandlerOptions,
+} from "./mcp.ts";
+import type { CapabilityInterceptor, ReplayRecorder } from "./replay.ts";
 import { createPremierStreamHandler, type PremierStreamHandlerOptions } from "./stream.ts";
 import {
   createR2BlobStore,
@@ -459,6 +464,18 @@ export interface PremierCellClassOptions {
   };
   /** Optional Tier-2 stateless streaming handler (`/__premier/stream`, `/__premier/stream/*`, ADR-0019 §1.2). */
   streams?: PremierStreamHandlerOptions;
+  /** Optional MCP Server v2 endpoint(s) (`premier.mcp(...)`, ADR-0020 §1). */
+  mcp?:
+    | { readonly server: McpServerDefinition; readonly options: CreatePremierMcpHandlerOptions }
+    | readonly { readonly server: McpServerDefinition; readonly options: CreatePremierMcpHandlerOptions }[];
+  /** Optional per-generation AI budget cap in usd_nanos (ADR-0020 §3.1). */
+  maxGenBudgetNanos?: bigint;
+  /** Optional KeyRing used to encrypt `PRMR...RMRP` replay containers & archived transcripts (ADR-0020 §4.1). */
+  replayKeyRing?: KeyRing;
+  /** Optional deterministic replay recorder (ADR-0020 §4.1). */
+  replayRecorder?: ReplayRecorder;
+  /** Optional capability interceptor for `--live-fork` / deterministic replay (ADR-0020 §4.2). */
+  capabilityInterceptor?: CapabilityInterceptor;
   /** Declarative SQLite app migrations run via Premier's 3-tier `ctx.storage.kv` watermark engine (ADR-0017 §2.3). */
   migrations?: readonly CompiledAppMigration[];
   /** Typed `premier.repo(...)` definitions attached to this cell (ADR-0017 §2.1). */
@@ -604,6 +621,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     #alarms: SingleAlarmMultiplexer | undefined;
     #channels: PremierChannelHub | undefined;
     #streamHandler: ReturnType<typeof createPremierStreamHandler> | undefined;
+    #mcpHandlers: Array<{ mountPath: string; handler: ReturnType<typeof createPremierMcpHandler> }> | undefined;
     /** Keyed calls that are still running, so a repeat that overlaps the first call waits for it instead of running too. */
     readonly #inFlight = new Map<string, { fingerprint: string; outcome: Promise<RpcOutcome> }>();
 
@@ -675,6 +693,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           defaultMaxEvents: opts.channels?.defaultMaxEvents,
           defaultTtlMs: opts.channels?.defaultTtlMs,
         });
+        this.runtime.attachChannelHub(this.#channels);
       }
       return this.#channels;
     }
@@ -765,6 +784,11 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           clock: this.#clock,
           secrets: { ...this.#secrets },
           maxBudgetNanos: opts.maxBudgetNanos,
+          maxGenBudgetNanos: opts.maxGenBudgetNanos,
+          replayKeyRing: opts.replayKeyRing,
+          replayRecorder: opts.replayRecorder,
+          capabilityInterceptor: opts.capabilityInterceptor,
+          channelHub: this.#channels,
           blobStore,
           spilloverThresholdBytes: opts.spilloverThresholdBytes,
           maxSpilloverBytes: opts.maxSpilloverBytes,
@@ -791,6 +815,11 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           drizzleReadDb,
         });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
+        // P1-7: Eagerly attach PremierChannelHub whenever `opts.channels` is configured so cold-waking DO alarms
+        // always write `_premier_channel_log`, fan out `premier.compacted` to hibernated WebSockets, and sweep expiry.
+        if (opts.channels && !this.#channels) {
+          void this.channels;
+        }
         // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.
         this.#runtime.syncAlarm();
       }
@@ -894,6 +923,28 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       if (opts.streams && (url.pathname === "/__premier/stream" || url.pathname.startsWith("/__premier/stream/"))) {
         if (!this.#streamHandler) this.#streamHandler = createPremierStreamHandler(opts.streams);
         return this.#streamHandler.fetch(request);
+      }
+      // MCP Server v2 routes + RFC 9728 Protected Resource metadata (ADR-0020 §1)
+      if (opts.mcp) {
+        if (!this.#mcpHandlers) {
+          const list = Array.isArray(opts.mcp) ? opts.mcp : [opts.mcp];
+          this.#mcpHandlers = list.map((m) => {
+            const h = createPremierMcpHandler(m.server, m.options);
+            return { mountPath: h.catalog.mountPath, handler: h };
+          });
+        }
+        const normPath = url.pathname.length > 1 && url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;
+        for (let i = 0; i < this.#mcpHandlers.length; i++) {
+          const entry = this.#mcpHandlers[i];
+          const wellKnownScoped = `/.well-known/oauth-protected-resource${entry.mountPath}`;
+          if (
+            normPath === entry.mountPath ||
+            normPath === wellKnownScoped ||
+            (normPath === "/.well-known/oauth-protected-resource" && i === 0)
+          ) {
+            return entry.handler.fetch(request);
+          }
+        }
       }
       // Hibernatable WS channel ticket endpoint: `POST /__premier/ch-ticket` (Zero-JWT-in-URL, ADR-0019 §1.1)
       if (url.pathname.endsWith("/__premier/ch-ticket") && request.method === "POST") {
@@ -1393,6 +1444,10 @@ export interface PremierWorkerHandlerOptions {
   onRequest?: (request: Request, env: Record<string, unknown>) => Response | Promise<Response>;
   /** Optional Tier-2 stateless streaming handler (`/__premier/stream`, `/__premier/stream/*`, ADR-0019 §1.2). */
   streams?: PremierStreamHandlerOptions;
+  /** Optional stateless MCP Server v2 handler(s) (`premier.mcp(...)`, ADR-0020 §1). */
+  mcp?:
+    | { readonly server: McpServerDefinition; readonly options: CreatePremierMcpHandlerOptions }
+    | readonly { readonly server: McpServerDefinition; readonly options: CreatePremierMcpHandlerOptions }[];
 }
 
 /**
@@ -1407,11 +1462,34 @@ export interface PremierWorkerHandlerOptions {
  */
 export function createPremierWorkerHandler(opts: PremierWorkerHandlerOptions) {
   const streamHandler = opts.streams ? createPremierStreamHandler(opts.streams) : undefined;
+  const mcpHandlers = opts.mcp
+    ? (Array.isArray(opts.mcp) ? opts.mcp : [opts.mcp]).map((m) => {
+        const h = createPremierMcpHandler(m.server, m.options);
+        return { mountPath: h.catalog.mountPath, handler: h };
+      })
+    : undefined;
   return {
     async fetch(request: Request, env: Record<string, unknown>): Promise<Response> {
       const reqUrl = new URL(request.url);
       if (streamHandler && (reqUrl.pathname === "/__premier/stream" || reqUrl.pathname.startsWith("/__premier/stream/"))) {
         return streamHandler.fetch(request);
+      }
+      if (mcpHandlers) {
+        const normPath =
+          reqUrl.pathname.length > 1 && reqUrl.pathname.endsWith("/")
+            ? reqUrl.pathname.slice(0, -1)
+            : reqUrl.pathname;
+        for (let i = 0; i < mcpHandlers.length; i++) {
+          const entry = mcpHandlers[i];
+          const wellKnownScoped = `/.well-known/oauth-protected-resource${entry.mountPath}`;
+          if (
+            normPath === entry.mountPath ||
+            normPath === wellKnownScoped ||
+            (normPath === "/.well-known/oauth-protected-resource" && i === 0)
+          ) {
+            return entry.handler.fetch(request);
+          }
+        }
       }
       const ns = env[opts.cellBindingName] as {
         idFromName(name: string): unknown;

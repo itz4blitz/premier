@@ -270,7 +270,9 @@ test("continueAsNew: deletes prior-generation rows across all 5 tables, clears u
   const h = await rt.start(mod.Looper, { gen: 1 });
   assert.equal(h.status()?.status, "COMPLETED");
   assert.equal(h.status()?.activeGeneration, 2);
-  // Prior generation rows in steps, events, compensations, ai_ledger, timers were deleted on handoff!
+  // ADR-0020 True O(1) continueAsNew defers prior-generation deletion to background chunk reaping (alarm / reapGenerationsChunk).
+  await rt.runtime.reapGenerationsChunk();
+  // Prior generation rows in steps, events, compensations, ai_ledger, timers were deleted after chunk reaping!
   assert.equal(rt.storage.all(`SELECT * FROM _premier_steps WHERE execution_id = ?`, [h.executionId]).length, 0);
   assert.equal(rt.storage.all(`SELECT * FROM _premier_events WHERE execution_id = ?`, [h.executionId]).length, 0);
   assert.equal(rt.storage.all(`SELECT * FROM _premier_compensations WHERE execution_id = ?`, [h.executionId]).length, 0);

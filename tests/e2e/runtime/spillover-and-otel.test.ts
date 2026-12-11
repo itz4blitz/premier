@@ -174,6 +174,8 @@ test("continueAsNew deletes the prior generation's spilled step and frame blobs"
   const st = await rt.driveTurn("c1");
   assert.equal(st?.status, "COMPLETED");
   assert.equal(st?.activeGeneration, 2);
+  await rt.reapGenerationsChunk();
+  await rt.flushPendingDeletions();
   assert.equal(store.size, 0);
   c.state.close();
 });

@@ -435,16 +435,23 @@ test("6. SQLite indexes, O(1) _premier_generations, event caps, channel log prun
     assert.ok(idxs.has(name), `missing index ${name}`);
   }
 
-  // continueAsNew prunes superseded _premier_generations rows
-  const looper = hand("gen-o1", (f) => {
+  // continueAsNew creates O(1) REAPING generation records and transitions them to ARCHIVED via reapGenerationsChunk() (ADR-0020)
+  const looper = hand("gen-o1", (f, ctx) => {
     const n = Number(f.s.in ?? 0);
     if (n >= 5) return { kind: "RETURN", value: n };
+    if (f.$pc === 0) {
+      f.$pc = 1;
+      return { kind: "SUSPEND", op: ctx.step(`tick-${n}`, { run: () => n }) };
+    }
     return { kind: "CONTINUE_AS_NEW", input: n + 1 };
   });
   rt.startExecution("g1", looper, 0);
   const gDone = await rt.driveTurn("g1");
   assert.deepEqual([gDone?.status, gDone?.activeGeneration, gDone?.result], ["COMPLETED", 6, 5]);
-  assert.equal(c.storage.all(`SELECT * FROM _premier_generations WHERE execution_id = 'g1'`).length, 1, "only latest archived gen kept");
+  await rt.reapGenerationsChunk();
+  assert.equal(c.storage.all(`SELECT * FROM _premier_generations WHERE execution_id = 'g1' AND state = 'REAPING'`).length, 0, "all prior generations reaped to ARCHIVED");
+  assert.equal(c.storage.all(`SELECT * FROM _premier_generations WHERE execution_id = 'g1' AND state = 'ARCHIVED'`).length, 5, "all 5 superseded generations recorded ARCHIVED");
+  rt.syncAlarm();
 
   // Idle retention GC alarm is armed in syncAlarm() and prunes old executions + channel log on alarm()
   c.storage.run(`INSERT INTO _premier_channel_log (channel_name, payload_cde, created_at_ms) VALUES ('ch', x'00', ?)`, [c.clock.now()]);

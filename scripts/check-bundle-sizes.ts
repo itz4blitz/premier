@@ -37,17 +37,20 @@ const GATES: Gate[] = [
   { name: "@premierdev/client/channel", dir: "client", entry: "src/channel.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/stream", dir: "client", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_250, forbid: NO_EVAL },
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 99_500, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/ai/agent", dir: "ai", entry: "src/agent.ts", platform: "browser", maxGzipBytes: 2_800, forbid: NO_EVAL },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 125_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
-  // Measured 2026-12-10/11: crypto 8370, spillover 9234, otel 1560, channel 10766, stream 3853.
+  // Measured 2026-12-10/11: crypto 8370, spillover 9234, otel 1560, channel 10766, stream 3853, mcp, replay.
   { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_900, forbid: NO_EVAL },
   { name: "@premierdev/runtime/spillover", dir: "runtime", entry: "src/spillover.ts", platform: "browser", maxGzipBytes: 10_500, forbid: NO_EVAL },
   { name: "@premierdev/runtime/otel", dir: "runtime", entry: "src/otel.ts", platform: "browser", maxGzipBytes: 1_800, forbid: NO_EVAL },
   { name: "@premierdev/runtime/channel", dir: "runtime", entry: "src/channel.ts", platform: "browser", maxGzipBytes: 12_500, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   { name: "@premierdev/runtime/stream", dir: "runtime", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 5_400, forbid: NO_EVAL },
   { name: "@premierdev/runtime/repo", dir: "runtime", entry: "src/repo.ts", platform: "browser", maxGzipBytes: 9_800, forbid: ["PRAGMA user_version", ...NO_EVAL] },
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 78_000, forbid: ["PRAGMA user_version"] },
-  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 6_400, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/mcp", dir: "runtime", entry: "src/mcp.ts", platform: "browser", maxGzipBytes: 20_000, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/replay", dir: "runtime", entry: "src/replay.ts", platform: "browser", maxGzipBytes: 12_000, forbid: NO_EVAL },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 85_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 7_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
 ];

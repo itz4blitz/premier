@@ -331,3 +331,46 @@ export function emitCloudflareConfig({
   lines.push(`});`, ``);
   return lines.join("\n");
 }
+
+/** Write build-time MCP catalog artifacts (`premier.d.ts`, `catalogIndex.json`, `catalog.json`) under `.premier/mcp/<name>/` (ADR-0020 §1.1). */
+export function writeMcpCatalogArtifacts(
+  projectRoot: string,
+  catalog: { readonly name: string; readonly premierDts: string; readonly catalogIndex: unknown; readonly tools: readonly unknown[] },
+): { readonly dir: string; readonly dtsPath: string; readonly indexPath: string; readonly catalogPath: string } {
+  const safeName = catalog.name.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (!safeName || safeName === "." || safeName === ".." || safeName.includes("..")) {
+    throw new Error(`PREMIER_E_MCP_PATH: invalid MCP catalog name "${catalog.name}"`);
+  }
+  const mcpRoot = path.resolve(projectRoot, ".premier", "mcp");
+  const dir = path.resolve(mcpRoot, safeName);
+  if (!dir.startsWith(mcpRoot + path.sep)) {
+    throw new Error(`PREMIER_E_MCP_PATH: catalog directory escapes .premier/mcp ("${catalog.name}")`);
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const dtsPath = path.join(dir, "premier.d.ts");
+  const indexPath = path.join(dir, "catalogIndex.json");
+  const catalogPath = path.join(dir, "catalog.json");
+  fs.writeFileSync(dtsPath, catalog.premierDts + "\n", "utf8");
+  fs.writeFileSync(indexPath, JSON.stringify(catalog.catalogIndex, null, 2) + "\n", "utf8");
+  fs.writeFileSync(catalogPath, JSON.stringify({ name: catalog.name, tools: catalog.tools }, null, 2) + "\n", "utf8");
+  return { dir, dtsPath, indexPath, catalogPath };
+}
+
+/** Write an encrypted `--live-fork` replay tape to `.premier/replays/<executionId>.fork-<forkId>.ndjson.zst.enc` (ADR-0020 §4.2). */
+export function writeForkReplayArtifact(
+  projectRoot: string,
+  executionId: string,
+  forkId: string,
+  containerBytes: Uint8Array,
+): string {
+  for (const [label, v] of [["executionId", executionId], ["forkId", forkId]] as const) {
+    if (!v || v.includes("/") || v.includes("\\") || v.includes("..")) {
+      throw new Error(`PREMIER_E_REPLAY_PATH: invalid ${label} "${v}"`);
+    }
+  }
+  const dir = path.join(projectRoot, ".premier", "replays");
+  fs.mkdirSync(dir, { recursive: true });
+  const outPath = path.join(dir, `${executionId}.fork-${forkId}.ndjson.zst.enc`);
+  fs.writeFileSync(outPath, containerBytes);
+  return outPath;
+}

@@ -376,9 +376,48 @@ CREATE TABLE IF NOT EXISTS _premier_schema_migrations (
   PRIMARY KEY (scope, version)
 ) WITHOUT ROWID;
 `),
+  // Migration #13: ADR-0020 true O(1) continueAsNew chunk reaping (`REAPING` generations),
+  // per-generation step/compensation tagging, and continuation loop circuit breaker counters.
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_generations ADD COLUMN state TEXT NOT NULL DEFAULT 'ARCHIVED';
+ALTER TABLE _premier_generations ADD COLUMN archive_key TEXT;
+ALTER TABLE _premier_generations ADD COLUMN replay_key TEXT;
+ALTER TABLE _premier_generations ADD COLUMN reaped_at_ms INTEGER;
+CREATE INDEX IF NOT EXISTS idx_gens_reaping
+  ON _premier_generations (state, execution_id, generation)
+  WHERE state = 'REAPING';
+
+ALTER TABLE _premier_steps ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+UPDATE _premier_steps
+   SET generation = COALESCE((SELECT active_generation FROM _premier_executions e WHERE e.execution_id = _premier_steps.execution_id), 1);
+CREATE INDEX IF NOT EXISTS idx_steps_exec_gen
+  ON _premier_steps (execution_id, generation);
+
+ALTER TABLE _premier_compensations ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+UPDATE _premier_compensations
+   SET generation = COALESCE((SELECT active_generation FROM _premier_executions e WHERE e.execution_id = _premier_compensations.execution_id), 1);
+CREATE INDEX IF NOT EXISTS idx_comps_exec_gen
+  ON _premier_compensations (execution_id, generation);
+
+ALTER TABLE _premier_ai_ledger ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
+UPDATE _premier_ai_ledger
+   SET generation = CASE
+     WHEN label = '__prior_generations__' THEN 0
+     ELSE COALESCE((SELECT active_generation FROM _premier_executions e WHERE e.execution_id = _premier_ai_ledger.execution_id), 1)
+   END;
+CREATE INDEX IF NOT EXISTS idx_ai_ledger_exec_gen
+  ON _premier_ai_ledger (execution_id, generation);
+
+ALTER TABLE _premier_executions ADD COLUMN lifetime_steps INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN continuation_window_start_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN continuations_in_window INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN consecutive_zero_step_continuations INTEGER NOT NULL DEFAULT 0;
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;
+export const REAP_CHUNK_LIMIT = 500;
 
 export interface AppSchemaWatermark {
   readonly app: number;
