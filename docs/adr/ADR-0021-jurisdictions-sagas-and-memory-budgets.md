@@ -1,8 +1,8 @@
 # ADR-0021: Jurisdictional Residency (`eu`/`fedramp`), Smart Placement, Saga Compensation & Cold-Start Memory Budgets
 
-> **Status: design document, partly implemented.** In the code: LIFO sagas (`ctx.onRollback`, `_premier_compensations`). `jurisdiction` is a field on the cell config and nothing enforces it; there is no placement guard and no memory budget. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** In the code: LIFO sagas (`ctx.onRollback`, `ctx.step({ compensate, compensateOnAmbiguousTimeout })`, `ctx.continueAsNew(..., { commitCompensations })`, `_premier_compensations`), wired `IsolateMemoryLeaseTable` (8 MiB/DO, 32 MiB/isolate), inline `deflate-raw` + encrypted jurisdictional R2 spillover, fail-closed `jurisdiction` enforcement across runtime (`startExecution` & resume), `resolveJurisdictionalBucket` (`PREMIER_BLOBS_EU`/`PREMIER_BLOBS_FEDRAMP`, zero global fallback), Worker routing (`resolveJurisdiction`), `SealedRef` jurisdiction AAD pinning, and `placement: { mode: "off" }` multi-jurisdiction config synthesis. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
-> **Not in the codebase:** `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Not in the codebase:** `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor`; `ctx.saga` scoped promotion; the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

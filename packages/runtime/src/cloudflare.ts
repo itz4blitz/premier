@@ -4,8 +4,16 @@
 import util from "node:util";
 import { decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
-import { PremierCellRuntime, type CompiledWorkflow, type PremierLifecycleEvent } from "./index.ts";
-import { createR2BlobStore, type CheckpointBlobStore, type R2BucketLike } from "./spillover.ts";
+import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type PremierLifecycleEvent } from "./index.ts";
+import {
+  createR2BlobStore,
+  normalizeJurisdiction,
+  resolveJurisdictionalBucket,
+  type CheckpointBlobStore,
+  type Jurisdiction,
+  type R2BucketLike,
+  type SpilloverEncryptionContext,
+} from "./spillover.ts";
 import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.ts";
 
 /** The W3C traceparent of the request each RPC call arrived in. */
@@ -211,7 +219,7 @@ export interface CloudflareDoStateLike {
   /** The Durable Object's own `ctx.storage`. A ready-made `DoStorageAdapter` is taken as is (tests, other hosts). */
   storage: WorkerdDoStorageLike | DoStorageAdapter;
   /** The Durable Object's id. Its name (or, for an unnamed id, its string form) is what an RPC signature is bound to. */
-  id?: { name?: string; toString(): string };
+  id?: { name?: string; jurisdiction?: string; toString(): string };
   blockConcurrencyWhile<T>(fn: () => Promise<T> | T): Promise<T>;
   acceptWebSocket?(ws: CloudflareWebSocketLike, tags?: string[]): void;
   getWebSockets?(tag?: string): CloudflareWebSocketLike[];
@@ -387,6 +395,20 @@ export interface PremierCellClassOptions {
   r2Prefix?: string;
   spilloverThresholdBytes?: number;
   maxSpilloverBytes?: number;
+  /** Declarative cell jurisdiction (`"global" | "eu" | "fedramp"`). Also read from `state.id.jurisdiction` when present. */
+  jurisdiction?: Jurisdiction;
+  /** Spillover AES-256-GCM encryption context (or factory receiving `env` + resolved jurisdiction/bucket). */
+  spilloverEncryption?:
+    | SpilloverEncryptionContext
+    | ((env: Record<string, unknown>, info: { cellId: string; jurisdiction: Jurisdiction; bucketName: string }) => SpilloverEncryptionContext | undefined);
+  compressCheckpoints?: boolean;
+  pitrSafeMode?: boolean;
+  memoryLeaseTable?: IsolateMemoryLeaseTable;
+  maxExecutionSteps?: number;
+  maxConsecutiveSameLabel?: number;
+  maxSpilledBytesPerExecution?: number;
+  maxExecutionDurationMs?: number;
+  alarmSpinLimit?: number;
   /** As on `PremierCellRuntime`, e.g. `createOtelLifecycleObserver(...)` with `lifecycleEvents: "all"`. */
   onLifecycleEvent?: (event: PremierLifecycleEvent) => void;
   lifecycleEvents?: "failures" | "all";
@@ -476,16 +498,83 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     /** The cell's runtime. The first use creates it: the schema is brought up to date and the alarm set from what storage says is pending. */
     get runtime(): PremierCellRuntime {
       if (!this.#runtime) {
-        const bucket = typeof opts.r2Bucket === "function" ? opts.r2Bucket(this.env) : opts.r2Bucket;
         const cellId = this.state.id?.name ?? this.state.id?.toString() ?? "default";
+        const jurisdiction = normalizeJurisdiction(this.state.id?.jurisdiction ?? opts.jurisdiction);
+        const expectedBucketName =
+          jurisdiction === "eu" ? "PREMIER_BLOBS_EU" : jurisdiction === "fedramp" ? "PREMIER_BLOBS_FEDRAMP" : "PREMIER_BLOBS";
+        const explicitBucket = typeof opts.r2Bucket === "function" ? opts.r2Bucket(this.env) : opts.r2Bucket;
+        const spilloverEncryption =
+          typeof opts.spilloverEncryption === "function"
+            ? opts.spilloverEncryption(this.env, { cellId, jurisdiction, bucketName: expectedBucketName })
+            : opts.spilloverEncryption;
+        if (spilloverEncryption && spilloverEncryption.bucketName !== expectedBucketName) {
+          throw Object.assign(
+            new Error(
+              `PREMIER_E_JURISDICTION_BUCKET_MISMATCH: spilloverEncryption bucketName "${spilloverEncryption.bucketName}" does not match jurisdiction "${jurisdiction}" (expected "${expectedBucketName}")`,
+            ),
+            { code: "PREMIER_E_JURISDICTION_BUCKET_MISMATCH" },
+          );
+        }
+
+        let blobStore: CheckpointBlobStore | undefined = opts.blobStore;
+        if (!blobStore) {
+          if (explicitBucket) {
+            // ADR-0021 §2.2: never allow an explicit global PREMIER_BLOBS binding to be passed into an eu/fedramp cell.
+            if (jurisdiction !== "global" && explicitBucket === this.env.PREMIER_BLOBS && this.env.PREMIER_BLOBS !== this.env[expectedBucketName]) {
+              throw Object.assign(
+                new Error(
+                  `PREMIER_E_JURISDICTION_BUCKET_MISMATCH: jurisdiction "${jurisdiction}" refuses global PREMIER_BLOBS bucket (use "${expectedBucketName}")`,
+                ),
+                { code: "PREMIER_E_JURISDICTION_BUCKET_MISMATCH" },
+              );
+            }
+            blobStore = createR2BlobStore(explicitBucket, {
+              prefix: spilloverEncryption ? "" : (opts.r2Prefix ?? `premier/${cellId}/`),
+              writeOnce: Boolean(spilloverEncryption),
+            });
+          } else if (jurisdiction !== "global") {
+            // ADR-0007/0021 fail-closed jurisdictional bucket resolution: NEVER fall back to global PREMIER_BLOBS!
+            try {
+              const resolved = resolveJurisdictionalBucket(this.env, jurisdiction);
+              blobStore = createR2BlobStore(resolved.bucket, {
+                prefix: spilloverEncryption ? "" : (opts.r2Prefix ?? ""),
+                writeOnce: Boolean(spilloverEncryption),
+              });
+            } catch (missingErr) {
+              // Allow inline checkpoints to run, but fail-closed with PREMIER_E_JURISDICTION_BUCKET_MISSING on any spillover attempt.
+              blobStore = {
+                put: async () => { throw missingErr; },
+                get: async () => { throw missingErr; },
+                delete: async () => { throw missingErr; },
+              };
+            }
+          } else if (this.env.PREMIER_BLOBS && typeof (this.env.PREMIER_BLOBS as R2BucketLike).put === "function") {
+            blobStore = createR2BlobStore(this.env.PREMIER_BLOBS as R2BucketLike, {
+              prefix: spilloverEncryption ? "" : (opts.r2Prefix ?? `premier/${cellId}/`),
+              writeOnce: Boolean(spilloverEncryption),
+            });
+          }
+        }
+
         this.#runtime = new PremierCellRuntime({
           storage: this.#storage,
           clock: this.#clock,
           secrets: { ...this.#secrets },
           maxBudgetNanos: opts.maxBudgetNanos,
-          blobStore: opts.blobStore ?? (bucket ? createR2BlobStore(bucket, { prefix: opts.r2Prefix ?? `premier/${cellId}/` }) : undefined),
+          blobStore,
           spilloverThresholdBytes: opts.spilloverThresholdBytes,
           maxSpilloverBytes: opts.maxSpilloverBytes,
+          spilloverEncryption,
+          compressCheckpoints: opts.compressCheckpoints,
+          pitrSafeMode: opts.pitrSafeMode,
+          doId: cellId,
+          jurisdiction,
+          memoryLeaseTable: opts.memoryLeaseTable,
+          maxExecutionSteps: opts.maxExecutionSteps,
+          maxConsecutiveSameLabel: opts.maxConsecutiveSameLabel,
+          maxSpilledBytesPerExecution: opts.maxSpilledBytesPerExecution,
+          maxExecutionDurationMs: opts.maxExecutionDurationMs,
+          alarmSpinLimit: opts.alarmSpinLimit,
           onLifecycleEvent: opts.onLifecycleEvent,
           lifecycleEvents: opts.lifecycleEvents,
           retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS,
@@ -865,6 +954,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 export interface PremierWorkerHandlerOptions {
   cellBindingName: string;
   resolveCellKey?: (req: Request) => string;
+  /** Resolve jurisdictional routing (`"global" | "eu" | "fedramp"`) so the Worker routes via `ns.jurisdiction(j)` (ADR-0021). */
+  resolveJurisdiction?: (req: Request) => Jurisdiction | undefined;
   rpcKeyRing?: KeyRingOption;
   /** As on the cell class: the largest RPC body read, in bytes (default 1 MiB). */
   maxRpcBodyBytes?: number;
@@ -901,6 +992,7 @@ export function createPremierWorkerHandler(opts: PremierWorkerHandlerOptions) {
       const ns = env[opts.cellBindingName] as {
         idFromName(name: string): unknown;
         get(id: unknown): { fetch(req: Request): Promise<Response> };
+        jurisdiction?(j: string): { idFromName(name: string): unknown; get(id: unknown): { fetch(req: Request): Promise<Response> } };
       } | undefined;
       if (!ns) {
         return new Response(`Missing DO binding "${opts.cellBindingName}"`, { status: 500 });
@@ -917,8 +1009,26 @@ export function createPremierWorkerHandler(opts: PremierWorkerHandlerOptions) {
       if (checked && isRpcPath && !isRpc) return new Response("Not Found", { status: 404 });
       // With a key ring, only a request that goes on to prove it holds the key picks its cell by header.
       const key = opts.resolveCellKey ? opts.resolveCellKey(request) : (((isRpc || !checked) && request.headers.get("x-premier-cell")) || "default");
+      const rawJurisdiction = opts.resolveJurisdiction?.(request);
+      let jurisdiction: Jurisdiction;
+      try {
+        jurisdiction = normalizeJurisdiction(rawJurisdiction);
+      } catch (err) {
+        return rpcResponse(refuse(400, "PREMIER_E_CDE_UNKNOWN_JURISDICTION", (err as Error).message), request, opts.cors);
+      }
       const forward = async (req: Request): Promise<Response> => {
-        const res = await ns.get(ns.idFromName(key)).fetch(req);
+        let targetNs = ns;
+        if (jurisdiction !== "global") {
+          if (typeof ns.jurisdiction !== "function") {
+            return rpcResponse(
+              refuse(500, "PREMIER_E_JURISDICTION_UNSUPPORTED", `DO binding "${opts.cellBindingName}" does not support jurisdiction("${jurisdiction}")`),
+              request,
+              opts.cors,
+            );
+          }
+          targetNs = ns.jurisdiction(jurisdiction);
+        }
+        const res = await targetNs.get(targetNs.idFromName(key)).fetch(req);
         return isRpc ? rpcResponse(res, request, opts.cors) : res;
       };
       if (!checked || !isRpc) return forward(request);

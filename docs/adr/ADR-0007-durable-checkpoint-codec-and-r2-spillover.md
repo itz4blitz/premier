@@ -1,8 +1,8 @@
 # ADR-0007: `Premier-CDE` Deterministic CBOR, Inline Deflate & >512 KiB Multi-Owner R2 Spillover
 
-> **Status: design document, partly implemented.** In the code: the TypeScript codec `@premierdev/cde` (see the status line in [the wire spec](../specs/PREMIER_CDE_WIRE_SPEC.md)). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** In the code: the TypeScript codec `@premierdev/cde` (with inline `deflate-raw` compression `encodeFramed`/`decodeFramed` and streaming `4 MiB` zip-bomb abort `inflateRawBounded`) and encrypted multi-owner R2 spillover (`packages/runtime/src/spillover.ts`: per-blob HKDF-SHA256 + AES-256-GCM + immutable AAD, UUIDv7 keys under `${jurisdiction}/${cellIdHex}/${blobId}`, fail-closed jurisdictional R2 buckets, key-version-isolated `_premier_blob_refs` dedup and strictly monotonic `PENDING → ACTIVE → DELETING` GC). Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
-> **Not in the codebase:** a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premierdev/cde`); checkpoint compression and R2 spillover.
+> **Not in the codebase:** a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premierdev/cde`); upload/media domain refcounting (`ADR-0028`).
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

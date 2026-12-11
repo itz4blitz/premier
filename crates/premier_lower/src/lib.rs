@@ -740,13 +740,24 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
                 // made in this block, and whoever handles the throw prunes the frame.
                 let _ = writeln!(out, "          throw ({expr_js});");
             }
-            CfgTerminator::ContinueAsNew { input_js, .. } => {
+            CfgTerminator::ContinueAsNew {
+                input_js, opts_js, ..
+            } => {
                 let _ = writeln!(out, "          const $ret = ({input_js});");
-                drop_dead(out, "          ", &[]);
-                let _ = writeln!(
-                    out,
-                    "          return {{ kind: \"CONTINUE_AS_NEW\" as const, input: $ret }};"
-                );
+                if let Some(oj) = opts_js {
+                    let _ = writeln!(out, "          const $canOpts = ({oj});");
+                    drop_dead(out, "          ", &[]);
+                    let _ = writeln!(
+                        out,
+                        "          return {{ kind: \"CONTINUE_AS_NEW\" as const, input: $ret, opts: $canOpts }};"
+                    );
+                } else {
+                    drop_dead(out, "          ", &[]);
+                    let _ = writeln!(
+                        out,
+                        "          return {{ kind: \"CONTINUE_AS_NEW\" as const, input: $ret }};"
+                    );
+                }
             }
             CfgTerminator::EndFinally { comp_slot } => {
                 // No continuation: an exception or cancellation is unwinding through here.

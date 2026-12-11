@@ -4,6 +4,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import util from "node:util";
+import { inflateRawSync } from "node:zlib";
 import {
   DurableOp,
   type DurablePromise,
@@ -19,14 +20,22 @@ import { CdeError, decode as cdeDecode, encode as cdeEncode, PROFILES, tagOf } f
 import { ensureRuntimeSchema, type DoStorageAdapter } from "./schema.ts";
 import {
   DEFAULT_MAX_SPILLOVER_BYTES,
+  DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES,
   DEFAULT_SPILLOVER_THRESHOLD_BYTES,
   SPILLOVER_TAG,
   assertValidExecutionId,
+  constantTimeEqual,
   extractSpilloverKey,
   hydrateIfSpilled,
+  isDeflatedEnvelope,
   isSpilloverPointer,
+  normalizeJurisdiction,
   spillIfNeeded,
   type CheckpointBlobStore,
+  type ClaimedBlobMeta,
+  type Jurisdiction,
+  type SpilloverDedupHooks,
+  type SpilloverEncryptionContext,
 } from "./spillover.ts";
 import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.ts";
 
@@ -106,6 +115,8 @@ export interface CompiledWorkflow {
   readonly $kind: "premier.compiled";
   readonly name: string;
   readonly bundleHash: string;
+  /** Declarative workflow config carried from `premier.durable(config, ...)` (e.g. `jurisdiction`). */
+  readonly config?: { readonly name?: string; readonly jurisdiction?: Jurisdiction; readonly [k: string]: unknown };
   /** Equal for two builds exactly when one can resume what the other stored; an execution only runs on a build with the hash it started on. */
   readonly replayPlanHash?: string;
   readonly inputSlot: string | null;
@@ -119,6 +130,7 @@ export interface CompiledWorkflow {
     kind: "RETURN" | "SUSPEND" | "CONTINUE_AS_NEW" | "END_FINALLY";
     value?: unknown;
     input?: unknown;
+    opts?: { commitCompensations?: boolean };
     /** What a `ctx` operation returned: at run time always a DurableOp, which is how compiled code sees it typed. */
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     op?: DurablePromise<any>;
@@ -179,7 +191,56 @@ function reviveError(code: string | undefined, name: string, msg: string, cause?
 // Builds with the same replay hash read each other's frames. A hand-built workflow has none, so any change to it counts.
 const replayHashOf = (wf: CompiledWorkflow): string => wf.replayPlanHash ?? wf.bundleHash;
 
-const decodeSafe = (blob: ArrayLike<number>, maxBytes?: number): unknown => cdeDecode(new Uint8Array(blob), "STORAGE_LOCAL", { resolveError: reviveError, maxBytes });
+const syncInflateBounded = (buf: Uint8Array, maxBytes: number): Uint8Array => {
+  try {
+    return new Uint8Array(inflateRawSync(buf, { maxOutputLength: maxBytes }));
+  } catch (err) {
+    if ((err as { code?: string } | null)?.code === "ERR_BUFFER_TOO_LARGE") {
+      throw new CdeError("DECOMPRESS_LIMIT_EXCEEDED", maxBytes);
+    }
+    throw err;
+  }
+};
+
+const decodeSafe = (blob: ArrayLike<number>, maxBytes?: number): unknown =>
+  cdeDecode(new Uint8Array(blob), "STORAGE_LOCAL", {
+    resolveError: reviveError,
+    inflateRaw: syncInflateBounded,
+    maxBytes,
+    maxDecompressedBytes: maxBytes === undefined ? DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES : Math.max(maxBytes, DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES),
+  });
+
+const AMBIGUOUS_ERROR_CODES = new Set([
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "EPIPE",
+  "ECONNABORTED",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "PREMIER_E_STEP_TIMEOUT",
+]);
+
+function isAmbiguousStepError(err: unknown, aborted?: boolean): boolean {
+  if (aborted) return true;
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: unknown; code?: unknown; ambiguous?: unknown };
+  if (e.ambiguous === true) return true;
+  if (e.name === "TimeoutError" || e.name === "AbortError") return true;
+  if (typeof e.code === "string" && AMBIGUOUS_ERROR_CODES.has(e.code)) return true;
+  return false;
+}
+
+/** Recommended ADR-0015 §2.4 production circuit-breaker limits (pass via spread to `PremierCellRuntime` or `createPremierCellClass`). */
+export const PRODUCTION_CIRCUIT_BREAKERS = Object.freeze({
+  maxExecutionSteps: 1_000,
+  maxConsecutiveSameLabel: 25,
+  maxSpilledBytesPerExecution: 50 * 1024 * 1024,
+  maxExecutionDurationMs: 30 * 86_400_000,
+  alarmSpinLimit: 120,
+});
+
+let defaultDoCounter = 0;
 
 interface RecordedError {
   name: string;
@@ -455,7 +516,15 @@ export interface PremierLifecycleEvent {
   /** "ok" or "error" for an end; the execution's status for `turn_end` and the terminal events. */
   status?: string;
   code?: string;
-  reason?: "compensation_failed" | "turn_attempts_exhausted";
+  reason?:
+    | "compensation_failed"
+    | "turn_attempts_exhausted"
+    | "circuit_breaker_max_steps"
+    | "circuit_breaker_spin_loop"
+    | "circuit_breaker_duration"
+    | "circuit_breaker_spill"
+    | "memory_limit_exceeded"
+    | "alarm_spin_loop";
   error?: { name: string; message: string; code?: string };
 }
 
@@ -485,10 +554,32 @@ export interface PremierCellRuntimeOptions {
   lifecycleEvents?: "failures" | "all";
   /** Where a checkpoint over `spilloverThresholdBytes` goes (an R2 bucket); the SQLite row keeps a Tag 40966 pointer. Without it nothing spills. */
   blobStore?: CheckpointBlobStore;
-  /** Default 1_000_000 bytes. */
+  /** Default 524_288 bytes (512 KiB post-compression, ADR-0007). */
   spilloverThresholdBytes?: number;
   /** The largest checkpoint written or read through the blob store (default 16 MiB). */
   maxSpilloverBytes?: number;
+  /** Enable AES-256-GCM per-blob HKDF encryption + immutable AAD + monotonic `_premier_blob_refs` dedup/GC (ADR-0007 v4). */
+  spilloverEncryption?: SpilloverEncryptionContext;
+  /** Inline `deflate-raw` compression for checkpoints > 4 KiB (default true when `spilloverEncryption` is set, else false). */
+  compressCheckpoints?: boolean;
+  /** Hold deleted `_premier_blob_refs` for 31 days before physical R2 deletion to preserve DO SQLite PITR (default false = 60s). */
+  pitrSafeMode?: boolean;
+  /** Cell identifier used to scope isolate memory leases across co-located Durable Objects (ADR-0015/0021). */
+  doId?: string;
+  /** Cell data-residency jurisdiction (`"global" | "eu" | "fedramp"`). Enforced fail-closed against workflow configs (ADR-0021). */
+  jurisdiction?: Jurisdiction;
+  /** Shared isolate memory lease table (defaults to the module-scoped singleton enforcing 8 MiB/DO and 32 MiB/isolate). */
+  memoryLeaseTable?: IsolateMemoryLeaseTable;
+  /** Per-execution total step circuit breaker (ADR-0015 §2.4, default 1_000; pass `Infinity` for eternal actors). */
+  maxExecutionSteps?: number;
+  /** Consecutive steps with the identical label before tripping the spin-loop breaker (ADR-0015 §2.4, default 25; `Infinity` disables). */
+  maxConsecutiveSameLabel?: number;
+  /** Per-execution cumulative spilled-bytes circuit breaker (ADR-0015 §2.4, default 50 MiB). */
+  maxSpilledBytesPerExecution?: number;
+  /** Per-execution wall-clock lifetime breaker (ADR-0015 §2.4, default 30 days; `Infinity` disables). */
+  maxExecutionDurationMs?: number;
+  /** Max zero-progress alarms within 60 seconds before applying exponential cooldown (ADR-0015 §2.4, default 120). */
+  alarmSpinLimit?: number;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -512,40 +603,113 @@ export function registerCompiledWorkflow(wf: CompiledWorkflow): CompiledWorkflow
   return wf;
 }
 
+export interface MemoryLeaseEntry {
+  readonly doId: string;
+  readonly instanceEpoch: symbol | number;
+  readonly bytes: number;
+  readonly expiresAt: number;
+}
+
+/**
+ * Crash- and concurrency-safe isolate-wide decoded JS heap lease table (ADR-0015 v5, ADR-0021 §2.1).
+ *
+ * - Concurrent operations within the SAME DO `instanceEpoch` stack (sum) their leases instead of evicting each other.
+ * - Leases from a PRIOR `instanceEpoch` of the same `doId` (genuine DO reconstruction after crash/`ctx.abort()`) or
+ *   past `ttlMs` (30s) are evicted automatically.
+ * - Every `acquireLease` returns an idempotent one-shot release function, backed by a `FinalizationRegistry` safety net.
+ */
 export class IsolateMemoryLeaseTable {
   readonly maxPerDoBytes: number;
   readonly maxIsolateBytes: number;
   readonly ttlMs: number;
-  readonly leases = new Map<string, { epoch: number; bytes: number; expiresAt: number }>();
+  readonly leases = new Map<symbol, MemoryLeaseEntry>();
+  readonly #byDoLegacy = new Map<string, symbol[]>();
+  readonly #gc =
+    typeof FinalizationRegistry === "function"
+      ? new FinalizationRegistry<symbol>((token) => {
+          this.leases.delete(token);
+        })
+      : null;
 
   constructor({ maxPerDoBytes = 8 * 1024 * 1024, maxIsolateBytes = 32 * 1024 * 1024, ttlMs = 30_000 } = {}) {
     this.maxPerDoBytes = maxPerDoBytes;
     this.maxIsolateBytes = maxIsolateBytes;
     this.ttlMs = ttlMs;
   }
+
   evictExpired(nowMs: number): void {
-    for (const [id, l] of this.leases) if (l.expiresAt <= nowMs) this.leases.delete(id);
+    for (const [token, l] of this.leases) if (l.expiresAt <= nowMs) this.leases.delete(token);
   }
+
+  /** Evict leases belonging to a previous instance of `doId` (reconstructed after crash/abort). */
+  evictStaleEpoch(doId: string, instanceEpoch: symbol | number): void {
+    for (const [token, l] of this.leases) {
+      if (l.doId === doId && l.instanceEpoch !== instanceEpoch) this.leases.delete(token);
+    }
+  }
+
   totalBytes(): number {
     let sum = 0;
     for (const l of this.leases.values()) sum += l.bytes;
     return sum;
   }
-  acquire(doId: string, epoch: number, bytes: number, nowMs: number): boolean {
+
+  doBytes(doId: string): number {
+    let sum = 0;
+    for (const l of this.leases.values()) if (l.doId === doId) sum += l.bytes;
+    return sum;
+  }
+
+  /**
+   * Acquire a lease for `bytes` decoded heap memory (pass `decompressedBytes * 2` per ADR-0015/0021).
+   * Returns a one-shot idempotent `release()` callback on success, or `null` when DO or isolate budget is full.
+   */
+  acquireLease(doId: string, instanceEpoch: symbol | number, bytes: number, nowMs: number): (() => void) | null {
+    const need = Math.max(0, Math.ceil(bytes));
     this.evictExpired(nowMs);
-    const prev = this.leases.get(doId);
-    const curDo = prev && prev.epoch === epoch ? prev.bytes : 0;
+    this.evictStaleEpoch(doId, instanceEpoch);
+    const curDo = this.doBytes(doId);
+    if (curDo + need > this.maxPerDoBytes) return null;
+    if (this.totalBytes() + need > this.maxIsolateBytes) return null;
+    const token = Symbol(`lease:${doId}`);
+    this.leases.set(token, { doId, instanceEpoch, bytes: need, expiresAt: nowMs + this.ttlMs });
+    let released = false;
+    const handle = () => {
+      if (released) return;
+      released = true;
+      this.leases.delete(token);
+      this.#gc?.unregister(handle);
+    };
+    this.#gc?.register(handle, token, handle);
+    return handle;
+  }
+
+  /** Legacy boolean acquire API (kept for compatibility; stacks concurrent leases for the same epoch). */
+  acquire(doId: string, epoch: number | symbol, bytes: number, nowMs: number): boolean {
+    this.evictExpired(nowMs);
+    this.evictStaleEpoch(doId, epoch);
+    const curDo = this.doBytes(doId);
     if (curDo + bytes > this.maxPerDoBytes) return false;
-    const baseTotal = this.totalBytes() - (prev ? prev.bytes : 0);
-    if (baseTotal + curDo + bytes > this.maxIsolateBytes) return false;
-    this.leases.set(doId, { epoch, bytes: curDo + bytes, expiresAt: nowMs + this.ttlMs });
+    if (this.totalBytes() + bytes > this.maxIsolateBytes) return false;
+    const token = Symbol(`lease:${doId}`);
+    this.leases.set(token, { doId, instanceEpoch: epoch, bytes, expiresAt: nowMs + this.ttlMs });
+    const list = this.#byDoLegacy.get(doId) ?? [];
+    list.push(token);
+    this.#byDoLegacy.set(doId, list);
     return true;
   }
-  release(doId: string, epoch: number): void {
-    const prev = this.leases.get(doId);
-    if (prev && prev.epoch === epoch) this.leases.delete(doId);
+
+  /** Legacy release API: releases all leases for `(doId, epoch)`. */
+  release(doId: string, epoch: number | symbol): void {
+    for (const [token, l] of this.leases) {
+      if (l.doId === doId && l.instanceEpoch === epoch) this.leases.delete(token);
+    }
+    this.#byDoLegacy.delete(doId);
   }
 }
+
+/** Shared module-level memory lease table governing all co-located DOs in the same V8 isolate (8 MiB/DO, 32 MiB/isolate). */
+export const DEFAULT_ISOLATE_MEMORY_LEASE_TABLE = new IsolateMemoryLeaseTable();
 
 export function parseDurationMs(d: string | number): number {
   let ms = Number.NaN;
@@ -676,10 +840,30 @@ export class PremierCellRuntime {
   readonly blobStore?: CheckpointBlobStore;
   readonly spilloverThresholdBytes: number;
   readonly maxSpilloverBytes: number;
+  readonly spilloverEncryption?: SpilloverEncryptionContext;
+  readonly compressCheckpoints: boolean;
+  readonly pitrSafeMode: boolean;
+  readonly doId: string;
+  readonly jurisdiction: Jurisdiction;
+  readonly memoryLeaseTable: IsolateMemoryLeaseTable;
+  readonly instanceEpoch: symbol;
+  readonly maxExecutionSteps: number;
+  readonly maxConsecutiveSameLabel: number;
+  readonly maxSpilledBytesPerExecution: number;
+  readonly maxExecutionDurationMs: number;
+  readonly alarmSpinLimit: number;
+  /** Timestamps of recent zero-progress alarm ticks within the last 60s (ADR-0015 spin-loop breaker). */
+  readonly #zeroProgressAlarmTimes: number[] = [];
+  #alarmCooldownUntilMs = 0;
+  #alarmSpinStreak = 0;
   /** Spilled keys written, per execution, that the next garbage collection decides on. */
   readonly #spilled = new Map<string, Set<string>>();
-  /** Refcount of spilled keys held by in-flight operations (e.g. detached ctx.race losers) that `#collect` must not delete yet. */
+  /** Refcount of spilled keys held by in-flight operations (e.g. detached ctx.race losers or active turns) that `#collect` must not delete yet. */
   readonly #pinnedBlobs = new Map<string, number>();
+  /** Per-execution blob keys pinned during the active turn (released right before `#collect` so concurrent turns cannot reclaim claimed dedup blobs). */
+  readonly #turnPinnedBlobs = new Map<string, string[]>();
+  /** Decoded-heap bytes currently leased by each execution's active turn (distinguishes self-overflow from multi-DO contention). */
+  readonly #execLeaseBytes = new Map<string, number>();
   /** `ctx.onRollback` registrations whose checkpoints must spill (an async write) before they commit, per execution, in call order. */
   readonly #deferredRollbacks = new Map<string, { key: string; name: string; handler: string; captures: Uint8Array | null; args: Uint8Array }[]>();
   readonly #pendingDeletes = new Set<Promise<void>>();
@@ -729,9 +913,25 @@ export class PremierCellRuntime {
     blobStore,
     spilloverThresholdBytes = DEFAULT_SPILLOVER_THRESHOLD_BYTES,
     maxSpilloverBytes = DEFAULT_MAX_SPILLOVER_BYTES,
+    spilloverEncryption,
+    compressCheckpoints,
+    pitrSafeMode = false,
+    doId,
+    jurisdiction = "global",
+    memoryLeaseTable = DEFAULT_ISOLATE_MEMORY_LEASE_TABLE,
+    maxExecutionSteps = Number.POSITIVE_INFINITY,
+    maxConsecutiveSameLabel = Number.POSITIVE_INFINITY,
+    maxSpilledBytesPerExecution = 50 * 1024 * 1024,
+    maxExecutionDurationMs = Number.POSITIVE_INFINITY,
+    alarmSpinLimit = 120,
   }: PremierCellRuntimeOptions) {
     const atLeastOne = (name: string, n: number): number => {
       if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be a finite number of at least 1, got ${n}`);
+      return Math.floor(n);
+    };
+    const atLeastOneOrInf = (name: string, n: number): number => {
+      if (n === Number.POSITIVE_INFINITY) return n;
+      if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be >= 1 or Infinity, got ${n}`);
       return Math.floor(n);
     };
     const nonNegative = (name: string, n: number): number => {
@@ -761,12 +961,38 @@ export class PremierCellRuntime {
     }
     if (!Number.isSafeInteger(maxSpilloverBytes) || maxSpilloverBytes < 4) throw new RangeError(`PremierCellRuntime: maxSpilloverBytes must be a safe integer of at least 4, got ${maxSpilloverBytes}`);
     this.maxSpilloverBytes = maxSpilloverBytes;
+    this.jurisdiction = normalizeJurisdiction(jurisdiction);
+    this.spilloverEncryption = spilloverEncryption;
+    if (spilloverEncryption && normalizeJurisdiction(spilloverEncryption.jurisdiction) !== this.jurisdiction) {
+      throw coded(
+        "PREMIER_E_JURISDICTION_MISMATCH",
+        `spilloverEncryption jurisdiction "${normalizeJurisdiction(spilloverEncryption.jurisdiction)}" does not match cell jurisdiction "${this.jurisdiction}"`,
+      );
+    }
+    this.compressCheckpoints = compressCheckpoints ?? Boolean(spilloverEncryption);
+    this.pitrSafeMode = pitrSafeMode;
+    this.doId = doId ?? `default:${++defaultDoCounter}`;
+    this.memoryLeaseTable = memoryLeaseTable;
+    this.instanceEpoch = Symbol(`premier.do:${this.doId}`);
+    // Clear any stale leases left behind by a prior crashed/evicted instance of this same DO.
+    this.memoryLeaseTable.evictStaleEpoch(this.doId, this.instanceEpoch);
+    this.maxExecutionSteps = atLeastOneOrInf("maxExecutionSteps", maxExecutionSteps);
+    this.maxConsecutiveSameLabel = atLeastOneOrInf("maxConsecutiveSameLabel", maxConsecutiveSameLabel);
+    this.maxSpilledBytesPerExecution = atLeastOneOrInf("maxSpilledBytesPerExecution", maxSpilledBytesPerExecution);
+    this.maxExecutionDurationMs = atLeastOneOrInf("maxExecutionDurationMs", maxExecutionDurationMs);
+    this.alarmSpinLimit = atLeastOne("alarmSpinLimit", alarmSpinLimit);
     ensureRuntimeSchema(this.storage);
   }
 
-  /** Encodes a checkpoint that `#spill` will store: up to maxSpilloverBytes with a blob store, else the row's own cap. */
+  /** Max single-blob raw byte size that can be both written and leased back under the DO/isolate memory cap (ADR-0007/0015). */
+  #effectiveMaxSpillBytes(): number {
+    const leaseRawCap = Math.max(4, Math.floor(Math.min(this.memoryLeaseTable.maxPerDoBytes, this.memoryLeaseTable.maxIsolateBytes) / 2));
+    return Math.min(this.maxSpilloverBytes, leaseRawCap);
+  }
+
+  /** Encodes a checkpoint that `#spill` will store: capped so any written checkpoint can be leased and hydrated back. */
   #enc(v: unknown): Uint8Array {
-    return encodeSafe(v, this.blobStore ? this.maxSpilloverBytes : undefined);
+    return encodeSafe(v, this.blobStore ? this.#effectiveMaxSpillBytes() : undefined);
   }
 
   /** Rejects blobs carrying any secret resolved during this execution's active turn. */
@@ -793,23 +1019,167 @@ export class PremierCellRuntime {
     return decodeSafe(blob, this.blobStore ? this.maxSpilloverBytes : undefined);
   }
 
-  /** `blob` as the row stores it: itself, or a pointer to it in the blob store, written before this returns. */
-  async #spill(executionId: string, blob: Uint8Array): Promise<Uint8Array> {
-    if (!this.blobStore) return blob;
+  #makeBlobDedupHooks(executionId: string): SpilloverDedupHooks {
+    const asU8 = (v: unknown): Uint8Array =>
+      v instanceof Uint8Array ? v : new Uint8Array(v as ArrayBuffer);
+    const pinForTurn = (r2Key: string): void => {
+      this.#pinBlob(r2Key);
+      let list = this.#turnPinnedBlobs.get(executionId);
+      if (!list) this.#turnPinnedBlobs.set(executionId, (list = []));
+      list.push(r2Key);
+    };
+    const claimExistingInTx = (
+      contentHmac: Uint8Array,
+      contentSha256: Uint8Array,
+      kid: number,
+      expectedKeyPrefix: string,
+    ): ClaimedBlobMeta | null => {
+      const row = this.storage.get(
+        `SELECT blob_id, r2_key, content_sha256, compressed_bytes, iv_blob FROM _premier_blob_refs
+          WHERE content_hmac = ? AND kid = ? AND state = 'ACTIVE' LIMIT 1`,
+        [contentHmac, kid],
+      );
+      if (!row) return null;
+      const r2Key = String(row.r2_key);
+      if (!r2Key.startsWith(expectedKeyPrefix)) return null;
+      if (!constantTimeEqual(asU8(row.content_sha256), contentSha256)) return null;
+      const blobId = String(row.blob_id);
+      const updated = this.storage.run(
+        `UPDATE _premier_blob_refs SET workflow_ref_count = workflow_ref_count + 1 WHERE blob_id = ? AND state = 'ACTIVE'`,
+        [blobId],
+      ) as { changes?: number } | undefined;
+      const changes = updated?.changes ?? Number(this.storage.get(`SELECT changes() AS c`)?.c ?? 0);
+      if (changes !== 1) return null;
+      const iv = asU8(row.iv_blob);
+      if (iv.byteLength !== 12) return null;
+      pinForTurn(r2Key);
+      return { blobId, r2Key, compressedBytes: Number(row.compressed_bytes ?? 0), iv, deduplicated: true };
+    };
+    return {
+      claimActiveByHmac: (contentHmac, contentSha256, kid, expectedKeyPrefix) => {
+        let hit: ClaimedBlobMeta | null = null;
+        this.storage.transactionSync(() => {
+          hit = claimExistingInTx(contentHmac, contentSha256, kid, expectedKeyPrefix);
+        });
+        return hit;
+      },
+      recordPending: (entry) => {
+        const leaseUntil = this.clock.now() + 300_000;
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT INTO _premier_blob_refs (
+               blob_id, r2_key, content_hmac, content_sha256, iv_blob, byte_length, compressed_bytes,
+               workflow_ref_count, state, kid, gc_after
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'PENDING', ?, ?)`,
+            [entry.blobId, entry.r2Key, entry.contentHmac, entry.contentSha256, entry.iv, entry.byteLength, entry.compressedBytes, entry.kid, leaseUntil],
+          );
+        });
+      },
+      promoteActive: (entry) => {
+        let result: ClaimedBlobMeta | null = null;
+        this.storage.transactionSync(() => {
+          // Verify our PENDING row was not expired while upload was in flight.
+          const selfRow = this.storage.get(`SELECT state FROM _premier_blob_refs WHERE blob_id = ?`, [entry.blobId]);
+          if (selfRow?.state !== "PENDING") {
+            throw coded("PREMIER_E_SPILLOVER_LEASE_EXPIRED", `PENDING spillover lease expired for blob "${entry.blobId}" before promotion`);
+          }
+          // Concurrent identical spill race: if another writer already promoted an ACTIVE blob for (content_hmac, kid),
+          // adopt the winner atomically and mark our duplicate upload DELETING so P2 reaps it cleanly.
+          const winner = claimExistingInTx(entry.contentHmac, entry.contentSha256, entry.kid, entry.expectedKeyPrefix);
+          if (winner) {
+            this.storage.run(
+              `UPDATE _premier_blob_refs SET state = 'DELETING', gc_after = ? WHERE blob_id = ? AND state = 'PENDING'`,
+              [this.clock.now(), entry.blobId],
+            );
+            result = winner;
+            return;
+          }
+          const promoted = this.storage.run(
+            `UPDATE _premier_blob_refs SET state = 'ACTIVE', workflow_ref_count = workflow_ref_count + 1, byte_length = ?, gc_after = NULL
+              WHERE blob_id = ? AND state = 'PENDING'`,
+            [entry.byteLength, entry.blobId],
+          ) as { changes?: number } | undefined;
+          const changes = promoted?.changes ?? Number(this.storage.get(`SELECT changes() AS c`)?.c ?? 0);
+          if (changes !== 1) {
+            throw coded("PREMIER_E_SPILLOVER_LEASE_EXPIRED", `PENDING spillover lease lost for blob "${entry.blobId}"`);
+          }
+          pinForTurn(entry.r2Key);
+          result = {
+            blobId: entry.blobId,
+            r2Key: entry.r2Key,
+            compressedBytes: entry.compressedBytes,
+            iv: entry.iv,
+            deduplicated: false,
+          };
+        });
+        return result!;
+      },
+    };
+  }
+
+  #unpinTurnBlobs(executionId: string): void {
+    const list = this.#turnPinnedBlobs.get(executionId);
+    if (!list) return;
+    this.#turnPinnedBlobs.delete(executionId);
+    for (const k of list) this.#unpinBlob(k);
+  }
+
+  /** `blob` as the row stores it: inline (compressed if `compressCheckpoints`), or a Tag 40966 pointer to it in the blob store. */
+  async #spill(executionId: string, blob: Uint8Array, bypassSpillBreaker = false): Promise<Uint8Array> {
+    if (!this.blobStore) {
+      if (!this.compressCheckpoints) return blob;
+      return spillIfNeeded(blob, { put: async () => {}, get: async () => null, delete: async () => {} }, {
+        executionId,
+        thresholdBytes: Number.MAX_SAFE_INTEGER,
+        rawThresholdBytes: Number.MAX_SAFE_INTEGER,
+        compress: true,
+        nowMs: this.clock.now(),
+      });
+    }
+    let spilledInfo: { key: string; blobId?: string; rawBytes: number; storedBytes: number; deduplicated: boolean } | undefined;
     const out = await spillIfNeeded(blob, this.blobStore, {
       executionId,
       thresholdBytes: this.spilloverThresholdBytes,
+      rawThresholdBytes: this.compressCheckpoints ? DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES : Number.MAX_SAFE_INTEGER,
+      compress: this.compressCheckpoints,
+      encryption: this.spilloverEncryption,
+      dedup: this.spilloverEncryption ? this.#makeBlobDedupHooks(executionId) : undefined,
+      nowMs: this.clock.now(),
+      // Checked BEFORE any PENDING insert or R2 PUT so tripping the breaker never leaks an ACTIVE blob!
+      onBeforeUpload: bypassSpillBreaker
+        ? undefined
+        : (storedBytes) => {
+            if (!Number.isFinite(this.maxSpilledBytesPerExecution)) return;
+            const row = this.storage.get(`SELECT spilled_bytes FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+            const nextTotal = Number(row?.spilled_bytes ?? 0) + storedBytes;
+            if (nextTotal > this.maxSpilledBytesPerExecution) {
+              throw coded(
+                "PREMIER_E_CIRCUIT_BREAKER_SPILL",
+                `execution "${executionId}" exceeded maxSpilledBytesPerExecution (${nextTotal} > ${this.maxSpilledBytesPerExecution})`,
+              );
+            }
+          },
       onBeforePut: (key) => {
-        this.storage.run(
-          `INSERT OR IGNORE INTO _premier_blobs (blob_key, execution_id, created_at_ms) VALUES (?, ?, ?)`,
-          [key, executionId, this.clock.now()],
-        );
+        if (!this.spilloverEncryption) {
+          this.storage.run(
+            `INSERT OR IGNORE INTO _premier_blobs (blob_key, execution_id, created_at_ms) VALUES (?, ?, ?)`,
+            [key, executionId, this.clock.now()],
+          );
+        }
+      },
+      onSpilled: (info) => {
+        spilledInfo = info;
       },
     });
-    const key = out === blob ? null : extractSpilloverKey(out);
+    const expectedPrefix = this.spilloverEncryption ? undefined : `${executionId}/`;
+    const key = out === blob ? null : extractSpilloverKey(out, expectedPrefix);
     if (key) {
-      // Decided on by the `#collect` that ends this turn: turns of one execution run one at a time, so by then every
-      // transaction of the turn has committed (or failed) and the rows say whether the key is live.
+      if (!bypassSpillBreaker && spilledInfo && !spilledInfo.deduplicated && spilledInfo.storedBytes > 0 && Number.isFinite(this.maxSpilledBytesPerExecution)) {
+        this.storage.run(`UPDATE _premier_executions SET spilled_bytes = spilled_bytes + ? WHERE execution_id = ?`, [
+          spilledInfo.storedBytes,
+          executionId,
+        ]);
+      }
       let set = this.#spilled.get(executionId);
       if (!set) this.#spilled.set(executionId, (set = new Set()));
       set.add(key);
@@ -817,13 +1187,13 @@ export class PremierCellRuntime {
     return out;
   }
 
-  #store(executionId: string, v: unknown, what = "checkpoint"): Promise<Uint8Array> {
-    return this.#spill(executionId, this.#encFor(executionId, v, what));
+  #store(executionId: string, v: unknown, what = "checkpoint", bypassSpillBreaker = false): Promise<Uint8Array> {
+    return this.#spill(executionId, this.#encFor(executionId, v, what), bypassSpillBreaker);
   }
 
-  async #encodePendingComp(executionId: string, comp: PendingComp | null | undefined): Promise<string | null> {
+  async #encodePendingComp(executionId: string, comp: PendingComp | null | undefined, bypassSpillBreaker = false): Promise<string | null> {
     if (!comp) return null;
-    const stored = await this.#store(executionId, comp, "pending completion");
+    const stored = await this.#store(executionId, comp, "pending completion", bypassSpillBreaker);
     return `cde:${base64Of(stored)}`;
   }
 
@@ -834,21 +1204,62 @@ export class PremierCellRuntime {
     return null;
   }
 
-  async #load(executionId: string, blob: ArrayLike<number>): Promise<unknown> {
-    return this.#dec(await this.#hydrate(executionId, blob));
+  /**
+   * Acquire an isolate/DO memory lease for `decompressedBytes * 2` decoded JS heap.
+   * Throws non-transient `PREMIER_E_MEMORY_LIMIT_EXCEEDED` if this execution's own stacked leases exceed the hard DO/isolate cap,
+   * or transient `PREMIER_E_MEMORY_BUDGET_EXCEEDED` if currently contended by other executions or co-located DOs.
+   */
+  #acquireMemoryLease(executionId: string, decompressedBytes: number): () => void {
+    const need = Math.max(0, Math.ceil(decompressedBytes * 2));
+    const selfHeld = this.#execLeaseBytes.get(executionId) ?? 0;
+    if (selfHeld + need > this.memoryLeaseTable.maxPerDoBytes || selfHeld + need > this.memoryLeaseTable.maxIsolateBytes) {
+      throw coded(
+        "PREMIER_E_MEMORY_LIMIT_EXCEEDED",
+        `execution "${executionId}" decoded heap estimate (${selfHeld + need} B) exceeds hard memory cap (DO ${this.memoryLeaseTable.maxPerDoBytes} B, isolate ${this.memoryLeaseTable.maxIsolateBytes} B)`,
+      );
+    }
+    const rawRelease = this.memoryLeaseTable.acquireLease(this.doId, this.instanceEpoch, need, this.clock.now());
+    if (!rawRelease) {
+      throw coded(
+        "PREMIER_E_MEMORY_BUDGET_EXCEEDED",
+        `isolate/DO memory lease exhausted (${this.memoryLeaseTable.doBytes(this.doId)}/${this.memoryLeaseTable.maxPerDoBytes} DO B, ${this.memoryLeaseTable.totalBytes()}/${this.memoryLeaseTable.maxIsolateBytes} isolate B)`,
+      );
+    }
+    this.#execLeaseBytes.set(executionId, selfHeld + need);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      rawRelease();
+      const cur = (this.#execLeaseBytes.get(executionId) ?? need) - need;
+      if (cur <= 0) this.#execLeaseBytes.delete(executionId);
+      else this.#execLeaseBytes.set(executionId, cur);
+    };
   }
 
-  /** A row's pointer may only name a blob of its own execution. */
+  async #load(executionId: string, blob: ArrayLike<number>): Promise<unknown> {
+    const raw = await this.#hydrate(executionId, blob);
+    const release = this.#acquireMemoryLease(executionId, raw.byteLength);
+    try {
+      return this.#dec(raw);
+    } finally {
+      release();
+    }
+  }
+
+  /** A row's pointer may only name a blob of its own execution (or own cell/jurisdiction when encrypted). */
   #hydrate(executionId: string, blob: ArrayLike<number>): Promise<Uint8Array> {
-    return hydrateIfSpilled(new Uint8Array(blob), this.blobStore, this.maxSpilloverBytes, `${executionId}/`);
+    const expectedPrefix = this.spilloverEncryption ? undefined : `${executionId}/`;
+    return hydrateIfSpilled(new Uint8Array(blob), this.blobStore, this.maxSpilloverBytes, expectedPrefix, this.spilloverEncryption);
   }
 
   /** Blob-store keys the execution's rows point to now. Only pointer rows (short, spillover flag set) are read. */
   #spillRefs(executionId: string): Set<string> {
     const keys = new Set<string>();
     if (!this.blobStore) return keys;
-    // Not bounded by length: a pointer's size grows with its execution id.
-    const ptr = (col: string) => `hex(substr(${col}, 1, 4)) = '50430102'`;
+    // Match both FLAG_SPILLOVER (0x02) and FLAG_SPILLOVER | FLAG_CYCLES (0x06).
+    const ptr = (col: string) => `hex(substr(${col}, 1, 4)) IN ('50430102', '50430106')`;
+    const expectedPrefix = this.spilloverEncryption ? undefined : `${executionId}/`;
     const rows = this.storage.all(
       `SELECT slots_cde AS b FROM _premier_fibers WHERE execution_id = ? AND ${ptr("slots_cde")}
        UNION ALL SELECT result_cde FROM _premier_steps WHERE execution_id = ? AND ${ptr("result_cde")}
@@ -858,22 +1269,85 @@ export class PremierCellRuntime {
       [executionId, executionId, executionId, executionId, executionId],
     );
     for (const r of rows) {
-      const k = extractSpilloverKey(r.b as ArrayLike<number>, `${executionId}/`);
+      const k = extractSpilloverKey(r.b as ArrayLike<number>, expectedPrefix);
       if (k) keys.add(k);
     }
+    // Base64 of 50 43 01 02 starts with UEMBA; base64 of 50 43 01 06 (FLAG_SPILLOVER|FLAG_CYCLES) starts with UEMBB.
     const compRows = this.storage.all(
-      `SELECT pending_comp FROM _premier_fibers WHERE execution_id = ? AND pending_comp LIKE 'cde:UEMBA%'`,
+      `SELECT pending_comp FROM _premier_fibers WHERE execution_id = ? AND (pending_comp LIKE 'cde:UEMBA%' OR pending_comp LIKE 'cde:UEMBB%')`,
       [executionId],
     );
     for (const r of compRows) {
       try {
-        const k = extractSpilloverKey(fromBase64(String(r.pending_comp).slice(4)), `${executionId}/`);
+        const k = extractSpilloverKey(fromBase64(String(r.pending_comp).slice(4)), expectedPrefix);
         if (k) keys.add(k);
       } catch {
         // ignore malformed pending_comp
       }
     }
     return keys;
+  }
+
+  /** All spillover keys referenced anywhere in this Cell (used for multi-execution dedup refcount reconciliation). */
+  #allCellSpillRefs(): Map<string, number> {
+    const counts = new Map<string, number>();
+    if (!this.blobStore) return counts;
+    const ptr = (col: string) => `hex(substr(${col}, 1, 4)) IN ('50430102', '50430106')`;
+    const rows = this.storage.all(
+      `SELECT slots_cde AS b FROM _premier_fibers WHERE ${ptr("slots_cde")}
+       UNION ALL SELECT result_cde FROM _premier_steps WHERE ${ptr("result_cde")}
+       UNION ALL SELECT result_cde FROM _premier_executions WHERE ${ptr("result_cde")}
+       UNION ALL SELECT args_cde FROM _premier_compensations WHERE ${ptr("args_cde")}
+       UNION ALL SELECT captures_cde FROM _premier_compensations WHERE ${ptr("captures_cde")}`,
+    );
+    for (const r of rows) {
+      const k = extractSpilloverKey(r.b as ArrayLike<number>, undefined);
+      if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const compRows = this.storage.all(
+      `SELECT pending_comp FROM _premier_fibers WHERE pending_comp LIKE 'cde:UEMBA%' OR pending_comp LIKE 'cde:UEMBB%'`,
+    );
+    for (const r of compRows) {
+      try {
+        const k = extractSpilloverKey(fromBase64(String(r.pending_comp).slice(4)), undefined);
+        if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+      } catch {
+        // ignore malformed pending_comp
+      }
+    }
+    return counts;
+  }
+
+  /** Reconcile `_premier_blob_refs` workflow_ref_count for keys that may have been released; strictly monotonic ACTIVE -> DELETING. */
+  #releaseEncryptedBlobRefs(keys: Iterable<string>): void {
+    const list = [...new Set(keys)];
+    if (!list.length) return;
+    const cellCounts = this.#allCellSpillRefs();
+    const now = this.clock.now();
+    const gcFloorMs = this.pitrSafeMode ? 31 * 86_400_000 : 60_000;
+    this.storage.transactionSync(() => {
+      for (const r2Key of list) {
+        if ((this.#pinnedBlobs.get(r2Key) ?? 0) > 0) continue;
+        const row = this.storage.get(
+          `SELECT blob_id, state FROM _premier_blob_refs WHERE r2_key = ? AND state = 'ACTIVE' LIMIT 1`,
+          [r2Key],
+        );
+        if (!row) continue;
+        const liveRefs = cellCounts.get(r2Key) ?? 0;
+        if (liveRefs === 0) {
+          // Strictly monotonic terminal transition: DELETING can NEVER transition back to ACTIVE (ADR-0007 v5).
+          this.storage.run(
+            `UPDATE _premier_blob_refs SET workflow_ref_count = 0, state = 'DELETING', gc_after = ? WHERE blob_id = ? AND state = 'ACTIVE'`,
+            [now + gcFloorMs, String(row.blob_id)],
+          );
+        } else {
+          this.storage.run(
+            `UPDATE _premier_blob_refs SET workflow_ref_count = ? WHERE blob_id = ? AND state = 'ACTIVE'`,
+            [liveRefs, String(row.blob_id)],
+          );
+        }
+      }
+    });
   }
 
   #pinBlob(key: string): void {
@@ -894,12 +1368,17 @@ export class PremierCellRuntime {
       .all(`SELECT blob_key FROM _premier_blobs WHERE execution_id = ?`, [executionId])
       .map((r) => String(r.blob_key));
     const live = this.#spillRefs(executionId);
+    const toReleaseEncrypted: string[] = [];
     for (const k of new Set([...candidates, ...(written ?? []), ...ledgerKeys])) {
       // A detached ctx.race loser may still be running with this key before committing its compensation row.
       if ((this.#pinnedBlobs.get(k) ?? 0) > 0) continue;
       written?.delete(k);
-      if (!live.has(k)) this.#deleteBlob(k);
+      if (!live.has(k)) {
+        if (this.spilloverEncryption) toReleaseEncrypted.push(k);
+        else this.#deleteBlob(k);
+      }
     }
+    if (toReleaseEncrypted.length) this.#releaseEncryptedBlobRefs(toReleaseEncrypted);
     if (written && !written.size) this.#spilled.delete(executionId);
     await this.flushPendingDeletions();
   }
@@ -939,14 +1418,13 @@ export class PremierCellRuntime {
     }
   }
 
-  /** Reaps orphaned blobs in `_premier_blobs` whose execution was pruned or whose row was never committed (crash between put and commit). */
+  /** Reaps orphaned blobs in `_premier_blobs` and due `PENDING`/`DELETING` rows in `_premier_blob_refs` (ADR-0007 P2 GC). */
   async #reapOrphanBlobs(limit = 64): Promise<void> {
     if (!this.blobStore) return;
     const rows = this.storage.all(
       `SELECT blob_key, execution_id FROM _premier_blobs ORDER BY created_at_ms, blob_key LIMIT ?`,
       [limit],
     );
-    if (!rows.length) return;
     const liveByExec = new Map<string, Set<string>>();
     for (const r of rows) {
       const key = String(r.blob_key);
@@ -958,6 +1436,57 @@ export class PremierCellRuntime {
         liveByExec.set(execId, live);
       }
       if (!live.has(key)) this.#deleteBlob(key);
+    }
+
+    // ADR-0007 §2.2 P2 Housekeeping: expire stale PENDING crash orphans, self-heal crashed ACTIVE orphans,
+    // and physically delete due DELETING blobs.
+    const now = this.clock.now();
+    const expiredPending = this.storage.all(
+      `SELECT blob_id FROM _premier_blob_refs WHERE state = 'PENDING' AND gc_after IS NOT NULL AND gc_after <= ? LIMIT ?`,
+      [now, limit],
+    );
+    if (expiredPending.length) {
+      this.storage.transactionSync(() => {
+        for (const r of expiredPending) {
+          this.storage.run(`UPDATE _premier_blob_refs SET state = 'DELETING', gc_after = ? WHERE blob_id = ? AND state = 'PENDING'`, [now, String(r.blob_id)]);
+        }
+      });
+    }
+    // Self-heal crash between promoteActive and referencing row commit: when no turns are active, any unpinned ACTIVE
+    // blob with zero committed references transitions monotonically to DELETING.
+    if (this.spilloverEncryption && this.#turnQueues.size === 0) {
+      const activeRows = this.storage.all(`SELECT blob_id, r2_key FROM _premier_blob_refs WHERE state = 'ACTIVE' LIMIT ?`, [limit]);
+      if (activeRows.length) {
+        const cellCounts = this.#allCellSpillRefs();
+        const gcFloorMs = this.pitrSafeMode ? 31 * 86_400_000 : 60_000;
+        this.storage.transactionSync(() => {
+          for (const r of activeRows) {
+            const r2Key = String(r.r2_key);
+            if ((this.#pinnedBlobs.get(r2Key) ?? 0) > 0) continue;
+            if ((cellCounts.get(r2Key) ?? 0) === 0) {
+              this.storage.run(
+                `UPDATE _premier_blob_refs SET workflow_ref_count = 0, state = 'DELETING', gc_after = ? WHERE blob_id = ? AND state = 'ACTIVE'`,
+                [now + gcFloorMs, String(r.blob_id)],
+              );
+            }
+          }
+        });
+      }
+    }
+    const dueDeleting = this.storage.all(
+      `SELECT blob_id, r2_key FROM _premier_blob_refs WHERE state = 'DELETING' AND gc_after IS NOT NULL AND gc_after <= ? ORDER BY gc_after ASC LIMIT ?`,
+      [now, limit],
+    );
+    for (const r of dueDeleting) {
+      const blobId = String(r.blob_id);
+      const r2Key = String(r.r2_key);
+      if ((this.#pinnedBlobs.get(r2Key) ?? 0) > 0) continue;
+      try {
+        await this.blobStore.delete(r2Key);
+        this.storage.run(`DELETE FROM _premier_blob_refs WHERE blob_id = ? AND state = 'DELETING'`, [blobId]);
+      } catch (err) {
+        console.error(`Premier: failed to delete expired _premier_blob_refs "${r2Key}"`, err);
+      }
     }
     await this.flushPendingDeletions();
   }
@@ -1079,6 +1608,16 @@ export class PremierCellRuntime {
   /** `traceparent`: the W3C trace context the execution reports under; a malformed or missing one starts a new trace. */
   startExecution(executionId: string, compiledWorkflow: CompiledWorkflow, input: unknown, opts: { traceparent?: string | null } = {}): void {
     assertValidExecutionId(executionId);
+    // ADR-0021 §2.2: fail-closed jurisdictional residency enforcement against workflow config.
+    if (compiledWorkflow.config?.jurisdiction !== undefined) {
+      const wfJurisdiction = normalizeJurisdiction(compiledWorkflow.config.jurisdiction);
+      if (wfJurisdiction !== this.jurisdiction) {
+        throw coded(
+          "PREMIER_E_JURISDICTION_MISMATCH",
+          `workflow "${compiledWorkflow.name}" requires jurisdiction "${wfJurisdiction}", but this cell is running in "${this.jurisdiction}"`,
+        );
+      }
+    }
     // Stored in its canonical version-00 form whatever version or extra fields the caller's header had.
     const traceparent = formatTraceparent(parseTraceparent(opts.traceparent) ?? createTraceContext());
     // Kept beside earlier builds: a run still draining on v1 must not lose its build because v2 started.
@@ -1093,9 +1632,9 @@ export class PremierCellRuntime {
         throw coded("PREMIER_E_EXECUTION_EXISTS", `an execution with id "${executionId}" already exists in this cell`);
       }
       this.storage.run(
-        `INSERT INTO _premier_executions (execution_id, durable_name, bundle_hash, replay_plan_hash, status, active_generation, wake_count, created_at_ms, updated_at_ms, traceparent)
-         VALUES (?, ?, ?, ?, 'RUNNING', 1, 0, ?, ?, ?)`,
-        [executionId, compiledWorkflow.name, compiledWorkflow.bundleHash, replayHashOf(compiledWorkflow), now, now, traceparent],
+        `INSERT INTO _premier_executions (execution_id, durable_name, bundle_hash, replay_plan_hash, status, active_generation, wake_count, created_at_ms, updated_at_ms, traceparent, jurisdiction, generation_started_at_ms)
+         VALUES (?, ?, ?, ?, 'RUNNING', 1, 0, ?, ?, ?, ?, ?)`,
+        [executionId, compiledWorkflow.name, compiledWorkflow.bundleHash, replayHashOf(compiledWorkflow), now, now, traceparent, this.jurisdiction, now],
       );
       this.storage.run(
         `INSERT INTO _premier_fibers (fiber_id, execution_id, status, pc, loop_iter, rng_seq, fencing_token, slots_cde)
@@ -1377,7 +1916,11 @@ export class PremierCellRuntime {
       this.#spilled.delete(id);
       this.#deferredRollbacks.delete(id);
     }
-    for (const k of new Set(blobs)) if ((this.#pinnedBlobs.get(k) ?? 0) === 0) this.#deleteBlob(k);
+    if (this.spilloverEncryption) {
+      this.#releaseEncryptedBlobRefs(blobs);
+    } else {
+      for (const k of new Set(blobs)) if ((this.#pinnedBlobs.get(k) ?? 0) === 0) this.#deleteBlob(k);
+    }
     return ids.length;
   }
 
@@ -1395,10 +1938,12 @@ export class PremierCellRuntime {
   }
 
   async #hydrateState(state: ExecutionSnapshot | null): Promise<ExecutionSnapshot | null> {
-    if (!state || tagOf(state.result)?.[0] !== SPILLOVER_TAG) return state;
+    if (!state) return null;
     const row = this.storage.get(`SELECT result_cde FROM _premier_executions WHERE execution_id = ?`, [state.executionId]);
-    if (!row?.result_cde) return null;
-    return { ...state, result: await this.#load(state.executionId, row.result_cde as ArrayLike<number>) };
+    if (!row?.result_cde) return state;
+    const raw = row.result_cde as ArrayLike<number>;
+    if (tagOf(state.result)?.[0] !== SPILLOVER_TAG && !isDeflatedEnvelope(raw)) return state;
+    return { ...state, result: await this.#load(state.executionId, raw) };
   }
 
   getExecutionState(executionId: string): ExecutionSnapshot | null {
@@ -1457,11 +2002,13 @@ export class PremierCellRuntime {
               this.#emit(`execution_${state.status.toLowerCase()}` as PremierLifecycleEventType, executionId, { durationMs, status: state.status, ...(state.error ? { error: { name: String(state.error.name ?? "Error"), message: String(state.error.message ?? ""), code: state.error.code }, code: state.error.code } : {}) });
             }
             this.#turnMeta.delete(executionId);
+            this.#unpinTurnBlobs(executionId);
             await this.#collect(executionId, refs);
             return state;
           },
           async (err) => {
             // An injected crash is the process dying: nothing runs after it. Any other failed turn still frees what it spilled.
+            this.#unpinTurnBlobs(executionId);
             if (!isCrash(err)) {
               const errCode = codeOf(err);
               this.#emit("turn_end", executionId, { durationMs: performance.now() - started, status: "error", code: errCode == null ? undefined : this.#scrub(String(errCode)) });
@@ -1489,7 +2036,17 @@ export class PremierCellRuntime {
           },
           (err) => {
             if (!isCrash(err)) {
-              this.#turnFailed(executionId, err);
+              if (codeOf(err) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") {
+                // Transient isolate/DO memory pressure (ADR-0015/0021): defer with 250-1000 ms jitter without counting as a turn failure.
+                const jitter = 250 + Math.floor(Math.random() * 750);
+                this.storage.run(`UPDATE _premier_executions SET retry_at_ms = ? WHERE execution_id = ? AND status = 'RUNNING'`, [
+                  this.clock.now() + jitter,
+                  executionId,
+                ]);
+                this.#yielded.add(executionId);
+              } else {
+                this.#turnFailed(executionId, err);
+              }
               this.syncAlarm();
             }
             throw err;
@@ -1573,6 +2130,16 @@ export class PremierCellRuntime {
         const reapAt = now + 60_000;
         at = at === null ? reapAt : Math.min(at, reapAt);
       }
+      const nextBlobGc = this.storage.get(
+        `SELECT MIN(gc_after) AS t FROM _premier_blob_refs WHERE state IN ('PENDING', 'DELETING') AND gc_after IS NOT NULL`,
+      )?.t;
+      if (nextBlobGc != null) {
+        const gcAt = Number(nextBlobGc);
+        at = at === null ? gcAt : Math.min(at, gcAt);
+      }
+    }
+    if (this.#alarmCooldownUntilMs > now && at !== null && at < this.#alarmCooldownUntilMs) {
+      at = this.#alarmCooldownUntilMs;
     }
     if (at === null) this.storage.deleteAlarm?.();
     else this.storage.setAlarm(at);
@@ -1591,6 +2158,13 @@ export class PremierCellRuntime {
    * others; `#turnFailed` says when it is tried again. One that yields at `maxStepsPerTurn` waits for the next alarm.
    */
   async alarm(): Promise<number> {
+    const alarmStartNow = this.clock.now();
+    // ADR-0015 §2.4: Alarm spin-loop cooldown guard.
+    if (this.#alarmCooldownUntilMs > alarmStartNow) {
+      this.syncAlarm();
+      await this.flushAlarms();
+      return 0;
+    }
     const running = new Set<Promise<void>>();
     /** Yielded during this alarm: due again at once, but left to the next alarm so this one ends. */
     const deferred = new Set<string>();
@@ -1599,6 +2173,7 @@ export class PremierCellRuntime {
     const mine = new Set<string>();
     let active = 0;
     let driven = 0;
+    let progressed = 0;
     let crashed: unknown;
     const max = this.maxConcurrentAlarmTurns;
     const candidate = (id: string): boolean => !this.#turnQueues.has(id) && !deferred.has(id);
@@ -1612,11 +2187,17 @@ export class PremierCellRuntime {
       const turn: Promise<void> = this.driveTurn(id)
         .then(
           () => {
+            progressed++;
             if (this.#yielded.delete(id)) deferred.add(id);
           },
           (err) => {
             if (isCrash(err)) crashed ??= err;
-            else console.error(`Premier alarm: execution "${id}" could not be driven`, err);
+            else if (codeOf(err) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") {
+              // Defer ONLY this contended execution so smaller due executions can still run in this alarm tick.
+              deferred.add(id);
+            } else {
+              console.error(`Premier alarm: execution "${id}" could not be driven`, err);
+            }
           },
         )
         .finally(() => {
@@ -1666,6 +2247,30 @@ export class PremierCellRuntime {
     if (crashed) throw crashed;
     if (this.retentionMs > 0) this.pruneTerminalExecutions(this.clock.now() - this.retentionMs);
     if (this.blobStore) await this.#reapOrphanBlobs();
+
+    // ADR-0015 §2.4: Track zero-progress alarms inside a 60s sliding window; trip exponential cooldown (1s..5m) if exceeded.
+    const finishNow = this.clock.now();
+    if (progressed === 0) {
+      this.#zeroProgressAlarmTimes.push(finishNow);
+      const cutoff = finishNow - 60_000;
+      while (this.#zeroProgressAlarmTimes.length && this.#zeroProgressAlarmTimes[0] < cutoff) {
+        this.#zeroProgressAlarmTimes.shift();
+      }
+      if (this.#zeroProgressAlarmTimes.length > this.alarmSpinLimit) {
+        const cooldownMs = Math.min(1_000 * 2 ** this.#alarmSpinStreak, 300_000);
+        this.#alarmSpinStreak++;
+        this.#alarmCooldownUntilMs = finishNow + cooldownMs;
+        this.#emit("dead_letter", this.doId, {
+          reason: "alarm_spin_loop",
+          code: "PREMIER_E_CIRCUIT_BREAKER_ALARM_SPIN",
+          status: "COOLDOWN",
+        });
+      }
+    } else {
+      this.#alarmSpinStreak = 0;
+      this.#alarmCooldownUntilMs = 0;
+    }
+
     this.syncAlarm();
     await this.flushAlarms();
     return driven;
@@ -1884,9 +2489,64 @@ export class PremierCellRuntime {
         continue;
       }
 
+      // ADR-0021 §2.2: fail-closed jurisdiction enforcement on resume too (prevents resuming an EU execution on a global cell).
+      if (exec.jurisdiction != null && normalizeJurisdiction(String(exec.jurisdiction)) !== this.jurisdiction) {
+        this.#block(
+          executionId,
+          "JurisdictionMismatchError",
+          "PREMIER_E_JURISDICTION_MISMATCH",
+          `execution "${executionId}" belongs to jurisdiction "${String(exec.jurisdiction)}", which does not match this cell's jurisdiction "${this.jurisdiction}"`,
+        );
+        return this.getExecutionState(executionId);
+      }
+
+      // ADR-0015 §2.4: Execution generation duration circuit breaker (reset by continueAsNew for eternal actors).
+      const genStartedAt = Number(exec.generation_started_at_ms ?? exec.created_at_ms);
+      if (
+        Number.isFinite(this.maxExecutionDurationMs) &&
+        fib.status !== "CANCELLING" &&
+        fib.pending_comp !== "CANCEL" &&
+        this.clock.now() - genStartedAt > this.maxExecutionDurationMs
+      ) {
+        const recorded: RecordedError = {
+          name: "CircuitBreakerError",
+          code: "PREMIER_E_CIRCUIT_BREAKER_DURATION",
+          message: `PREMIER_E_CIRCUIT_BREAKER_DURATION: execution "${executionId}" exceeded maxExecutionDurationMs (${this.maxExecutionDurationMs}ms)`,
+        };
+        this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
+        this.#emit("dead_letter", executionId, { reason: "circuit_breaker_duration", code: recorded.code, error: recorded });
+        continue;
+      }
+
       const slotsRaw = await this.#hydrate(executionId, fib.slots_cde as ArrayLike<number>);
+      let releaseSlotsLease: () => void;
+      try {
+        releaseSlotsLease = this.#acquireMemoryLease(executionId, slotsRaw.byteLength);
+      } catch (err) {
+        if (codeOf(err) === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
+          const e = err as Error & { code: string };
+          const recorded: RecordedError = { name: e.name, code: e.code, message: e.message };
+          this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
+          this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: e.code, error: recorded });
+          continue;
+        }
+        throw err;
+      }
+      try {
       const slots = this.#dec(slotsRaw) as Record<string, unknown>;
-      const pendingCompRaw = await this.#decodePendingComp(executionId, fib.pending_comp);
+      let pendingCompRaw: PendingComp | null;
+      try {
+        pendingCompRaw = await this.#decodePendingComp(executionId, fib.pending_comp);
+      } catch (err) {
+        if (codeOf(err) === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
+          const e = err as Error & { code: string };
+          const recorded: RecordedError = { name: e.name, code: e.code, message: e.message };
+          this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
+          this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: e.code, error: recorded });
+          continue;
+        }
+        throw err;
+      }
       const frame: CompiledFrame = {
         $pc: Number(fib.pc),
         $loop: Number(fib.loop_iter),
@@ -2024,8 +2684,8 @@ export class PremierCellRuntime {
             }
             frame.$comp = comp;
             frame.$pc = outerRegion.finally_pc;
-            const compEncoded = await this.#encodePendingComp(executionId, comp);
-            const slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
+            const compEncoded = await this.#encodePendingComp(executionId, comp, true);
+            const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
             this.storage.transactionSync(() => {
               if (this.#isCancelling(executionId)) return;
               this.storage.run(
@@ -2039,8 +2699,8 @@ export class PremierCellRuntime {
 
         if (comp && comp.t === 1) {
           // Pending `return v` from inside try/catch completes now after all enclosing finally blocks!
-          const resultBlob = await this.#store(executionId, comp.v, "workflow return");
-          const slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
+          const resultBlob = await this.#store(executionId, comp.v, "workflow return", true);
+          const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
           let racedCancel = false;
           this.storage.transactionSync(() => {
             if (this.#isCancelling(executionId)) {
@@ -2064,7 +2724,7 @@ export class PremierCellRuntime {
         } else if (currentRegion) {
           frame.$pc = currentRegion.after_finally_pc;
         }
-        const slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
+        const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
         this.storage.transactionSync(() => {
           if (this.#isCancelling(executionId)) return;
           this.storage.run(
@@ -2075,9 +2735,38 @@ export class PremierCellRuntime {
         continue;
       }
 
+      const handleBreakerOrMemLimit = async (err: unknown): Promise<boolean> => {
+        const c = codeOf(err);
+        if (c === "PREMIER_E_CIRCUIT_BREAKER_SPILL") {
+          const breaker = err as Error & { code: string };
+          this.#emit("dead_letter", executionId, {
+            reason: "circuit_breaker_spill",
+            code: breaker.code,
+            error: { name: breaker.name, message: breaker.message, code: breaker.code },
+          });
+          await this.#unwind(executionId, wf, frame, { t: 2, error: breaker });
+          return true;
+        }
+        if (c === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
+          const memErr = err as Error & { code: string };
+          const recorded: RecordedError = { name: memErr.name, code: memErr.code, message: memErr.message };
+          this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
+          this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: memErr.code, error: recorded });
+          return true;
+        }
+        return false;
+      };
+
       if (outcome.kind === "RETURN") {
-        const resultBlob = await this.#store(executionId, outcome.value, "workflow return");
-        const slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
+        let resultBlob: Uint8Array;
+        let slotsBlob: Uint8Array;
+        try {
+          resultBlob = await this.#store(executionId, outcome.value, "workflow return");
+          slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
+        } catch (err) {
+          if (await handleBreakerOrMemLimit(err)) continue;
+          throw err;
+        }
         let racedCancel = false;
         this.storage.transactionSync(() => {
           if (this.#isCancelling(executionId)) {
@@ -2098,7 +2787,13 @@ export class PremierCellRuntime {
       }
 
       if (outcome.kind === "CONTINUE_AS_NEW") {
-        const canRes = await this.#continueAsNew(executionId, wf, frame, activeGen, outcome.input);
+        let canRes: { ok: true } | { ok: false; error: Error };
+        try {
+          canRes = await this.#continueAsNew(executionId, wf, frame, activeGen, outcome.input, outcome.opts);
+        } catch (err) {
+          if (await handleBreakerOrMemLimit(err)) continue;
+          throw err;
+        }
         if (!canRes.ok) {
           await this.#unwind(executionId, wf, frame, { t: 2, error: canRes.error });
         }
@@ -2110,19 +2805,63 @@ export class PremierCellRuntime {
         if (!(op instanceof DurableOp)) {
           throw new PremierUncompiledFrameError(`Expected cold DurableOp at PC ${frame.$pc}`);
         }
-        const suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal);
+        // ADR-0015 §2.4: Per-execution total steps & consecutive identical step-label spin-loop circuit breakers.
+        // Skip re-counting when re-entering an already-running step on retry backoff!
+        const isRetryReentry = fib.wait_kind === "Retry";
+        if (!isRetryReentry && op.kind !== "now" && op.kind !== "continueAsNew") {
+          const curTotal = Number(exec.total_steps ?? 0) + 1;
+          if (curTotal > this.maxExecutionSteps) {
+            const breakerErr = coded(
+              "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS",
+              `execution "${executionId}" exceeded maxExecutionSteps (${this.maxExecutionSteps})`,
+            );
+            this.#emit("dead_letter", executionId, { reason: "circuit_breaker_max_steps", code: breakerErr.code, error: { name: breakerErr.name, message: breakerErr.message, code: breakerErr.code } });
+            await this.#unwind(executionId, wf, frame, { t: 2, error: breakerErr });
+            continue;
+          }
+          const rawLabel = (op.payload as { label?: unknown } | null)?.label;
+          const labelKey = typeof rawLabel === "string" && rawLabel.length > 0 ? `${op.kind}:${rawLabel}` : null;
+          const prevLabel = exec.last_step_label != null ? String(exec.last_step_label) : null;
+          const nextConsecutive = labelKey !== null && labelKey === prevLabel ? Number(exec.consecutive_same_label ?? 0) + 1 : labelKey !== null ? 1 : 0;
+          if (labelKey !== null && nextConsecutive > this.maxConsecutiveSameLabel) {
+            const spinErr = coded(
+              "PREMIER_E_CIRCUIT_BREAKER_SPIN_LOOP",
+              `execution "${executionId}" executed "${rawLabel}" ${nextConsecutive} times consecutively (limit ${this.maxConsecutiveSameLabel})`,
+            );
+            this.#emit("dead_letter", executionId, { reason: "circuit_breaker_spin_loop", code: spinErr.code, error: { name: spinErr.name, message: spinErr.message, code: spinErr.code } });
+            await this.#unwind(executionId, wf, frame, { t: 2, error: spinErr });
+            continue;
+          }
+          this.storage.run(
+            `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ? WHERE execution_id = ?`,
+            [curTotal, labelKey, nextConsecutive, executionId],
+          );
+        }
+        let suspendResult: OpResult;
+        try {
+          suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal);
+        } catch (err) {
+          if (await handleBreakerOrMemLimit(err)) continue;
+          throw err;
+        }
         if (suspendResult.parked) return this.getExecutionState(executionId);
         if (suspendResult.continuedAsNew) continue;
         if (suspendResult.threw) {
           await this.#unwind(executionId, wf, frame, { t: 2, error: suspendResult.error });
           continue;
         }
-        const compEncoded = await this.#encodePendingComp(executionId, frame.$comp);
+        let compEncoded: string | null;
         let value = suspendResult.value;
         let inTxFailed: { error: unknown } | undefined;
-        // An effect committed with the frame (ctx.mutate) produces its value inside the transaction; a buffered event's is known before it.
         const known = !suspendResult.inTx || suspendResult.preview;
-        const slotsBlob = known ? await this.#resumeBlob(executionId, frame, suspendResult.preview ? suspendResult.preview.value : value) : undefined;
+        let slotsBlob: Uint8Array | undefined;
+        try {
+          compEncoded = await this.#encodePendingComp(executionId, frame.$comp);
+          slotsBlob = known ? await this.#resumeBlob(executionId, frame, suspendResult.preview ? suspendResult.preview.value : value) : undefined;
+        } catch (err) {
+          if (await handleBreakerOrMemLimit(err)) continue;
+          throw err;
+        }
         const writeFrame = (blob: Uint8Array): void =>
           void this.storage.run(
             `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
@@ -2147,10 +2886,24 @@ export class PremierCellRuntime {
             }
             const blob = this.#encFor(executionId, frame.s, "checkpoint");
             if (!this.blobStore || blob.byteLength <= this.spilloverThresholdBytes || !suspendResult.stepWhere) return writeFrame(blob);
-            // Too large for the row, and nothing awaits inside a transaction: the effect commits with a row recording its
-            // result, and the frame (and large result, if over threshold) are spilled and written after.
+            // Too large for the row, and nothing awaits inside a transaction: check spill budget BEFORE committing
+            // the step row so a breaker trip rolls back the mutate cleanly instead of stranding result_cde = NULL.
             const valBlob = this.#encFor(executionId, value, "ctx.mutate");
             const inlineVal = valBlob.byteLength <= this.spilloverThresholdBytes ? valBlob : null;
+            if (Number.isFinite(this.maxSpilledBytesPerExecution)) {
+              const curSpilled = Number(
+                this.storage.get(`SELECT spilled_bytes FROM _premier_executions WHERE execution_id = ?`, [executionId])?.spilled_bytes ?? 0,
+              );
+              const worstCaseAdd = blob.byteLength + (inlineVal ? 0 : valBlob.byteLength);
+              if (curSpilled + worstCaseAdd > this.maxSpilledBytesPerExecution) {
+                const breaker = coded(
+                  "PREMIER_E_CIRCUIT_BREAKER_SPILL",
+                  `execution "${executionId}" exceeded maxSpilledBytesPerExecution (${curSpilled + worstCaseAdd} > ${this.maxSpilledBytesPerExecution})`,
+                );
+                inTxFailed = { error: breaker };
+                throw breaker;
+              }
+            }
             if (!inlineVal) spillStepVal = valBlob;
             this.storage.run(
               `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde) VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?)`,
@@ -2160,12 +2913,14 @@ export class PremierCellRuntime {
           });
         } catch (err) {
           if (!inTxFailed) throw err;
+          if (await handleBreakerOrMemLimit(inTxFailed.error)) continue;
           await this.#unwind(executionId, wf, frame, { t: 2, error: inTxFailed.error });
           continue;
         }
         if (spillAfter) {
-          const spilled = await this.#spill(executionId, spillAfter);
-          const spilledVal = spillStepVal ? await this.#spill(executionId, spillStepVal) : undefined;
+          // Spill budget was already enforced atomically above before committing the step row.
+          const spilled = await this.#spill(executionId, spillAfter, true);
+          const spilledVal = spillStepVal ? await this.#spill(executionId, spillStepVal, true) : undefined;
           this.storage.transactionSync(() => {
             if (spilledVal && suspendResult.stepWhere) {
               this.storage.run(
@@ -2177,6 +2932,9 @@ export class PremierCellRuntime {
           });
         }
         if (suspendResult.inTx) this.maybeCrash(`after-${op.kind === "mutate" ? "mutate" : "wake"}:${String((op.payload as { label?: unknown }).label)}`);
+      }
+      } finally {
+        releaseSlotsLease();
       }
     }
     } finally {
@@ -2191,18 +2949,48 @@ export class PremierCellRuntime {
     frame: CompiledFrame,
     activeGen: number,
     nextInput: unknown,
+    opts: { commitCompensations?: boolean } = {},
   ): Promise<{ ok: true } | { ok: false; error: Error }> {
-    const pending = this.storage.get(
-      `SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status IN ('PENDING', 'LOSER')`,
-      [executionId],
+    const commitCompensations = opts.commitCompensations === true;
+    // Race-loser compensations MUST ALWAYS run before continuing as new — even with `commitCompensations: true`!
+    const loserCount = Number(
+      this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER'`, [executionId])?.cnt ?? 0,
     );
-    if (pending && Number(pending.cnt) > 0) {
-      return {
-        ok: false,
-        error: Object.assign(new Error("PendingCompensationsError: cannot continueAsNew with active compensations"), {
-          code: "PREMIER_E_PENDING_COMPENSATIONS",
-        }),
-      };
+    if (loserCount > 0) {
+      if (!commitCompensations) {
+        return {
+          ok: false,
+          error: Object.assign(new Error("PendingCompensationsError: cannot continueAsNew with active compensations"), {
+            code: "PREMIER_E_PENDING_COMPENSATIONS",
+          }),
+        };
+      }
+      await this.#runCompensations(executionId, wf, `status = 'LOSER'`, [], new Set());
+      const remainingLosers = Number(
+        this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER'`, [executionId])?.cnt ?? 0,
+      );
+      if (remainingLosers > 0) {
+        return {
+          ok: false,
+          error: Object.assign(new Error("PendingCompensationsError: race-loser compensations have not completed"), {
+            code: "PREMIER_E_PENDING_COMPENSATIONS",
+          }),
+        };
+      }
+    }
+    if (!commitCompensations) {
+      const pending = this.storage.get(
+        `SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status IN ('PENDING', 'LOSER')`,
+        [executionId],
+      );
+      if (pending && Number(pending.cnt) > 0) {
+        return {
+          ok: false,
+          error: Object.assign(new Error("PendingCompensationsError: cannot continueAsNew with active compensations"), {
+            code: "PREMIER_E_PENDING_COMPENSATIONS",
+          }),
+        };
+      }
     }
     const nextGen = activeGen + 1;
     const nextSlots: Record<string, unknown> = Object.create(null);
@@ -2213,8 +3001,9 @@ export class PremierCellRuntime {
     let racedCancel = false;
     this.storage.transactionSync(() => {
       // Re-check inside the transaction: a late ctx.race loser or a requestCancel may have arrived during the async spill.
+      const checkStatuses = commitCompensations ? `status = 'LOSER'` : `status IN ('PENDING', 'LOSER')`;
       const again = this.storage.get(
-        `SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND status IN ('PENDING', 'LOSER')`,
+        `SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND ${checkStatuses}`,
         [executionId],
       );
       if (again && Number(again.cnt) > 0) {
@@ -2236,7 +3025,7 @@ export class PremierCellRuntime {
       // consumed are kept for the next generation, and AI spend is rolled up into one row: the budget is per execution.
       this.storage.run(`DELETE FROM _premier_steps WHERE execution_id = ?`, [executionId]);
       this.storage.run(`DELETE FROM _premier_events WHERE execution_id = ? AND consumed = 1`, [executionId]);
-      this.storage.run(`DELETE FROM _premier_compensations WHERE execution_id = ?`, [executionId]);
+      this.storage.run(`DELETE FROM _premier_compensations WHERE execution_id = ? AND status != 'LOSER'`, [executionId]);
       const spent = this.#committedAiNanos(executionId);
       this.storage.run(`DELETE FROM _premier_ai_ledger WHERE execution_id = ?`, [executionId]);
       if (spent > 0n) {
@@ -2247,8 +3036,8 @@ export class PremierCellRuntime {
       }
       this.storage.run(`DELETE FROM _premier_timers WHERE execution_id = ?`, [executionId]);
       this.storage.run(
-        `UPDATE _premier_executions SET active_generation = ?, updated_at_ms = ? WHERE execution_id = ?`,
-        [nextGen, now, executionId],
+        `UPDATE _premier_executions SET active_generation = ?, generation_started_at_ms = ?, total_steps = 0, last_step_label = NULL, consecutive_same_label = 0, spilled_bytes = 0, updated_at_ms = ? WHERE execution_id = ?`,
+        [nextGen, now, now, executionId],
       );
       this.storage.run(
         `UPDATE _premier_fibers SET status = 'READY', pc = 0, loop_iter = 0, rng_seq = ?, res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, pending_comp = NULL, unwind_cde = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
@@ -2334,7 +3123,20 @@ export class PremierCellRuntime {
     if (kind === "sleep") {
       let wakeAt: number;
       try {
-        wakeAt = this.clock.now() + parseDurationMs(payload.duration as string | number);
+        let durMs = parseDurationMs(payload.duration as string | number);
+        const jitterPct = payload.jitterPct;
+        if (jitterPct !== undefined) {
+          if (typeof jitterPct !== "number" || !Number.isFinite(jitterPct) || jitterPct < 0 || jitterPct > 1) {
+            throw coded("PREMIER_E_INVALID_DURATION", `sleep jitterPct must be in [0, 1], got ${String(jitterPct)}`);
+          }
+          if (jitterPct > 0 && durMs > 0) {
+            // Deterministic jitter seeded from (executionId, activeGen, frame.$rng++) so crashes never drift.
+            const seq = frame.$rng++;
+            const u = parseInt(deterministicUuid(`${executionId}:g${activeGen}`, seq).slice(0, 8), 16) / 0x1_0000_0000;
+            durMs = Math.max(0, Math.round(durMs * (1 + (u * 2 - 1) * jitterPct)));
+          }
+        }
+        wakeAt = this.clock.now() + durMs;
       } catch (error) {
         return { parked: false, threw: true, error };
       }
@@ -2446,7 +3248,14 @@ export class PremierCellRuntime {
         const err = coded("PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH", "ctx.continueAsNew cannot be called inside ctx.all/race/map");
         return { parked: false, threw: true, error: err };
       }
-      const res = await this.#continueAsNew(executionId, wf, frame, activeGen, payload.nextInput);
+      const res = await this.#continueAsNew(
+        executionId,
+        wf,
+        frame,
+        activeGen,
+        payload.nextInput,
+        (payload.opts as { commitCompensations?: boolean } | undefined) ?? {},
+      );
       if (!res.ok) return { parked: false, threw: true, error: res.error };
       return { parked: false, continuedAsNew: true };
     }
@@ -2683,14 +3492,21 @@ export class PremierCellRuntime {
         return { parked: false, threw: true, error: thrown(recorded) };
       }
 
-      // Record RUNNING without advancing rng_seq/pc: a crash before the step commits re-enters the same PC with the same ctx.uuid() values.
-      this.storage.transactionSync(() => {
-        this.storage.run(
-          `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts)
-           VALUES (?, ?, ?, ?, 'RUNNING', 0)`,
-          [...where, idempotencyKey],
-        );
-      });
+      // ADR-0015 §2.1: 1-phase fast path for explicitly idempotent, compensation-free root steps skips pre-IO PENDING writes.
+      const fastOnePhase = !existing && payload.idempotent === true && !comp && fiberId === "root";
+      const compensateOnAmbiguous = payload.compensateOnAmbiguousTimeout === true;
+      let stepRowCreated = Boolean(existing);
+      if (!fastOnePhase) {
+        // Record RUNNING without advancing rng_seq/pc: a crash before the step commits re-enters the same PC with the same ctx.uuid() values.
+        this.storage.transactionSync(() => {
+          this.storage.run(
+            `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts)
+             VALUES (?, ?, ?, ?, 'RUNNING', 0)`,
+            [...where, idempotencyKey],
+          );
+        });
+        stepRowCreated = true;
+      }
 
       this.maybeCrash(`before-step:${label}`);
 
@@ -2707,9 +3523,11 @@ export class PremierCellRuntime {
       while (true) {
         attempt++;
         const beforeBytes = this.strictPurity && fiberId === "root" ? this.#enc(frame.s) : null;
-        this.storage.transactionSync(() => {
-          this.storage.run(`UPDATE _premier_steps SET runs = runs + 1 WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
-        });
+        if (stepRowCreated) {
+          this.storage.transactionSync(() => {
+            this.storage.run(`UPDATE _premier_steps SET runs = runs + 1 WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
+          });
+        }
         const ac = linkedAbort(branchAbortSignal);
         const t0 = performance.now();
         this.#emit("step_start", executionId, { label, attempt, fiberId });
@@ -2733,7 +3551,16 @@ export class PremierCellRuntime {
           this.#emit("step_retry", executionId, ev);
           const wakeAt = backoffMs > 0 ? this.clock.now() + backoffMs : null;
           this.storage.transactionSync(() => {
-            this.storage.run(`UPDATE _premier_steps SET attempts = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [attempt, ...where]);
+            if (!stepRowCreated) {
+              this.storage.run(
+                `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs)
+                 VALUES (?, ?, ?, ?, 'RUNNING', ?, ?)`,
+                [...where, idempotencyKey, attempt, attempt],
+              );
+              stepRowCreated = true;
+            } else {
+              this.storage.run(`UPDATE _premier_steps SET attempts = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, [attempt, ...where]);
+            }
             // The frame stays at this step's PC, so waking re-enters the step with the stored attempt count.
             if (wakeAt !== null) {
               this.storage.run(
@@ -2781,24 +3608,41 @@ export class PremierCellRuntime {
       if (!encodedRes) {
         const recorded = recordableError(failure, makeScrubber(activeSecrets));
         activeSecrets.clear();
+        const needsComp = Boolean(comp && (ran || (compensateOnAmbiguous && isAmbiguousStepError(failure, branchAbortSignal?.aborted))));
         this.storage.transactionSync(() => {
-          this.storage.run(
-            `UPDATE _premier_steps SET status = 'FAILED', attempts = ?, error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
-            [attempt, encodeSafe(recorded), ...where],
-          );
-          // The body ran, so its effect happened and its undo is owed, though there is no result to hand it.
-          if (ran && comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true);
+          if (!stepRowCreated) {
+            this.storage.run(
+              `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, error_cde)
+               VALUES (?, ?, ?, ?, 'FAILED', ?, ?, ?)`,
+              [...where, idempotencyKey, attempt, attempt, encodeSafe(recorded)],
+            );
+          } else {
+            this.storage.run(
+              `UPDATE _premier_steps SET status = 'FAILED', attempts = ?, error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+              [attempt, encodeSafe(recorded), ...where],
+            );
+          }
+          // The body ran (or opt-in compensateOnAmbiguousTimeout), so its undo is owed with no result to hand it.
+          if (needsComp && comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true);
         });
-        if (ran && comp) branchComps?.push(stepKey);
+        if (needsComp) branchComps?.push(stepKey);
         this.maybeCrash(`after-step:${label}`);
         return { parked: false, threw: true, error: thrown(recorded) };
       }
 
       this.storage.transactionSync(() => {
-        this.storage.run(
-          `UPDATE _premier_steps SET status = 'COMPLETED', attempts = ?, result_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
-          [attempt, storedRes, ...where],
-        );
+        if (!stepRowCreated) {
+          this.storage.run(
+            `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, result_cde)
+             VALUES (?, ?, ?, ?, 'COMPLETED', ?, ?, ?)`,
+            [...where, idempotencyKey, attempt, attempt, storedRes],
+          );
+        } else {
+          this.storage.run(
+            `UPDATE _premier_steps SET status = 'COMPLETED', attempts = ?, result_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+            [attempt, storedRes, ...where],
+          );
+        }
         // In the transaction that commits the result, in a branch too: a completed step is never without its compensation.
         if (comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, storedRes!);
       });
@@ -3131,7 +3975,7 @@ export class PremierCellRuntime {
     if (!queued) return;
     this.#deferredRollbacks.delete(executionId);
     const rows: typeof queued = [];
-    for (const r of queued) rows.push({ ...r, captures: r.captures && (await this.#spill(executionId, r.captures)), args: await this.#spill(executionId, r.args) });
+    for (const r of queued) rows.push({ ...r, captures: r.captures && (await this.#spill(executionId, r.captures, true)), args: await this.#spill(executionId, r.args, true) });
     this.storage.transactionSync(() => {
       for (const r of rows) this.#registerCompensation(executionId, "root", r.key, r.name, r.handler, r.captures, r.args);
     });
@@ -3321,8 +4165,8 @@ export class PremierCellRuntime {
     const enter = async (targetPc: number, unwindBlob: unknown, live?: readonly string[]): Promise<void> => {
       // The block that threw never reached its own clean-up of dead slots; one of them may not be storable.
       if (live) for (const slot of Object.keys(frame.s)) if (!live.includes(slot)) delete frame.s[slot];
-      // Spilled before the transaction: a frame too large for its row still reaches its catch or finally block.
-      const slotsBlob = await this.#store(executionId, frame.s);
+      // Spilled before the transaction: a frame too large for its row still reaches its catch or finally block (bypasses forward-progress spill breaker).
+      const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
       let racedCancel = false;
       this.storage.transactionSync(() => {
         if (comp.t !== 4) {
@@ -3515,9 +4359,9 @@ export class PremierCellRuntime {
         assertTick();
         return this.#trackOp(new DurableOp("now", {}));
       },
-      sleep: (label: string, duration: string | number) => {
+      sleep: (label: string, duration: string | number, opts?: { jitterPct?: number }) => {
         assertTick();
-        return this.#trackOp(new DurableOp("sleep", { label, duration }));
+        return this.#trackOp(new DurableOp("sleep", { label, duration, ...(opts?.jitterPct !== undefined ? { jitterPct: opts.jitterPct } : {}) }));
       },
       waitEvent: (label: string, eventName: string, opts: { timeout?: string | number } = {}) => {
         assertTick();
@@ -3564,9 +4408,9 @@ export class PremierCellRuntime {
         assertTick();
         return this.#trackOp(new DurableOp("map", { items, fn, opts }));
       },
-      continueAsNew: (nextInput: unknown) => {
+      continueAsNew: (nextInput: unknown, opts?: { commitCompensations?: boolean }) => {
         assertTick();
-        return this.#trackOp(new DurableOp("continueAsNew", { nextInput }));
+        return this.#trackOp(new DurableOp("continueAsNew", { nextInput, ...(opts ? { opts } : {}) }));
       },
     };
   }

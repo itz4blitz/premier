@@ -130,6 +130,7 @@ pub enum CfgTerminator {
     },
     ContinueAsNew {
         input_js: String,
+        opts_js: Option<String>,
         used_slots: Vec<String>,
     },
     /// End of a `finally` block. `comp_slot` holds the pc to continue at (the statement after
@@ -2336,8 +2337,8 @@ enum ExitDest {
     Jump(usize),
     /// Return the value parked in this slot (`None`: plain `return;`).
     Return(Option<String>),
-    /// ContinueAsNew with the input parked in this slot.
-    ContinueAsNew(String),
+    /// ContinueAsNew with the input (and optional options object) parked in slots.
+    ContinueAsNew(String, Option<String>),
 }
 
 /// A return/break/continue that leaves through a `finally` that is not lowered yet.
@@ -3116,15 +3117,23 @@ impl<'a> CfgBuilder<'a> {
         result_slot: Option<String>,
     ) {
         if kind == SuspendKind::ContinueAsNew {
-            let (input_js, used_slots) = match op.get_inner_expression() {
-                Expression::CallExpression(c) => c
-                    .arguments
-                    .first()
-                    .and_then(|a| a.as_expression())
-                    .map(|e| self.lower_expr_to_js(e)),
-                _ => None,
-            }
-            .unwrap_or_else(|| ("undefined".into(), Vec::new()));
+            let (input_js, mut used_slots, opts_pair) = match op.get_inner_expression() {
+                Expression::CallExpression(c) => {
+                    let (in_js, in_used) = c
+                        .arguments
+                        .first()
+                        .and_then(|a| a.as_expression())
+                        .map(|e| self.lower_expr_to_js(e))
+                        .unwrap_or_else(|| ("undefined".into(), Vec::new()));
+                    let opts_pair = c
+                        .arguments
+                        .get(1)
+                        .and_then(|a| a.as_expression())
+                        .map(|e| self.lower_expr_to_js(e));
+                    (in_js, in_used, opts_pair)
+                }
+                _ => ("undefined".into(), Vec::new(), None),
+            };
             self.set_term_pos(pos);
             if self.innermost_finally_frame_above(0).is_some() {
                 let can_slot = self.alloc_temp("can");
@@ -3135,10 +3144,26 @@ impl<'a> CfgBuilder<'a> {
                         expr_js: input_js,
                         used_slots,
                     });
-                self.lower_exit(0, ExitDest::ContinueAsNew(can_slot), false);
+                let opts_slot = opts_pair.map(|(opts_js, opts_used)| {
+                    let s = self.alloc_temp("canOpts");
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::BindSlot {
+                            slot: s.clone(),
+                            expr_js: opts_js,
+                            used_slots: opts_used,
+                        });
+                    s
+                });
+                self.lower_exit(0, ExitDest::ContinueAsNew(can_slot, opts_slot), false);
             } else {
+                let opts_js = opts_pair.map(|(oj, ou)| {
+                    used_slots.extend(ou);
+                    oj
+                });
                 self.blocks[self.current_pc].term = CfgTerminator::ContinueAsNew {
                     input_js,
+                    opts_js,
                     used_slots,
                 };
             }
@@ -3974,10 +3999,18 @@ impl<'a> CfgBuilder<'a> {
                     expr_js: slot.as_ref().map(|s| format!("$f.s.{s}")),
                     used_slots: slot.into_iter().collect(),
                 },
-                ExitDest::ContinueAsNew(slot) => CfgTerminator::ContinueAsNew {
-                    input_js: format!("$f.s.{slot}"),
-                    used_slots: vec![slot],
-                },
+                ExitDest::ContinueAsNew(slot, opts_slot) => {
+                    let mut used = vec![slot.clone()];
+                    let opts_js = opts_slot.map(|os| {
+                        used.push(os.clone());
+                        format!("$f.s.{os}")
+                    });
+                    CfgTerminator::ContinueAsNew {
+                        input_js: format!("$f.s.{slot}"),
+                        opts_js,
+                        used_slots: used,
+                    }
+                }
             };
         }
         self.current_terminated = true;

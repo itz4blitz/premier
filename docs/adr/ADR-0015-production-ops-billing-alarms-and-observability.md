@@ -1,8 +1,8 @@
 # ADR-0015: Production Operations, Billing Optimization, Chunked Alarm Fairness, Sharding & Observability
 
-> **Status: design document, partly implemented.** In the code: one Durable Object alarm drives all timers, and the AI spend ledger. No OTel export or circuit breakers. `IsolateMemoryLeaseTable` is an exported class of `@premierdev/runtime` that the runtime itself does not use. **Every cost and write-reduction figure in this ADR is modelled from list prices and the design. None is measured.** Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Status: design document, partly implemented.** In the code: single-alarm multiplexing, AI spend ledger, OpenTelemetry observer (`@premierdev/runtime/otel`), inline checkpoint compression (`>4 KiB` deflate-raw) and `512 KiB` R2 spillover, wired `IsolateMemoryLeaseTable` (`instanceEpoch`-tagged stacking + jittered alarm deferral + hard-cap abort), 1-phase `idempotent: true` step fast path, deterministic `sleep(..., { jitterPct })`, and per-execution/DO runaway-spend circuit breakers (`maxExecutionSteps`, `maxConsecutiveSameLabel`, `maxExecutionDurationMs`, `maxSpilledBytesPerExecution`, `alarmSpinLimit`, `PRODUCTION_CIRCUIT_BREAKERS`). **Every cost and write-reduction figure in this ADR is modelled from list prices and the design. None is measured.** Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
 >
-> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
+> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay`, `dlq` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); DRR bundle-fair alarm scheduling and `PremierOpsRegistry`.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

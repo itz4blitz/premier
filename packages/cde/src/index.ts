@@ -10,15 +10,21 @@ export const CDE_TAG: unique symbol = Symbol.for("premier.cde.tag") as never;
 
 const F = Object.freeze;
 // sorted: canonical key order and no shared references (wire); otherwise insertion order is kept (storage)
-const mkP = (d: boolean, c: boolean, i: boolean, m: number, md: number) =>
-  F({ allowDeflate: d, allowCycles: c, allowInternalTags: i, sorted: !c, maxBytes: m, maxDecompressedBytes: m, maxDepth: md, maxNodes: 1e5, maxBignumBytes: 4096 });
+const mkP = (d: boolean, c: boolean, i: boolean, m: number, md: number, mdec = m) =>
+  F({ allowDeflate: d, allowCycles: c, allowInternalTags: i, sorted: !c, maxBytes: m, maxDecompressedBytes: mdec, maxDepth: md, maxNodes: 1e5, maxBignumBytes: 4096 });
 type Lim = ReturnType<typeof mkP>;
+
+export const DEFAULT_INLINE_COMPRESS_THRESHOLD = 4_096;
+export const DEFAULT_COMPRESS_KEEP_RATIO = 0.9;
+export const DEFAULT_SPILLOVER_COMPRESSED_THRESHOLD = 524_288;
+export const DEFAULT_SPILLOVER_RAW_THRESHOLD = 4_194_304;
 
 export const PROFILES = F({
   WIRE_EXTERNAL: mkP(false, false, false, 262144, 32),
   WIRE_SANDBOX: mkP(true, false, false, 4194304, 64),
-  // Keep checkpoints comfortably under Cloudflare Durable Object SQLite's 2 MiB row/BLOB cap.
-  STORAGE_LOCAL: mkP(true, true, true, 1_500_000, 64),
+  // Keep inline checkpoints comfortably under Cloudflare Durable Object SQLite's 2 MiB row/BLOB cap,
+  // while bounding streaming inflate at 4 MiB (ADR-0007 / ADR-0021 zip-bomb ceiling).
+  STORAGE_LOCAL: mkP(true, true, true, 1_500_000, 64, DEFAULT_SPILLOVER_RAW_THRESHOLD),
 });
 
 const BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -72,11 +78,19 @@ export function compareCdeKeyBytes(a: Uint8Array, b: Uint8Array): number {
 }
 const kCmp = (a: Uint8Array[], b: Uint8Array[]) => compareCdeKeyBytes(a[0], b[0]);
 
-function prof(p: DecodeProfileName, mb?: number): Lim {
+function prof(p: DecodeProfileName, mb?: number, mdec?: number): Lim {
   const l = Object.hasOwn(PROFILES, p) ? PROFILES[p] : fail("MISSING_PROFILE", `${p}`);
   // Only STORAGE_LOCAL can be raised (spilled checkpoints); the wire profiles never relax their caps.
-  if (mb === undefined || p !== "STORAGE_LOCAL") return l;
-  return Number.isSafeInteger(mb) && mb >= 4 ? { ...l, maxBytes: mb, maxDecompressedBytes: mb } : fail("BAD_MAX_BYTES", `${mb}`);
+  if (p !== "STORAGE_LOCAL") return l;
+  const maxBytes = mb === undefined ? l.maxBytes : Number.isSafeInteger(mb) && mb >= 4 ? mb : fail("BAD_MAX_BYTES", `${mb}`);
+  const maxDecompressedBytes =
+    mdec !== undefined
+      ? (Number.isSafeInteger(mdec) && mdec >= 4 ? mdec : fail("BAD_MAX_BYTES", `${mdec}`))
+      : mb === undefined
+        ? l.maxDecompressedBytes
+        : mb;
+  if (maxBytes === l.maxBytes && maxDecompressedBytes === l.maxDecompressedBytes) return l;
+  return { ...l, maxBytes, maxDecompressedBytes };
 }
 
 // Called once per CBOR item at the same points by encode and decode, so both sides count depth and nodes identically.
@@ -142,10 +156,19 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
 
 /** `maxBytes` overrides the byte cap of STORAGE_LOCAL only; the wire profiles ignore it. */
 export interface EncodeOptions { isProxy?: (v: unknown) => boolean; maxBytes?: number }
+export interface EncodeFramedOptions extends EncodeOptions {
+  /** Set `false` to skip inline deflate-raw compression. Default: true for profiles allowing deflate. */
+  compress?: boolean;
+  /** Minimum raw CBOR payload size before attempting deflate-raw (default 4_096 bytes). */
+  compressThreshold?: number;
+  /** Keep compressed bytes only if `compressed.length < raw.length * keepRatio` (default 0.90). */
+  keepRatio?: number;
+}
 export interface DecodeOptions {
   inflateRaw?: (buf: Uint8Array, maxBytes: number) => Uint8Array;
   resolveError?: (code: string, name: string, message: string, cause?: unknown) => Error;
   maxBytes?: number;
+  maxDecompressedBytes?: number;
 }
 
 export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeOptions = {}): Uint8Array {
@@ -318,7 +341,7 @@ export function decode(
   profile: DecodeProfileName,
   opts: DecodeOptions = {},
 ): unknown {
-  const lim = prof(profile, opts.maxBytes), tick = mkTick(lim);
+  const lim = prof(profile, opts.maxBytes, opts.maxDecompressedBytes), tick = mkTick(lim);
   if (raw.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", raw.length);
   if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
   if (MAGIC.some((m, i) => raw[i] !== m)) fail("BAD_MAGIC");
@@ -443,7 +466,132 @@ export function decode(
 
   const root = it(0);
   if (pos !== body.length) fail("TRAILING_BYTES", body.length - pos);
-  // Flags must describe the payload: cycles iff a Tag 28 was read, spillover iff the root is a Tag 40966 pointer.
-  if (!(fl & 4) !== !sh.length || !(fl & 2) !== !(tagOf(root)?.[0] === 40966)) fail("FLAG_MISMATCH", fl);
+  // Flags must describe the payload: spillover iff the root is a Tag 40966 pointer (which itself must not contain Tag 28);
+  // cycles iff a Tag 28 was read (or on Tag 40966, FLAG_CYCLES describes the spilled payload per Wire Spec §1.3).
+  const isSpill = tagOf(root)?.[0] === 40966;
+  if (!(fl & 2) !== !isSpill || (isSpill ? sh.length !== 0 : !(fl & 4) !== !sh.length)) fail("FLAG_MISMATCH", fl);
   return root;
+}
+
+const STREAM_CHUNK = 16_384;
+
+function streamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array<ArrayBuffer>> {
+  let offset = 0;
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const end = Math.min(offset + STREAM_CHUNK, bytes.byteLength);
+      const slice = new Uint8Array(new ArrayBuffer(end - offset));
+      slice.set(bytes.subarray(offset, end));
+      offset = end;
+      controller.enqueue(slice);
+    },
+  });
+}
+
+function concatChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(new ArrayBuffer(total));
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
+}
+
+/** Compress raw bytes with RFC 1951 `deflate-raw` via Web CompressionStream (Node 24+ and Cloudflare workerd). */
+export async function deflateRawStream(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const readable = streamFromBytes(bytes).pipeThrough(new CompressionStream("deflate-raw"));
+  const reader = readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  return concatChunks(chunks, total);
+}
+
+/**
+ * Streaming RFC 1951 `deflate-raw` inflate with an immediate byte ceiling (ADR-0007 / ADR-0021 zip-bomb defense).
+ * Cancels the stream and throws `PREMIER_E_CDE_DECOMPRESS_LIMIT_EXCEEDED` the instant output exceeds `maxBytes`.
+ */
+export async function inflateRawBounded(bytes: Uint8Array, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) fail("BAD_MAX_BYTES", `${maxBytes}`);
+  const readable = streamFromBytes(bytes).pipeThrough(new DecompressionStream("deflate-raw"));
+  const reader = readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        fail("DECOMPRESS_LIMIT_EXCEEDED", total);
+      }
+      chunks.push(value);
+    }
+  } catch (e) {
+    await reader.cancel().catch(() => {});
+    if (e instanceof CdeError) throw e;
+    fail("DECOMPRESS_FAILED");
+  }
+  return concatChunks(chunks, total);
+}
+
+/**
+ * Encode `value` into a Premier-CDE envelope, applying inline `deflate-raw` compression when the raw CBOR payload
+ * exceeds `compressThreshold` (default 4 KiB) and compresses below `keepRatio` (default 90%).
+ * Never compresses under `WIRE_EXTERNAL` or when the root is a `Tag 40966` spillover pointer.
+ */
+export async function encodeFramed(
+  value: unknown,
+  profile: DecodeProfileName,
+  opts: EncodeFramedOptions = {},
+): Promise<Uint8Array> {
+  const raw = encode(value, profile, opts);
+  const lim = prof(profile, opts.maxBytes);
+  if (!lim.allowDeflate || opts.compress === false || (raw[3] & FLAG_SPILLOVER) !== 0) return raw;
+  const threshold = opts.compressThreshold ?? DEFAULT_INLINE_COMPRESS_THRESHOLD;
+  const keepRatio = opts.keepRatio ?? DEFAULT_COMPRESS_KEEP_RATIO;
+  const payload = raw.subarray(4);
+  if (payload.byteLength <= threshold) return raw;
+  const compressed = await deflateRawStream(payload);
+  if (compressed.byteLength >= payload.byteLength * keepRatio) return raw;
+  const out = new Uint8Array(4 + compressed.byteLength);
+  out.set(MAGIC, 0);
+  out[3] = raw[3] | FLAG_DEFLATE;
+  out.set(compressed, 4);
+  return out;
+}
+
+/**
+ * Decode a Premier-CDE envelope, streaming-inflating `FLAG_DEFLATE` payloads with `inflateRawBounded` up to the
+ * profile's `maxDecompressedBytes` (4 MiB on `STORAGE_LOCAL` and `WIRE_SANDBOX`; forbidden on `WIRE_EXTERNAL`).
+ */
+export async function decodeFramed(
+  raw: Uint8Array,
+  profile: DecodeProfileName,
+  opts: DecodeOptions = {},
+): Promise<unknown> {
+  const lim = prof(profile, opts.maxBytes, opts.maxDecompressedBytes);
+  if (raw.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", raw.length);
+  if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
+  if (MAGIC.some((m, i) => raw[i] !== m)) fail("BAD_MAGIC");
+  const fl = raw[3];
+  if (fl & 0xf8 || (fl & 3) === 3) fail("BAD_FLAGS", fl);
+  if ((fl & FLAG_DEFLATE) && !lim.allowDeflate) fail("DEFLATE_FORBIDDEN");
+  if ((fl & FLAG_CYCLES) && !lim.allowCycles) fail("CYCLES_FORBIDDEN");
+  if ((fl & FLAG_DEFLATE) && typeof opts.inflateRaw !== "function") {
+    const inflated = await inflateRawBounded(raw.subarray(4), lim.maxDecompressedBytes);
+    return decode(raw, profile, { ...opts, inflateRaw: () => inflated });
+  }
+  return decode(raw, profile, opts);
 }

@@ -126,7 +126,23 @@ export interface WorkflowHandle {
 /** Runtime options a test passes through unchanged, so the harness runs with the same spillover and lifecycle settings as production. */
 type PassThroughOptions = Pick<
   PremierCellRuntimeOptions,
-  "blobStore" | "spilloverThresholdBytes" | "maxSpilloverBytes" | "onLifecycleEvent" | "lifecycleEvents" | "compensationBackoffMs"
+  | "blobStore"
+  | "spilloverThresholdBytes"
+  | "maxSpilloverBytes"
+  | "spilloverEncryption"
+  | "compressCheckpoints"
+  | "pitrSafeMode"
+  | "doId"
+  | "jurisdiction"
+  | "memoryLeaseTable"
+  | "maxExecutionSteps"
+  | "maxConsecutiveSameLabel"
+  | "maxSpilledBytesPerExecution"
+  | "maxExecutionDurationMs"
+  | "alarmSpinLimit"
+  | "onLifecycleEvent"
+  | "lifecycleEvents"
+  | "compensationBackoffMs"
 >;
 
 export async function createTestRuntime({
@@ -175,7 +191,7 @@ export async function createTestRuntime({
     return {
       executionId,
       async result<T = unknown>(): Promise<T> {
-        const st = cellRuntime.getExecutionState(executionId);
+        const st = await cellRuntime.getExecutionStateAsync(executionId);
         if (!st) throw new Error(`Execution not found: ${executionId}`);
         if (st.status === "FAILED" || st.status === "CANCELLED") {
           const err = Object.assign(new Error(st.error?.message ?? `Execution ${st.status}`), {

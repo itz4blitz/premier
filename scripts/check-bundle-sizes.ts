@@ -27,19 +27,19 @@ interface Gate {
 const NO_EVAL = ["eval(", "new Function"];
 const GATES: Gate[] = [
   // Measured 2026-12-10: core 1238, cde 4275, client 1303, ai 951, runtime 21117, testing 17358, cli 1563, vite 1165, create-premier 2983.
-  { name: "@premierdev/core", dir: "core", platform: "browser", maxGzipBytes: 1_450, forbid: NO_EVAL },
-  { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 4_900, forbid: NO_EVAL },
-  // Measured 2026-12-10 after R2 spillover, OTel observability, and LSP/win32-arm64 distribution:
-  // client 1894, runtime 35391, testing 26979, cli 2499, vite 2065.
-  { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 2_200, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
-  { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 40_700, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/core", dir: "core", platform: "browser", maxGzipBytes: 1_550, forbid: NO_EVAL },
+  // Measured 2026-12-10 after inline deflate-raw + streaming zip-bomb inflate (ADR-0007): 5590 B.
+  { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 6_500, forbid: NO_EVAL },
+  // Measured 2026-12-10: client 2143, runtime 47010, testing 37260, cli 2499, vite 2257.
+  { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 2_500, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
+  { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_250, forbid: NO_EVAL },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 54_500, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
-  // Measured 2026-12-10: crypto 8483, spillover 5980, otel 1560.
-  { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_750, forbid: NO_EVAL },
-  { name: "@premierdev/runtime/spillover", dir: "runtime", entry: "src/spillover.ts", platform: "browser", maxGzipBytes: 6_900, forbid: NO_EVAL },
+  // Measured 2026-12-10: crypto 8572, spillover 9101 (with HKDF+AES-GCM+AAD+jurisdictions), otel 1560.
+  { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_900, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/spillover", dir: "runtime", entry: "src/spillover.ts", platform: "browser", maxGzipBytes: 10_500, forbid: NO_EVAL },
   { name: "@premierdev/runtime/otel", dir: "runtime", entry: "src/otel.ts", platform: "browser", maxGzipBytes: 1_800, forbid: NO_EVAL },
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 31_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 43_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 2_900, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },

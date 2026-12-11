@@ -15,6 +15,8 @@ export interface SealedRefAad {
   executionId: string;
   stepSeq: number;
   purpose: string;
+  /** Optional jurisdictional residency pin (`"global" | "eu" | "fedramp"`, ADR-0021 §2.2). */
+  jurisdiction?: "global" | "eu" | "fedramp";
 }
 
 export interface KeyRing {
@@ -62,7 +64,7 @@ async function importHmacKey(secret: string | Uint8Array): Promise<CryptoKey> {
 }
 
 function canonicalAadBytes(aad: SealedRefAad, expiresAtMs: number): Uint8Array {
-  return cdeEncode([
+  const tuple: unknown[] = [
     "premier:sealed-ref:v1",
     aad.tenantId,
     aad.workflowId,
@@ -70,7 +72,9 @@ function canonicalAadBytes(aad: SealedRefAad, expiresAtMs: number): Uint8Array {
     aad.stepSeq,
     aad.purpose,
     expiresAtMs,
-  ], "WIRE_EXTERNAL");
+  ];
+  if (aad.jurisdiction !== undefined) tuple.push(aad.jurisdiction);
+  return cdeEncode(tuple, "WIRE_EXTERNAL");
 }
 
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {

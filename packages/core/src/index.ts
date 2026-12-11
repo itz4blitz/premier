@@ -64,6 +64,10 @@ export interface DurableContext {
       retry?: { maxAttempts?: number; backoffMs?: number };
       /** Handed to `run` as `idempotencyKey` in place of the key derived from the step's position. */
       idempotencyKey?: string;
+      /** 1-phase fast path for retry-safe/idempotent read steps: skips pre-IO PENDING commit (ADR-0015 §2.1). */
+      idempotent?: boolean;
+      /** Run `compensate` even when a step fails or times out ambiguously (ADR-0021 §2.3). */
+      compensateOnAmbiguousTimeout?: boolean;
     },
   ): DurablePromise<T>;
   /** `db` reaches the cell's own tables only: SQL naming a `_premier_*` table throws PREMIER_E_INTERNAL_TABLE_ACCESS. */
@@ -73,8 +77,8 @@ export interface DurableContext {
    * and a CompensationContext; without `fn`, the runtime handler named `onRollback:<label>` runs.
    */
   onRollback<A = unknown>(label: string, fn?: (args: A, ctx: CompensationContext) => unknown, args?: A): void;
-  /** A durable timer: `duration` is milliseconds or `"<n>ms|s|m|h|d"`, finite and not negative. Not allowed inside all/race/map. */
-  sleep(label: string, duration: string | number): DurablePromise<void>;
+  /** A durable timer: `duration` is milliseconds or `"<n>ms|s|m|h|d"`, finite and not negative. `jitterPct` (0..1) adds deterministic jitter. */
+  sleep(label: string, duration: string | number, opts?: { jitterPct?: number }): DurablePromise<void>;
   /**
    * Parks until `eventName` is delivered (an event that came earlier is taken at once). With `timeout` (0 included)
    * it throws PREMIER_E_WAIT_TIMEOUT once that much time has passed. Not allowed inside all/race/map.
@@ -88,7 +92,7 @@ export interface DurableContext {
   race<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
   /** `items` must be an array and `concurrency` (default 4) a finite number of at least 1. */
   map<T, R>(items: readonly T[], fn: (item: T, index: number) => DurablePromise<R>, opts?: { concurrency?: number }): DurablePromise<R[]>;
-  continueAsNew(nextInput: unknown): DurablePromise<never>;
+  continueAsNew(nextInput: unknown, opts?: { commitCompensations?: boolean }): DurablePromise<never>;
 }
 
 export class PremierUncompiledFrameError extends Error {

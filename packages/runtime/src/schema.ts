@@ -215,6 +215,34 @@ CREATE INDEX IF NOT EXISTS idx_timers_exec ON _premier_timers (execution_id);
 CREATE INDEX IF NOT EXISTS idx_events_exec ON _premier_events (execution_id);
 CREATE INDEX IF NOT EXISTS idx_channel_log_created ON _premier_channel_log (created_at_ms);
 `),
+  // ADR-0007/0015/0021: monotonic R2 spillover dedup/GC table (_premier_blob_refs),
+  // jurisdictional residency enforcement, and per-execution circuit-breaker counters.
+  (s) =>
+    s.exec(`
+CREATE TABLE IF NOT EXISTS _premier_blob_refs (
+  blob_id             TEXT PRIMARY KEY,
+  r2_key              TEXT NOT NULL,
+  content_hmac        BLOB NOT NULL,
+  content_sha256      BLOB NOT NULL,
+  iv_blob             BLOB NOT NULL,
+  byte_length         INTEGER NOT NULL DEFAULT 0,
+  compressed_bytes    INTEGER NOT NULL DEFAULT 0,
+  workflow_ref_count  INTEGER NOT NULL DEFAULT 0,
+  state               TEXT NOT NULL CHECK (state IN ('PENDING', 'ACTIVE', 'DELETING')),
+  kid                 INTEGER NOT NULL DEFAULT 1,
+  gc_after            INTEGER
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_blob_refs_active_hmac ON _premier_blob_refs(content_hmac, kid)
+  WHERE state = 'ACTIVE';
+CREATE INDEX IF NOT EXISTS idx_premier_blob_gc ON _premier_blob_refs(gc_after)
+  WHERE state IN ('PENDING', 'DELETING');
+ALTER TABLE _premier_executions ADD COLUMN jurisdiction TEXT;
+ALTER TABLE _premier_executions ADD COLUMN generation_started_at_ms INTEGER;
+ALTER TABLE _premier_executions ADD COLUMN total_steps INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN last_step_label TEXT;
+ALTER TABLE _premier_executions ADD COLUMN consecutive_same_label INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN spilled_bytes INTEGER NOT NULL DEFAULT 0;
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;
