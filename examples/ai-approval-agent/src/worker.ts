@@ -72,6 +72,8 @@ export class RefundCell {
           reason,
         });
         const state = await runtime.driveTurn(executionId);
+        // The alarm a sleep or timeout needs is written to the platform asynchronously: wait for it before answering.
+        await runtime.flushAlarms();
         if (state?.waitKind === "WaitEvent") {
           demoLog.push({
             at: new Date().toISOString(),
@@ -103,6 +105,8 @@ export class RefundCell {
         };
         runtime.deliverEvent(executionId, "manager-approval", { approved: Boolean(approved), managerId });
         const state = await runtime.driveTurn(executionId);
+        // The alarm a sleep or timeout needs is written to the platform asynchronously: wait for it before answering.
+        await runtime.flushAlarms();
         demoLog.push({
           at: new Date().toISOString(),
           kind: approved ? "complete" : "rollback",

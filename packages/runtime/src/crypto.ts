@@ -23,6 +23,11 @@ export interface KeyRing {
   activeKid: string;
 }
 
+/** An HMAC key with no bytes (`""` or an empty `Uint8Array`) authenticates nothing: refuse it. */
+function hasKeyBytes(secret: string | Uint8Array | undefined): secret is string | Uint8Array {
+  return secret !== undefined && (typeof secret === "string" ? secret.length : secret.byteLength) > 0;
+}
+
 function toBytes(secret: string | Uint8Array): Uint8Array<ArrayBuffer> {
   if (typeof secret === "string") return TE.encode(secret) as Uint8Array<ArrayBuffer>;
   const out = new Uint8Array(new ArrayBuffer(secret.byteLength));
@@ -37,6 +42,8 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 function fromBase64Url(s: string): Uint8Array<ArrayBuffer> {
+  // Strict: atob would also take "+", "/", "=" and whitespace, so two different strings could carry the same bytes.
+  if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) throw new Error("invalid base64url");
   const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
   const out = new Uint8Array(new ArrayBuffer(bin.length));
@@ -90,7 +97,13 @@ function readExpAndKid(body: Uint8Array): { exp: number; kid: string } | null {
   return { exp, kid: new TextDecoder().decode(body.subarray(start, start + len)) };
 }
 
-/** Seal an application value into an authenticated `SealedRef<T>` (`Tag 40964`) bound to execution AAD. */
+/**
+ * Seal an application value into an authenticated `SealedRef<T>` (`Tag 40964`) bound to execution AAD.
+ *
+ * Integrity and authenticity only, NOT confidentiality: the payload is plain CBOR inside the token and anyone holding
+ * the token can read it. HMAC-SHA256 proves only that a holder of the key ring made it for this AAD and expiry.
+ * Never put a secret in `payload`.
+ */
 export async function sealRef<T>(
   payload: T,
   opts: { keyRing: KeyRing; aad: SealedRefAad; expiresAtMs: number },
@@ -98,7 +111,7 @@ export async function sealRef<T>(
   const kid = opts.keyRing.activeKid;
   const secret = Object.hasOwn(opts.keyRing.keys, kid) ? opts.keyRing.keys[kid] : undefined;
   const kidLen = TE.encode(kid).length;
-  if (!secret || kidLen < 1 || kidLen > 255) throw new Error(`PREMIER_E_SEALED_REF_KID: missing or over-long active kid "${kid}"`);
+  if (!hasKeyBytes(secret) || kidLen < 1 || kidLen > 255) throw new Error(`PREMIER_E_SEALED_REF_KID: missing, empty or over-long active kid "${kid}"`);
   // An epoch-millisecond integer always takes the 8-byte form readExpAndKid expects.
   if (!Number.isSafeInteger(opts.expiresAtMs) || opts.expiresAtMs < 2 ** 32) {
     throw new Error("PREMIER_E_SEALED_REF_EXPIRY: expiresAtMs must be an integer epoch-millisecond timestamp");
@@ -134,9 +147,10 @@ export async function verifySealedRef<T>(
   }
   const head = readExpAndKid(bodyBytes);
   if (!head) throw new Error("PREMIER_E_SEALED_REF_ENVELOPE");
-  if (!Object.hasOwn(opts.keyRing.keys, head.kid)) throw new Error(`PREMIER_E_SEALED_REF_UNKNOWN_KID: ${head.kid}`);
+  const secret = Object.hasOwn(opts.keyRing.keys, head.kid) ? opts.keyRing.keys[head.kid] : undefined;
+  if (!hasKeyBytes(secret)) throw new Error(`PREMIER_E_SEALED_REF_UNKNOWN_KID: ${head.kid}`);
 
-  const key = await importHmacKey(opts.keyRing.keys[head.kid]);
+  const key = await importHmacKey(secret);
   const macInput = concatBytes(canonicalAadBytes(opts.expectedAad, head.exp), bodyBytes);
   const valid = await crypto.subtle.verify("HMAC", key, sigBytes, macInput);
   if (!valid) throw new Error("PREMIER_E_SEALED_REF_TAMPERED: signature or AAD mismatch");
@@ -171,6 +185,7 @@ export async function signRpcRequest(opts: {
   tsMs: number;
   nonce: string;
 }): Promise<Record<string, string>> {
+  if (!hasKeyBytes(opts.secret)) throw new Error("PREMIER_E_RPC_AUTH_KID: the signing secret is empty");
   const bodyBytes = typeof opts.body === "string" ? TE.encode(opts.body) : opts.body;
   const canonical = rpcCanonicalBytes(opts.kid, opts.method, opts.pathname, opts.cellId, opts.tsMs, opts.nonce, await sha256Hex(bodyBytes));
   const key = await importHmacKey(opts.secret);
@@ -214,14 +229,15 @@ export async function verifyRpcRequest(opts: {
   if (nonce.length > MAX_NONCE_CHARS) {
     return { ok: false, code: "PREMIER_E_RPC_AUTH_NONCE", message: `x-premier-nonce is longer than ${MAX_NONCE_CHARS} characters` };
   }
-  const tsMs = Number(tsRaw);
+  // Digits only: Number() would also take " 1e12", "0x..." or "1_000" and sign a value the sender never wrote.
+  const tsMs = /^\d{1,16}$/.test(tsRaw) ? Number(tsRaw) : NaN;
   const windowMs = opts.windowMs ?? 60_000;
   if (!Number.isSafeInteger(tsMs) || Math.abs(opts.nowMs - tsMs) > windowMs) {
     return { ok: false, code: "PREMIER_E_RPC_AUTH_EXPIRED", message: `RPC timestamp is not within ${windowMs} ms of the cell's clock` };
   }
   // hasOwn: "constructor" or "__proto__" as a kid must not find Object.prototype.
   const secret = Object.hasOwn(opts.keyRing.keys, kid) ? opts.keyRing.keys[kid] : undefined;
-  if (!secret || secret.length === 0) {
+  if (!hasKeyBytes(secret)) {
     return { ok: false, code: "PREMIER_E_RPC_AUTH_KID", message: "Unknown RPC signing kid" };
   }
 
@@ -338,7 +354,8 @@ export async function signManifest<T>(
 
 /**
  * Verify an ML-DSA-65 signed manifest. Always verifies the cryptographic signature BEFORE decoding the CDE payload,
- * rejects prototype-inherited `kid` lookups, and checks `expectedDomain` if provided.
+ * rejects prototype-inherited `kid` lookups, and checks the domain: a manifest signed for a domain is accepted only by a
+ * caller that names that domain in `expectedDomain`, so it cannot be replayed into a context that does not check one.
  */
 export async function verifyManifest<T>(
   signed: SignedManifest,
@@ -404,6 +421,12 @@ export async function verifyManifest<T>(
     envelope.domain !== signed.domain
   ) {
     throw manifestErr("PREMIER_E_MANIFEST_TAMPERED", "Manifest outer metadata does not match signed envelope");
+  }
+  if (opts.expectedDomain === undefined && envelope.domain) {
+    throw manifestErr(
+      "PREMIER_E_MANIFEST_DOMAIN_MISMATCH",
+      `Manifest is signed for domain "${envelope.domain}", but no expectedDomain was given to verify it against`,
+    );
   }
   if (opts.expectedDomain !== undefined && envelope.domain !== opts.expectedDomain) {
     throw manifestErr(

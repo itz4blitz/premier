@@ -160,6 +160,8 @@ export class DemoCell extends DurableObject<DemoEnv> {
     });
     for (const wf of WORKFLOWS.values()) this.#runtime.register(wf);
     this.#runtime.syncAlarm();
+    // syncAlarm only queues the platform's setAlarm; a dropped write would leave a sleeping execution with no alarm.
+    void ctx.blockConcurrencyWhile(() => this.#runtime.flushAlarms()).catch((err) => console.error("DemoCell alarm flush failed", err));
   }
 
   override async alarm(): Promise<void> {
@@ -277,6 +279,7 @@ export class DemoCell extends DurableObject<DemoEnv> {
         const t0 = performance.now();
         this.#runtime.startExecution(executionId, kind.wf, kind.input(body, suffix));
         await this.#runtime.driveTurn(executionId);
+        await this.#runtime.flushAlarms();
         const turnMs = roundMs(performance.now() - t0);
 
         const { snapshot, inspect } = this.#inspect(executionId, warm, reqNum);
@@ -304,6 +307,7 @@ export class DemoCell extends DurableObject<DemoEnv> {
           note: body.note?.trim() || undefined,
         });
         await this.#runtime.driveTurn(executionId);
+        await this.#runtime.flushAlarms();
         const resumeMs = roundMs(performance.now() - t0);
 
         const { snapshot, inspect } = this.#inspect(executionId, warm, reqNum);
@@ -330,6 +334,7 @@ export class DemoCell extends DurableObject<DemoEnv> {
         const t0 = performance.now();
         this.#runtime.requestCancel(executionId);
         await this.#runtime.driveTurn(executionId);
+        await this.#runtime.flushAlarms();
         const resumeMs = roundMs(performance.now() - t0);
 
         const { snapshot, inspect } = this.#inspect(executionId, warm, reqNum);

@@ -81,7 +81,8 @@ function createLocalWorkerdStorage(): WorkerdDoStorageLike {
 function handleCompile(source: string): { ok: boolean; ms: number; js?: string; diagnostics?: unknown[] } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "premier-play-"));
   const srcPath = path.join(tmpDir, "input.cell.ts");
-  const outPath = path.join(tmpDir, "out.js");
+  // premier-compile writes TypeScript and refuses an --out path that is not .ts/.mts/.tsx.
+  const outPath = path.join(tmpDir, "out.ts");
   fs.writeFileSync(srcPath, source, "utf8");
   const t0 = performance.now();
   try {

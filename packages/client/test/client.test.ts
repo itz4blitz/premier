@@ -71,7 +71,8 @@ test("input that fails its schema is never sent; output that fails its schema is
   );
   assert.equal(requests.length, 0, "nothing was sent");
 
-  await assert.rejects(() => client.call("a.charge", [5], { outputSchema: positive }), rpcError("PREMIER_E_VALIDATION", 400));
+  // The server's answer failing its schema is the server's fault, not the caller's.
+  await assert.rejects(() => client.call("a.charge", [5], { outputSchema: positive }), rpcError("PREMIER_E_SCHEMA_OUTPUT", 502));
   assert.equal(requests.length, 1);
 });
 
@@ -180,4 +181,71 @@ test("without AbortSignal.any, timeoutMs and a caller's abort still end the call
     AbortSignal.any = any;
     clearTimeout(alive);
   }
+});
+
+test("a validator that returns no result object is a failure, not a pass", async () => {
+  const broken = { "~standard": { version: 1, vendor: "test", validate: () => undefined } } as unknown as StandardSchemaV1;
+  const { client, requests } = clientWith(echo);
+  await assert.rejects(client.call("a.one", [1], { inputSchema: broken }), rpcError("PREMIER_E_VALIDATION", 400));
+  await assert.rejects(client.call("a.one", [], { outputSchema: broken }), rpcError("PREMIER_E_SCHEMA_OUTPUT", 502));
+  assert.equal(requests.length, 1);
+});
+
+test("a per-call error code carries the HTTP status it stands for", async () => {
+  const codes = ["PREMIER_E_FORBIDDEN", "PREMIER_E_RPC_AUTH_REQUIRED", "PREMIER_E_RPC_ARGS", "PREMIER_E_NOT_FOUND", "PREMIER_E_EXECUTION_NOT_FOUND", "APP_E_OTHER"];
+  const { client } = clientWith((sent) => json(sent.map((c, i) => ({ id: c.id, ok: false, error: { code: codes[i], message: "no" } }))));
+  const settled = await Promise.allSettled(codes.map(() => client.call("a.one")));
+  assert.deepEqual(settled.map((s) => ((s as PromiseRejectedResult).reason as PremierRpcError).status), [403, 401, 400, 404, 404, 500]);
+});
+
+test("a baseUrl with a query string keeps it after the RPC path", async () => {
+  const urls: string[] = [];
+  const paths: string[] = [];
+  const client = createPremierClient({
+    baseUrl: "https://app.example/api/?tenant=a",
+    headers: (req) => (paths.push(req.pathname), {}),
+    fetch: async (url, init) => (urls.push(String(url)), echo(JSON.parse(String(init?.body)) as Sent)),
+  });
+  await client.call("a.one");
+  assert.deepEqual([urls, paths], [["https://app.example/api/_premier/rpc?tenant=a"], ["/api/_premier/rpc"]]);
+});
+
+test("a 200 whose body broke off is retried for a keyed call", async () => {
+  let sends = 0;
+  const client = createPremierClient({
+    retry: { baseDelayMs: 1 },
+    fetch: async (_url, init) => (++sends === 1 ? new Response('[{"id":0,"ok":tr', { status: 200 }) : echo(JSON.parse(String(init?.body)) as Sent)),
+  });
+  assert.equal(await client.call("a.keyed", [], { idempotencyKey: "k" }), "a.keyed");
+  assert.equal(sends, 2);
+});
+
+test("Retry-After on a 429 sets the pause, and one longer than maxDelayMs is not waited out", async () => {
+  const at: number[] = [];
+  let retryAfter = "1";
+  const client = createPremierClient({
+    retry: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 2000 },
+    fetch: async (_url, init) =>
+      at.push(Date.now()) % 2 === 1 ? new Response("slow down", { status: 429, headers: { "retry-after": retryAfter } }) : echo(JSON.parse(String(init?.body)) as Sent),
+  });
+  assert.equal(await client.call("a.keyed", [], { idempotencyKey: "k1" }), "a.keyed");
+  assert.ok(at[1] - at[0] >= 990, `waited ${at[1] - at[0]} ms of the 1 s asked for`);
+  retryAfter = "3600";
+  await assert.rejects(client.call("a.keyed", [], { idempotencyKey: "k2" }), rpcError("PREMIER_E_HTTP", 429));
+  assert.equal(at.length, 3, "no second attempt an hour out");
+});
+
+test("aborting during the retry pause ends the pause, and nothing is sent again", async () => {
+  let sends = 0;
+  const client = createPremierClient({ retry: { baseDelayMs: 60_000, maxDelayMs: 60_000 }, fetch: async () => (sends++, new Response("busy", { status: 503 })) });
+  const ac = new AbortController();
+  const call = client.call("a.keyed", [], { idempotencyKey: "k", signal: ac.signal });
+  await new Promise((r) => setTimeout(r, 10));
+  const started = Date.now();
+  ac.abort();
+  await assert.rejects(call, rpcError("PREMIER_E_ABORTED"));
+  // The test would hang for a minute (the pause's timer keeps Node alive) if the pause were not cut short.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(Date.now() - started < 1000);
+  assert.equal(sends, 1);
 });

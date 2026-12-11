@@ -29,7 +29,8 @@ function setup(opts: Partial<Parameters<typeof createPremierCellClass>[0]> = {})
     ...opts,
   });
   const ns = createNamespace((name) => new Cell(createWorkerdShapedState(name), {}));
-  const worker = createPremierWorkerHandler({ cellBindingName: "CELL" });
+  // A pass-through handler: these tests are about the cell's own checks.
+  const worker = createPremierWorkerHandler({ cellBindingName: "CELL", dangerouslyAllowUnauthenticatedRpc: true });
   const send = (req: Request) => worker.fetch(req, { CELL: ns });
   return { calls, send, ns };
 }

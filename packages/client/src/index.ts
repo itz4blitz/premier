@@ -23,15 +23,20 @@ export class PremierRpcError extends Error {
   }
 }
 
-export async function validateStandardSchema<T = unknown>(schema: StandardSchemaV1<T> | null | undefined, value: unknown): Promise<T> {
+/**
+ * Validate `value` against a Standard Schema. A failure is PREMIER_E_VALIDATION (400) for what the caller sends, and
+ * PREMIER_E_SCHEMA_OUTPUT (502) for what the server answered (`output`): the server, not the caller, is at fault.
+ */
+export async function validateStandardSchema<T = unknown>(schema: StandardSchemaV1<T> | null | undefined, value: unknown, output?: boolean): Promise<T> {
   if (!schema || !schema["~standard"] || typeof schema["~standard"].validate !== "function") {
     return value as T;
   }
-  const res = await schema["~standard"].validate(value);
-  if (res && "issues" in res && res.issues) {
-    throw new PremierRpcError("PREMIER_E_VALIDATION", "Standard Schema v1.1 validation failed", 400, res.issues);
+  const res = (await schema["~standard"].validate(value)) as { value: T; issues?: readonly unknown[] } | null;
+  // A validator that returns no result object has not said the value is valid.
+  if (!res || typeof res !== "object" || res.issues) {
+    throw new PremierRpcError(output ? "PREMIER_E_SCHEMA_OUTPUT" : "PREMIER_E_VALIDATION", "Standard Schema v1.1 validation failed", output ? 502 : 400, res?.issues ?? null);
   }
-  return (res as { value: T }).value;
+  return res.value;
 }
 
 interface BatchItem {
@@ -54,6 +59,9 @@ export interface PremierRpcRequestInfo {
 }
 
 const aborted = (): PremierRpcError => new PremierRpcError("PREMIER_E_ABORTED", "RPC call aborted", 499);
+
+/** The HTTP status a per-call error code stands for, keyed by the code without its "PREMIER_E_" prefix. */
+const STATUS: Record<string, number> = { FORBIDDEN: 403, RPC_AUTH_REQUIRED: 401, RPC_ARGS: 400, NOT_FOUND: 404, EXECUTION_NOT_FOUND: 404 };
 
 /**
  * Client for a cell's `POST /_premier/rpc`. Calls made in the same tick go out as one request: a JSON array of
@@ -83,7 +91,9 @@ export function createPremierClient({
    */
   retry?: { maxAttempts?: number; baseDelayMs?: number; maxDelayMs?: number; retryNonIdempotent?: boolean };
 } = {}) {
-  const url = `${String(baseUrl).replace(/\/+$/, "")}/_premier/rpc`;
+  // A query string on baseUrl stays at the end, after the RPC path.
+  const [, base, query] = /^([^?#]*)(.*)$/s.exec(String(baseUrl))!;
+  const url = `${base.replace(/\/+$/, "")}/_premier/rpc${query}`;
   const encoder = new TextEncoder();
   let queue: BatchItem[] = [];
   let scheduled = false;
@@ -102,6 +112,9 @@ export function createPremierClient({
     for (let attempt = 1; pending.length > 0; attempt++) {
       let signal = request.signal;
       let transient = false;
+      let waitMs = 0;
+      // Listeners of this attempt only: they go when it ends, not when the whole batch does.
+      const step = new AbortController();
       try {
         if (timeoutMs) {
           const timeout = AbortSignal.timeout(timeoutMs);
@@ -110,7 +123,7 @@ export function createPremierClient({
             const either = new AbortController();
             for (const source of [request.signal, timeout]) {
               if (source.aborted) either.abort(source.reason);
-              else source.addEventListener("abort", () => either.abort(source.reason), { signal: done.signal });
+              else source.addEventListener("abort", () => either.abort(source.reason), { signal: step.signal });
             }
             signal = either.signal;
           }
@@ -121,8 +134,11 @@ export function createPremierClient({
         transient = true; // from here a throw is the network's
         const res = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json", ...resolvedHeaders }, body, signal });
         transient = [429, 502, 503, 504].includes(res.status);
+        // shortcut: Retry-After in seconds only; an HTTP-date falls back to the backoff.
+        if (res.status === 429) waitMs = Number(res.headers.get("retry-after")) * 1000 || 0;
         type Failure = { code?: string; message?: string };
-        const payload = (await res.json().catch(() => null)) as
+        // A 200 whose body broke off on the way is a network failure: the batch may be sent again.
+        const payload = (await res.json().catch(() => ((transient ||= res.ok), null))) as
           | Array<{ id?: unknown; ok?: boolean; result?: unknown; error?: Failure } | null>
           | { error?: Failure }
           | null;
@@ -134,21 +150,31 @@ export function createPremierClient({
         for (const item of pending) {
           const r = byId.get(item.id);
           if (r?.ok) item.resolve(r.result);
-          else item.reject(new PremierRpcError(r?.error?.code ?? "PREMIER_E_RPC", r?.error?.message ?? "The server sent no result for this call"));
+          else {
+            const code = r?.error?.code ?? "PREMIER_E_RPC";
+            item.reject(new PremierRpcError(code, r?.error?.message ?? "The server sent no result for this call", STATUS[code.slice(10)] ?? 500));
+          }
         }
         break;
       } catch (err) {
         const timedOut = signal.aborted && !request.signal.aborted;
+        // A server that asks for a longer pause than maxDelayMs is not hurried: its 429 is the answer.
         const again =
-          attempt < maxAttempts && (transient || timedOut)
+          attempt < maxAttempts && (transient || timedOut) && waitMs <= maxDelayMs
             ? pending.filter((item) => (retryNonIdempotent || item.idempotencyKey) && !item.signal?.aborted)
             : [];
         const error = timedOut ? new PremierRpcError("PREMIER_E_TIMEOUT", `No answer in ${timeoutMs} ms`, 408) : err;
         for (const item of pending) if (!again.includes(item)) item.reject(error);
         pending = again;
         if (again.length === 0) break;
-        await new Promise((r) => setTimeout(r, Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2)));
+        // The pause ends early when every caller still waiting gives up (request is then aborted).
+        await new Promise<void>((r) => {
+          const timer = setTimeout(r, Math.max(waitMs, Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2)));
+          request.signal.addEventListener("abort", () => (clearTimeout(timer), r()), { signal: step.signal });
+        });
         pending = pending.filter((item) => !item.signal?.aborted);
+      } finally {
+        step.abort();
       }
     }
     done.abort();
@@ -233,7 +259,7 @@ export function createPremierClient({
             idempotencyKey: opts.idempotencyKey,
             signal,
             resolve: (val) => {
-              if (!signal?.aborted) Promise.resolve(outputSchema ? validateStandardSchema(outputSchema, val) : (val as T)).then(settle(resolve), fail);
+              if (!signal?.aborted) Promise.resolve(outputSchema ? validateStandardSchema(outputSchema, val, true) : (val as T)).then(settle(resolve), fail);
             },
             reject: fail,
           };
