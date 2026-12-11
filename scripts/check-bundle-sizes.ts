@@ -27,14 +27,14 @@ const GATES: Gate[] = [
   // Measured 2026-12-10: core 1238, cde 4275, client 1303, ai 951, runtime 21117, testing 17358, cli 1563, vite 1165, create-premier 2983.
   { name: "@premierdev/core", dir: "core", platform: "browser", maxGzipBytes: 1_450, forbid: NO_EVAL },
   { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 4_900, forbid: NO_EVAL },
-  // Measured 2026-12-10 after primetime hardening (retry/timeout client, multi-version/sandbox/retention/auth runtime, SAVEPOINT testing, Vite source maps):
-  // client 1838, runtime 30850, testing 23666, vite 1946.
-  { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 2_120, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
+  // Measured 2026-12-10 after R2 spillover, OTel observability, and LSP/win32-arm64 distribution:
+  // client 1894, runtime 35391, testing 26979, cli 2499, vite 2065.
+  { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 2_200, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_100, forbid: NO_EVAL },
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 35_500, forbid: ["PRAGMA user_version"] },
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 27_200, forbid: ["PRAGMA user_version"] },
-  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 2_650, forbid: NO_EVAL },
-  { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_250, forbid: NO_EVAL },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 40_700, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 31_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 2_900, forbid: NO_EVAL },
+  { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
 ];
 

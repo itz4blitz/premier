@@ -7,8 +7,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { emitCloudflareConfig, resolveCompilerBinary } from "../src/index.ts";
-import { TARGETS, platformPackageFiles } from "../../compiler-binaries/generate.ts";
+import { emitCloudflareConfig, platformPackages, resolveCompilerBinary, resolveLspBinary } from "../src/index.ts";
+import { TARGETS, binaryName, lspBinaryName, platformPackageFiles } from "../../compiler-binaries/generate.ts";
 
 const PKG = path.resolve(import.meta.dirname, "..");
 // Resolved once and handed to every child, so none of them has to ask cargo where the binary is.
@@ -28,8 +28,8 @@ test("--help lists exactly the commands that exist", () => {
   for (const flag of ["--help", "-h"]) {
     const res = premier(flag);
     assert.equal(res.status, 0, res.stderr);
-    const commands = [...res.stdout.matchAll(/^ {2}([a-z-]+) </gm)].map((m) => m[1]);
-    assert.deepEqual(commands, ["check", "compile", "inspect", "lock-verify"]);
+    const commands = [...res.stdout.matchAll(/^ {2}([a-z][a-z-]*) /gm)].map((m) => m[1]);
+    assert.deepEqual(commands, ["check", "compile", "inspect", "lock-verify", "lsp"]);
     assert.match(res.stdout, /--diff/);
     assert.match(res.stdout, /--json/);
   }
@@ -173,8 +173,49 @@ test("PREMIER_COMPILE_BIN is looked at first", () => {
   }
 });
 
+test("PREMIER_LSP_BIN is looked at first, and Windows on ARM falls back to the x64 package", () => {
+  const fake = path.join(TMP, "my-lsp");
+  fs.writeFileSync(fake, "");
+  const before = process.env.PREMIER_LSP_BIN;
+  process.env.PREMIER_LSP_BIN = fake;
+  try {
+    assert.equal(resolveLspBinary(), fake);
+  } finally {
+    if (before === undefined) delete process.env.PREMIER_LSP_BIN;
+    else process.env.PREMIER_LSP_BIN = before;
+  }
+  assert.deepEqual(platformPackages("win32", "arm64"), ["@premierdev/compiler-win32-arm64", "@premierdev/compiler-win32-x64"]);
+  assert.deepEqual(platformPackages("linux", "arm64"), ["@premierdev/compiler-linux-arm64"]);
+});
+
+test("premier lsp runs the language server on its own stdio and passes its exit code through", () => {
+  const run = (args: string[], bin: string, input = "") =>
+    spawnSync(process.execPath, [path.join(PKG, "src", "cli.ts"), "lsp", ...args], { encoding: "utf8", input, env: { ...process.env, PREMIER_LSP_BIN: bin } });
+  const request = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+  const real = run(["--stdio"], resolveLspBinary(), `Content-Length: ${request.length}\r\n\r\n${request}`);
+  assert.equal(real.status, 0, real.stderr);
+  assert.match(real.stdout, /"name":"premier-lsp"/);
+  // Node as a stand-in server, to choose the exit code.
+  assert.equal(run(["-e", "process.exit(7)"], process.execPath).status, 7);
+});
+
+test("premier lsp with no language server installed exits 2 and says how to get one", () => {
+  // A copy outside the repo and outside any node_modules: no platform package and no cargo output to find.
+  const src = path.join(TMP, "bare", "cli", "src");
+  fs.cpSync(path.join(PKG, "src"), src, { recursive: true });
+  fs.writeFileSync(path.join(TMP, "bare", "cli", "package.json"), '{ "type": "module" }');
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.PREMIER_LSP_BIN;
+  const res = spawnSync(process.execPath, [path.join(src, "cli.ts"), "lsp"], { encoding: "utf8", env });
+  assert.equal(res.status, 2, res.stderr);
+  assert.match(res.stderr, /language server binary was not found.*PREMIER_LSP_BIN/);
+  assert.doesNotMatch(res.stderr, /\n {4}at /);
+});
+
 test("the platform compiler packages on disk are what the generator writes, and the CLI lists every one as optional", () => {
   const dir = path.resolve(PKG, "..", "compiler-binaries");
+  assert.deepEqual([...TARGETS].sort(), ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
+  assert.deepEqual([lspBinaryName("win32"), lspBinaryName("linux")], ["premier-lsp.exe", "premier-lsp"]);
   for (const [rel, content] of Object.entries(platformPackageFiles())) {
     assert.equal(
       fs.readFileSync(path.join(dir, rel), "utf8").replace(/\r\n/g, "\n"),
@@ -195,7 +236,7 @@ test("the platform compiler packages on disk are what the generator writes, and 
   for (const target of TARGETS) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, target, "package.json"), "utf8")) as { os: string[]; cpu: string[]; files: string[] };
     assert.deepEqual([pkg.os.join(), pkg.cpu.join()], target.split("-"));
-    assert.deepEqual(pkg.files, [pkg.os[0] === "win32" ? "premier-compile.exe" : "premier-compile", "LICENSE-MIT", "LICENSE-APACHE"]);
+    assert.deepEqual(pkg.files, [binaryName(pkg.os[0]), lspBinaryName(pkg.os[0]), "LICENSE-MIT", "LICENSE-APACHE"]);
   }
 });
 

@@ -32,10 +32,10 @@ All are at version 0.1.0 and unpublished. Each has a README.
 | `@premierdev/client` | A small RPC client for cells, with no dependencies. |
 | `@premierdev/ai` | `durableGenerate`: a model call that is stored as a step and charged to a cost ledger. |
 | `@premierdev/testing` | An in-memory test runtime: virtual clock, eviction and crash injection. |
-| `@premierdev/cli` | The `premier` command. It finds the compiler binary and runs it. |
+| `@premierdev/cli` | The `premier` command. It finds and runs `premier-compile` and `premier-lsp`. |
 | `@premierdev/vite` | A Vite plugin that compiles cell files in server builds and keeps them out of client bundles. |
 | `create-premier` | Writes a starter project. |
-| `@premierdev/compiler-<os>-<cpu>` | Five packages under `packages/compiler-binaries/`, one per platform. Each holds only the `premier-compile` binary, which is put in place at release time and never committed. `packages/compiler-binaries/generate.ts` writes them. |
+| `@premierdev/compiler-<os>-<cpu>` | Six packages under `packages/compiler-binaries/`, one per platform (`win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`). Each holds the `premier-compile` and `premier-lsp` binaries, which are put in place at release time and never committed. `packages/compiler-binaries/generate.ts` writes them. |
 
 ### Everything else
 
@@ -60,7 +60,7 @@ You need:
 git clone https://github.com/itz4blitz/premier.git
 cd premier
 pnpm install
-cargo build -p premier_compiler_cli
+cargo build -p premier_compiler_cli -p premier_lsp
 ```
 
 Build the compiler before running the TypeScript tests: many of them compile workflows with it.
@@ -77,7 +77,7 @@ These are the scripts in the root `package.json`.
 | --- | --- |
 | `pnpm run build` | `tsc` build of every package in `packages/` to its `dist/`. |
 | `pnpm typecheck` | `tsc -p tsconfig.json --noEmit` over the workspace. |
-| `pnpm test:rust` | `cargo build -p premier_compiler_cli`, then `cargo test --workspace`. |
+| `pnpm test:rust` | `cargo build -p premier_compiler_cli -p premier_lsp`, then `cargo test --workspace`. |
 | `pnpm test:ts` | `node --test` over `tests/e2e/**/*.test.ts` and `packages/*/test/*.test.ts`. |
 | `pnpm test:fuzz` | `scripts/fuzz-differential.ts`: generates random workflows and compares plain execution with compiled execution, with and without cold starts. `--count`, `--seed` and `--print` are documented at the top of the file. |
 | `pnpm smoke:pack` | `scripts/pack-smoke.ts`: builds and packs the packages, installs the tarballs in a temporary directory, scaffolds a project with `create-premier`, then compiles and tests it. Needs network access for third-party dependencies. `--keep` leaves the directory in place. `--tarballs <dir>` copies the tested tarballs to `<dir>`; the release workflow publishes those. |

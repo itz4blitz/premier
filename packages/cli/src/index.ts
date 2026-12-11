@@ -28,21 +28,26 @@ export type CompileResult = {
   sourceMap?: string;
 };
 
-/**
- * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premierdev/compiler-<os>-<cpu>`
- * package installed next to this one, then (inside a clone of the Premier repo only) cargo's build output.
- */
 // cargo metadata costs about 70 ms; its answer cannot change while this process lives.
 let cargoTargetDir: string | null | undefined;
 
-export function resolveCompilerBinary(): string {
-  const exe = process.platform === "win32" ? "premier-compile.exe" : "premier-compile";
-  const platformPackage = `@premierdev/compiler-${process.platform}-${process.arch}`;
-  const candidates: Array<string | undefined> = [process.env.PREMIER_COMPILE_BIN];
-  try {
-    candidates.push(path.join(path.dirname(createRequire(import.meta.url).resolve(`${platformPackage}/package.json`)), exe));
-  } catch {
-    // not installed: no package exists for this platform, or optional dependencies were skipped
+/** The platform packages that can hold a binary for this machine, best first. */
+export function platformPackages(platform: string = process.platform, arch: string = process.arch): string[] {
+  const own = `@premierdev/compiler-${platform}-${arch}`;
+  // Windows on ARM runs x64 binaries under emulation, so the x64 package will do when the arm64 one is absent.
+  return platform === "win32" && arch === "arm64" ? [own, "@premierdev/compiler-win32-x64"] : [own];
+}
+
+function resolveBinary(base: string, what: string, envVar: string, crate: string): string {
+  const exe = process.platform === "win32" ? `${base}.exe` : base;
+  const packages = platformPackages();
+  const candidates: Array<string | undefined> = [process.env[envVar]];
+  for (const name of packages) {
+    try {
+      candidates.push(path.join(path.dirname(createRequire(import.meta.url).resolve(`${name}/package.json`)), exe));
+    } catch {
+      // not installed: no package exists for this platform, or optional dependencies were skipped
+    }
   }
   const inRepo = fs.existsSync(path.join(REPO_ROOT, "Cargo.toml"));
   const inTargetDir = (dir: string) => [path.join(dir, "debug", exe), path.join(dir, "release", exe)];
@@ -68,10 +73,23 @@ export function resolveCompilerBinary(): string {
     if (viaCargo) return viaCargo;
   }
   throw new Error(
-    `The Premier compiler binary was not found. It ships in ${platformPackage}, an optional dependency of @premierdev/cli: ` +
-      `reinstall without omitting optional dependencies, or set PREMIER_COMPILE_BIN to a premier-compile binary` +
-      (inRepo ? " (in this repo: cargo build -p premier_compiler_cli)." : "."),
+    `The Premier ${what} binary was not found. It ships in ${packages[0]}, an optional dependency of @premierdev/cli: ` +
+      `reinstall without omitting optional dependencies, or set ${envVar} to a ${base} binary` +
+      (inRepo ? ` (in this repo: cargo build -p ${crate}).` : "."),
   );
+}
+
+/**
+ * Where the native compiler is, looked for in this order: `PREMIER_COMPILE_BIN`, the `@premierdev/compiler-<os>-<cpu>`
+ * package installed next to this one, then (inside a clone of the Premier repo only) cargo's build output.
+ */
+export function resolveCompilerBinary(): string {
+  return resolveBinary("premier-compile", "compiler", "PREMIER_COMPILE_BIN", "premier_compiler_cli");
+}
+
+/** Where the language server is: `PREMIER_LSP_BIN`, then the same places as the compiler. */
+export function resolveLspBinary(): string {
+  return resolveBinary("premier-lsp", "language server", "PREMIER_LSP_BIN", "premier_lsp");
 }
 
 // The most the compiler may print for one file. Its JSON result is about 16 times the size of workflow source,

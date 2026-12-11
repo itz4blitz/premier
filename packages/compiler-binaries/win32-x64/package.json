@@ -1,7 +1,7 @@
 {
   "name": "@premierdev/compiler-win32-x64",
   "version": "0.1.0",
-  "description": "The Premier compiler binary for win32 x64. Installed by @premierdev/cli.",
+  "description": "The Premier compiler and language server binaries for win32 x64. Installed by @premierdev/cli.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -17,6 +17,7 @@
   ],
   "files": [
     "premier-compile.exe",
+    "premier-lsp.exe",
     "LICENSE-MIT",
     "LICENSE-APACHE"
   ],

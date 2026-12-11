@@ -15,7 +15,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./crypto": "./src/crypto.ts"
+    "./crypto": "./src/crypto.ts",
+    "./spillover": "./src/spillover.ts",
+    "./otel": "./src/otel.ts"
   },
   "files": [
     "dist",
@@ -39,6 +41,14 @@
       "./crypto": {
         "types": "./dist/crypto.d.ts",
         "default": "./dist/crypto.js"
+      },
+      "./spillover": {
+        "types": "./dist/spillover.d.ts",
+        "default": "./dist/spillover.js"
+      },
+      "./otel": {
+        "types": "./dist/otel.d.ts",
+        "default": "./dist/otel.js"
       }
     }
   },

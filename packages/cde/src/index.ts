@@ -72,8 +72,11 @@ export function compareCdeKeyBytes(a: Uint8Array, b: Uint8Array): number {
 }
 const kCmp = (a: Uint8Array[], b: Uint8Array[]) => compareCdeKeyBytes(a[0], b[0]);
 
-function prof(p: DecodeProfileName): Lim {
-  return Object.hasOwn(PROFILES, p) ? PROFILES[p] : fail("MISSING_PROFILE", `${p}`);
+function prof(p: DecodeProfileName, mb?: number): Lim {
+  const l = Object.hasOwn(PROFILES, p) ? PROFILES[p] : fail("MISSING_PROFILE", `${p}`);
+  // Only STORAGE_LOCAL can be raised (spilled checkpoints); the wire profiles never relax their caps.
+  if (mb === undefined || p !== "STORAGE_LOCAL") return l;
+  return Number.isSafeInteger(mb) && mb >= 4 ? { ...l, maxBytes: mb, maxDecompressedBytes: mb } : fail("BAD_MAX_BYTES", `${mb}`);
 }
 
 // Called once per CBOR item at the same points by encode and decode, so both sides count depth and nodes identically.
@@ -120,8 +123,16 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
   return null;
 }
 
-export function encode(value: unknown, profile: DecodeProfileName, opts: { isProxy?: (v: unknown) => boolean } = {}): Uint8Array {
-  const lim = prof(profile), tick = mkTick(lim), tick1 = mkTick(lim);
+/** `maxBytes` overrides the byte cap of STORAGE_LOCAL only; the wire profiles ignore it. */
+export interface EncodeOptions { isProxy?: (v: unknown) => boolean; maxBytes?: number }
+export interface DecodeOptions {
+  inflateRaw?: (buf: Uint8Array, maxBytes: number) => Uint8Array;
+  resolveError?: (code: string, name: string, message: string, cause?: unknown) => Error;
+  maxBytes?: number;
+}
+
+export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeOptions = {}): Uint8Array {
+  const lim = prof(profile, opts.maxBytes), tick = mkTick(lim), tick1 = mkTick(lim);
   const cnt = new Map<object, number>(), tags = new Map<object, [number, unknown]>(), ids = new Map<object, number>();
   // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
   // writes these, and never runs a getter, iterator or instanceof check on the live value again.
@@ -280,12 +291,9 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: { isPro
 export function decode(
   raw: Uint8Array,
   profile: DecodeProfileName,
-  opts: {
-    inflateRaw?: (buf: Uint8Array, maxBytes: number) => Uint8Array;
-    resolveError?: (code: string, name: string, message: string, cause?: unknown) => Error;
-  } = {},
+  opts: DecodeOptions = {},
 ): unknown {
-  const lim = prof(profile), tick = mkTick(lim);
+  const lim = prof(profile, opts.maxBytes), tick = mkTick(lim);
   if (raw.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", raw.length);
   if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
   if (MAGIC.some((m, i) => raw[i] !== m)) fail("BAD_MAGIC");

@@ -78,7 +78,7 @@ Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }
 
 | Export | Signature |
 | :--- | :--- |
-| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, rpcPath?, authorize?, cors?, enableAdminMethods?, retentionMs?, maxRpcBodyBytes?, dangerouslyAllowUnauthenticatedRpc?, secrets?, secretNames?, onTimer?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
+| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, rpcPath?, authorize?, cors?, enableAdminMethods?, retentionMs?, blobStore?, r2Bucket?, r2Prefix?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents?, maxRpcBodyBytes?, dangerouslyAllowUnauthenticatedRpc?, secrets?, secretNames?, onTimer?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
 | `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey?, rpcKeyRing?, rpcPath?, cors?, allowUnauthenticatedPaths?, onRequest?, dangerouslyAllowUnauthenticatedRpc?, maxRpcBodyBytes?, clock? })` returns `{ fetch(request, env) }`. With `rpcKeyRing` it refuses unsigned RPC requests and non-RPC paths before any Durable Object is reached (unless `allowUnauthenticatedPaths: true`). `onRequest` answers every non-RPC request in the Worker. `dangerouslyAllowUnauthenticatedRpc` turns off the handler's auth checks on all paths and for all cells: any caller is forwarded to whichever cell it names. |
 | `createWorkerdStorageAdapter` | Wraps a Durable Object's storage as a `DoStorageAdapter`. The cell class calls it for you. |
 
@@ -111,10 +111,10 @@ These compute values. Nothing schedules or limits anything with them. See [Cron,
 
 `PremierCellRuntime` is what the cell class and the test harness wrap. You need it only for custom RPC methods and for assertions in tests.
 
-- `new PremierCellRuntime({ storage, clock, secrets?, handlers?, mockAi?, maxBudgetNanos?, strictPurity?, maxConcurrentAlarmTurns?, maxStepsPerTurn?, maxCompensationAttempts?, onLifecycleEvent? })`
-- `register(workflow, opts?)`, `registerVersion(workflow)`, `startExecution(executionId, workflow, input)`, `driveTurn(executionId)`, `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId, opts?)`, `getExecutionState(executionId)`, `listExecutions(opts?)`, `inspectExecution(executionId)`, `pruneTerminalExecutions(olderThanMs)`, `alarm()`, `syncAlarm()`, `flushAlarms()`
+- `new PremierCellRuntime({ storage, clock, secrets?, handlers?, mockAi?, maxBudgetNanos?, strictPurity?, maxConcurrentAlarmTurns?, maxStepsPerTurn?, maxCompensationAttempts?, blobStore?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents? })`
+- `register(workflow, opts?)`, `registerVersion(workflow)`, `startExecution(executionId, workflow, input, opts?)`, `driveTurn(executionId)`, `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId, opts?)`, `getExecutionState(executionId)`, `getExecutionStateAsync(executionId)`, `listExecutions(opts?)`, `inspectExecution(executionId)`, `pruneTerminalExecutions(olderThanMs)`, `pruneTerminalExecutionsAsync(olderThanMs)`, `alarm()`, `syncAlarm()`, `flushAlarms()`
 
-Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultiplexer`, the schema constants (`RUNTIME_CORE_DDL`, `MIGRATIONS`, `SCHEMA_VERSION`, `ensureRuntimeSchema`), and the types `CompiledWorkflow`, `ExecutionSnapshot` and `DoStorageAdapter`.
+Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultiplexer`, spillover helpers (`createR2BlobStore`, `createInMemoryBlobStore`, `spillIfNeeded`, `hydrateIfSpilled`, `extractSpilloverKey`, also via `@premierdev/runtime/spillover`), OpenTelemetry helpers (`createOtelLifecycleObserver`, `parseTraceparent`, `formatTraceparent`, `createTraceContext`, also via `@premierdev/runtime/otel`), the schema constants (`RUNTIME_CORE_DDL`, `MIGRATIONS`, `SCHEMA_VERSION`, `ensureRuntimeSchema`), and the types `CompiledWorkflow`, `ExecutionSnapshot`, `CheckpointBlobStore` and `DoStorageAdapter`.
 
 `ExecutionSnapshot` is `{ executionId, durableName, status, activeGeneration, wakeCount, result, error, pc, waitKind, wakeAtMs }`.
 
@@ -155,6 +155,7 @@ premier compile <file> -o <out.ts>       # write the compiled module
 premier inspect <file>                   # print checkpoints and the replay hash
 premier inspect <file> --diff <previous> # exit 1 if <file> cannot resume <previous>
 premier lock-verify <file>               # check the integrity of a types.lock file
+premier lsp                              # start the Premier language server over stdio
 premier --version                        # also -v
 ```
 

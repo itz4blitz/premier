@@ -3,10 +3,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { compileFile } from "../../../packages/cli/src/index.ts";
 import { createPremierClient, PremierRpcError } from "../../../packages/client/src/index.ts";
 import {
   generateSigningKeyPair,
@@ -14,6 +17,7 @@ import {
   signRpcRequest,
   verifyManifest,
 } from "../../../packages/runtime/src/index.ts";
+import { scaffoldProject } from "../../../packages/create-premier/src/index.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const RPC_KEY = "workerd-smoke-hmac-key-0123456789";
@@ -307,5 +311,86 @@ test("workerd: a refused request creates no Durable Object and no database, a la
     assert.equal(seen[0], "COMPLETED");
   } finally {
     await mf.dispose();
+  }
+});
+
+test("workerd: a project create-premier just wrote compiles, bundles and runs with the settings in its cloudflare.config.ts", { timeout: 120_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "premier-scaffold-"));
+  let mf: Miniflare | undefined;
+  try {
+    const app = path.join(tmp, "my-app");
+    scaffoldProject(app);
+    const compiled = compileFile(path.join(app, "src", "refund.cell.ts"), path.join(app, "src", "generated", "refund.compiled.ts"));
+    assert.equal(compiled.ok, true, JSON.stringify(compiled.diagnostics));
+
+    const config = fs.readFileSync(path.join(app, "cloudflare.config.ts"), "utf8");
+    const compatibilityDate = /compatibilityDate: "(\d{4}-\d{2}-\d{2})"/.exec(config)?.[1];
+    const compatibilityFlags = JSON.parse(/compatibilityFlags: (\[[^\]]*\])/.exec(config)?.[1] ?? "[]") as string[];
+    assert.ok(compatibilityDate, config);
+    for (const flag of ["nodejs_compat", "webcrypto_modern_algorithms"]) assert.ok(compatibilityFlags.includes(flag), `${flag} is not in ${config}`);
+    assert.match(config, /RefundCell: exports\.durableObject\(\{ storage: "sqlite" \}\)/);
+    assert.match(config, /REFUND_CELL: bindings\.durableObject\(\{ worker: name, exportName: "RefundCell" \}\)/);
+
+    // The project has no node_modules: its @premierdev imports are this workspace's sources.
+    const bundle = await build({
+      entryPoints: [path.join(app, "src", "worker.ts")],
+      bundle: true,
+      format: "esm",
+      target: "esnext",
+      platform: "neutral",
+      external: ["node:*"],
+      write: false,
+      logLevel: "silent",
+      plugins: [
+        {
+          name: "premier-workspace",
+          setup: (b) => b.onResolve({ filter: /^@premierdev\/[a-z-]+$/ }, (args) => ({ path: path.join(ROOT, "packages", args.path.slice("@premierdev/".length), "src", "index.ts") })),
+        },
+      ],
+    });
+    mf = new Miniflare(
+      convertV4MiniflareOptions({
+        modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
+        compatibilityDate,
+        compatibilityFlags,
+        durableObjects: { REFUND_CELL: { className: "RefundCell", useSQLite: true } },
+        bindings: { PREMIER_RPC_KEY: RPC_KEY, STRIPE_KEY: "sk_test_workerd_scaffold" },
+      }),
+    );
+    const workerd = mf;
+    const cellId = "scaffold";
+    const client = createPremierClient({
+      baseUrl: "http://example.local",
+      fetch: ((url: string, init?: RequestInit) => workerd.dispatchFetch(url, init as never)) as unknown as typeof globalThis.fetch,
+      headers: (req) => signRpcRequest({ ...req, kid: "k1", secret: RPC_KEY, tsMs: Date.now(), nonce: crypto.randomUUID(), cellId }),
+    });
+    type State = { status: string; waitKind: string | null; result?: unknown };
+    const executionId = "refund:ord_scaffold";
+
+    const started = await client.call<State>("premier.start", [
+      { executionId, workflow: "refund-agent", input: { orderId: "ord_scaffold", amountCents: 2500, reason: "Arrived late" } },
+    ]);
+    assert.deepEqual([started.status, started.waitKind], ["RUNNING", "WaitEvent"]);
+
+    const unsigned = await workerd.dispatchFetch("http://example.local/_premier/rpc", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-premier-cell": cellId },
+      body: JSON.stringify([{ id: 1, method: "premier.status", args: { executionId } }]),
+    });
+    assert.equal(unsigned.status, 401);
+    await unsigned.arrayBuffer();
+    const elsewhere = await workerd.dispatchFetch("http://example.local/", { headers: { "x-premier-cell": cellId } });
+    assert.equal(elsewhere.status, 404);
+    await elsewhere.arrayBuffer();
+
+    const done = await client.call<State>("premier.deliverEvent", [{ executionId, eventName: "manager-approval", payload: { approved: true } }]);
+    assert.equal(done.status, "COMPLETED");
+    assert.deepEqual(done.result, { status: "refunded", holdId: "h_ord_scaffold", riskScore: 0.1 });
+  } finally {
+    try {
+      await mf?.dispose();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }
 });

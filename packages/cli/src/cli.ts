@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT OR Apache-2.0
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { inspectFile, runCompiler, type CompilerEnvelope } from "./index.ts";
+import { inspectFile, resolveLspBinary, runCompiler, type CompilerEnvelope } from "./index.ts";
 
 const HELP = `Usage: premier <command> <file> [options]
 
@@ -12,6 +13,7 @@ Commands:
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
                                   executions that were started on <prev>
   lock-verify <file>              Check the integrity hash of a types.lock file
+  lsp                             Run the language server (premier-lsp) on stdin and stdout, for an editor
 
 Options:
   --json         Print the result as one JSON object
@@ -38,6 +40,52 @@ const usage = (problem: string): never => {
   process.exit(2);
 };
 if (args.length === 0) usage("No command given.");
+if (args[0] === "lsp") {
+  let bin: string;
+  try {
+    bin = resolveLspBinary();
+  } catch (err) {
+    process.stderr.write(`${(err as Error).message}\n`);
+    process.exit(2);
+  }
+  // Further arguments go through: some editors add --stdio. Use async spawn so signals forward cleanly and Windows GUI editors do not flash a console window.
+  const child = spawn(path.toNamespacedPath(bin), args.slice(1), { stdio: "inherit", windowsHide: true });
+  const signals: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  const handlers = new Map<NodeJS.Signals, () => void>();
+  for (const sig of signals) {
+    const fn = () => {
+      try {
+        child.kill(sig);
+      } catch {
+        // child already exited
+      }
+    };
+    handlers.set(sig, fn);
+    process.on(sig, fn);
+  }
+  const detach = () => {
+    for (const [sig, fn] of handlers) process.off(sig, fn);
+  };
+  child.on("error", (err) => {
+    detach();
+    process.stderr.write(`Could not run the Premier language server at ${bin}: ${err.message}\n`);
+    process.exit(2);
+  });
+  child.on("exit", (code, signal) => {
+    detach();
+    if (signal) {
+      try {
+        process.kill(process.pid, signal);
+        return;
+      } catch {
+        process.exit(128);
+      }
+    }
+    process.exit(code ?? 2);
+  });
+  // Keep running asynchronously until the child language server exits.
+  await new Promise<never>(() => {});
+}
 if (!COMMANDS.includes(args[0])) usage(`Unknown command: ${args[0]}`);
 if (args[1] === undefined || args[1].startsWith("-")) usage(`${args[0]} needs a file.`);
 // The compiler ignores what it does not know, so `--diff` with no value, `--diff=<prev>` or `--dif <prev>` would print OK having compared nothing.

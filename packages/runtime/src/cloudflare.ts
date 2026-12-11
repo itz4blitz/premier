@@ -4,7 +4,12 @@
 import util from "node:util";
 import { decode as cdeDecode, encode, type DecodeProfileName } from "@premierdev/cde";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
-import { PremierCellRuntime, type CompiledWorkflow } from "./index.ts";
+import { PremierCellRuntime, type CompiledWorkflow, type PremierLifecycleEvent } from "./index.ts";
+import { createR2BlobStore, type CheckpointBlobStore, type R2BucketLike } from "./spillover.ts";
+import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.ts";
+
+/** The W3C traceparent of the request each RPC call arrived in. */
+const TRACE = new WeakMap<object, string>();
 import { SCHEMA_WATERMARK_KEY, type DoStorageAdapter } from "./schema.ts";
 import { createWorkerdStorageAdapter, type WorkerdDoStorageLike } from "./workerd-storage.ts";
 
@@ -21,7 +26,7 @@ const RPC_PATH = "/_premier/rpc";
 // A bare "rpc" must not match "/myrpc".
 const withLeadingSlash = (path: string): string => (path.startsWith("/") ? path : `/${path}`);
 const DEFAULT_RETENTION_MS = 30 * 86_400_000;
-const CORS_HEADERS = ["content-type", "x-premier-kid", "x-premier-cell", "x-premier-ts", "x-premier-nonce", "x-premier-sig"];
+const CORS_HEADERS = ["content-type", "traceparent", "x-premier-kid", "x-premier-cell", "x-premier-ts", "x-premier-nonce", "x-premier-sig"];
 const FORBIDDEN_ARG_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_ARG_DEPTH = 64;
 /** Built-ins whose effect commits together with the idempotency claim, so a cut-off call is finished by driving the execution. */
@@ -50,6 +55,8 @@ function rpcResponse(res: Response, request: Request, cors: PremierCorsOptions |
   out.headers.set("vary", "origin");
   if (allow === null) return out;
   out.headers.set("access-control-allow-origin", allow);
+  // A browser client reads the trace the call ran under only if it is exposed.
+  out.headers.set("access-control-expose-headers", "traceparent");
   if (request.method === "OPTIONS") {
     out.headers.set("access-control-allow-methods", "POST");
     out.headers.set("access-control-allow-headers", [...CORS_HEADERS, ...(cors.headers ?? [])].join(", "));
@@ -343,6 +350,17 @@ export interface PremierCellClassOptions {
   enableAdminMethods?: boolean;
   /** `alarm()` deletes executions that ended longer ago than this (default 30 days; 0 keeps them forever). */
   retentionMs?: number;
+  /** Where checkpoints over `spilloverThresholdBytes` go. `r2Bucket` builds one from an R2 binding instead. */
+  blobStore?: CheckpointBlobStore;
+  /** An R2 bucket binding (or a function that reads it from `env`) to spill large checkpoints to. */
+  r2Bucket?: R2BucketLike | ((env: Record<string, unknown>) => R2BucketLike | undefined);
+  /** Key prefix inside `r2Bucket` (default "premier/<cell id>/"). */
+  r2Prefix?: string;
+  spilloverThresholdBytes?: number;
+  maxSpilloverBytes?: number;
+  /** As on `PremierCellRuntime`, e.g. `createOtelLifecycleObserver(...)` with `lifecycleEvents: "all"`. */
+  onLifecycleEvent?: (event: PremierLifecycleEvent) => void;
+  lifecycleEvents?: "failures" | "all";
 }
 
 /**
@@ -422,7 +440,19 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           if (isForbiddenSecret(k, v)) continue;
           secrets[k] = v;
         }
-        this.#runtime = new PremierCellRuntime({ storage: this.#storage, clock: this.#clock, secrets, maxBudgetNanos: opts.maxBudgetNanos });
+        const bucket = typeof opts.r2Bucket === "function" ? opts.r2Bucket(this.env) : opts.r2Bucket;
+        const cellId = this.state.id?.name ?? this.state.id?.toString() ?? "default";
+        this.#runtime = new PremierCellRuntime({
+          storage: this.#storage,
+          clock: this.#clock,
+          secrets,
+          maxBudgetNanos: opts.maxBudgetNanos,
+          blobStore: opts.blobStore ?? (bucket ? createR2BlobStore(bucket, { prefix: opts.r2Prefix ?? `premier/${cellId}/` }) : undefined),
+          spilloverThresholdBytes: opts.spilloverThresholdBytes,
+          maxSpilloverBytes: opts.maxSpilloverBytes,
+          onLifecycleEvent: opts.onLifecycleEvent,
+          lifecycleEvents: opts.lifecycleEvents,
+        });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
         // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.
         this.#runtime.syncAlarm();
@@ -512,6 +542,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         this.storage.run(`DELETE FROM _premier_rpc_nonces WHERE expires_at_ms <= ?`, [now]);
       });
       const retentionMs = opts.retentionMs ?? DEFAULT_RETENTION_MS;
+      // flushAlarms below also waits for the pruned executions' spilled blobs to be deleted.
       if (retentionMs > 0) this.runtime.pruneTerminalExecutions?.(now - retentionMs);
       await this.runtime.flushAlarms?.();
     }
@@ -520,13 +551,17 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       const isRpcPath = new URL(request.url).pathname.endsWith(withLeadingSlash(opts.rpcPath ?? RPC_PATH));
       if (isRpcPath && request.method === "OPTIONS" && opts.cors) return rpcResponse(new Response(null, { status: 204 }), request, opts.cors);
       if (!isRpcPath || request.method !== "POST") return new Response("Not Found", { status: 404 });
-      const res = await this.#serveRpc(request);
+      // The caller's trace, continued (a new span in it), or a new trace: executions this request starts report into it.
+      const traceparent = formatTraceparent(createTraceContext(parseTraceparent(request.headers.get("traceparent"))));
+      const res = await this.#serveRpc(request, traceparent);
       // Not `this.runtime`: a refused request must not create the schema.
       await this.#runtime?.flushAlarms?.();
-      return rpcResponse(res, request, opts.cors);
+      const out = rpcResponse(res, request, opts.cors);
+      out.headers.set("traceparent", traceparent);
+      return out;
     }
 
-    async #serveRpc(request: Request): Promise<Response> {
+    async #serveRpc(request: Request, traceparent: string): Promise<Response> {
       const cellId = this.state.id?.name ?? this.state.id?.toString();
       const read = await readRpcBody(
         request,
@@ -561,6 +596,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           throw new Error("expected an array of { id, method, args }");
         }
         batch = parsed as RpcBatchItem[];
+        for (const item of batch) TRACE.set(item, traceparent);
         const ids = new Set(batch.map((c) => c.id));
         if (ids.size !== batch.length || !batch.every((c) => typeof c.id === "string" || Number.isFinite(c.id))) {
           throw new Error("every call needs its own string or number id");
@@ -695,7 +731,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     ): Promise<{ outcome: RpcOutcome; record: boolean }> {
       let value: unknown;
       try {
-        value = await this.#dispatchRpcMethod(item.method, item.args, claim, resume);
+        value = await this.#dispatchRpcMethod(item.method, item.args, claim, resume, TRACE.get(item));
       } catch (err) {
         const outcome = failureOf(err);
         const builtIn = !this.#custom(item.method);
@@ -715,7 +751,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     }
 
     /** `claim` marks the call as started; `resume` means its effect already committed with that claim. */
-    async #dispatchRpcMethod(method: string, args: unknown, claim?: () => void, resume = false): Promise<unknown> {
+    async #dispatchRpcMethod(method: string, args: unknown, claim?: () => void, resume = false, traceparent?: string): Promise<unknown> {
       const custom = this.#custom(method);
       if (custom) {
         claim?.();
@@ -741,7 +777,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         apply(() => {
           const wf = this.runtime.workflows.get(name);
           if (!wf) throw rpcError("PREMIER_E_UNKNOWN_WORKFLOW", `Unknown workflow: ${name}`);
-          this.runtime.startExecution(execId, wf, a.input);
+          this.runtime.startExecution(execId, wf, a.input, { traceparent });
         });
         return await this.runtime.driveTurn(execId);
       }
@@ -758,7 +794,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         return await this.runtime.driveTurn(execId);
       }
       if (method === "premier.status") {
-        return this.runtime.getExecutionState(str("executionId"));
+        return await this.runtime.getExecutionStateAsync(str("executionId"));
       }
       if (opts.enableAdminMethods) {
         if (method === "premier.list") return this.runtime.listExecutions(a as { status?: string; limit?: number; cursor?: string });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Pack-and-install smoke test: what a user would get from the registry, without a registry.
-// Builds the packages, packs them (plus the compiler package for this machine, made from the locally built binary),
+// Builds the packages, packs them (plus the compiler package for this machine, made from the locally built binaries),
 // installs the tarballs in an empty project outside the repo, runs the create-premier bin from its tarball, then
 // installs, compiles and tests the project it wrote. Third-party dependencies come from the registry or pnpm's store.
 // Usage: node scripts/pack-smoke.ts [--keep] [--tarballs <dir>]
@@ -12,8 +12,8 @@ import { execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
-import { TARGETS, binaryName } from "../packages/compiler-binaries/generate.ts";
+import { resolveCompilerBinary, resolveLspBinary } from "../packages/cli/src/index.ts";
+import { TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binaries/generate.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PACKAGES = ["cde", "core", "client", "runtime", "ai", "testing", "cli", "vite", "create-premier"];
@@ -23,6 +23,7 @@ const tarballsOut = process.argv.includes("--tarballs") ? process.argv[process.a
 assert.ok(!process.argv.includes("--tarballs") || tarballsOut, "--tarballs needs a directory");
 
 const compilerBinary = resolveCompilerBinary();
+const lspBinary = resolveLspBinary(); // cargo build -p premier_compiler_cli -p premier_lsp
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "premier-pack-smoke-"));
 const posix = (p: string) => p.replaceAll("\\", "/");
 console.log(`Working in ${tmp} (left in place if a step fails)`);
@@ -30,7 +31,7 @@ console.log(`Working in ${tmp} (left in place if a step fails)`);
 // What the installed packages see: no compiler from the environment, so it can only come from the platform package.
 const env: NodeJS.ProcessEnv = { ...process.env };
 // Nor a registry credential: these installs fetch third-party packages and run workerd's install script.
-for (const name of ["PREMIER_COMPILE_BIN", "CARGO_TARGET_DIR", "NODE_TEST_CONTEXT", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
+for (const name of ["PREMIER_COMPILE_BIN", "PREMIER_LSP_BIN", "CARGO_TARGET_DIR", "NODE_TEST_CONTEXT", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
 
 function sh(cwd: string, command: string): string {
   console.log(`\n$ ${command}   (in ${path.relative(tmp, cwd) || path.basename(cwd)})`);
@@ -44,8 +45,8 @@ const readJson = (file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as 
 for (const pkg of PACKAGES) fs.rmSync(path.join(ROOT, "packages", pkg, "dist"), { recursive: true, force: true });
 sh(ROOT, "pnpm run build");
 
-// 2. Pack. The compiler package for this machine is staged outside the repo with the binary in it; the other
-//    platforms are packed without one (in a release, with the one the workflow put there), only so that no install
+// 2. Pack. The compiler package for this machine is staged outside the repo with the binaries in it; the other
+//    platforms are packed without them (in a release, with the ones the workflow put there), only so that no install
 //    has to ask a registry about them. Each package's prepack script puts the licence texts in its tarball.
 const tarballs = path.join(tmp, "tarballs");
 fs.mkdirSync(tarballs);
@@ -64,8 +65,10 @@ for (const target of TARGETS) {
     const staged = path.join(stage, "packages", "compiler-binaries", target);
     fs.cpSync(dir, staged, { recursive: true });
     for (const rel of ["LICENSE-MIT", "LICENSE-APACHE", "scripts/pack-licences.ts"]) fs.cpSync(path.join(ROOT, rel), path.join(stage, rel));
-    fs.copyFileSync(compilerBinary, path.join(staged, binaryName(process.platform)));
-    fs.chmodSync(path.join(staged, binaryName(process.platform)), 0o755);
+    for (const [from, name] of [[compilerBinary, binaryName(process.platform)], [lspBinary, lspBinaryName(process.platform)]]) {
+      fs.copyFileSync(from, path.join(staged, name));
+      fs.chmodSync(path.join(staged, name), 0o755);
+    }
     dir = staged;
   }
   pack(dir, `@premierdev/compiler-${target}`);
@@ -116,12 +119,16 @@ fs.writeFileSync(
   path.join(empty, "import-all.js"),
   `const names = ${JSON.stringify(PACKAGES.map((p) => readJson(path.join(ROOT, "packages", p, "package.json")).name))};\n` +
     `for (const name of names) console.log(name, Object.keys(await import(name)).length, "exports");\n` +
-    `console.log("compiler:", (await import("@premierdev/cli")).resolveCompilerBinary());\n`,
+    `console.log("compiler:", (await import("@premierdev/cli")).resolveCompilerBinary());\n` +
+    `console.log("lsp:", (await import("@premierdev/cli")).resolveLspBinary());\n`,
 );
 const imported = sh(empty, "node import-all.js");
 assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premierdev/compiler-${HOST}/`), "the compiler must come from the platform package");
+assert.match(posix(imported), new RegExp(`lsp: .*node_modules/@premierdev/compiler-${HOST}/`), "the language server must come from the platform package");
 
 sh(empty, "pnpm exec premier --help");
+// With no input the language server exits 0 at once, which shows the installed binary starts.
+sh(empty, "pnpm exec premier lsp");
 sh(empty, "pnpm exec create-premier ../my-app");
 
 // 4. The project create-premier wrote: install, compile, test.
@@ -137,4 +144,4 @@ assert.match(tested, /fail 0/);
 if (tarballsOut) fs.cpSync(tarballs, tarballsOut, { recursive: true });
 if (process.argv.includes("--keep")) console.log(`\nKept ${tmp}: the scaffolded project, installed from the tarballs, is in ${app}`);
 else fs.rmSync(tmp, { recursive: true, force: true });
-console.log(`\nPASS [pack-smoke]: ${PACKAGES.length} packages and the ${HOST} compiler packed, installed from tarballs, scaffolded, compiled and tested.`);
+console.log(`\nPASS [pack-smoke]: ${PACKAGES.length} packages and the ${HOST} compiler and language server packed, installed from tarballs, scaffolded, compiled and tested.`);
