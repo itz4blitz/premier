@@ -163,24 +163,15 @@ impl<'s> OpCtx<'s> {
     }
 }
 
-/// The identifier a member chain (`ctx.storage`, `(ctx as any)["storage"]`) starts from.
-fn member_root<'b, 'a>(
-    expr: &'b Expression<'a>,
-) -> Option<&'b oxc_ast::ast::IdentifierReference<'a>> {
-    match expr.get_inner_expression() {
-        Expression::Identifier(id) => Some(id),
-        e => member_root(e.as_member_expression()?.object()),
-    }
-}
-
 /// Unresolved (a global) or bound at module scope.
 fn is_module_level(scoping: &Scoping, id: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
     symbol_of(scoping, id).is_none_or(|sym| scoping.symbol_scope_id(sym) == scoping.root_scope_id())
 }
 
 /// Name of the durable op `expr` calls (`<ctx>.step(...)`, `durableGenerate(...)`), if any.
+/// Parentheses and TypeScript wrappers (`(ctx.step(...) as Promise<T>)`) are seen through.
 pub fn durable_op_name<'b>(expr: &'b Expression<'_>, ctx: OpCtx<'_>) -> Option<&'b str> {
-    let Expression::CallExpression(call) = expr else {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return None;
     };
     durable_call_name(call, ctx)
@@ -196,6 +187,51 @@ pub fn durable_call_name<'b>(call: &'b CallExpression<'_>, ctx: OpCtx<'_>) -> Op
         Expression::Identifier(id) => ctx.is_free_op(id).then_some(id.name.as_str()),
         _ => None,
     }
+}
+
+/// A piece of a `ctx.step(...)` / `ctx.onRollback(...)` call: an argument, or a property of its
+/// options object.
+pub enum StepPart<'b, 'a> {
+    Arg(&'b Argument<'a>),
+    Prop(&'b ObjectPropertyKind<'a>),
+}
+
+/// The pieces of a `ctx.step` / `ctx.onRollback` call in source order, each with whether it is a
+/// callback that runs inside the step (a function argument, or `run` / `compensate` of an options
+/// object). The label and every other option are evaluated by the orchestrator, so its rules hold
+/// there.
+pub fn step_call_parts<'b, 'a>(call: &'b CallExpression<'a>) -> Vec<(StepPart<'b, 'a>, bool)> {
+    let is_fn = |e: &Expression<'_>| {
+        matches!(
+            e.get_inner_expression(),
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        )
+    };
+    let mut parts = Vec::new();
+    for arg in &call.arguments {
+        match arg.as_expression().map(Expression::get_inner_expression) {
+            Some(Expression::ObjectExpression(obj)) => {
+                for prop in &obj.properties {
+                    let body = match prop {
+                        ObjectPropertyKind::ObjectProperty(p) => {
+                            (p.key.is_specific_static_name("run")
+                                || p.key.is_specific_static_name("compensate"))
+                                && is_fn(&p.value)
+                        }
+                        ObjectPropertyKind::MethodProperty(m) => {
+                            m.key.is_specific_static_name("run")
+                                || m.key.is_specific_static_name("compensate")
+                        }
+                        ObjectPropertyKind::SpreadProperty(_) => false,
+                    };
+                    parts.push((StepPart::Prop(prop), body));
+                }
+            }
+            Some(e) => parts.push((StepPart::Arg(arg), is_fn(e))),
+            None => parts.push((StepPart::Arg(arg), false)),
+        }
+    }
+    parts
 }
 
 /// `premier.durable(...)` or `premier.durable.fn(...)`. With `scoping`, `premier` must be the
@@ -655,6 +691,7 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         },
         outer_mutable_symbols: HashSet::new(),
         outer_const_symbols: HashSet::new(),
+        storage_aliases: HashSet::new(),
         durable_local_symbols: HashSet::new(),
         step_tainted_symbols: HashSet::new(),
         aliases: aliases.aliases,
@@ -950,6 +987,10 @@ fn global_chain(expr: &Expression<'_>, scoping: &Scoping, aliases: &Aliases) -> 
             member(&m.object, constant_string(&m.expression)?)
         }
         Expression::ParenthesizedExpression(p) => global_chain(&p.expression, scoping, aliases),
+        // `(0, eval)(...)`: the comma operator hands on the last value (an indirect call).
+        Expression::SequenceExpression(seq) => {
+            global_chain(seq.expressions.last()?, scoping, aliases)
+        }
         Expression::TSAsExpression(e) => global_chain(&e.expression, scoping, aliases),
         Expression::TSNonNullExpression(e) => global_chain(&e.expression, scoping, aliases),
         Expression::TSSatisfiesExpression(e) => global_chain(&e.expression, scoping, aliases),
@@ -1112,6 +1153,8 @@ struct Tier1Visitor<'a> {
     ctx: OpCtx<'a>,
     outer_mutable_symbols: HashSet<SymbolId>,
     outer_const_symbols: HashSet<SymbolId>,
+    /// Locals bound to `<ctx>.storage` (`const s = ctx.storage`, `const { storage } = ctx`).
+    storage_aliases: HashSet<SymbolId>,
     durable_local_symbols: HashSet<SymbolId>,
     step_tainted_symbols: HashSet<SymbolId>,
     aliases: Aliases,
@@ -1340,31 +1383,6 @@ impl<'a> Tier1Visitor<'a> {
         }
     }
 
-    fn member_chain(expr: &Expression<'_>) -> Option<String> {
-        match expr {
-            Expression::Identifier(id) => Some(id.name.as_str().to_owned()),
-            Expression::StaticMemberExpression(m) => {
-                let mut left = Self::member_chain(&m.object)?;
-                left.push('.');
-                left.push_str(m.property.name.as_str());
-                Some(left)
-            }
-            Expression::ComputedMemberExpression(m) => {
-                let prop = constant_string(&m.expression)?;
-                let mut left = Self::member_chain(&m.object)?;
-                left.push('.');
-                left.push_str(prop);
-                Some(left)
-            }
-            Expression::ParenthesizedExpression(e) => Self::member_chain(&e.expression),
-            Expression::TSAsExpression(e) => Self::member_chain(&e.expression),
-            Expression::TSNonNullExpression(e) => Self::member_chain(&e.expression),
-            Expression::TSSatisfiesExpression(e) => Self::member_chain(&e.expression),
-            Expression::TSTypeAssertion(e) => Self::member_chain(&e.expression),
-            _ => None,
-        }
-    }
-
     fn root_identifier<'b>(
         expr: &'b Expression<'b>,
     ) -> Option<&'b oxc_ast::ast::IdentifierReference<'b>> {
@@ -1450,6 +1468,94 @@ impl<'a> Tier1Visitor<'a> {
             return self.simple_assignment_root_symbol(simple);
         }
         None
+    }
+
+    /// Every variable a (possibly destructuring) assignment target writes to or into:
+    /// `[a, o.b] = ...` and `({ x: o.a, y } = ...)` write `a`, `o`, and `y`.
+    fn assignment_root_symbols(
+        &self,
+        target: &AssignmentTarget<'_>,
+        out: &mut Vec<(SymbolId, String)>,
+    ) {
+        fn maybe_default<'b, 'x>(
+            t: &'b oxc_ast::ast::AssignmentTargetMaybeDefault<'x>,
+        ) -> Option<&'b AssignmentTarget<'x>> {
+            match t {
+                oxc_ast::ast::AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
+                    Some(&d.binding)
+                }
+                other => other.as_assignment_target(),
+            }
+        }
+        match target {
+            AssignmentTarget::ArrayAssignmentTarget(arr) => {
+                for el in &arr.elements {
+                    if let Some(t) = el
+                        .as_assignment_target_maybe_default()
+                        .and_then(maybe_default)
+                    {
+                        self.assignment_root_symbols(t, out);
+                    }
+                }
+                if let Some(rest) = &arr.rest {
+                    self.assignment_root_symbols(&rest.target, out);
+                }
+            }
+            AssignmentTarget::ObjectAssignmentTarget(obj) => {
+                for prop in &obj.properties {
+                    match prop {
+                        oxc_ast::ast::AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+                            if let Some(sym) = p
+                                .binding
+                                .reference_id
+                                .get()
+                                .and_then(|r| self.scoping.get_reference(r).symbol_id())
+                            {
+                                out.push((sym, p.binding.name.as_str().to_owned()));
+                            }
+                        }
+                        oxc_ast::ast::AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                            if let Some(t) = maybe_default(&p.binding) {
+                                self.assignment_root_symbols(t, out);
+                            }
+                        }
+                    }
+                }
+                if let Some(rest) = &obj.rest {
+                    self.assignment_root_symbols(&rest.target, out);
+                }
+            }
+            other => out.extend(self.assignment_root_symbol(other)),
+        }
+    }
+
+    /// The global a call runs, however it is reached: `f.call(..)`, `f.apply(..)` and
+    /// `f.bind(..)` run (or make) `f`, and `Reflect.apply(f, ..)` runs `f`.
+    fn called_global(&self, call: &CallExpression<'_>) -> Option<String> {
+        let chain = global_chain(&call.callee, self.scoping, &self.aliases)?;
+        if chain == "Reflect.apply" {
+            let target = call.arguments.first()?.as_expression()?;
+            return global_chain(target, self.scoping, &self.aliases);
+        }
+        Some(
+            [".call", ".apply", ".bind"]
+                .iter()
+                .find_map(|suffix| chain.strip_suffix(suffix))
+                .map_or(chain.clone(), str::to_owned),
+        )
+    }
+
+    /// `<ctx>.storage`, or a local that holds it.
+    fn is_storage(&self, expr: &Expression<'_>) -> bool {
+        match expr.get_inner_expression() {
+            Expression::Identifier(id) => {
+                symbol_of(self.scoping, id).is_some_and(|sym| self.storage_aliases.contains(&sym))
+            }
+            e => e.as_member_expression().is_some_and(|m| {
+                m.static_property_name().is_some_and(|p| p == "storage")
+                    && matches!(m.object().get_inner_expression(), Expression::Identifier(id) if self.ctx.is_ctx(id))
+            }),
+        }
     }
 
     fn expr_contains_ctx_await(&self, expr: &Expression<'_>) -> bool {
@@ -1580,6 +1686,36 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 Self::collect_binding_symbols(&d.id, &mut self.durable_local_symbols);
             }
         }
+        if self.durable_depth > 0 {
+            for d in &decl.declarations {
+                let Some(init) = &d.init else { continue };
+                match &d.id {
+                    BindingPattern::BindingIdentifier(id) if self.is_storage(init) => {
+                        self.storage_aliases.extend(id.symbol_id.get());
+                    }
+                    BindingPattern::ObjectPattern(obj) => {
+                        let from_ctx = matches!(init.get_inner_expression(), Expression::Identifier(c) if self.ctx.is_ctx(c));
+                        let from_storage = self.is_storage(init);
+                        for prop in &obj.properties {
+                            if from_ctx
+                                && prop.key.is_specific_static_name("storage")
+                                && let BindingPattern::BindingIdentifier(id) = &prop.value
+                            {
+                                self.storage_aliases.extend(id.symbol_id.get());
+                            } else if from_storage && prop.key.is_specific_static_name("sql") {
+                                self.push_error(
+                                    "PREMIER_E303",
+                                    prop.span,
+                                    "Raw `ctx.storage.sql` is forbidden inside `premier.durable`; use typed Repository `ctx.mutate(...)`",
+                                    Some("Move query into a typed Drizzle Repository and call via `ctx.mutate(...)`"),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if self.in_step_inside_durable() {
             // Propagate taint for step-local aliases: `const ref = outerDurableVar;`
             for d in &decl.declarations {
@@ -1680,13 +1816,16 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
         }
 
         if self.in_durable_orchestrator() && self.is_ctx_step_or_rollback_call(call) {
-            self.step_depth += 1;
             let saved_tainted = std::mem::take(&mut self.step_tainted_symbols);
-            for arg in &call.arguments {
-                self.visit_argument(arg);
+            for (part, body) in step_call_parts(call) {
+                self.step_depth += usize::from(body);
+                match part {
+                    StepPart::Arg(arg) => self.visit_argument(arg),
+                    StepPart::Prop(prop) => self.visit_object_property_kind(prop),
+                }
+                self.step_depth -= usize::from(body);
             }
             self.step_tainted_symbols = saved_tainted;
-            self.step_depth -= 1;
             return;
         }
 
@@ -1843,7 +1982,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             }
 
             // E240 / E221 / E243 on calls of a global, however it is spelled
-            if let Some(chain) = global_chain(&call.callee, self.scoping, &self.aliases) {
+            if let Some(chain) = self.called_global(call) {
                 match chain.as_str() {
                     "eval" => {
                         self.push_error(
@@ -1912,9 +2051,12 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
     }
 
     fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
+        let mut roots = Vec::new();
+        if self.durable_depth > 0 {
+            self.assignment_root_symbols(&expr.left, &mut roots);
+        }
         if self.in_step_inside_durable()
-            && let Some((sym, name)) = self.assignment_root_symbol(&expr.left)
-            && self.is_step_tainted(sym)
+            && let Some((_, name)) = roots.iter().find(|(sym, _)| self.is_step_tainted(*sym))
         {
             self.push_error(
                 "PREMIER_E231",
@@ -1924,9 +2066,9 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 ),
                 Some("Return the computed value from `ctx.step` and assign it in the orchestrator"),
             );
-        } else if self.durable_depth > 0
-            && let Some((sym, name)) = self.assignment_root_symbol(&expr.left)
-            && self.outer_const_symbols.contains(&sym)
+        } else if let Some((_, name)) = roots
+            .iter()
+            .find(|(sym, _)| self.outer_const_symbols.contains(sym))
         {
             self.push_error(
                 "PREMIER_E202",
@@ -2010,7 +2152,20 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                     "Dynamic `new Function(...)` is forbidden inside `premier.durable` scopes",
                     None,
                 );
-            } else if chain == "Date" && expr.arguments.is_empty() {
+            } else if chain == "Date"
+                && (expr.arguments.is_empty()
+                    // `new Date(undefined)` is `new Date()`.
+                    || (expr.arguments.len() == 1
+                        && expr.arguments[0].as_expression().is_some_and(|a| {
+                            match a.get_inner_expression() {
+                                Expression::Identifier(id) => {
+                                    id.name == "undefined" && symbol_of(self.scoping, id).is_none()
+                                }
+                                Expression::UnaryExpression(u) => u.operator == UnaryOperator::Void,
+                                _ => false,
+                            }
+                        })))
+            {
                 self.push_error(
                     "PREMIER_E243",
                     expr.span,
@@ -2034,11 +2189,7 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
                 _ => None,
             };
             if let Some((object, prop, span)) = member_parts {
-                if prop == "sql"
-                    && let Some(chain) = Self::member_chain(object)
-                    && chain.strip_suffix(".storage") == Some(self.ctx.name)
-                    && member_root(object).is_some_and(|root| self.ctx.is_ctx(root))
-                {
+                if prop == "sql" && self.is_storage(object) {
                     self.push_error(
                         "PREMIER_E303",
                         span,
@@ -2985,5 +3136,84 @@ mod tests {
             ")".repeat(MAX_NESTING_DEPTH + 2)
         );
         assert!(bracket_depth_overflow(&deep).is_some());
+    }
+
+    #[test]
+    fn indirect_calls_destructuring_writes_and_storage_aliases_are_caught() {
+        let codes = |body: &str| -> Vec<String> {
+            let src = format!(
+                "let outer = 0;\nconst cfg = {{ a: 1 }};\nexport const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n{body}\n}});"
+            );
+            check_typescript_source("w.ts", &src)
+                .diagnostics
+                .into_iter()
+                .map(|d| d.code)
+                .collect()
+        };
+        for (body, code) in [
+            (r#"const x = (0, eval)("1"); return x;"#, "PREMIER_E240"),
+            (
+                "const x = Math.random.call(null); return x;",
+                "PREMIER_E243",
+            ),
+            (
+                "const x = Math.random.apply(null, []); return x;",
+                "PREMIER_E243",
+            ),
+            (
+                "const f = Math.random.bind(null); return f();",
+                "PREMIER_E243",
+            ),
+            (
+                "const x = Reflect.apply(Math.random, null, []); return x;",
+                "PREMIER_E243",
+            ),
+            (
+                "const d = new Date(undefined); return d.getTime();",
+                "PREMIER_E243",
+            ),
+            (
+                "const d = new Date(void 0); return d.getTime();",
+                "PREMIER_E243",
+            ),
+            ("([outer] = [1]); return 1;", "PREMIER_E202"),
+            ("({ x: cfg.a } = input); return 1;", "PREMIER_E202"),
+            ("[cfg.a = 2] = input.xs; return 1;", "PREMIER_E202"),
+            (
+                r#"const o = { a: 1 }; await ctx.step("s", () => { ({ a: o.a } = { a: 2 }); return 1; }); return o;"#,
+                "PREMIER_E231",
+            ),
+            (
+                r#"const o = { a: 1 }; await ctx.step("s", () => { [o.a] = [3]; return 1; }); return o;"#,
+                "PREMIER_E231",
+            ),
+            (
+                r#"let n = 0; await ctx.step("s", () => { ({ n } = { n: 2 }); return 1; }); return n;"#,
+                "PREMIER_E231",
+            ),
+            (
+                r#"const s = ctx.storage; return s.sql.exec("select 1");"#,
+                "PREMIER_E303",
+            ),
+            (
+                "const { storage } = ctx; return storage.sql;",
+                "PREMIER_E303",
+            ),
+            ("const { sql } = ctx.storage; return sql;", "PREMIER_E303"),
+        ] {
+            assert!(
+                codes(body).iter().any(|c| c == code),
+                "{body}: {:?}",
+                codes(body)
+            );
+        }
+        for fine in [
+            "const d = new Date(input.t); return d.getTime();",
+            "return Math.max.call(null, 1, 2);",
+            r#"const { a } = input; let b; [b] = [a]; return b;"#,
+            r#"return await ctx.step("s", () => { const o = { a: 1 }; ({ a: o.a } = { a: 2 }); return o.a; });"#,
+        ] {
+            assert!(codes(fine).is_empty(), "{fine}: {:?}", codes(fine));
+        }
     }
 }

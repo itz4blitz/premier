@@ -341,3 +341,35 @@ test("the hash a compiled workflow carries is the one inspect reports", async ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a template label is a checkpoint label: renaming its fixed text is breaking, changing the step body is not", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "premier-deploy-e2e-"));
+  try {
+    const write = (name: string, prefix: string, factor: number): string => {
+      const p = path.join(dir, name);
+      fs.writeFileSync(
+        p,
+        `export const Batch = premier.durable({ name: "deploy-batch" }, async (ctx, req: any) => {
+          let total = 0;
+          for (const i of req.xs) { total += await ctx.step(\`${prefix}-\${i}\`, () => i * ${factor}); }
+          return total;
+        });`,
+        "utf8",
+      );
+      return p;
+    };
+    const v1 = write("v1.ts", "item", 2);
+    const hashOf = (p: string) => (inspectFile(p).data.functions as Array<{ replayPlanHash: string }>)[0].replayPlanHash;
+
+    const renamed = write("renamed.ts", "line", 2);
+    assert.notEqual(hashOf(renamed), hashOf(v1));
+    assert.equal(checkDeploy(renamed, v1).compatible, false);
+    assert.equal(runCompiler(["inspect", renamed, "--diff", v1]).exitCode, 1);
+
+    const body = write("body.ts", "item", 3);
+    assert.equal(hashOf(body), hashOf(v1));
+    assert.deepEqual(checkDeploy(body, v1), { compatible: true, changes: [] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

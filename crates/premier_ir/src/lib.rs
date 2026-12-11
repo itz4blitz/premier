@@ -157,6 +157,10 @@ pub struct CfgBlock {
     #[serde(default)]
     pub dead_out: Vec<String>,
     pub source_pos: Option<LineCol>,
+    /// Where the terminator comes from when it is a suspend, return, throw or `continueAsNew`
+    /// (the block may start several statements earlier, or be a resume block with no start).
+    #[serde(default)]
+    pub term_pos: Option<LineCol>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +181,10 @@ pub struct CfgFunction {
     /// instead of the function.
     #[serde(default)]
     pub compensations: Vec<(String, String, Vec<String>)>,
+    /// The zero-based source line each `compensations` entry was lifted from, by index (for
+    /// source maps).
+    #[serde(default)]
+    pub compensation_lines: Vec<u32>,
     /// Slots held as `{ v }` cells in a stored frame (sorted).
     #[serde(default)]
     pub cell_slots: Vec<String>,
@@ -184,6 +192,15 @@ pub struct CfgFunction {
     /// compiled object (`step` and `compensations`) so the code that names them still type-checks.
     #[serde(default)]
     pub local_types: Vec<String>,
+    /// The `premier.durable` config as written, when it has more than its `name`: (key, value
+    /// source text) in source order, with `name` as a JSON string and `...` for a spread. The
+    /// compiled object's `config` is built from it, so no key is lost.
+    #[serde(default)]
+    pub config_fields: Vec<(String, String)>,
+    /// The handler's (input, output) TypeScript types as written, for the compiled object's
+    /// type-only `$io` member; `None` when they cannot be named outside the handler.
+    #[serde(default)]
+    pub io_types: Option<(String, String)>,
     pub bundle_hash: String,
     pub replay_plan_hash: String,
 }
@@ -681,13 +698,21 @@ fn lower_durable_decl(
                 ArrowFunctionBody::FunctionBody(body) => Ok(body.as_ref()),
                 other => Err(other.to_expression()),
             },
+            (
+                arrow.return_type.as_deref(),
+                arrow.type_parameters.is_some(),
+            ),
         )),
-        Argument::FunctionExpression(func) if !func.generator => {
-            func.body.as_deref().map(|body| (&func.params, Ok(body)))
-        }
+        Argument::FunctionExpression(func) if !func.generator => func.body.as_deref().map(|body| {
+            (
+                &func.params,
+                Ok(body),
+                (func.return_type.as_deref(), func.type_parameters.is_some()),
+            )
+        }),
         _ => None,
     });
-    let Some((params, body)) = handler else {
+    let Some((params, body, (return_type, generic))) = handler else {
         return refuse(
             call.span,
             "the handler must be an inline arrow function or (non-generator) function expression",
@@ -700,11 +725,15 @@ fn lower_durable_decl(
         return Err(Vec::new()); // destructured context parameter: Tier 1 already reported E107
     };
 
-    let Some(durable_name) = extract_config_name(call) else {
-        return refuse(
-            call.arguments.first().map_or(call.span, GetSpan::span),
-            "the config's `name` must be a string literal written in the call, because the workflow is started and stored under it",
-        );
+    let (durable_name, config_fields) = match extract_config(cx.source, call) {
+        Ok(config) => config,
+        Err(None) => {
+            return refuse(
+                call.arguments.first().map_or(call.span, GetSpan::span),
+                "the config's `name` must be a string literal written in the call, because the workflow is started and stored under it",
+            );
+        }
+        Err(Some((span, why))) => return refuse(span, &why),
     };
     let mut builder = CfgBuilder::new(
         cx.source,
@@ -730,8 +759,43 @@ fn lower_durable_decl(
         Ok(body) => builder.lower_body(body),
         Err(expr) => builder.lower_return(expr.span(), Some(expr)),
     }
+    let io_types = (!generic)
+        .then(|| {
+            let text = |ty: Option<&oxc_ast::ast::TSTypeAnnotation<'_>>| {
+                ty.map(|t| t.type_annotation.span().source_text(cx.source).to_owned())
+            };
+            let input = text(
+                params
+                    .items
+                    .get(1)
+                    .and_then(|p| p.type_annotation.as_deref()),
+            );
+            let output = text(return_type).map(|t| format!("Awaited<{t}>"));
+            (input.is_some() || output.is_some()).then(|| {
+                (
+                    input.unwrap_or_else(|| "unknown".into()),
+                    output.unwrap_or_else(|| "unknown".into()),
+                )
+            })
+        })
+        .flatten()
+        // The compiled object sits in a scope with the handler's own types, which could shadow
+        // the module types these name.
+        .filter(|(i, o)| {
+            !builder.local_types.iter().any(|(name, ..)| {
+                [i, o].iter().any(|t| {
+                    t.match_indices(name.as_str()).any(|(at, _)| {
+                        let b = t.as_bytes();
+                        !(at > 0 && is_ident_byte(b[at - 1]))
+                            && !b.get(at + name.len()).is_some_and(|&c| is_ident_byte(c))
+                    })
+                })
+            })
+        });
     let (mut cfg, diagnostics) = builder.finish();
     cfg.exported = cx.exported;
+    cfg.config_fields = config_fields;
+    cfg.io_types = io_types;
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
@@ -809,41 +873,98 @@ impl<'a> Visit<'a> for UnloweredDurableFinder<'_> {
     }
 }
 
+/// Config keys `premier.durable` accepts besides `name` (see `durable` in `@premierdev/core`).
+const DURABLE_CONFIG_KEYS: &[&str] = &["jurisdiction"];
+
+fn unsupported_config_key(span: Span, key: Option<String>) -> (Span, String) {
+    let key = key.map_or_else(|| "a computed key".to_owned(), |k| format!("`{k}`"));
+    let keys: Vec<String> = DURABLE_CONFIG_KEYS
+        .iter()
+        .map(|k| format!("`{k}`"))
+        .collect();
+    (
+        span,
+        format!(
+            "the config key {key} is not supported (`premier.durable` takes `name` and {})",
+            keys.join(", ")
+        ),
+    )
+}
+
+/// Config keys after the name, as (key, source text) in source order.
+type ConfigFields = Vec<(String, String)>;
+
 /// The workflow's name: what the inline config object's `name` is, when that is a string written
-/// in the source. The compiled module carries the name as a constant, so `None` (the name is only
-/// known once the config is evaluated) must be refused, never replaced by a guess.
-fn extract_config_name(call: &CallExpression<'_>) -> Option<String> {
+/// in the source, plus the other config keys as (key, source text). The compiled module carries
+/// the name as a constant, so `Err(None)` (the name is only known once the config is evaluated)
+/// must be refused, never replaced by a guess. `Err(Some(..))` is a config key the compiled object
+/// cannot carry: it is refused rather than dropped.
+fn extract_config(
+    source: &str,
+    call: &CallExpression<'_>,
+) -> Result<(String, ConfigFields), Option<(Span, String)>> {
     let Some(Expression::ObjectExpression(obj)) = call
         .arguments
         .first()
         .and_then(|a| a.as_expression())
         .map(|e| e.get_inner_expression())
     else {
-        return None;
+        return Err(None);
     };
     let mut name = None;
+    let mut fields: Vec<(String, String)> = Vec::new();
     for prop in &obj.properties {
         match prop {
             ObjectPropertyKind::ObjectProperty(p) if p.key.is_specific_static_name("name") => {
+                fields.retain(|(k, _)| k != "name");
+                fields.push(("name".into(), String::new()));
                 name = Some(match p.value.get_inner_expression() {
-                    Expression::StringLiteral(s) => s.value.as_str()?.to_owned(),
+                    Expression::StringLiteral(s) => s.value.as_str().ok_or(None)?.to_owned(),
                     Expression::TemplateLiteral(t) if t.expressions.is_empty() => t
                         .quasis
-                        .first()?
-                        .value
-                        .cooked
-                        .as_ref()?
-                        .as_str()?
+                        .first()
+                        .and_then(|q| q.value.cooked.as_ref())
+                        .and_then(|c| c.as_str())
+                        .ok_or(None)?
                         .to_owned(),
-                    _ => return None,
+                    _ => return Err(None),
                 });
             }
-            // A spread after the name may replace it.
-            ObjectPropertyKind::SpreadProperty(_) => name = None,
-            _ => {}
+            ObjectPropertyKind::ObjectProperty(p) => {
+                let key = p.key.static_name().map(|k| k.display().to_string());
+                match key {
+                    Some(key) if DURABLE_CONFIG_KEYS.contains(&key.as_str()) => {
+                        let value = p.value.span().source_text(source).to_owned();
+                        fields.retain(|(k, _)| *k != key);
+                        fields.push((key, value));
+                    }
+                    _ => return Err(Some(unsupported_config_key(p.span, key))),
+                }
+            }
+            ObjectPropertyKind::MethodProperty(m) => {
+                let key = m.key.static_name().map(|k| k.display().to_string());
+                return Err(Some(unsupported_config_key(m.span, key)));
+            }
+            // Carried into `config` as written; after the name it may replace the name.
+            ObjectPropertyKind::SpreadProperty(sp) => {
+                name = None;
+                fields.push((
+                    "...".into(),
+                    sp.argument.span().source_text(source).to_owned(),
+                ));
+            }
         }
     }
-    name
+    let name = name.ok_or(None)?;
+    for (key, value) in &mut fields {
+        if key == "name" {
+            *value = serde_json::to_string(&name).unwrap_or_default();
+        }
+    }
+    if fields.len() == 1 {
+        fields.clear(); // the name alone: `config` adds nothing
+    }
+    Ok((name, fields))
 }
 
 /// Names the emitted `step` function and the lifted compensations declare for themselves. A
@@ -1356,14 +1477,32 @@ impl TsAssertionStripper<'_> {
             .checked_sub(1)
             .and_then(|i| bytes.get(i))
             .is_some_and(|&b| is_ident_byte(b));
-        let next_ident = bytes
-            .get(span.end as usize)
-            .is_some_and(|&b| is_ident_byte(b));
-        if prev_ident && next_ident { " " } else { "" }
+        let prev = (span.start as usize)
+            .checked_sub(1)
+            .and_then(|i| bytes.get(i));
+        let next = bytes.get(span.end as usize);
+        let next_ident = next.is_some_and(|&b| is_ident_byte(b));
+        // `1!.x` must not become `1.x`, nor `a-<T>-b` the decrement `a--b` (or `/` a comment).
+        let prev_digit = prev.is_some_and(u8::is_ascii_digit);
+        let joins =
+            matches!((prev, next), (Some(p), Some(n)) if p == n && matches!(p, b'+' | b'-' | b'/'));
+        if (prev_ident && next_ident) || (prev_digit && next == Some(&b'.')) || joins {
+            " "
+        } else {
+            ""
+        }
     }
 }
 
 impl<'a> Visit<'a> for TsAssertionStripper<'a> {
+    // Callbacks keep their TypeScript: their parameters stay typed, so an assertion there is load
+    // bearing for the type checker, and nothing in their text is re-parented.
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _: &oxc_ast::ast::ArrowFunctionExpression<'a>) {}
+
+    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {}
+
     fn visit_ts_as_expression(&mut self, expr: &oxc_ast::ast::TSAsExpression<'a>) {
         let sp = Span::new(expr.expression.span().end, expr.span.end);
         self.strips.push((sp, self.strip_gap(sp)));
@@ -1762,10 +1901,11 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
         if let Expression::StaticMemberExpression(m) = &call.callee
             && self.ctx.is_ctx_expr(&m.object)
         {
-            let label = match call.arguments.first() {
-                Some(Argument::StringLiteral(s)) => s.value.as_str().unwrap_or("?").to_owned(),
-                _ => "?".to_owned(),
-            };
+            let label = call
+                .arguments
+                .first()
+                .and_then(label_text)
+                .unwrap_or_else(|| "?".to_owned());
             match (m.property.name.as_str(), call.arguments.get(1)) {
                 ("step", Some(Argument::ObjectExpression(opts))) => {
                     for prop in &opts.properties {
@@ -1810,6 +1950,24 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
             }
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+/// The label an operation's argument writes: a string, or a template's fixed text (`` `charge` ``
+/// is a plain label; `` `charge-${i}` `` keeps `charge-`, so renaming it is a change of
+/// checkpoint like renaming a string label).
+fn label_text(arg: &Argument<'_>) -> Option<String> {
+    match arg.as_expression()?.get_inner_expression() {
+        Expression::StringLiteral(s) => s.value.as_str().map(str::to_owned),
+        Expression::TemplateLiteral(t) => {
+            let quasis: Option<Vec<&str>> = t
+                .quasis
+                .iter()
+                .map(|q| q.value.cooked.as_ref().and_then(|c| c.as_str()))
+                .collect();
+            quasis.map(|q| q.join("${…}"))
+        }
+        _ => None,
     }
 }
 
@@ -1953,7 +2111,7 @@ impl<'a> Visit<'a> for OperandScan<'_> {
     fn visit_await_expression(&mut self, aw: &oxc_ast::ast::AwaitExpression<'a>) {
         if self.fn_depth == 0 && durable_op_name(&aw.argument, self.ctx).is_some() {
             self.awaits += 1;
-            if let Expression::CallExpression(call) = &aw.argument {
+            if let Expression::CallExpression(call) = aw.argument.get_inner_expression() {
                 // Building the operation has no effect of its own, and its callbacks run under
                 // the runtime, where they cannot change handler state.
                 self.in_op += 1;
@@ -2220,6 +2378,7 @@ struct CfgBuilder<'a> {
     /// By suspend block: the durable operations inside a fan-out (see `CheckpointMeta::branch_ops`).
     branch_ops: FxHashMap<usize, Vec<String>>,
     compensations: Vec<(String, String, Vec<String>)>,
+    compensation_lines: Vec<u32>,
     /// Handler ids already given out, by where the handler expression starts.
     lifted: FxHashMap<u32, String>,
     /// Pre-lifted compensation replacements waiting to be spliced into their enclosing expression.
@@ -2315,6 +2474,7 @@ impl<'a> CfgBuilder<'a> {
             dead_in: Vec::new(),
             dead_out: Vec::new(),
             source_pos: None,
+            term_pos: None,
         };
         Self {
             source,
@@ -2359,6 +2519,7 @@ impl<'a> CfgBuilder<'a> {
             persist_points: Vec::new(),
             branch_ops: FxHashMap::default(),
             compensations: Vec::new(),
+            compensation_lines: Vec::new(),
             lifted: FxHashMap::default(),
             pending_comp_sites: FxHashMap::default(),
             prepared_comp_spans: FxHashSet::default(),
@@ -2578,6 +2739,7 @@ impl<'a> CfgBuilder<'a> {
             dead_in: Vec::new(),
             dead_out: Vec::new(),
             source_pos: None,
+            term_pos: None,
         });
         pc
     }
@@ -2587,6 +2749,14 @@ impl<'a> CfgBuilder<'a> {
             self.blocks[self.current_pc].source_pos =
                 Some(self.line_index.line_col(self.source, span.start));
         }
+    }
+
+    /// The current block's terminator comes from `span` (see `CfgBlock::term_pos`).
+    fn set_term_pos(&mut self, span: Span) {
+        let pos = self.line_index.line_col(self.source, span.start);
+        let block = &mut self.blocks[self.current_pc];
+        block.term_pos = Some(pos);
+        block.source_pos.get_or_insert(pos);
     }
 
     fn rewrite(&mut self, expr: &Expression<'_>, mut replaced: Vec<Replaced>) -> Lowered {
@@ -2715,6 +2885,8 @@ impl<'a> CfgBuilder<'a> {
                         ),
                         captured,
                     ));
+                    self.compensation_lines
+                        .push(self.line_index.line_col(self.source, site.key).line);
                     self.lifted.insert(site.key, id.clone());
                     id
                 }
@@ -2797,7 +2969,7 @@ impl<'a> CfgBuilder<'a> {
     fn classify_suspend(&self, expr: &Expression<'_>) -> Option<(SuspendKind, String)> {
         let name = durable_op_name(expr, self.op_ctx)?;
         let kind = suspend_kind(name)?;
-        let Expression::CallExpression(call) = expr else {
+        let Expression::CallExpression(call) = expr.get_inner_expression() else {
             return None;
         };
         let (label_arg, fallback) = if kind == SuspendKind::DurableGenerate {
@@ -2808,10 +2980,7 @@ impl<'a> CfgBuilder<'a> {
         let label = call
             .arguments
             .get(label_arg)
-            .and_then(|a| match a {
-                Argument::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-                _ => None,
-            })
+            .and_then(label_text)
             .unwrap_or_else(|| format!("{fallback}_{}", self.current_pc));
         Some((kind, label))
     }
@@ -2947,7 +3116,7 @@ impl<'a> CfgBuilder<'a> {
         result_slot: Option<String>,
     ) {
         if kind == SuspendKind::ContinueAsNew {
-            let (input_js, used_slots) = match op {
+            let (input_js, used_slots) = match op.get_inner_expression() {
                 Expression::CallExpression(c) => c
                     .arguments
                     .first()
@@ -2956,7 +3125,7 @@ impl<'a> CfgBuilder<'a> {
                 _ => None,
             }
             .unwrap_or_else(|| ("undefined".into(), Vec::new()));
-            self.set_pos(pos);
+            self.set_term_pos(pos);
             if self.innermost_finally_frame_above(0).is_some() {
                 let can_slot = self.alloc_temp("can");
                 self.blocks[self.current_pc]
@@ -3013,7 +3182,7 @@ impl<'a> CfgBuilder<'a> {
         // The op's own arguments may await as well, so they go through the same lowering.
         let (op_expr_js, used_slots) = self.lower_expr_to_js(op);
         let resume_pc = self.new_block();
-        self.set_pos(pos);
+        self.set_term_pos(pos);
         self.persist_points.push((self.current_pc, pos, None));
         self.branch_ops.insert(self.current_pc, branch_ops);
         self.blocks[self.current_pc].term = CfgTerminator::Suspend {
@@ -3041,8 +3210,23 @@ impl<'a> CfgBuilder<'a> {
             | Expression::BigIntLiteral(_)
             | Expression::StringLiteral(_)
             | Expression::ArrowFunctionExpression(_)
-            | Expression::FunctionExpression(_)
-            | Expression::ClassExpression(_) => true,
+            | Expression::FunctionExpression(_) => true,
+            // A class runs code when it is made (`extends`, static blocks and fields, computed
+            // keys, decorators): only one that runs none may be made later.
+            Expression::ClassExpression(c) => {
+                c.heritage.is_none()
+                    && c.decorators.is_empty()
+                    && c.body.body.iter().all(|el| match el {
+                        oxc_ast::ast::ClassElement::MethodDefinition(m) => {
+                            !m.key.is_computed() && m.decorators.is_empty()
+                        }
+                        oxc_ast::ast::ClassElement::PropertyDefinition(p) => {
+                            !p.key.is_computed() && p.decorators.is_empty() && !p.r#static
+                        }
+                        oxc_ast::ast::ClassElement::TSIndexSignature(_) => true,
+                        _ => false,
+                    })
+            }
             Expression::TemplateLiteral(t) => t.expressions.is_empty(),
             Expression::Identifier(id) => !(later_effects && self.slot_of(id).is_some()),
             Expression::ParenthesizedExpression(e) => self.is_stable(&e.expression, later_effects),
@@ -3064,6 +3248,16 @@ impl<'a> CfgBuilder<'a> {
     ) -> Option<Lowered> {
         let awaits = self.has_durable_await(expr);
         if !awaits && self.is_stable(expr, later_effects) {
+            return None;
+        }
+        if matches!(expr.get_inner_expression(), Expression::ClassExpression(_)) {
+            // No slot can hold a class, and leaving it in place would run its code late.
+            self.refuse(
+                "PREMIER_E105",
+                expr.span(),
+                "A class that runs code when it is defined cannot be held across a later `await` of a durable operation",
+                "Define the class before this expression (or at module scope) and pass it by name",
+            );
             return None;
         }
         let (js, used) = self.lower_expr_to_js(expr);
@@ -3121,6 +3315,9 @@ impl<'a> CfgBuilder<'a> {
         let mut out = Vec::new();
         for (i, (expr, spillable)) in ops.iter().enumerate() {
             if self.pending_comp_sites.contains_key(&expr.span()) {
+                // A lifted handler is left for its descriptor to be built after the operands:
+                // native closures read their captures by reference, so a later assignment in
+                // the same call must still be seen by the handler.
                 continue;
             }
             let lowered = if i < last_await {
@@ -3573,7 +3770,7 @@ impl<'a> CfgBuilder<'a> {
                     .push(CfgInstr::BindSlot {
                         slot: arr_slot.clone(),
                         expr_js: format!(
-                            "((v: unknown) => (Array.isArray(v) ? v : Array.from(v as Iterable<unknown>)))($f.s.{rhs_slot})"
+                            "((v: unknown) => (Array.isArray(v) ? v : [...(v as Iterable<unknown>)]))($f.s.{rhs_slot})"
                         ),
                         used_slots: vec![rhs_slot.to_owned()],
                     });
@@ -4078,7 +4275,7 @@ impl<'a> CfgBuilder<'a> {
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
                     slot: items_slot.clone(),
                     // An IIFE so the iterable expression is evaluated exactly once.
-                    expr_js: format!("((v: unknown) => (Array.isArray(v) ? v : Array.from(v as Iterable<unknown>)))({rhs_js})"),
+                    expr_js: format!("((v: unknown) => (Array.isArray(v) ? v : [...(v as Iterable<unknown>)]))({rhs_js})"),
                     used_slots: rhs_used,
                 });
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
@@ -4481,6 +4678,7 @@ impl<'a> CfgBuilder<'a> {
             Statement::ThrowStatement(th) => {
                 self.set_pos(th.span);
                 let (expr_js, used) = self.lower_expr_to_js(&th.argument);
+                self.set_term_pos(th.span);
                 self.blocks[self.current_pc].term = CfgTerminator::Throw {
                     expr_js,
                     used_slots: used,
@@ -4552,6 +4750,7 @@ impl<'a> CfgBuilder<'a> {
                 (Some(js), used)
             }
         };
+        self.set_term_pos(span);
         if self.innermost_finally_frame_above(0).is_some() {
             // The value is fixed now; the finally blocks run before it is returned.
             let slot = expr_js.map(|expr_js| {
@@ -4875,6 +5074,11 @@ impl<'a> CfgBuilder<'a> {
             }
         }
 
+        let unstorable: FxHashSet<usize> = self
+            .non_storable
+            .keys()
+            .filter_map(|sym| slot_to_idx.get(self.sym_to_slot.get(sym)?).copied())
+            .collect();
         let mut checkpoints = Vec::new();
         let mut pc_map = Vec::new();
         for b in &mut self.blocks {
@@ -4903,19 +5107,28 @@ impl<'a> CfgBuilder<'a> {
                     .copied()
                     .filter(|s| !stays(b.pc, *s, &pinned_in[b.pc])),
             );
-            // Only these terminators give the frame back to the runtime.
-            if matches!(
+            // Only these terminators give the frame back to the runtime. A suspend ends every
+            // function made so far (none can be stored); the value a return, `continueAsNew` or
+            // pending completion hands over is read by the runtime after the block, so what a
+            // getter or method in it captured stays until then (unless it cannot be stored).
+            let hands_value = matches!(
                 b.term,
-                CfgTerminator::Suspend { .. }
-                    | CfgTerminator::Return { .. }
+                CfgTerminator::Return { .. }
                     | CfgTerminator::ContinueAsNew { .. }
                     | CfgTerminator::EndFinally { .. }
-            ) {
+            );
+            if hands_value || matches!(b.term, CfgTerminator::Suspend { .. }) {
+                let held = |s: &usize| {
+                    hands_value
+                        && !unstorable.contains(s)
+                        && (pinned_in[b.pc].contains(s)
+                            || (touched[b.pc].contains(s) && captured.contains(s)))
+                };
                 b.dead_out = names(
                     &mut frame
                         .iter()
                         .copied()
-                        .filter(|s| !live_out[b.pc].contains(s)),
+                        .filter(|s| !live_out[b.pc].contains(s) && !held(s)),
                 );
             }
 
@@ -4950,7 +5163,7 @@ impl<'a> CfgBuilder<'a> {
                 CfgTerminator::EndFinally { .. } => ("EndFinally".into(), None),
                 CfgTerminator::Jump { .. } => ("Jump".into(), None),
             };
-            if let Some(pos) = b.source_pos {
+            if let Some(pos) = b.term_pos.or(b.source_pos) {
                 pc_map.push(PcMapEntry {
                     pc: b.pc,
                     line: pos.line + 1,
@@ -5063,8 +5276,11 @@ impl<'a> CfgBuilder<'a> {
             checkpoints,
             pc_map,
             compensations: self.compensations,
+            compensation_lines: self.compensation_lines,
             cell_slots,
             local_types,
+            config_fields: Vec::new(),
+            io_types: None,
             bundle_hash,
             replay_plan_hash,
         };
@@ -5758,7 +5974,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            instr_dump.contains("Array.isArray(v) ? v : Array.from(v as Iterable<unknown>)"),
+            instr_dump.contains("Array.isArray(v) ? v : [...(v as Iterable<unknown>)]"),
             "ArrayPattern must materialize iterables: {instr_dump}"
         );
         assert!(
@@ -6018,12 +6234,15 @@ mod tests {
                 let a = 1;
                 let i = 0;
                 const o = { a, b: (a = 2) + (await ctx.step("s", () => 3)) };
+                // Objects with methods cannot be stored (E301), so only their keys outlive a suspend.
                 const p = { [String(++i)]() { return 1; }, b: await ctx.step("t", () => i) };
+                const pk = Object.keys(p);
                 const q = { [await ctx.step("k", () => "key")]() { return 2; } };
+                const qk = Object.keys(q);
                 type Local = { n: number };
                 interface Shape { k: string }
                 const xs: Local[] = [];
-                return [o, p, q, xs];
+                return [o, pk, qk, xs];
             });"#,
         );
         assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
@@ -6040,5 +6259,271 @@ mod tests {
                 "interface Shape { k: string }"
             ]
         );
+    }
+
+    fn module_of(body: &str) -> CfgModule {
+        build_cfg_module(
+            "w.ts",
+            &format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n{body}\n}});"
+            ),
+        )
+    }
+
+    fn instrs_and_terms(f: &CfgFunction) -> String {
+        f.blocks
+            .iter()
+            .map(|b| format!("{:?}\n{:?}", b.instrs, b.term))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn ts_assertions_in_callbacks_are_kept_and_stripped_ones_leave_valid_tokens() {
+        let m = module_of(
+            r#"const n = 1!.toString();
+            const d = input.a-<number>-input.b;
+            const p = input.a+<number>+input.b;
+            const k = await ctx.step("s", (sc: unknown) => (sc as { attempt: number }).attempt);
+            const o = await ctx.step("o", () => ({ get v() { return input.a as number; }, m() { return input.b!; } }).v);
+            const c = await ctx.step("c", { run: () => 1, compensate: (r: unknown) => undo(r as number) });
+            const xs = await ctx.map(input.xs, (x: unknown) => ctx.step("m", () => (x as string).length));
+            return [n, d, p, k, o, c, xs];"#,
+        );
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+        let f = &m.functions[0];
+        let dump = instrs_and_terms(f);
+        // `1.toString()` and `a--b` would be a syntax error and a decrement.
+        assert!(dump.contains("\"1 .toString()\""), "{dump}");
+        assert!(dump.contains("$f.s.input.a- -$f.s.input.b"), "{dump}");
+        assert!(dump.contains("$f.s.input.a+ +$f.s.input.b"), "{dump}");
+        // Callbacks keep the assertions their typed parameters need.
+        assert!(
+            dump.contains("(sc as { attempt: number }).attempt"),
+            "{dump}"
+        );
+        assert!(dump.contains("return $f.s.input.a as number;"), "{dump}");
+        assert!(dump.contains("return $f.s.input.b!;"), "{dump}");
+        assert!(dump.contains("(x as string).length"), "{dump}");
+        assert!(
+            f.compensations[0].1.contains("undo(r as number)"),
+            "{:?}",
+            f.compensations
+        );
+    }
+
+    #[test]
+    fn durable_config_keys_are_carried_or_refused_and_io_types_are_kept() {
+        let m = build_cfg_module(
+            "w.ts",
+            r#"const BASE = {};
+            export const W = premier.durable({ ...BASE, name: "w", jurisdiction: "eu" }, async (ctx, input: { a: number }): Promise<string> => {
+                return await ctx.step("s", () => String(input.a));
+            });"#,
+        );
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+        let f = &m.functions[0];
+        assert_eq!(
+            f.config_fields,
+            [
+                ("...".to_owned(), "BASE".to_owned()),
+                ("name".to_owned(), "\"w\"".to_owned()),
+                ("jurisdiction".to_owned(), "\"eu\"".to_owned())
+            ]
+        );
+        assert_eq!(
+            f.io_types,
+            Some((
+                "{ a: number }".to_owned(),
+                "Awaited<Promise<string>>".to_owned()
+            ))
+        );
+        // A name-only config adds nothing.
+        let plain = module_of("return 1;");
+        assert!(plain.functions[0].config_fields.is_empty());
+
+        let refused = |config: &str| -> Vec<PremierDiagnostic> {
+            build_cfg_module(
+                "w.ts",
+                &format!("export const W = premier.durable({config}, async (ctx) => 1);"),
+            )
+            .diagnostics
+        };
+        for (config, key) in [
+            (r#"{ name: "w", retries: 3 }"#, "`retries`"),
+            (r#"{ name: "w", [KEY]: 3 }"#, "a computed key"),
+            (r#"{ name: "w", get version() { return 1; } }"#, "`version`"),
+        ] {
+            let d = refused(config);
+            assert!(
+                d.iter()
+                    .any(|d| d.code == "PREMIER_E104" && d.message.contains(key)),
+                "{config}: {d:?}"
+            );
+        }
+        // A generic handler's types cannot be named outside it; a local type would shadow the module's.
+        let generic = build_cfg_module(
+            "w.ts",
+            "export const W = premier.durable({ name: \"w\" }, async <T,>(ctx, input: T): Promise<T> => input);",
+        );
+        assert_eq!(generic.functions[0].io_types, None);
+        let shadowed = build_cfg_module(
+            "w.ts",
+            "type Row = { a: number };\nexport const W = premier.durable({ name: \"w\" }, async (ctx, input: Row) => { type Row = string; const r: Row = \"x\"; return r; });",
+        );
+        assert_eq!(shadowed.functions[0].io_types, None);
+    }
+
+    #[test]
+    fn only_step_callbacks_are_step_scope_so_label_and_options_errors_are_reported() {
+        let codes = codes_of(r#"return await ctx.step(String(Date.now()), () => 1);"#);
+        assert!(codes.contains(&"PREMIER_E243".to_owned()), "{codes:?}");
+        let codes = codes_of(r#"return await ctx.step(await fetch("https://x"), () => 1);"#);
+        assert!(
+            codes.contains(&"PREMIER_E221".to_owned())
+                && codes.contains(&"PREMIER_E101".to_owned()),
+            "{codes:?}"
+        );
+        assert!(!codes.contains(&"PREMIER_E109".to_owned()), "{codes:?}");
+        let codes = codes_of(
+            r#"return await ctx.step("s", { run: () => Date.now(), retry: { maxAttempts: Math.random() } });"#,
+        );
+        assert_eq!(
+            codes,
+            ["PREMIER_E243"],
+            "only `retry` runs outside the step"
+        );
+        let codes = codes_of(r#"ctx.onRollback("r", () => Date.now(), Math.random()); return 1;"#);
+        assert_eq!(
+            codes,
+            ["PREMIER_E243"],
+            "only the args run outside the rollback"
+        );
+        // The callbacks themselves still run as step code.
+        assert!(
+            codes_of(r#"return await ctx.step("s", { run() { return Date.now(); } });"#).is_empty()
+        );
+    }
+
+    #[test]
+    fn a_getter_or_method_keeps_its_captures_until_the_returned_value_is_read() {
+        let m = module_of(
+            r#"const x = input.a;
+            const o = { get v() { return x; }, m() { return x; } };
+            return o;"#,
+        );
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+        let ret = m.functions[0]
+            .blocks
+            .iter()
+            .find(|b| matches!(b.term, CfgTerminator::Return { .. }))
+            .unwrap();
+        assert!(!ret.dead_out.contains(&"x".to_owned()), "{ret:?}");
+        // Across a suspension such an object is a function, not data.
+        let codes = codes_of(
+            r#"const o = { get v() { return 1; } }; await ctx.sleep("z", 1); return o.v;"#,
+        );
+        assert_eq!(codes, ["PREMIER_E301"]);
+        let codes = codes_of(
+            r#"const o = { m() { return 1; } }; return await ctx.step("s", () => o.m());"#,
+        );
+        assert_eq!(codes, ["PREMIER_E301"]);
+    }
+
+    #[test]
+    fn classes_wrapped_ops_and_compensation_captures_keep_native_order() {
+        let codes =
+            codes_of(r#"return keep(class extends Base {}, await ctx.step("a", () => 1));"#);
+        assert_eq!(codes, ["PREMIER_E105"]);
+        let codes =
+            codes_of(r#"return keep(class { static n = log(); }, await ctx.step("a", () => 1));"#);
+        assert_eq!(codes, ["PREMIER_E105"]);
+        assert!(
+            codes_of(r#"return keep(class { m() {} }, await ctx.step("a", () => 1));"#).is_empty()
+        );
+
+        // Wrapped in parentheses and TypeScript, an operation is still one, for every pass.
+        let m = module_of(
+            r#"const r = await (ctx.step("a", () => 1) as Promise<number>);
+            const q = await (ctx.step("b", () => 2))!;
+            const s = await (<Promise<number>>ctx.step("c", () => 3));
+            return r + q + s;"#,
+        );
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+        let labels: Vec<_> = m.functions[0]
+            .checkpoints
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(labels, ["a", "b", "c"]);
+        assert!(
+            codes_of(r#"await (ctx.continueAsNew(input) as Promise<never>); return 1;"#).is_empty()
+        );
+
+        // A native rollback closure reads `x` by reference, so it must see `x = 2` from the
+        // same call: its captures are taken after the operands, not before them.
+        let m = module_of(
+            r#"let x = input.a;
+            ctx.onRollback("r", () => undo(x), (x = 2, await ctx.step("a", () => 1)));
+            return x;"#,
+        );
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+        let dump = instrs_and_terms(&m.functions[0]);
+        let captured = dump.find("$captures: { x: $f.s.x }").expect(&dump);
+        let assigned = dump.find("$f.s.x = 2").expect(&dump);
+        assert!(assigned < captured, "{dump}");
+    }
+
+    #[test]
+    fn template_labels_are_checkpoint_labels_and_their_text_is_in_the_replay_plan() {
+        let hash = |label: &str| {
+            module_of(&format!(
+                "for (const i of input.xs) {{ await ctx.step({label}, () => i); }} return 1;"
+            ))
+            .functions[0]
+                .replay_plan_hash
+                .clone()
+        };
+        let m = module_of(r#"return await ctx.step(`charge`, () => 1);"#);
+        assert_eq!(m.functions[0].checkpoints[0].label, "charge");
+        assert_eq!(hash("`charge`"), hash("\"charge\""));
+        assert_ne!(hash("`v1-${i}`"), hash("`v2-${i}`"));
+        assert_eq!(
+            hash("`v1-${i}`"),
+            hash("`v1-${i + 0}`"),
+            "only the fixed text counts"
+        );
+        let m = module_of(
+            r#"for (const i of input.xs) { await ctx.step(`v1-${i}`, () => i); } return 1;"#,
+        );
+        assert_eq!(m.functions[0].checkpoints[0].label, "v1-${…}");
+    }
+
+    #[test]
+    fn pc_map_points_at_the_terminator_not_the_first_statement_of_its_block() {
+        let m = module_of(
+            "const a = 1;\nconst b = 2;\nawait ctx.sleep(\"z\", 1);\nif (input.bad) throw new Error(\"x\");\nreturn a + b;",
+        );
+        assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+        let f = &m.functions[0];
+        let line_of = |kind: &str| -> Vec<u32> {
+            f.pc_map
+                .iter()
+                .filter(|e| e.kind == kind)
+                .map(|e| e.line)
+                .collect()
+        };
+        // Lines are 1-based and the handler starts on line 1.
+        assert_eq!(line_of("Sleep"), [4]);
+        assert_eq!(line_of("Throw"), [5]);
+        assert_eq!(line_of("Return"), [6]);
+        // A resume block that only returns has an entry of its own.
+        let m = module_of("const a = 1;\nreturn await ctx.step(\"s\", () => a);");
+        let kinds: Vec<_> = m.functions[0]
+            .pc_map
+            .iter()
+            .map(|e| (e.kind.as_str(), e.line))
+            .collect();
+        assert_eq!(kinds, [("Step", 3), ("Return", 3)]);
     }
 }

@@ -563,6 +563,25 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
         "  name: {},",
         serde_json::to_string(&f.durable_name).unwrap()
     );
+    if !f.config_fields.is_empty() {
+        let fields: Vec<String> = f
+            .config_fields
+            .iter()
+            .map(|(k, v)| match k.as_str() {
+                "..." => format!("...({v})"),
+                "name" => format!("name: {v}"),
+                _ => format!("{k}: ({v})"),
+            })
+            .collect();
+        let _ = writeln!(out, "  config: Object.freeze({{ {} }}),", fields.join(", "));
+    }
+    // Type only (always `undefined`): what the handler takes and returns, for typed clients.
+    if let Some((input, output)) = &f.io_types {
+        let _ = writeln!(
+            out,
+            "  $io: undefined as {{ readonly input: {input}; readonly output: {output} }} | undefined,"
+        );
+    }
     let _ = writeln!(
         out,
         "  bundleHash: {},",
@@ -584,9 +603,12 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
     let _ = writeln!(out, "  exTable: {ex_json},");
     if !f.compensations.is_empty() {
         let _ = writeln!(out, "  compensations: {{");
-        for (id, js, _) in &f.compensations {
+        for (i, (id, js, _)) in f.compensations.iter().enumerate() {
+            // The handler's text is the source's, line for line.
+            marks.push((out.len(), f.compensation_lines.get(i).copied(), true));
             let _ = writeln!(out, "    {}: {js},", serde_json::to_string(id).unwrap());
         }
+        marks.push((out.len(), None, false));
         let _ = writeln!(out, "  }},");
     }
     let _ = writeln!(
@@ -651,6 +673,9 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
                     }
                 }
             }
+        }
+        if let Some(pos) = blk.term_pos {
+            marks.push((out.len(), Some(pos.line), false));
         }
         match &blk.term {
             CfgTerminator::Jump {
@@ -1022,9 +1047,7 @@ const d = import("../shared/" + x);
         );
         assert!(js.contains("\n});\n})();"), "{js}");
         assert!(
-            js.contains(
-                "(v: unknown) => (Array.isArray(v) ? v : Array.from(v as Iterable<unknown>))"
-            ),
+            js.contains("(v: unknown) => (Array.isArray(v) ? v : [...(v as Iterable<unknown>)])"),
             "{js}"
         );
     }
@@ -1056,6 +1079,18 @@ const d = import("../shared/" + x);
         let map: serde_json::Value = serde_json::from_str(&lowered.source_map).unwrap();
         assert_eq!(map["version"], 3);
         assert_eq!(map["sources"], serde_json::json!(["./w.ts"]));
+        let lines = mapped_source_lines(&lowered);
+        let out: Vec<&str> = lowered.js_code.lines().collect();
+        let at = |needle: &str| lines[out.iter().position(|l| l.contains(needle)).unwrap()];
+        assert_eq!(at("import { x }"), Some(0));
+        assert_eq!(at("ctx.step(\"s\""), Some(2));
+        assert_eq!(at("export const after"), Some(5));
+        assert_eq!(lines[0], None); // the generated header
+    }
+
+    /// The source line each output line maps to (a segment is `A` `A` <line delta> `A`).
+    fn mapped_source_lines(lowered: &LoweredModule) -> Vec<Option<i64>> {
+        let map: serde_json::Value = serde_json::from_str(&lowered.source_map).unwrap();
         // Decode the line deltas back to absolute source lines (each segment is `A` `A` <delta> `A`).
         let decode = |seg: &str| -> i64 {
             let b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1084,11 +1119,47 @@ const d = import("../shared/" + x);
                 })
             })
             .collect();
-        let out: Vec<&str> = lowered.js_code.lines().collect();
+        lines
+    }
+
+    #[test]
+    fn config_io_types_and_lifted_compensations_reach_the_output_and_its_source_map() {
+        let src = "const BASE = {};
+export const W = premier.durable({ ...BASE, name: \"w\", jurisdiction: \"eu\" }, async (ctx, input: { a: number }): Promise<number> => {
+  const a = 1;
+  const b = 2;
+  const r = await ctx.step(\"s\", {
+    run: () => input.a + a,
+    compensate: (v: number) => undo(v + b),
+  });
+  return r;
+});
+";
+        let lowered = lower(src);
+        let js = &lowered.js_code;
+        assert!(
+            js.contains(
+                "  config: Object.freeze({ ...(BASE), name: \"w\", jurisdiction: (\"eu\") }),"
+            ),
+            "{js}"
+        );
+        assert!(
+            js.contains("  $io: undefined as { readonly input: { a: number }; readonly output: Awaited<Promise<number>> } | undefined,"),
+            "{js}"
+        );
+        let lines = mapped_source_lines(&lowered);
+        let out: Vec<&str> = js.lines().collect();
         let at = |needle: &str| lines[out.iter().position(|l| l.contains(needle)).unwrap()];
-        assert_eq!(at("import { x }"), Some(0));
-        assert_eq!(at("ctx.step(\"s\""), Some(2));
-        assert_eq!(at("export const after"), Some(5));
-        assert_eq!(lines[0], None); // the generated header
+        // The lifted handler maps to where it is written, the suspend to its `await`, not to `const a`.
+        assert_eq!(at("\"compensate:s\": ($c"), Some(6));
+        assert_eq!(at("const $op = "), Some(4));
+        // A name-only config emits neither.
+        let plain =
+            lower("export const W = premier.durable({ name: \"w\" }, async (ctx, input) => 1);");
+        assert!(
+            !plain.js_code.contains("config:") && !plain.js_code.contains("$io:"),
+            "{}",
+            plain.js_code
+        );
     }
 }

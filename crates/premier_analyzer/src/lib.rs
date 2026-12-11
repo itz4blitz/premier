@@ -289,6 +289,19 @@ impl<'a> BodyCollector<'a> {
             .unwrap_or(ValueKind::Storable)
     }
 
+    /// A `Secret` among `parts`, which the value made from them carries (any other kind is
+    /// turned into plain data by the operation).
+    fn carried_secret<'e, 'x: 'e>(
+        &self,
+        parts: impl Iterator<Item = &'e Expression<'x>>,
+        local_kinds: Option<&FxHashMap<SymbolId, ValueKind>>,
+    ) -> ValueKind {
+        parts
+            .map(|part| self.classify_inner(part, local_kinds, false))
+            .find(|kind| matches!(kind, ValueKind::Secret { .. }))
+            .unwrap_or(ValueKind::Storable)
+    }
+
     fn classify_expr(&self, expr: &Expression<'_>) -> ValueKind {
         self.classify_expr_with_locals(expr, None)
     }
@@ -297,6 +310,17 @@ impl<'a> BodyCollector<'a> {
         &self,
         expr: &Expression<'_>,
         local_kinds: Option<&FxHashMap<SymbolId, ValueKind>>,
+    ) -> ValueKind {
+        self.classify_inner(expr, local_kinds, true)
+    }
+
+    /// `exposure: false` skips the `.expose()` scan, which the caller runs over the whole
+    /// expression once (so a deep `a + b + ...` is not scanned again at every level).
+    fn classify_inner(
+        &self,
+        expr: &Expression<'_>,
+        local_kinds: Option<&FxHashMap<SymbolId, ValueKind>>,
+        exposure: bool,
     ) -> ValueKind {
         let kind = match expr {
             Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) => {
@@ -355,8 +379,60 @@ impl<'a> BodyCollector<'a> {
                 {
                     return ValueKind::SecretRef;
                 }
+                // `String(s)`, `JSON.stringify(s)`, `s.toString()`: the result still carries s.
+                let wraps = match &call.callee {
+                    Expression::Identifier(id) => SECRET_WRAPPERS.contains(&id.name.as_str()),
+                    Expression::StaticMemberExpression(m) => {
+                        matches!(&m.object, Expression::Identifier(o)
+                            if SECRET_WRAPPERS.contains(&format!("{}.{}", o.name, m.property.name).as_str()))
+                    }
+                    _ => false,
+                };
+                let receiver = call.callee.as_member_expression().map(|m| m.object());
+                self.carried_secret(
+                    receiver
+                        .into_iter()
+                        .chain(
+                            call.arguments
+                                .iter()
+                                .filter(|_| wraps)
+                                .map(|arg| match arg {
+                                    Argument::SpreadElement(s) => &s.argument,
+                                    other => other.to_expression(),
+                                }),
+                        ),
+                    local_kinds,
+                )
+            }
+            // Text and values derived from a secret carry it.
+            Expression::TemplateLiteral(t) => {
+                self.carried_secret(t.expressions.iter(), local_kinds)
+            }
+            Expression::TaggedTemplateExpression(t) => {
+                self.carried_secret(t.quasi.expressions.iter(), local_kinds)
+            }
+            Expression::BinaryExpression(b) => {
+                self.carried_secret([&b.left, &b.right].into_iter(), local_kinds)
+            }
+            Expression::UnaryExpression(u) => {
+                self.carried_secret(std::iter::once(&u.argument), local_kinds)
+            }
+            // The length of a secret is not the secret (as `ExposureFinder` has it).
+            Expression::StaticMemberExpression(m) if m.property.name == "length" => {
                 ValueKind::Storable
             }
+            Expression::StaticMemberExpression(m) => {
+                self.carried_secret(std::iter::once(&m.object), local_kinds)
+            }
+            Expression::ComputedMemberExpression(m) => {
+                self.carried_secret(std::iter::once(&m.object), local_kinds)
+            }
+            Expression::ChainExpression(c) => match c.expression.as_member_expression() {
+                Some(m) if m.static_property_name().is_none_or(|p| p != "length") => {
+                    self.carried_secret(std::iter::once(m.object()), local_kinds)
+                }
+                _ => ValueKind::Storable,
+            },
             Expression::Identifier(id) => self
                 .symbol_of(id)
                 .and_then(|sym| {
@@ -367,23 +443,23 @@ impl<'a> BodyCollector<'a> {
                 })
                 .unwrap_or(ValueKind::Storable),
             Expression::AwaitExpression(aw) => {
-                self.classify_expr_with_locals(&aw.argument, local_kinds)
+                self.classify_inner(&aw.argument, local_kinds, exposure)
             }
             // Wrappers that hand the value on, and literals that hold it.
             Expression::ParenthesizedExpression(e) => {
-                self.classify_expr_with_locals(&e.expression, local_kinds)
+                self.classify_inner(&e.expression, local_kinds, exposure)
             }
             Expression::TSAsExpression(e) => {
-                self.classify_expr_with_locals(&e.expression, local_kinds)
+                self.classify_inner(&e.expression, local_kinds, exposure)
             }
             Expression::TSSatisfiesExpression(e) => {
-                self.classify_expr_with_locals(&e.expression, local_kinds)
+                self.classify_inner(&e.expression, local_kinds, exposure)
             }
             Expression::TSNonNullExpression(e) => {
-                self.classify_expr_with_locals(&e.expression, local_kinds)
+                self.classify_inner(&e.expression, local_kinds, exposure)
             }
             Expression::TSTypeAssertion(e) => {
-                self.classify_expr_with_locals(&e.expression, local_kinds)
+                self.classify_inner(&e.expression, local_kinds, exposure)
             }
             Expression::ConditionalExpression(e) => {
                 self.first_non_storable([&e.consequent, &e.alternate].into_iter(), local_kinds)
@@ -402,20 +478,28 @@ impl<'a> BodyCollector<'a> {
                 }),
                 local_kinds,
             ),
-            Expression::ObjectExpression(e) => {
-                // (A `{ m() {} }` method is not classified.)
-                self.first_non_storable(
-                    e.properties.iter().filter_map(|prop| match prop {
-                        ObjectPropertyKind::ObjectProperty(p) => Some(&p.value),
-                        ObjectPropertyKind::SpreadProperty(s) => Some(&s.argument),
-                        ObjectPropertyKind::MethodProperty(_) => None,
-                    }),
-                    local_kinds,
-                )
+            // A method, getter or setter is a function like an arrow-valued property: the
+            // object cannot be stored, and a getter can hand out whatever it closes over.
+            Expression::ObjectExpression(e)
+                if e.properties
+                    .iter()
+                    .any(|p| matches!(p, ObjectPropertyKind::MethodProperty(_))) =>
+            {
+                ValueKind::Wire {
+                    type_name: "Object with methods or accessors".into(),
+                }
             }
+            Expression::ObjectExpression(e) => self.first_non_storable(
+                e.properties.iter().filter_map(|prop| match prop {
+                    ObjectPropertyKind::ObjectProperty(p) => Some(&p.value),
+                    ObjectPropertyKind::SpreadProperty(s) => Some(&s.argument),
+                    ObjectPropertyKind::MethodProperty(_) => None,
+                }),
+                local_kinds,
+            ),
             _ => ValueKind::Storable,
         };
-        if kind != ValueKind::Storable {
+        if kind != ValueKind::Storable || !exposure {
             return kind;
         }
         // `"" + s.expose()`, `` `Bearer ${s.expose()}` ``, `s.expose().trim()`: an operator or
@@ -703,6 +787,27 @@ fn stored_into<'e, 'x>(
     Some((root_ident(&m.object)?, values))
 }
 
+/// Calls whose result carries what they are given (`String(s)` is the secret as text).
+const SECRET_WRAPPERS: &[&str] = &[
+    "String",
+    "btoa",
+    "atob",
+    "encodeURI",
+    "encodeURIComponent",
+    "escape",
+    "structuredClone",
+    "JSON.stringify",
+    "Buffer.from",
+    "Promise.resolve",
+    "Array.from",
+    "Array.of",
+    "Object.assign",
+    "Object.freeze",
+    "Object.values",
+    "Object.entries",
+    "Uint8Array.from",
+];
+
 struct StepReturnChecker<'a, 'b> {
     collector: &'b BodyCollector<'a>,
     local_kinds: FxHashMap<SymbolId, ValueKind>,
@@ -909,9 +1014,12 @@ impl<'a> Visit<'a> for BodyCollector<'a> {
             if ctx_op == Some("step") {
                 self.check_step_body_for_secret_return(call);
             }
-            self.in_step = true;
-            for arg in &call.arguments {
-                self.visit_argument(arg);
+            for (part, body) in premier_oxc::step_call_parts(call) {
+                self.in_step = body;
+                match part {
+                    premier_oxc::StepPart::Arg(arg) => self.visit_argument(arg),
+                    premier_oxc::StepPart::Prop(prop) => self.visit_object_property_kind(prop),
+                }
             }
             self.in_step = false;
             (self.reveal, self.reveal_objs) = saved;
@@ -1162,5 +1270,43 @@ mod tests {
         };
         find.visit_program(&ret.program);
         find.found
+    }
+
+    #[test]
+    fn a_secret_carried_by_text_members_or_wrappers_is_e301_and_passing_it_on_is_fine() {
+        let codes = |step_body: &str| -> Vec<String> {
+            let src = format!(
+                "export const W = premier.durable({{ name: \"w\" }}, async (ctx, input: any) => {{\n  const k = ctx.secret(\"K\");\n  return await ctx.step(\"s\", async ({{ secret }}) => {{ const s = secret(k); {step_body} }});\n}});"
+            );
+            analyze_typescript_source("w.ts", &src)
+                .diagnostics
+                .into_iter()
+                .map(|d| d.code)
+                .collect()
+        };
+        for leak in [
+            "return `Bearer ${s}`;",
+            r#"return "a" + s;"#,
+            "return String(s);",
+            "return JSON.stringify(s);",
+            "return btoa(s.expose());",
+            "return Buffer.from(s.expose());",
+            "return Promise.resolve(s);",
+            "return s.toString();",
+            "const o = { raw: s }; return o.raw;",
+            "const t = `${s}`; return { t };",
+            "const out: any = {}; out.k = String(s); return out;",
+            "return [encodeURIComponent(s)];",
+        ] {
+            assert_eq!(codes(leak), ["PREMIER_E301"], "{leak}");
+        }
+        for fine in [
+            "return await stripe.hold(s, 5);",
+            "const r = await stripe.hold(s, 5); return r.id;",
+            "return s.expose().length;",
+            "return `${(await stripe.hold(s, 5)).id}`;",
+        ] {
+            assert!(codes(fine).is_empty(), "{fine}: {:?}", codes(fine));
+        }
     }
 }
