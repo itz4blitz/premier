@@ -1,8 +1,6 @@
 # Premier Engineering FAQ: Hard Questions & Honest Trade-offs
 
-> **Status: design document, describes the design, not the code.** These answers describe the design. Latency and cost numbers in them are targets or models, not measurements. The site FAQ (`apps/docs/src/content/docs/docs/faq.md`) answers for the code as it is. Checked against the source on 2026-12-10. The [README](../README.md) lists what works today.
->
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; the 21-table schema (the runtime creates the 13 tables in `packages/runtime/src/schema.ts`); Rolldown integration; `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
+> **Design questions.** Treat latency and cost figures as targets. The [developer FAQ](../apps/docs/src/content/docs/docs/faq.md) covers the available framework. See the [implementation review](IMPLEMENTATION_REVIEW.md) for release limits.
 
 **Premier (`premier.dev`)** (MIT / Apache-2.0) compiles a single standard TypeScript codebase into a 4-tier durable runtime (`client`, `worker`, `cell`, `container`) without framework directives, runtime decorators, or event-sourcing replay. Below are the 10 hardest systems questions we expect from production engineers - with concrete numbers, verified ADR citations, and explicit trade-offs.
 

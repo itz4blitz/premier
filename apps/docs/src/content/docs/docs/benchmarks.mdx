@@ -1,6 +1,6 @@
 ---
 title: Benchmarks
-description: Reproducible local measurements of Premier's O(1) cold-eviction resume latency, backward-liveness frame pruning, and build-time deploy-safety checks.
+description: Local measurements of cold-eviction resume latency, backward-liveness frame pruning and build-time deploy checks.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -42,7 +42,7 @@ Each step count runs **5 warmup trials + 35 measured trials** (`performance.now(
 
 What the scaling curves show:
 
-- **Premier stays flat at O(1):** From 10 to 500 completed steps, Premier's p50 resume time stays between `0.641 ms` and `0.721 ms`, executes a constant **26 SQL queries** on wake, and reads a **26–28 byte** checkpoint frame (`_premier_fibers.slots_cde`).
+- **These samples show similar resume times.** From 10 to 500 completed steps, the recorded p50 stays between `0.641 ms` and `0.721 ms`, with **26 SQL queries** on wake and a **26–28 byte** checkpoint frame (`_premier_fibers.slots_cde`). Larger live values, blob reads and concurrent branches can change the cost.
 - **Replay scales linearly at O(N):** Even against an in-process SQLite reference baseline with tiny ~50-byte step payloads and zero network latency, replay slows down **6.1x** from 10 to 500 steps (`0.153 ms` → `0.934 ms` p50; `0.275 ms` → `2.346 ms` p95) as history reads grow from 10 to 500 rows (`470 B` → `25.0 KiB`).
 - **Fixed cost vs slope:** At low step counts with tiny local payloads, the bare-bones 3-table replay script has less fixed per-turn work than Premier's full cell runtime (schema checks, replay-hash verification, CDE codec, fencing, and alarm scheduling). Replay crosses Premier's constant line between 250 and 500 steps locally — at 500 steps Premier is **1.45x faster at p50** and **2.67x faster at p95**. Larger step payloads or remote history fetches move that crossover much earlier.
 

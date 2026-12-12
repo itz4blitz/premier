@@ -1,6 +1,6 @@
 # Premier v3 Compiler Lowering Worked Examples
 
-> **Status: design document, partly implemented.** The compiler lowers to a `switch ($f.$pc)` state machine of this general shape. The listings here are hand-written design examples and are not compared with compiler output; real output is in `apps/docs/src/data/playground.json`. `premier.upgrade` lenses are not implemented. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
+> **Worked design examples.** These listings are illustrative. Inspect the actual [lowering pass](../../crates/premier_lower/src/lib.rs) and [upgrade tests](../../tests/e2e/deploy/adr-0008-0018-lockfile-and-upgrades.test.ts) for emitted code and supported lenses. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 > **Document:** `docs/specs/CFG_LOWERING_WORKED_EXAMPLES.md`  
 > **Status:** Normative Reference / Verification Suite  

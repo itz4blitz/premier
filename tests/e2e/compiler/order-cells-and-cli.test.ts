@@ -83,7 +83,8 @@ test("cli: compile --json carries a source map; lock-verify refuses unknown opti
   const res = runCompiler(["compile", srcPath, "--json"]);
   const env = JSON.parse(res.stdout);
   assert.equal(env.ok, true);
-  assert.deepEqual(Object.keys(env.data).sort(), ["file", "functions", "jsCode", "outPath", "sourceMap"]);
+  assert.deepEqual(Object.keys(env.data).sort(), ["dependencies", "file", "functions", "jsCode", "outPath", "sourceMap"]);
+  assert.deepEqual(env.data.dependencies, [], "an import-free module has no dependency paths");
   const map = JSON.parse(env.data.sourceMap);
   assert.equal(map.version, 3);
   assert.match(map.mappings, /^[A-Za-z0-9+/;,]*$/);

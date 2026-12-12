@@ -1,8 +1,6 @@
 # ADR-0028: Edge Static Assets, Full-Stack Routing, Durable File Uploads & Media Pipelines (`premier.upload`)
 
-> **Status: design document, not implemented.** There is no static asset, upload or media code. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Design.** The documentation site has its own static assets. The framework has no upload authoring API, immutable promotion or media processing service. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Accepted
 - **Date:** 2026-12-09

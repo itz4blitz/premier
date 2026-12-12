@@ -1,7 +1,7 @@
 {
   "name": "premier-monorepo",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "engines": {
@@ -15,6 +15,7 @@
     "test:rust": "cargo build -p premier_compiler_cli -p premier_lsp && cargo test --workspace",
     "test:ts": "node --test \"tests/e2e/**/*.test.ts\" \"packages/*/test/**/*.test.ts\" && pnpm --filter @premierdev/demo test",
     "test:fuzz": "node scripts/fuzz-differential.ts",
+    "test:fuzz:extended": "cargo build -p premier_compiler_cli --bin premier-compile --example fuzz_batch && node scripts/fuzz-campaign.ts",
     "time:loop": "node scripts/time-local-loop.ts",
     "check:sizes": "node scripts/check-bundle-sizes.ts",
     "check:invariants": "node scripts/check-invariants.ts",

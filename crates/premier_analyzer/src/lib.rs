@@ -28,7 +28,9 @@ pub mod effect_checks;
 pub mod oracle;
 pub mod repo_checks;
 
-pub use effect_checks::{EffectCheckOptions, oracle_non_storable_bindings, run_oracle_effect_checks};
+pub use effect_checks::{
+    EffectCheckOptions, oracle_non_storable_bindings, run_oracle_effect_checks,
+};
 pub use oracle::{
     CorsaIpcOracle, ExportedSymbol, OracleError, OracleMode, PremierTypeIR, PremierTypeId,
     ProjectTypeOracle, StorableBuiltinKind, SymbolDecl, SymbolKind, TypeIrArena, TypeOracle,
@@ -164,7 +166,9 @@ pub fn non_storable_bindings_with_params(
     body: Result<&FunctionBody<'_>, &Expression<'_>>,
     ctx: OpCtx<'_>,
 ) -> FxHashMap<SymbolId, String> {
-    non_storable_bindings_with_oracle(None, None, source, line_index, scoping, params, body, ctx, false)
+    non_storable_bindings_with_oracle(
+        None, None, source, line_index, scoping, params, body, ctx, false,
+    )
 }
 
 /// Type-directed + syntactic non-Storable binding collector backed by [`ProjectTypeOracle`].
@@ -1433,13 +1437,24 @@ export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
         // 1. module_exports lists exported types & values from `types.ts`
         let exports = oracle.module_exports(types_path).unwrap();
         assert!(exports.iter().any(|e| e.name == "Order" && e.is_type_only));
-        assert!(exports.iter().any(|e| e.name == "remote" && e.kind == SymbolKind::AsyncFunction));
-        assert!(exports.iter().any(|e| e.name == "Helper" && e.kind == SymbolKind::DurableFn));
+        assert!(
+            exports
+                .iter()
+                .any(|e| e.name == "remote" && e.kind == SymbolKind::AsyncFunction)
+        );
+        assert!(
+            exports
+                .iter()
+                .any(|e| e.name == "Helper" && e.kind == SymbolKind::DurableFn)
+        );
 
         // 2. symbol_decl resolves imported `remote` back to `/virtual/types.ts`
         let remote_offset = main_src.find("remote()").unwrap() as u32;
         let decl = oracle
-            .symbol_decl(main_path, oxc_span::Span::new(remote_offset, remote_offset + 6))
+            .symbol_decl(
+                main_path,
+                oxc_span::Span::new(remote_offset, remote_offset + 6),
+            )
             .unwrap()
             .expect("symbol_decl for imported remote");
         assert_eq!(decl.name, "remote");
@@ -1448,7 +1463,10 @@ export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
         // 3. type_of_span classifies `Helper(ctx, 1)` as `DurablePromise<string>` and `remote()` as `Promise<number>`
         let helper_call_start = main_src.find("Helper(ctx, 1)").unwrap() as u32;
         let helper_ty = oracle
-            .type_of_span(main_path, oxc_span::Span::new(helper_call_start, helper_call_start + 14))
+            .type_of_span(
+                main_path,
+                oxc_span::Span::new(helper_call_start, helper_call_start + 14),
+            )
             .unwrap();
         assert!(matches!(
             oracle.get_type(helper_ty),
@@ -1456,7 +1474,10 @@ export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
         ));
 
         let remote_call_ty = oracle
-            .type_of_span(main_path, oxc_span::Span::new(remote_offset, remote_offset + 8))
+            .type_of_span(
+                main_path,
+                oxc_span::Span::new(remote_offset, remote_offset + 8),
+            )
             .unwrap();
         assert!(matches!(
             oracle.get_type(remote_call_ty),
@@ -1477,11 +1498,23 @@ export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
         let _ = std::fs::create_dir_all(&dir);
         let base_path = dir.join("base.ts");
         let main_path = dir.join("main.ts");
-        std::fs::write(&base_path, "export class RpcBase extends RpcTarget { ok() { return 1; } }\n").unwrap();
+        std::fs::write(
+            &base_path,
+            "export class RpcBase extends RpcTarget { ok() { return 1; } }\n",
+        )
+        .unwrap();
         let dflt_path = dir.join("dflt.ts");
-        std::fs::write(&dflt_path, "export default class D extends RpcTarget { ok() { return 1; } }\n").unwrap();
+        std::fs::write(
+            &dflt_path,
+            "export default class D extends RpcTarget { ok() { return 1; } }\n",
+        )
+        .unwrap();
         let reexp_path = dir.join("reexp.ts");
-        std::fs::write(&reexp_path, "export { RpcTarget as Base } from 'cloudflare:workers';\n").unwrap();
+        std::fs::write(
+            &reexp_path,
+            "export { RpcTarget as Base } from 'cloudflare:workers';\n",
+        )
+        .unwrap();
         let constexp_path = dir.join("constexp.ts");
         std::fs::write(
             &constexp_path,
@@ -1490,20 +1523,62 @@ export const W = premier.durable({ name: "w" }, async (ctx, o: Order) => {
         .unwrap();
 
         let cases = [
-            ("aliased", "import { RpcTarget as R } from 'cloudflare:workers'; export class A extends R { private secret() { return 1; } }"),
-            ("transitive-local", "class Base extends RpcTarget {} export class Sub extends Base { protected leak() { return 1; } }"),
-            ("transitive-crossfile", "import { RpcBase } from './base'; export class Sub2 extends RpcBase { private badField = 1; }"),
-            ("default-import", "import D from './dflt'; export class SubD extends D { private leak() { return 1; } }"),
-            ("reexport-alias", "import { Base } from './reexp'; export class SubR extends Base { private leak() { return 1; } }"),
-            ("crossfile-class-expr", "import { CE } from './constexp'; export class X1 extends CE { private a = 1; }"),
-            ("crossfile-const-alias", "import { CA } from './constexp'; export class X2 extends CA { protected b() {} }"),
-            ("crossfile-local-reexport", "import { LBase } from './constexp'; export class X3 extends LBase { private c = 1; }"),
-            ("class-expr", "const A = class extends RpcTarget {}; export class B extends A { private leak() { return 1; } }"),
-            ("const-alias", "const R = RpcTarget; export class B2 extends R { private leak() { return 1; } }"),
-            ("mixin", "declare function Mix<T>(c: T): T; export class M extends Mix(RpcTarget) { private m() {} }"),
-            ("param-prop", "export class P extends RpcTarget { constructor(private apiKey: string) { super(); } }"),
-            ("getter", "export class G extends RpcTarget { private get hidden() { return 1; } }"),
-            ("accessor", "export class Ac extends RpcTarget { private accessor token = 'x'; }"),
+            (
+                "aliased",
+                "import { RpcTarget as R } from 'cloudflare:workers'; export class A extends R { private secret() { return 1; } }",
+            ),
+            (
+                "transitive-local",
+                "class Base extends RpcTarget {} export class Sub extends Base { protected leak() { return 1; } }",
+            ),
+            (
+                "transitive-crossfile",
+                "import { RpcBase } from './base'; export class Sub2 extends RpcBase { private badField = 1; }",
+            ),
+            (
+                "default-import",
+                "import D from './dflt'; export class SubD extends D { private leak() { return 1; } }",
+            ),
+            (
+                "reexport-alias",
+                "import { Base } from './reexp'; export class SubR extends Base { private leak() { return 1; } }",
+            ),
+            (
+                "crossfile-class-expr",
+                "import { CE } from './constexp'; export class X1 extends CE { private a = 1; }",
+            ),
+            (
+                "crossfile-const-alias",
+                "import { CA } from './constexp'; export class X2 extends CA { protected b() {} }",
+            ),
+            (
+                "crossfile-local-reexport",
+                "import { LBase } from './constexp'; export class X3 extends LBase { private c = 1; }",
+            ),
+            (
+                "class-expr",
+                "const A = class extends RpcTarget {}; export class B extends A { private leak() { return 1; } }",
+            ),
+            (
+                "const-alias",
+                "const R = RpcTarget; export class B2 extends R { private leak() { return 1; } }",
+            ),
+            (
+                "mixin",
+                "declare function Mix<T>(c: T): T; export class M extends Mix(RpcTarget) { private m() {} }",
+            ),
+            (
+                "param-prop",
+                "export class P extends RpcTarget { constructor(private apiKey: string) { super(); } }",
+            ),
+            (
+                "getter",
+                "export class G extends RpcTarget { private get hidden() { return 1; } }",
+            ),
+            (
+                "accessor",
+                "export class Ac extends RpcTarget { private accessor token = 'x'; }",
+            ),
         ];
         for (label, src) in cases {
             std::fs::write(&main_path, src).unwrap();

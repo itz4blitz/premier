@@ -1,8 +1,7 @@
 # ADR-0017: Repository Layer, Declarative SQLite Migrations, Drizzle Interop & Static Column Extraction
 
-> **Status: implemented.** Repository layer (`premier.repo` / `defineRepository`, `sql` tagged template, `DomainRollbackError`, `RepoNotFoundError`, `createPremierDrizzleAdapter`), 3-tier `ctx.storage.kv` declarative SQLite app migrations (`premier.migrations.define`, `fromDrizzle`, Migration #12 `_premier_schema_migrations`, `ensureAppSchema`), durable `ctx.query`/`ctx.queryLive`/`ctx.mutate`/`ctx.mutateBatch` with Two-Tier Rollback & pre-transaction `PREMIER_E517` verification, Rust `sqlparser` static analyzer (`crates/premier_analyzer/src/repo_checks.rs`: `PREMIER_E504`–`E515`, `W301`, `E303`), and Wrangler append-only `doMigrations` (`PREMIER_E516` in `packages/cli/src/config.ts`) are implemented and verified end-to-end.
+> **Partial.** Repository methods, migration watermarks, SQL checks and Drizzle adapters are available. Oversized mutation results survive a failed blob upload. Support is limited to checked SQL and adapter shapes. Live provider upgrade and recovery drills are still needed. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
-- **Status:** Implemented
 - **Date:** 2026-12-09
 - **Deciders:** Premier Data & Compiler Architecture
 - **Depends On:** [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0010](ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0013](ADR-0013-security-threat-model-and-capability-auth.md), [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md), [ADR-0015](ADR-0015-production-ops-billing-alarms-and-observability.md)

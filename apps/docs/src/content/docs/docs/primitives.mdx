@@ -1,13 +1,13 @@
 ---
 title: Cron, Rate Limits, AI and the Codec
-description: The library functions that ship next to the workflow runtime today, and what they do not do yet.
+description: Schedule workflows, enforce rate limits, record AI calls and use the checkpoint codec, channels and streams.
 ---
 
-This page covers four things that ship in the packages: cron arithmetic, a rate-limit calculation, an AI call ledger, and the codec. It also says what is missing around each. WebSocket channels are at the end, because they are only partly there.
+Use the runtime to store schedules and rate limits in a cell. The underlying time and rate calculations are also available as standalone functions.
 
 ## Cron: next fire time
 
-`@premierdev/runtime` exports two functions for cron expressions. They compute times. They do not schedule anything.
+`@premierdev/runtime` exports two functions for computing the next matching time.
 
 ```ts title="src/cron.ts"
 import { parseCron, nextCronFireUtcMs } from "@premierdev/runtime";
@@ -24,22 +24,26 @@ const nextUtcMs = nextCronFireUtcMs(schedule, fromUtcMs, "America/New_York", "ad
 - A wall-clock time that happens twice when clocks go back fires once, the first time.
 - A wall-clock time that the clocks jump over fires at the moment of the jump under `"advance"`, and not at all that day under `"skip"`.
 
-There is no schedule runner: nothing starts a workflow from a cron expression. To run something on a schedule today, write a workflow that sleeps until the next fire time and then continues as new:
+To start a registered workflow on a schedule, declare its target by workflow name. In a trusted setup method, use the cell's `PremierCellRuntime` to create the schedule for a tenant. The cell's alarm drives the schedule.
 
-```ts title="src/nightly.cell.ts"
+```ts title="src/schedules.ts"
 import { premier } from "@premierdev/core";
-import { nextCronFireUtcMs } from "@premierdev/runtime";
-import { runReport } from "./lib.ts";
+import type { PremierCellRuntime } from "@premierdev/runtime";
 
-export const nightly = premier.durable({ name: "nightly-report" }, async (ctx, cfg: { timeZone: string }) => {
-  const now = await ctx.now();
-  await ctx.sleep("until-next", nextCronFireUtcMs("30 2 * * *", now, cfg.timeZone) - now);
-  await ctx.step("report", () => runReport());
-  return ctx.continueAsNew(cfg);
+const nightly = premier.schedule({
+  name: "nightly",
+  target: "nightly-report",
+  cron: "30 2 * * *",
+  tz: "America/New_York",
 });
+
+export function enableReports(runtime: PremierCellRuntime, tenantId: string) {
+  const schedules = runtime.schedules.forTenant(nightly, tenantId);
+  return schedules.upsert("daily", { payload: { tenantId } });
+}
 ```
 
-`parseCron` and `nextCronFireUtcMs` are pure library utilities — pass the resulting timestamp to `ctx.sleep`.
+Use `every: "10m"` for a fixed interval instead of `cron`. The tenant handle also exposes `pause`, `resume`, `triggerNow`, `inspect` and `delete` for a schedule ID.
 
 ## Rate limiting: one calculation
 
@@ -59,7 +63,20 @@ if (decision.allowed) {
 
 The options are `tatMs`, `nowMs`, `emissionMs`, `burst` and an optional `cost` (default 1). The result is `{ allowed, newTatMs, retryAfterMs }`.
 
-`evaluateGcra` is a stateless rate-limit helper — store `tatMs` in your cell's SQLite or KV state.
+For a limit that survives eviction, bind a `premier.limiter` definition to the tenant and entity whose usage you want to count. A trusted request handler can check the decision before making a call.
+
+```ts title="src/limits.ts"
+import { premier } from "@premierdev/core";
+import type { PremierCellRuntime } from "@premierdev/runtime";
+
+const requests = premier.limiter({
+  name: "requests", strategy: "rateLimit", limit: 60, window: "1m", burst: 5,
+});
+
+export function checkRequest(runtime: PremierCellRuntime, tenantId: string, userId: string) {
+  return runtime.limiters.bind(requests, tenantId, userId).check();
+}
+```
 
 ## AI calls: `durableGenerate`
 
@@ -73,7 +90,7 @@ import { callModel } from "./lib.ts";
 export const assess = premier.durable({ name: "assess" }, async (ctx, input: { orderId: string }) => {
   const risk = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
     prompt: `Score refund risk for order ${input.orderId}`,
-    maxCostNanos: 250_000_000n, // the most this call may cost, in billionths of a dollar
+    maxCostNanos: 250_000_000n, // reserve $0.25 before dispatch
     provider: callModel,
   });
   return risk.score;
@@ -95,9 +112,13 @@ What the runtime does:
 - The output is stored. When the workflow resumes it gets the stored output and the provider is not called again. A stored failure is final in the same way.
 - If the process dies during the call, the reservation stays booked and the call is made again on resume.
 
-Options: `prompt`, `model`, `schema`, `maxCostNanos` (default `500_000_000n`) and `provider`. `model` and `schema` are passed to your provider unchanged; Premier does not validate the output against `schema`. The budget is per execution: `maxBudgetNanos` on `createPremierCellClass` or `createTestRuntime`, default `5_000_000_000n`.
+The default reservation is `500_000_000n`. The execution budget defaults to `5_000_000_000n` and can be changed with `maxBudgetNanos` on `createPremierCellClass` or `createTestRuntime`. Set any hard spending limits at the provider as well. The ledger records the actual cost the provider reports, even if it exceeds the reservation.
+
+When `schema` implements Standard Schema, Premier runs `~standard.validate` before storing the model output. It stores the parsed value on success and raises `PREMIER_E_AI_SCHEMA_MISMATCH` if validation returns issues. Other schema objects pass through to the provider.
 
 Pass a `provider` function in production or `mockAi` in `@premierdev/testing`.
+
+For a tool that needs human approval, define it with `durableTool` from `@premierdev/ai/agent`. Supplying `requiredRoles` enables approval checks. For approvals crossing a trust boundary, use `signToolApprovalResponse` and pass the tenant, execution and key ring to `executeDurableTool` for signature verification.
 
 ## The codec: `@premierdev/cde`
 
@@ -126,11 +147,10 @@ An `Error` is the one value that does not come back as itself from a plain `deco
 
 Keep checkpointed values within the 1.5 MB `STORAGE_LOCAL` cap; store large blobs in external object storage and keep only references in workflow variables.
 
-## WebSocket channels: helpers only
+## WebSocket channels and streams
 
-The class returned by `createPremierCellClass` has two helper methods:
+For a hibernatable subscription, configure `channels` on `createPremierCellClass` with an `authenticate` callback and a subscription policy. Route the ticket request at `POST /__premier/ch-ticket` and the upgrade at `GET /__premier/ch/<actorKind>/<actorId>` to the same Durable Object. The actor ID must match the cell ID. The scaffold's signed RPC handler does not forward those routes by default.
 
-- `acceptChannelSocket(ws, channelName, attachment?, afterSeq?)` accepts a hibernatable WebSocket for a channel and, when `afterSeq` is given, sends the stored messages after that sequence number.
-- `publishChannel(channelName, payload)` stores a message with the next sequence number and sends it to the channel's connected sockets.
+In a client, `ActorSocketPool` from `@premierdev/client/channel` shares sockets across subscriptions. Supply a `fetchTicket` callback when using single-use tickets. Subscribe with `sinceCursor` to resume from a saved cursor and use `onGapResync` to reload your snapshot if the retained history no longer covers that cursor.
 
-That is all there is. The cell serves no WebSocket route, so nothing calls these methods unless you subclass the cell and add a route yourself. `@premierdev/client` has no channel or stream API, and connecting sockets are not authenticated by Premier. Treat channels as unfinished.
+For a stateless stream, pass `streams` to `createPremierWorkerHandler` with your async iterable procedures, a private `cancelSecret` and an `authenticate` callback. These routes have separate authentication from signed RPC. On the client, `createStreamClient({ baseUrl })` from `@premierdev/client/stream` exposes `stream(procedure, input)` as an async iterator. It tries WebSocket first and falls back to server-sent events if the connection fails.

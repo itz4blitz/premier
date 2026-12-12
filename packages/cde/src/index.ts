@@ -529,7 +529,7 @@ export async function deflateRawStream(bytes: Uint8Array): Promise<Uint8Array<Ar
  * Streaming RFC 1951 `deflate-raw` inflate with an immediate byte ceiling (ADR-0007 / ADR-0021 zip-bomb defense).
  * Cancels the stream and throws `PREMIER_E_CDE_DECOMPRESS_LIMIT_EXCEEDED` the instant output exceeds `maxBytes`.
  */
-export async function inflateRawBounded(bytes: Uint8Array, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
+export async function inflateRawBounded(bytes: Uint8Array, maxBytes: number, beforeBuffer?: (totalBytes: number) => void): Promise<Uint8Array<ArrayBuffer>> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) fail("BAD_MAX_BYTES", `${maxBytes}`);
   const readable = streamFromBytes(bytes).pipeThrough(new DecompressionStream("deflate-raw"));
   const reader = readable.getReader();
@@ -537,19 +537,17 @@ export async function inflateRawBounded(bytes: Uint8Array, maxBytes: number): Pr
   let total = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch(() => fail("DECOMPRESS_FAILED"));
       if (done) break;
       total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        fail("DECOMPRESS_LIMIT_EXCEEDED", total);
-      }
+      if (total > maxBytes) fail("DECOMPRESS_LIMIT_EXCEEDED", total);
+      // Legacy deflate streams carry no output length. Reserve each chunk before retaining it.
+      beforeBuffer?.(total);
       chunks.push(value);
     }
   } catch (e) {
     await reader.cancel().catch(() => {});
-    if (e instanceof CdeError) throw e;
-    fail("DECOMPRESS_FAILED");
+    throw e;
   }
   return concatChunks(chunks, total);
 }

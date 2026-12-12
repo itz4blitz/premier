@@ -38,7 +38,9 @@ async function compileAndLoad(name: string, tsSource: string, bindings: Record<s
       "utf8",
     );
   }
-  const aiSpec = path.relative(TMP_DIR, path.resolve("packages/ai/src/index.ts")).replace(/\\/g, "/");
+  const aiPath = path.resolve(REPO_ROOT, "packages/ai/src/index.ts");
+  const relative = path.relative(fs.realpathSync.native(TMP_DIR), aiPath);
+  const aiSpec = path.isAbsolute(relative) ? pathToFileURL(aiPath).href : relative.replace(/\\/g, "/");
   const dgImport = hasDurableGenerate ? `\nimport { durableGenerate } from "${aiSpec}";\n` : "";
   const bindingImport = names.length ? `\nimport { ${names.join(", ")} } from "./${name}.bindings.ts";\n` : "";
   fs.writeFileSync(srcPath, tsSource + dgImport + bindingImport, "utf8");

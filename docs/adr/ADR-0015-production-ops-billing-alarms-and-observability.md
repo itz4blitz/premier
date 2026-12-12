@@ -1,8 +1,6 @@
 # ADR-0015: Production Operations, Billing Optimization, Chunked Alarm Fairness, Sharding & Observability
 
-> **Status: design document, partly implemented.** In the code: single-alarm multiplexing, AI spend ledger, OpenTelemetry observer (`@premierdev/runtime/otel`), inline checkpoint compression (`>4 KiB` deflate-raw) and `512 KiB` R2 spillover, wired `IsolateMemoryLeaseTable` (`instanceEpoch`-tagged stacking + jittered alarm deferral + hard-cap abort), 1-phase `idempotent: true` step fast path, deterministic `sleep(..., { jitterPct })`, and per-execution/DO runaway-spend circuit breakers (`maxExecutionSteps`, `maxConsecutiveSameLabel`, `maxExecutionDurationMs`, `maxSpilledBytesPerExecution`, `alarmSpinLimit`, `PRODUCTION_CIRCUIT_BREAKERS`). **Every cost and write-reduction figure in this ADR is modelled from list prices and the design. None is measured.** Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay`, `dlq` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); DRR bundle-fair alarm scheduling and `PremierOpsRegistry`.
+> **Partial.** Alarms, memory leases, retry limits, step budgets and lifecycle hooks are available. Measured production costs and fleet-wide operational objectives are unverified. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

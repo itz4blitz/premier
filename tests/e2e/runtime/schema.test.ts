@@ -16,14 +16,42 @@ import { createMockCloudflareDoState } from "../../../packages/testing/src/index
 
 const columns = (s: DoStorageAdapter, table: string) => s.all(`SELECT name FROM pragma_table_info('${table}')`).map((r) => r.name);
 
-test("F16: a fresh database runs every migration step and is stamped with the code's version", () => {
+test("F16: a fresh database has the same schema and seed rows as all incremental migrations without rebuilding tables", t => {
   const { storage, close } = createMockCloudflareDoState();
+  const reference = createMockCloudflareDoState();
+  t.after(close);
+  t.after(() => reference.close());
+  const started = performance.now();
+  ensureRuntimeSchema(reference.storage, [...MIGRATIONS]);
+  const migrated = performance.now();
   assert.equal(SCHEMA_VERSION, MIGRATIONS.length);
   assert.equal(ensureRuntimeSchema(storage), true);
+  t.diagnostic(`incremental ${(migrated - started).toFixed(2)}ms, fresh ${(performance.now() - migrated).toFixed(2)}ms`);
   assert.equal(storage.kv.get(SCHEMA_WATERMARK_KEY), SCHEMA_VERSION);
   assert.ok(columns(storage, "_premier_fibers").includes("slots_cde"));
   assert.equal(ensureRuntimeSchema(storage), false, "nothing to do the second time");
-  close();
+  const schema = "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name";
+  const expected = reference.storage.all(schema);
+  assert.deepEqual(storage.all(schema), expected);
+  for (const { type, name } of expected) {
+    if (type !== "table") continue;
+    assert.deepEqual(storage.all(`SELECT * FROM "${name}"`), reference.storage.all(`SELECT * FROM "${name}"`));
+  }
+  assert.ok(!storage.sqlLog.some(sql => /\b(?:ALTER|DROP) TABLE\b/i.test(sql)), "empty cells should create the final tables directly");
+});
+
+test("a database at migration 13 keeps pending outbox work through upgrades and a restart", t => {
+  const { storage, close } = createMockCloudflareDoState();
+  t.after(close);
+  ensureRuntimeSchema(storage, MIGRATIONS.slice(0, 13));
+  storage.run(`INSERT INTO _premier_outbox
+    (idempotency_key, execution_id, target_kind, target_ref, payload_cde, status, available_at_ms)
+    VALUES ('invoice-42', 'order-42', 'event', 'invoice', X'01', 'PENDING', 1000)`);
+  ensureRuntimeSchema(storage);
+  assert.equal(ensureRuntimeSchema(storage), false);
+  assert.equal(storage.get("SELECT status FROM _premier_outbox WHERE idempotency_key='invoice-42'")?.status, "PENDING");
+  assert.ok(columns(storage, "_premier_events").includes("target_fiber_id"));
+  assert.ok(columns(storage, "_premier_mutation_chunks").includes("data"));
 });
 
 test("F16: a database stamped by newer code is refused and its watermark is left alone", () => {

@@ -22,32 +22,36 @@ export async function riskModel(opts: { prompt?: string }) {
 }
 
 export const stripe = {
+  // This local adapter can reconstruct its own identifier even if the step result was lost.
+  holdId(orderId: string, amountCents: number) {
+    return `hold_${orderId}_${amountCents}`;
+  },
   async hold(secretKey: Secret<string>, orderId: string, amountCents: number, idempotencyKey?: string) {
     // Secret<string> is revealed strictly inside ctx.step and never persisted to SQLite!
-    const prefix = secretKey.expose("stripe-hold").slice(0, 7);
-    const holdId = `hold_${orderId}_${amountCents}`;
+    secretKey.expose("stripe-hold");
+    const holdId = stripe.holdId(orderId, amountCents);
     demoLog.push({
       at: new Date().toISOString(),
       kind: "step",
-      detail: `stripe.hold(${prefix}***, ${orderId}, $${(amountCents / 100).toFixed(2)}, key=${idempotencyKey?.slice(-18) ?? "auto"}) -> ${holdId}`,
+      detail: `stripe.hold(${orderId}, $${(amountCents / 100).toFixed(2)}, key=${idempotencyKey?.slice(-18) ?? "auto"}) -> ${holdId}`,
     });
     return { holdId, amountCents, status: "held" };
   },
-  async capture(secretKey: Secret<string>, holdId: string) {
-    const prefix = secretKey.expose("stripe-capture").slice(0, 7);
+  async capture(secretKey: Secret<string>, holdId: string, idempotencyKey: string) {
+    secretKey.expose("stripe-capture");
     demoLog.push({
       at: new Date().toISOString(),
       kind: "step",
-      detail: `stripe.capture(${prefix}***, ${holdId}) -> captured`,
+      detail: `stripe.capture(${holdId}, key=${idempotencyKey.slice(-18)}) -> captured`,
     });
     return { holdId, captured: true };
   },
-  async release(secretKey: Secret<string>, holdId: string) {
-    const prefix = secretKey.expose("stripe-release").slice(0, 7);
+  async release(secretKey: Secret<string>, holdId: string, idempotencyKey: string) {
+    secretKey.expose("stripe-release");
     demoLog.push({
       at: new Date().toISOString(),
       kind: "rollback",
-      detail: `SAGA LIFO COMPENSATE: stripe.release(${prefix}***, ${holdId}) -> funds released`,
+      detail: `SAGA LIFO COMPENSATE: stripe.release(${holdId}, key=${idempotencyKey.slice(-18)}) -> funds released`,
     });
     return { holdId, released: true };
   },

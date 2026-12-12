@@ -56,7 +56,12 @@ test("two builds of one workflow coexist via registerVersion: an execution drain
   const h1 = await rt.start(v1, {});
   rt.runtime.registerVersion(v2);
   const h2 = await rt.start(v2, {}); // v2 is now the latest
+  await rt.simulateEviction(h1);
   assert.equal(rt.runtime.workflows.get("mv"), v2);
+  // Changing the default back to an already known build does not reorder Map entries.
+  rt.runtime.registerVersion(v1);
+  await rt.simulateEviction(h2);
+  assert.equal(rt.runtime.workflows.get("mv"), v1);
   await rt.clock.advance("1h");
   assert.deepEqual([h1.status()?.status, h1.status()?.result], ["COMPLETED", "from v1"]);
   assert.deepEqual([h2.status()?.status, h2.status()?.result], ["COMPLETED", "from v2"]);

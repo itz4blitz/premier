@@ -112,7 +112,7 @@ export interface CompensationContext {
   idempotencyKey: string;
   /** The cell's own tables; Premier's internal `_premier_*` tables are refused. */
   storage: MutateDb;
-  /** The step's body finished but its result could not be stored: the compensation's argument is then undefined. */
+  /** True when there is no stored step result, including an opted-in ambiguous timeout. */
   resultUnavailable?: true;
 }
 
@@ -127,9 +127,12 @@ export interface DurableContext {
     label: string,
     opts: {
       run: (stepCtx: DurableStepContext) => Promise<T> | T;
-      // Runs at least once: after a crash it runs again, with the same idempotencyKey. What it returns is ignored.
-      // `resultUnavailable` is true when `run` finished but its result could not be stored: `result` is then undefined.
-      compensate?: (result: T, ctx: CompensationContext) => unknown;
+      /**
+       * Runs at least once on rollback. Retries receive the same compensation idempotency key.
+       * If the result could not be stored or a timeout was ambiguous, `result` is undefined and
+       * `ctx.resultUnavailable` is true. Capture a stable provider lookup key before starting the step.
+       */
+      compensate?: (result: T | undefined, ctx: CompensationContext) => unknown;
       /** A failed attempt is retried up to `maxAttempts` in total, each after a durable wait of `backoffMs` (default: at once). */
       retry?: { maxAttempts?: number; backoffMs?: number };
       /** Handed to `run` as `idempotencyKey` in place of the key derived from the step's position. */

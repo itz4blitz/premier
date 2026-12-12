@@ -17,13 +17,16 @@ export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableCo
 
 | Export | What it is |
 | :--- | :--- |
-| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `name` must be a string literal written in the call. `jurisdiction` is accepted and not used by anything yet. |
+| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `name` must be a string literal written in the call. The runtime checks the workflow's declared jurisdiction against the cell's jurisdiction. |
+| `premier.upgrade(config, lens)` | Defines a synchronous forward transformation of stored workflow slots. Register it with `createPremierCellClass({ workflows, upgradeLenses })` or `runtime.registerUpgradeLens`. |
+| `premier.schedule(config)` | Declares a cron or interval schedule. Activate it with `runtime.schedules.forTenant(definition, tenantId).upsert(id)`. |
+| `premier.limiter(config)` | Declares a rate, concurrency or fair-queue limit. Bind it with `runtime.limiters.bind(definition, tenantId, entityKey)`. |
 | `premier.error(name, code = name)` | Returns an `Error` subclass with that `code`. Stored errors with a registered code are rebuilt as instances of it. |
 | `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security). |
 | `DurableContext`, `DurableStepContext`, `DurablePromise`, `MutateDb` | Types. |
 | `PremierUncompiledFrameError` | Thrown, with code `PREMIER_E_UNCOMPILED_FRAME`, when a `ctx` operation is awaited in code that was not compiled. |
 
-`premier.cell`, `premier.worker`, `premier.upgrade` and `premier.durable.fn` also exist. They return inert objects that nothing reads, and the compiler refuses `premier.durable.fn`. Do not build on them.
+For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerHandler`](/docs/deploy#2-the-worker-and-the-cell). The compiler refuses `premier.durable.fn`.
 
 ### `DurableContext`
 
@@ -65,7 +68,8 @@ const client = createPremierClient({ baseUrl, headers, fetch, batching });
 const result = await client.call<T>(method, [input], { idempotencyKey, signal, inputSchema, outputSchema });
 ```
 
-- `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call }`. There is nothing else on the client: no channel, stream or subscribe method.
+- `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call, pipe }`. Use [`pipe` for dependent calls in one batch](/docs/calling-from-your-app#client-details).
+- For WebSocket subscriptions, import `ActorSocketPool` from `@premierdev/client/channel`. For streaming procedures, import `createStreamClient` from `@premierdev/client/stream`.
 - `headers` is a record, or a function of `{ method: "POST", pathname, body }` that returns one, possibly as a promise. Use it to sign requests with `signRpcRequest` from `@premierdev/runtime/crypto`.
 - `call(method, args, options)`: `args` is an array with at most one element.
 - `PremierRpcError` has `code`, `status` and `issues`.
@@ -140,7 +144,7 @@ See [Production Operations](/docs/production-operations#1-observability--opentel
 | `nextCronFireUtcMs` | `(expr: string \| ParsedCron, fromUtcMs: number, timeZone = "UTC", dstPolicy: "advance" \| "skip" = "advance"): number` |
 | `evaluateGcra` | `({ tatMs, nowMs, emissionMs, burst, cost? }): { allowed, newTatMs, retryAfterMs }` |
 
-These compute values. Nothing schedules or limits anything with them. See [Cron, rate limits, AI and the codec](/docs/primitives).
+These functions perform the calculations. The runtime's `schedules` and `limiters` APIs store the state in the cell. See [Cron, rate limits, AI and the codec](/docs/primitives).
 
 ### The runtime itself
 
@@ -162,7 +166,9 @@ durableGenerate<T>(ctx, label, {
 }): DurablePromise<T>
 ```
 
-`provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
+`provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. If you supply a Standard Schema, the runtime validates the result before storing it. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
+
+`@premierdev/ai/agent` exports `durableTool`, `executeDurableTool`, `signToolApprovalResponse` and `verifySignedToolApprovalResponse` for tool definitions and approvals.
 
 ## `@premierdev/cde`
 
@@ -187,8 +193,13 @@ The `premier` command wraps the compiler binary:
 ```bash
 premier check <file>                     # report diagnostics
 premier compile <file> -o <out.ts>       # write the compiled module
+premier build [--config <path>]          # compile cells and generate Cloudflare config
+premier doctor [--json]                  # run static project checks
 premier inspect <file>                   # print checkpoints and the replay hash
 premier inspect <file> --diff <previous> # exit 1 if <file> cannot resume <previous>
+premier lock-gen <file...> -o types.lock # snapshot the project's contracts
+premier lock-diff <new> --diff <old>     # classify contract changes
+premier lock-fix <file> -o <out>         # rewrite canonical form and integrity hash
 premier lock-verify <file>               # check the integrity of a types.lock file
 premier lsp                              # start the Premier language server over stdio
 premier --version                        # also -v
@@ -196,15 +207,18 @@ premier --version                        # also -v
 
 - `premier inspect <file>` prints, for each workflow, its replay hash, its bundle hash and one line per checkpoint: position, kind, label, where it resumes and which variables it keeps. A file the compiler refuses prints its diagnostics and no listing.
 - `<file>` can be a `.ts`, `.js`, `.mjs` or `.jsx` file. The compiled module is always TypeScript.
-- `--json` prints a JSON envelope: `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. Positions in it are zero-based. For `inspect`, the variables each checkpoint keeps are in `data.functions[].checkpoints[].live_slots`; the compiled module's own `meta.checkpoints` does not carry them.
-- Exit codes: 0 for success, 1 when there are diagnostics, 2 for a usage or file error.
-- There are no `dev`, `deploy`, `serve`, `replay` or `doctor` commands.
+- Compiler commands with `--json` return `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. Positions are zero-based. For `inspect`, the variables each checkpoint keeps are in `data.functions[].checkpoints[].live_slots`.
+- `premier build` and `premier doctor` read `premier.config.ts` by default. Both accept `--config <path>` and `--cwd <directory>`. The scaffold's `dev` and `deploy` scripts call the Cloudflare CLI after a successful build.
+- `premier doctor --json` returns a `premier.doctor.v1` report with individual checks. `--live` also queries the probe endpoints configured by `PREMIER_DOCTOR_LIVE_URL` and optionally authenticated with `PREMIER_DOCTOR_TOKEN`. Adding `--probe-write` to `--live` writes and deletes a test record.
+- A successful command exits 0. Compiler diagnostics and usage errors typically exit 1 or 2. Build and doctor can also exit 3 for compatibility failures or 4 for security failures.
 
 The same from code:
 
 - `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope. `compileFile`'s `data` is a `CompileResult`. They throw when the compiler cannot be run, when it dies (a signal, an exit status other than 0, 1 or 2, or no result printed), or when it prints more than 64 MiB for one file. The message names the binary, its exit status and what to do.
 - `runCompiler(args, bin?)` runs the binary and returns `{ ok, exitCode, stdout, stderr }` with both streams captured. It throws in the same cases.
 - `checkDeploy(file, previous)` returns `{ compatible, changes }`.
+- `defineConfig(config)`, `loadPremierConfig(cwd, configPath?)`, `synthesizeProjectConfig(config)` and `writeSynthesizedConfig(projectRoot, config)` support [project builds](/docs/deploy). `runDoctor({ projectRoot, config })` runs the static checks.
+- `generateLockfile`, `diffLockfiles`, `verifyLockfile` and `fixLockfile` expose the contract checks to build scripts.
 - `resolveCompilerBinary()` returns the path of the compiler binary. It looks at `PREMIER_COMPILE_BIN`, then the platform package `@premierdev/compiler-<os>-<cpu>`, then, inside a clone of the repository, cargo's build output.
 - `emitCloudflareConfig({ name, entrypoint?, compatibilityDate?, compatibilityFlags?, cells?, multiJurisdiction?, containers? })` returns the text of a `cloudflare.config.ts`.
 

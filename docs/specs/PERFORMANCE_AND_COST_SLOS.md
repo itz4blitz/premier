@@ -1,8 +1,6 @@
 # Premier v3 Performance, Latency Budgets & Cloudflare Cost SLO Specification
 
-> **Status: design document, not implemented.** **Every latency, memory and cost figure in this document is a target or is modelled from list prices and the design. None is measured.** There is no `bench/` directory and no `perf-slo-gate.yml` workflow. The measurements that exist are `scripts/time-local-loop.ts` (prints local timings, no budget), `scripts/check-bundle-sizes.ts` and the timing assertions in `tests/e2e/vertical-slice/vs01-to-vs10.test.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; `premier_native` and `napi-rs` bindings; Rolldown integration; `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Performance targets.** Figures here are proposed budgets or cost models. Local measurements depend on the workload and machine. See the [benchmark runner](../../benchmarks/run.ts) and [bundle checks](../../scripts/check-bundle-sizes.ts). See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 - **Document Path:** `docs/specs/PERFORMANCE_AND_COST_SLOS.md`
 - **Status:** Design targets and cost models. Not measured.

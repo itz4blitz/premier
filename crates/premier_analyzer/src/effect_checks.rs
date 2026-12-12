@@ -12,44 +12,44 @@
 //! - `PREMIER_E305`: Incoming `RpcStub` / callback escaping an RPC method without `.dup()`.
 //! - `PREMIER_E306`: Exposed RPC missing explicit `auth` policy or exposing `InternalDurableRef<T>` / `Secret<T>` / `Redacted<T>` on wire.
 
-use crate::oracle::{
-    PremierTypeIR, ProjectTypeOracle, SymbolKind, TypeOracle, WireOpaqueKind,
-};
+use crate::oracle::{PremierTypeIR, ProjectTypeOracle, SymbolKind, TypeOracle, WireOpaqueKind};
 use oxc_ast::ast::{
-    Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression,
-    AssignmentTarget, AwaitExpression, BindingPattern, CallExpression, ClassElement, Expression,
-    ForOfStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
-    ObjectPropertyKind, PropertyKey, ReturnStatement, SimpleAssignmentTarget, Statement,
-    TSAsExpression, TSSatisfiesExpression, TSType, TSTypeName, UpdateExpression,
-    VariableDeclaration, VariableDeclarator,
+    Argument, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
+    AwaitExpression, BindingPattern, CallExpression, ClassElement, Expression, ForOfStatement,
+    FormalParameters, Function, FunctionBody, IdentifierReference, ObjectPropertyKind, PropertyKey,
+    ReturnStatement, SimpleAssignmentTarget, Statement, TSAsExpression, TSSatisfiesExpression,
+    TSType, TSTypeName, UpdateExpression, VariableDeclaration, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ScopeFlags, Scoping, SymbolId};
 use oxc_span::{GetSpan, Span};
 use premier_oxc::{
-    DiagnosticSeverity, LineIndex, OpCtx, PremierDiagnostic, durable_ctx, durable_op_name,
-    is_premier_durable_call, step_call_parts, StepPart,
+    DiagnosticSeverity, LineIndex, OpCtx, PremierDiagnostic, StepPart, durable_ctx,
+    durable_op_name, is_premier_durable_call, step_call_parts,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 
 const COMBINATOR_OPS: &[&str] = &["all", "allSettled", "race", "any", "map", "retry"];
 const MUTATOR_METHODS: &[&str] = &[
-    "push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set",
-    "add", "delete", "clear",
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "add",
+    "delete",
+    "clear",
 ];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct EffectCheckOptions {
     pub strict_unknown: bool,
-}
-
-impl Default for EffectCheckOptions {
-    fn default() -> Self {
-        Self {
-            strict_unknown: false,
-        }
-    }
 }
 
 /// Collect type-directed non-Storable bindings inside a durable handler using [`ProjectTypeOracle`].
@@ -74,12 +74,17 @@ pub fn oracle_non_storable_bindings(
 
     impl<'a> Collector<'a> {
         fn check_binding_ident(&mut self, id: &oxc_ast::ast::BindingIdentifier<'_>) {
-            let Some(sym) = id.symbol_id.get() else { return };
+            let Some(sym) = id.symbol_id.get() else {
+                return;
+            };
             // Skip the `ctx` parameter itself (never serialized as a slot)
             if self.ctx.sym == Some(sym) {
                 return;
             }
-            if let Ok(Err(reason)) = self.oracle.check_span_storable(self.file, id.span, self.strict_unknown) {
+            if let Ok(Err(reason)) =
+                self.oracle
+                    .check_span_storable(self.file, id.span, self.strict_unknown)
+            {
                 self.non_storable.entry(sym).or_insert(reason);
             }
         }
@@ -174,6 +179,10 @@ pub fn oracle_non_storable_bindings(
 }
 
 /// Run all `TypeOracle`-backed effect lattice & value-kind diagnostics on a parsed program.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retain the public analyzer entry point shared by compiler and editor integrations"
+)]
 pub fn run_oracle_effect_checks(
     file: &Path,
     source: &str,
@@ -295,12 +304,13 @@ pub fn run_oracle_effect_checks(
             && let Some(src) = imp.source.value.as_str()
             && let Some(specs) = &imp.specifiers
         {
-            let is_genuine_ai_pkg = matches!(src, "@premierdev/ai" | "@premierdev/core" | "premier")
-                || workspace_ai_canon.as_ref().is_some_and(|ai_c| {
-                    file.parent()
-                        .and_then(|d| std::fs::canonicalize(d.join(src)).ok())
-                        .is_some_and(|c| c == *ai_c)
-                });
+            let is_genuine_ai_pkg =
+                matches!(src, "@premierdev/ai" | "@premierdev/core" | "premier")
+                    || workspace_ai_canon.as_ref().is_some_and(|ai_c| {
+                        file.parent()
+                            .and_then(|d| std::fs::canonicalize(d.join(src)).ok())
+                            .is_some_and(|c| c == *ai_c)
+                    });
             if is_genuine_ai_pkg {
                 for spec in specs {
                     if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) = spec
@@ -366,15 +376,15 @@ fn expr_inherits_rpc_target(
             }
             false
         }
-        Expression::ClassExpression(ce) => ce
-            .heritage
-            .as_ref()
-            .is_some_and(|h| expr_inherits_rpc_target(&h.expression, rpc_names, rpc_ns, file, oracle)),
+        Expression::ClassExpression(ce) => ce.heritage.as_ref().is_some_and(|h| {
+            expr_inherits_rpc_target(&h.expression, rpc_names, rpc_ns, file, oracle)
+        }),
         Expression::CallExpression(call) => {
             expr_inherits_rpc_target(&call.callee, rpc_names, rpc_ns, file, oracle)
                 || call.arguments.iter().any(|arg| {
-                    arg.as_expression()
-                        .is_some_and(|e| expr_inherits_rpc_target(e, rpc_names, rpc_ns, file, oracle))
+                    arg.as_expression().is_some_and(|e| {
+                        expr_inherits_rpc_target(e, rpc_names, rpc_ns, file, oracle)
+                    })
                 })
         }
         _ => false,
@@ -408,11 +418,9 @@ impl<'a> ModuleEffectVisitor<'a> {
         let start = self.line_index.line_col(self.source, span.start);
         let end = self.line_index.line_col(self.source, span.end);
         // Avoid duplicate diagnostics at the same code & span
-        if self
-            .diagnostics
-            .iter()
-            .any(|d| d.code == code && d.start.line == start.line && d.start.col_utf16 == start.col_utf16)
-        {
+        if self.diagnostics.iter().any(|d| {
+            d.code == code && d.start.line == start.line && d.start.col_utf16 == start.col_utf16
+        }) {
             return;
         }
         self.diagnostics.push(PremierDiagnostic {
@@ -442,15 +450,23 @@ impl<'a> ModuleEffectVisitor<'a> {
                     .resolve_name(self.file, id.name.as_str())
                     .ok()
                     .flatten()
-                    .is_some_and(|d| matches!(d.kind, SymbolKind::DurableFn | SymbolKind::DurableWorkflow))
+                    .is_some_and(|d| {
+                        matches!(d.kind, SymbolKind::DurableFn | SymbolKind::DurableWorkflow)
+                    })
             }
             Expression::StaticMemberExpression(m) => {
                 if let Expression::Identifier(ns) = m.object.get_inner_expression() {
                     self.oracle
-                        .resolve_namespace_member(self.file, ns.name.as_str(), m.property.name.as_str())
+                        .resolve_namespace_member(
+                            self.file,
+                            ns.name.as_str(),
+                            m.property.name.as_str(),
+                        )
                         .ok()
                         .flatten()
-                        .is_some_and(|d| matches!(d.kind, SymbolKind::DurableFn | SymbolKind::DurableWorkflow))
+                        .is_some_and(|d| {
+                            matches!(d.kind, SymbolKind::DurableFn | SymbolKind::DurableWorkflow)
+                        })
                 } else {
                     false
                 }
@@ -511,7 +527,11 @@ impl<'a> ModuleEffectVisitor<'a> {
             Expression::StaticMemberExpression(m) => {
                 if let Expression::Identifier(ns) = m.object.get_inner_expression() {
                     self.oracle
-                        .resolve_namespace_member(self.file, ns.name.as_str(), m.property.name.as_str())
+                        .resolve_namespace_member(
+                            self.file,
+                            ns.name.as_str(),
+                            m.property.name.as_str(),
+                        )
                         .ok()
                         .flatten()
                         .is_some_and(|d| matches!(d.kind, SymbolKind::DurableFn))
@@ -526,9 +546,10 @@ impl<'a> ModuleEffectVisitor<'a> {
     fn expr_is_ctx(&self, expr: &Expression<'_>) -> bool {
         match expr.get_inner_expression() {
             Expression::Identifier(id) => self.ctx.is_ctx(id),
-            Expression::SequenceExpression(seq) => {
-                seq.expressions.last().is_some_and(|last| self.expr_is_ctx(last))
-            }
+            Expression::SequenceExpression(seq) => seq
+                .expressions
+                .last()
+                .is_some_and(|last| self.expr_is_ctx(last)),
             Expression::ConditionalExpression(cond) => {
                 self.expr_is_ctx(&cond.consequent) || self.expr_is_ctx(&cond.alternate)
             }
@@ -557,7 +578,9 @@ impl<'a> ModuleEffectVisitor<'a> {
     }
 
     fn check_ctx_escape(&mut self, expr: &Expression<'_>, why: &str) {
-        if self.durable_depth > 0 && (self.expr_is_ctx(expr) || self.expr_is_ctx_member_extract(expr)) {
+        if self.durable_depth > 0
+            && (self.expr_is_ctx(expr) || self.expr_is_ctx_member_extract(expr))
+        {
             let sp = expr.span();
             if self.seen_e203_spans.insert((sp.start, sp.end)) {
                 self.push_err(
@@ -629,10 +652,11 @@ impl<'a> ModuleEffectVisitor<'a> {
 
         let mut ret_spans: Vec<(Span, String)> = Vec::new();
         for e in exprs {
-            if let Ok(Err(reason)) = self
-                .oracle
-                .check_step_return_storable(self.file, e.span(), self.opts.strict_unknown)
-            {
+            if let Ok(Err(reason)) = self.oracle.check_step_return_storable(
+                self.file,
+                e.span(),
+                self.opts.strict_unknown,
+            ) {
                 ret_spans.push((e.span(), reason));
             }
         }
@@ -677,19 +701,29 @@ impl<'a> ModuleEffectVisitor<'a> {
         }
     }
 
-    fn check_cell_or_rpc_class(&mut self, params: &FormalParameters<'_>, return_type: Option<&oxc_ast::ast::TSTypeAnnotation<'_>>, body: Option<&FunctionBody<'_>>, method_span: Span) {
+    fn check_cell_or_rpc_class(
+        &mut self,
+        params: &FormalParameters<'_>,
+        return_type: Option<&oxc_ast::ast::TSTypeAnnotation<'_>>,
+        body: Option<&FunctionBody<'_>>,
+        method_span: Span,
+    ) {
         // E306: Check parameter and return types against `check_wire_safe_ir` (rejects `InternalDurableRef`, `Secret`, `Redacted`, `DurableDisposable`)
         let mut stub_param_syms: FxHashMap<SymbolId, String> = FxHashMap::default();
         for p in &params.items {
-            if let Some(ann) = &p.type_annotation {
-                if let Ok(Err(reason)) = self.oracle.check_span_wire(self.file, p.pattern.span(), self.opts.strict_unknown) {
-                    self.push_err(
+            if let Some(ann) = &p.type_annotation
+                && let Ok(Err(reason)) = self.oracle.check_span_wire(
+                    self.file,
+                    p.pattern.span(),
+                    self.opts.strict_unknown,
+                )
+            {
+                self.push_err(
                         "PREMIER_E306",
                         ann.span,
                         format!("Exposed RPC parameter violates wire boundary safety: {reason}"),
                         Some("Use `SealedRef<T>` instead of `InternalDurableRef<T>` and never expose `Secret<T>`/`Redacted<T>`"),
                     );
-                }
             }
             if let BindingPattern::BindingIdentifier(id) = &p.pattern
                 && let Some(sym) = id.symbol_id.get()
@@ -708,7 +742,10 @@ impl<'a> ModuleEffectVisitor<'a> {
             // Evaluate the return type annotation through ProjectTypeOracle (real IR, resolves aliases
             // like `type S = Secret<string>` and avoids substring false positives like `NotSecret<T>`!)
             let rt_text = rt.type_annotation.span().source_text(self.source);
-            if let Ok(Err(reason)) = self.oracle.check_type_text_wire(self.file, rt_text, self.opts.strict_unknown) {
+            if let Ok(Err(reason)) =
+                self.oracle
+                    .check_type_text_wire(self.file, rt_text, self.opts.strict_unknown)
+            {
                 self.push_err(
                     "PREMIER_E306",
                     rt.span,
@@ -729,7 +766,10 @@ impl<'a> ModuleEffectVisitor<'a> {
                 escapes: Vec<(Span, String)>,
             }
             impl StubEscapeFinder<'_> {
-                fn expr_contains_undupped_stub(&self, expr: &Expression<'_>) -> Option<(Span, String)> {
+                fn expr_contains_undupped_stub(
+                    &self,
+                    expr: &Expression<'_>,
+                ) -> Option<(Span, String)> {
                     match expr.get_inner_expression() {
                         Expression::Identifier(id) => {
                             let ref_id = id.reference_id.get()?;
@@ -769,7 +809,8 @@ impl<'a> ModuleEffectVisitor<'a> {
                     impl<'v> Visit<'v> for RefFinder<'_> {
                         fn visit_call_expression(&mut self, c: &CallExpression<'v>) {
                             // Calling `stub.dup()` is safe!
-                            if let Expression::StaticMemberExpression(m) = c.callee.get_inner_expression()
+                            if let Expression::StaticMemberExpression(m) =
+                                c.callee.get_inner_expression()
                                 && m.property.name == "dup"
                             {
                                 return;
@@ -820,7 +861,10 @@ impl<'a> ModuleEffectVisitor<'a> {
                     // `this.listeners.push(stub)`, `setTimeout(() => stub(), ...)`, `Promise.resolve().then(() => stub())`
                     let is_timer_call = match c.callee.get_inner_expression() {
                         Expression::Identifier(id) => {
-                            matches!(id.name.as_str(), "setTimeout" | "setInterval" | "queueMicrotask")
+                            matches!(
+                                id.name.as_str(),
+                                "setTimeout" | "setInterval" | "queueMicrotask"
+                            )
                         }
                         Expression::StaticMemberExpression(m) => {
                             matches!(m.property.name.as_str(), "then" | "catch" | "finally")
@@ -838,7 +882,8 @@ impl<'a> ModuleEffectVisitor<'a> {
                                     self.escapes.push(hit);
                                 } else if matches!(
                                     e.get_inner_expression(),
-                                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                                    Expression::ArrowFunctionExpression(_)
+                                        | Expression::FunctionExpression(_)
                                 ) {
                                     self.find_stub_refs_in_closure(e);
                                 }
@@ -896,7 +941,9 @@ impl<'a> ModuleEffectVisitor<'a> {
             return;
         };
         for prop in &def.properties {
-            let ObjectPropertyKind::ObjectProperty(op) = prop else { continue };
+            let ObjectPropertyKind::ObjectProperty(op) = prop else {
+                continue;
+            };
             if !(op.key.is_specific_static_name("rpc")
                 || op.key.is_specific_static_name("methods")
                 || op.key.is_specific_static_name("public"))
@@ -937,20 +984,37 @@ impl<'a> ModuleEffectVisitor<'a> {
                                         match dop.value.get_inner_expression() {
                                             Expression::ArrowFunctionExpression(a) => {
                                                 let body = match &a.body {
-                                                    ArrowFunctionBody::FunctionBody(b) => Some(b.as_ref()),
+                                                    ArrowFunctionBody::FunctionBody(b) => {
+                                                        Some(b.as_ref())
+                                                    }
                                                     _ => None,
                                                 };
-                                                self.check_cell_or_rpc_class(&a.params, a.return_type.as_deref(), body, a.span);
+                                                self.check_cell_or_rpc_class(
+                                                    &a.params,
+                                                    a.return_type.as_deref(),
+                                                    body,
+                                                    a.span,
+                                                );
                                             }
                                             Expression::FunctionExpression(f) => {
-                                                self.check_cell_or_rpc_class(&f.params, f.return_type.as_deref(), f.body.as_deref(), f.span);
+                                                self.check_cell_or_rpc_class(
+                                                    &f.params,
+                                                    f.return_type.as_deref(),
+                                                    f.body.as_deref(),
+                                                    f.span,
+                                                );
                                             }
                                             _ => {}
                                         }
                                     } else if let ObjectPropertyKind::MethodProperty(dm) = dp
                                         && dm.key.is_specific_static_name("handler")
                                     {
-                                        self.check_cell_or_rpc_class(&dm.value.params, dm.value.return_type.as_deref(), dm.value.body.as_deref(), dm.span);
+                                        self.check_cell_or_rpc_class(
+                                            &dm.value.params,
+                                            dm.value.return_type.as_deref(),
+                                            dm.value.body.as_deref(),
+                                            dm.span,
+                                        );
                                     }
                                 }
                             }
@@ -967,7 +1031,12 @@ impl<'a> ModuleEffectVisitor<'a> {
                                     ArrowFunctionBody::FunctionBody(b) => Some(b.as_ref()),
                                     _ => None,
                                 };
-                                self.check_cell_or_rpc_class(&a.params, a.return_type.as_deref(), body, a.span);
+                                self.check_cell_or_rpc_class(
+                                    &a.params,
+                                    a.return_type.as_deref(),
+                                    body,
+                                    a.span,
+                                );
                             }
                             Expression::FunctionExpression(f) => {
                                 if !cell_has_default_auth {
@@ -978,7 +1047,12 @@ impl<'a> ModuleEffectVisitor<'a> {
                                         Some("Specify `auth` on the cell config or wrap the RPC with `{ auth: ..., handler: ... }`"),
                                     );
                                 }
-                                self.check_cell_or_rpc_class(&f.params, f.return_type.as_deref(), f.body.as_deref(), f.span);
+                                self.check_cell_or_rpc_class(
+                                    &f.params,
+                                    f.return_type.as_deref(),
+                                    f.body.as_deref(),
+                                    f.span,
+                                );
                             }
                             _ => {}
                         }
@@ -993,7 +1067,12 @@ impl<'a> ModuleEffectVisitor<'a> {
                                 Some("Specify `auth` on the cell config or wrap the RPC with `{ auth: ..., handler: ... }`"),
                             );
                         }
-                        self.check_cell_or_rpc_class(&mm.value.params, mm.value.return_type.as_deref(), mm.value.body.as_deref(), mm.span);
+                        self.check_cell_or_rpc_class(
+                            &mm.value.params,
+                            mm.value.return_type.as_deref(),
+                            mm.value.body.as_deref(),
+                            mm.span,
+                        );
                     }
                     _ => {}
                 }
@@ -1133,8 +1212,12 @@ fn find_concurrent_branch_mutations(
                 for el in &arr.elements {
                     if let Some(ex) = el.as_expression() {
                         match ex.get_inner_expression() {
-                            Expression::ArrowFunctionExpression(a) => finder.visit_arrow_function_expression(a),
-                            Expression::FunctionExpression(f) => finder.visit_function(f, ScopeFlags::Function),
+                            Expression::ArrowFunctionExpression(a) => {
+                                finder.visit_arrow_function_expression(a)
+                            }
+                            Expression::FunctionExpression(f) => {
+                                finder.visit_function(f, ScopeFlags::Function)
+                            }
                             _ => {}
                         }
                     }
@@ -1145,8 +1228,12 @@ fn find_concurrent_branch_mutations(
                 for a in &inner_call.arguments {
                     if let Some(ex) = a.as_expression() {
                         match ex.get_inner_expression() {
-                            Expression::ArrowFunctionExpression(af) => finder.visit_arrow_function_expression(af),
-                            Expression::FunctionExpression(f) => finder.visit_function(f, ScopeFlags::Function),
+                            Expression::ArrowFunctionExpression(af) => {
+                                finder.visit_arrow_function_expression(af)
+                            }
+                            Expression::FunctionExpression(f) => {
+                                finder.visit_function(f, ScopeFlags::Function)
+                            }
                             _ => {}
                         }
                     }
@@ -1159,7 +1246,12 @@ fn find_concurrent_branch_mutations(
     finder.hits
 }
 
-fn stmt_has_durable_await(stmt: &Statement<'_>, ctx: OpCtx<'_>, file: &Path, oracle: &ProjectTypeOracle) -> bool {
+fn stmt_has_durable_await(
+    stmt: &Statement<'_>,
+    ctx: OpCtx<'_>,
+    file: &Path,
+    oracle: &ProjectTypeOracle,
+) -> bool {
     struct AwaitFinder<'a> {
         ctx: OpCtx<'a>,
         file: &'a Path,
@@ -1169,7 +1261,10 @@ fn stmt_has_durable_await(stmt: &Statement<'_>, ctx: OpCtx<'_>, file: &Path, ora
     impl<'v> Visit<'v> for AwaitFinder<'_> {
         fn visit_await_expression(&mut self, aw: &AwaitExpression<'v>) {
             if durable_op_name(&aw.argument, self.ctx).is_some()
-                || self.oracle.is_span_durable_promise(self.file, aw.argument.span()).unwrap_or(false)
+                || self
+                    .oracle
+                    .is_span_durable_promise(self.file, aw.argument.span())
+                    .unwrap_or(false)
             {
                 self.found = true;
                 return;
@@ -1318,7 +1413,9 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
 
     fn visit_ts_as_expression(&mut self, expr: &TSAsExpression<'a>) {
         // E201: Widening a durable function/closure via `as Function` / `as any` / `as unknown` / `as (...) => Promise<T>`
-        if self.is_durable_value_expr(&expr.expression) && Self::is_widened_function_type(&expr.type_annotation) {
+        if self.is_durable_value_expr(&expr.expression)
+            && Self::is_widened_function_type(&expr.type_annotation)
+        {
             self.push_err(
                 "PREMIER_E201",
                 expr.span,
@@ -1330,7 +1427,9 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
     }
 
     fn visit_ts_satisfies_expression(&mut self, expr: &TSSatisfiesExpression<'a>) {
-        if self.is_durable_value_expr(&expr.expression) && Self::is_widened_function_type(&expr.type_annotation) {
+        if self.is_durable_value_expr(&expr.expression)
+            && Self::is_widened_function_type(&expr.type_annotation)
+        {
             self.push_err(
                 "PREMIER_E201",
                 expr.span,
@@ -1445,7 +1544,10 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
         walk::walk_new_expression(self, ne);
     }
 
-    fn visit_tagged_template_expression(&mut self, tt: &oxc_ast::ast::TaggedTemplateExpression<'a>) {
+    fn visit_tagged_template_expression(
+        &mut self,
+        tt: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
         for expr in &tt.quasi.expressions {
             self.check_ctx_escape(expr, "passed to a tagged template");
         }
@@ -1513,7 +1615,9 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
         }
 
         // E102: Calling a `premier.durable.fn` outside `Durable` scope (or inside `ctx.step`)!
-        if (self.durable_depth == 0 || self.step_depth > 0) && self.is_known_durable_callee(&call.callee) {
+        if (self.durable_depth == 0 || self.step_depth > 0)
+            && self.is_known_durable_callee(&call.callee)
+        {
             // Allow `durableGenerate` only inside durable scope (not outside)
             let is_dur_gen = matches!(
                 call.callee.get_inner_expression(),
@@ -1532,9 +1636,25 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
         // Inside `premier.durable` orchestrator: handle `ctx.step` / `ctx.onRollback` / combinators / `ctx` escape
         if self.durable_depth > 0 && self.step_depth == 0 {
             const VALID_CTX_OPS: &[&str] = &[
-                "step", "query", "queryLive", "mutate", "mutateBatch", "onRollback", "sleep",
-                "waitEvent", "now", "random", "uuid", "secret", "all", "allSettled", "race",
-                "any", "map", "retry", "continueAsNew",
+                "step",
+                "query",
+                "queryLive",
+                "mutate",
+                "mutateBatch",
+                "onRollback",
+                "sleep",
+                "waitEvent",
+                "now",
+                "random",
+                "uuid",
+                "secret",
+                "all",
+                "allSettled",
+                "race",
+                "any",
+                "map",
+                "retry",
+                "continueAsNew",
             ];
             let ctx_op = match call.callee.get_inner_expression() {
                 Expression::StaticMemberExpression(m)
@@ -1553,8 +1673,12 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
                     if let Argument::ObjectExpression(obj) = arg {
                         for prop in &obj.properties {
                             let is_provider = match prop {
-                                ObjectPropertyKind::ObjectProperty(op) => op.key.is_specific_static_name("provider"),
-                                ObjectPropertyKind::MethodProperty(m) => m.key.is_specific_static_name("provider"),
+                                ObjectPropertyKind::ObjectProperty(op) => {
+                                    op.key.is_specific_static_name("provider")
+                                }
+                                ObjectPropertyKind::MethodProperty(m) => {
+                                    m.key.is_specific_static_name("provider")
+                                }
                                 _ => false,
                             };
                             self.step_depth += usize::from(is_provider);
@@ -1620,7 +1744,10 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
                     call.callee.get_inner_expression(),
                     Expression::ChainExpression(_) | Expression::ComputedMemberExpression(_)
                 ) {
-                    self.check_ctx_escape(&call.callee, "invoked via optional chaining or computed key");
+                    self.check_ctx_escape(
+                        &call.callee,
+                        "invoked via optional chaining or computed key",
+                    );
                 }
                 if !self.is_known_durable_callee(&call.callee) {
                     for arg in &call.arguments {

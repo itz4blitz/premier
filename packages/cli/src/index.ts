@@ -6,6 +6,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { PremierConfig } from "./config.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -23,6 +24,15 @@ export {
   type SynthesizedArtifact,
   type WranglerDoMigrationEntry,
 } from "./config.ts";
+export {
+  redactDoctorText,
+  runDoctor,
+  type DoctorCheckResult,
+  type DoctorExitCode,
+  type DoctorLiveProbe,
+  type DoctorReport,
+  type RunDoctorOptions,
+} from "./doctor.ts";
 
 export interface CompilerEnvelope<T = Record<string, unknown>> {
   schemaVersion: string;
@@ -37,6 +47,8 @@ export interface CompilerEnvelope<T = Record<string, unknown>> {
 /** `data` of a compile envelope. A refused file has none of it. */
 export type CompileResult = {
   file?: string;
+  /** Source files consulted by the compiler, including type-only imports. */
+  dependencies?: string[];
   functions?: unknown[];
   jsCode?: string;
   outPath?: string | null;
@@ -121,10 +133,10 @@ function compilerDied(bin: string, how: string, stderr: string): Error {
 }
 
 /** Runs the compiler and hands back what it printed. Throws when it could not run, died, or printed more than 64 MiB. */
-export function runCompiler(args: string[], bin: string = resolveCompilerBinary()): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
+export function runCompiler(args: string[], bin: string = resolveCompilerBinary(), cwd?: string): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
   // Both streams are captured: an inherited stderr would reach the terminal once here and once from the caller.
   // toNamespacedPath adds the \\?\ prefix on Windows so binaries at paths of 260+ characters still start (no-op elsewhere).
-  const res = spawnSync(path.toNamespacedPath(bin), args, { encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
+  const res = spawnSync(path.toNamespacedPath(bin), args, { cwd, encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
   if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") {
     throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premierdev/cli does not read. Split the file into smaller cell files.`);
   }
@@ -142,9 +154,9 @@ export function runCompiler(args: string[], bin: string = resolveCompilerBinary(
   return { ok: res.status === 0, exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
-function envelope(args: string[]): CompilerEnvelope {
+function envelope(args: string[], cwd?: string): CompilerEnvelope {
   const bin = resolveCompilerBinary();
-  const res = runCompiler(args, bin);
+  const res = runCompiler(args, bin, cwd);
   try {
     return JSON.parse(res.stdout) as CompilerEnvelope;
   } catch {
@@ -207,6 +219,52 @@ export function diffLockfiles(
 /** Verify the RFC 8785 UTF-16 JCS SHA-256 `integrity` hash of a `types.lock` file. */
 export function verifyLockfile(lockPath: string): CompilerEnvelope<{ file: string; integrity: string }> {
   return envelope(["lock-verify", lockPath, "--json"]) as CompilerEnvelope<{ file: string; integrity: string }>;
+}
+
+/** Check the committed snapshot without replacing it. Strict mode binds it to the configured cell entries. */
+export function verifyProjectLock(projectRoot: string, config: PremierConfig, lockPath = path.join(projectRoot, "types.lock")): void {
+  const fail = (message: string): never => {
+    throw Object.assign(new Error(message), { code: "PREMIER_E_PROJECT_LOCK", exitCode: 3 });
+  };
+  if (!fs.existsSync(lockPath)) fail("Missing types.lock. Run premier lock-gen on the configured cell entries.");
+  const verified = verifyLockfile(lockPath);
+  if (!verified.ok) fail(verified.diagnostics.map(d => d.message).join(" | ") || "Invalid types.lock integrity");
+  if (!config.typeOracle?.strictLocks) return;
+  const entries = new Set<string>();
+  // Native current_dir() can resolve a directory alias even if --cwd uses its
+  // logical path. Keep in-project module names relative to that same directory.
+  const outside = (relative: string) => path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`);
+  for (const { entry } of config.cells ?? []) {
+    if (!entry) continue;
+    const absolute = path.resolve(projectRoot, entry);
+    let relative = path.relative(projectRoot, absolute);
+    if (outside(relative) && fs.existsSync(absolute)) {
+      // An absolute config entry can name the physical project under an alias.
+      relative = path.relative(fs.realpathSync(projectRoot), fs.realpathSync(absolute));
+    }
+    entries.add(outside(relative) ? absolute : `./${relative}`);
+  }
+  if (!entries.size) fail("Strict lock verification requires a cell entry in premier.config.ts");
+  // lock-gen records paths relative to its working directory, also when invoked via build --cwd.
+  const generated = envelope(["lock-gen", ...entries, "--json"], projectRoot);
+  if (!generated.ok) fail(generated.diagnostics.map(d => d.message).join(" | ") || "Could not generate the project contract");
+  if (generated.data.integrity !== verified.data.integrity) {
+    fail("Stale types.lock. Generate a candidate with premier lock-gen, review it with premier lock-diff, then update types.lock.");
+  }
+  if (config.typeOracle.previousLock !== undefined) {
+    const previous = path.resolve(projectRoot, config.typeOracle.previousLock);
+    if (!fs.existsSync(previous)) fail("The configured previous release lock is missing.");
+    const baseline = fs.statSync(previous, { bigint: true });
+    const current = fs.statSync(lockPath, { bigint: true });
+    if (!baseline.isFile() || (baseline.dev === current.dev && baseline.ino === current.ino)) {
+      fail("previousLock must refer to a separate file from types.lock.");
+    }
+    const diff = envelope(["lock-diff", lockPath, "--diff", previous, "--db", "--security", "--json"], projectRoot);
+    if (!diff.ok || !["ClassA_AutoUpgrade", "ClassB_LensResolved"].includes(String(diff.data?.overallClass))) {
+      const details = diff.diagnostics.map(d => d.message).join(" | ");
+      fail(`Previous release contract check failed. ${details || "Review the migration with premier lock-diff."}`);
+    }
+  }
 }
 
 /** Recompute canonical UTF-16 key ordering and `integrity` hash on a `types.lock` file. */

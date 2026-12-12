@@ -1,8 +1,6 @@
 # ADR-0018: Rust Compiler IR, Equi-Recursive STIR Subtyping, `napi-rs` FFI & `types.lock` v1 Formal Schema
 
-> **Status: largely implemented.** In the code: the CFG IR (`crates/premier_ir`), semantic checkpoint fingerprinting (`label_kind`, `enclosing_loops`, `enclosing_handlers`), 16-variant `PremierTypeIR` / STIR arena with Moore partition refinement + Tarjan SCC De Bruijn μ-binder canonicalization, coinductive `is_subtype` (`AssumptionTrail` backtracking + ground-only memoization + `LockStrict`), coinductive `Storable`/`Wire` kind predicates, `types.lock` v1 generator/differ, and RFC 8785 UTF-16 JCS canonical JSON in `crates/premier_lock`. Checked against the source on 2026-12-10.
->
-> **Not yet in the codebase:** external cross-file `tsrs_api`/`tsgo` IPC type oracle (Slice 5), `premier_native` `napi-rs` bindings, and Rolldown integration.
+> **Partial.** Rust implements CFG analysis, recursive structural type comparison, fingerprints and canonical lock generation. The native FFI layer and complete cross-package type resolution are pending. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Compiler Implementation Specification)
 - **Date:** 2026-12-09

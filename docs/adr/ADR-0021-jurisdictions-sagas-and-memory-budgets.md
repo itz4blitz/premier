@@ -1,8 +1,6 @@
 # ADR-0021: Jurisdictional Residency (`eu`/`fedramp`), Smart Placement, Saga Compensation & Cold-Start Memory Budgets
 
-> **Status: design document, partly implemented.** In the code: LIFO sagas (`ctx.onRollback`, `ctx.step({ compensate, compensateOnAmbiguousTimeout })`, `ctx.continueAsNew(..., { commitCompensations })`, `_premier_compensations`), wired `IsolateMemoryLeaseTable` (8 MiB/DO, 32 MiB/isolate), inline `deflate-raw` + encrypted jurisdictional R2 spillover, fail-closed `jurisdiction` enforcement across runtime (`startExecution` & resume), `resolveJurisdictionalBucket` (`PREMIER_BLOBS_EU`/`PREMIER_BLOBS_FEDRAMP`, zero global fallback), Worker routing (`resolveJurisdiction`), `SealedRef` jurisdiction AAD pinning, and `placement: { mode: "off" }` multi-jurisdiction config synthesis. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor`; `ctx.saga` scoped promotion; the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Partial.** Regional binding checks, ordered compensation, admission before blob reads and bounded hydration are implemented in the runtime. Global routing guarantees need deployed multi-region evidence. Custom stores have their own transport limits. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

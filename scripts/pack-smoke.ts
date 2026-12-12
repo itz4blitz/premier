@@ -17,8 +17,6 @@ import { TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binarie
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PACKAGES = ["cde", "core", "client", "runtime", "ai", "testing", "cli", "vite", "create-premier"];
-// Subpath exports, imported by name like the package entries: each must resolve to its own built file.
-const SUBPATHS = ["@premierdev/runtime/crypto", "@premierdev/runtime/spillover", "@premierdev/runtime/otel"];
 const HOST = `${process.platform}-${process.arch}`;
 assert.ok(TARGETS.includes(HOST), `no compiler package is defined for ${HOST}`);
 const tarballsOut = process.argv.includes("--tarballs") ? process.argv[process.argv.indexOf("--tarballs") + 1] : undefined;
@@ -102,32 +100,70 @@ const offlinePremier = (dir: string) => {
 // 3. An empty project that installs every tarball, imports each package by name, and runs the create-premier bin.
 const empty = path.join(tmp, "empty");
 fs.mkdirSync(empty);
+const manifests = PACKAGES.map((pkg) => readJson(path.join(ROOT, "packages", pkg, "package.json")));
 fs.writeFileSync(
   path.join(empty, "package.json"),
-  JSON.stringify({ name: "empty", private: true, type: "module", dependencies: Object.fromEntries(PACKAGES.map((p) => [readJson(path.join(ROOT, "packages", p, "package.json")).name, "0.1.0"])) }, null, 2),
+  JSON.stringify({ name: "empty", private: true, type: "module", dependencies: Object.fromEntries(manifests.map(({ name, version }) => [name, version])) }, null, 2),
 );
 offlinePremier(empty);
 sh(empty, "pnpm install");
 
-for (const pkg of PACKAGES) {
-  const { name } = readJson(path.join(ROOT, "packages", pkg, "package.json"));
-  const installed = readJson(path.join(empty, "node_modules", name, "package.json"));
+const entries: Record<string, string> = {};
+for (const { name, version, exports: sourceExports } of manifests) {
+  const installedDir = path.join(empty, "node_modules", name);
+  const installed = readJson(path.join(installedDir, "package.json"));
+  assert.equal(installed.version, version, `${name}: installed tarball version`);
   assert.equal(installed.main, "./dist/index.js", `${name}: main`);
   assert.equal(installed.types, "./dist/index.d.ts", `${name}: types`);
   assert.ok(!JSON.stringify(installed).includes("workspace:"), `${name}: a workspace: range was published`);
-  assert.deepEqual(fs.readdirSync(path.join(empty, "node_modules", name)).filter((f) => f !== "node_modules").sort(), ["LICENSE-APACHE", "LICENSE-MIT", "README.md", "dist", "package.json"], `${name}: files`);
+  assert.deepEqual(fs.readdirSync(installedDir).filter((f) => f !== "node_modules").sort(), ["LICENSE-APACHE", "LICENSE-MIT", "README.md", "dist", "package.json"], `${name}: files`);
+  // Catch both a subpath omitted from publishConfig and a published subpath pointing at a missing build artifact.
+  assert.deepEqual(Object.keys(installed.exports).sort(), Object.keys(sourceExports).sort(), `${name}: public entry points`);
+  for (const subpath of Object.keys(installed.exports)) {
+    const specifier = name + subpath.slice(1);
+    const target = installed.exports[subpath];
+    assert.match(target.default, /^\.\/dist\/.+\.js$/, `${specifier}: JavaScript`);
+    assert.match(target.types, /^\.\/dist\/.+\.d\.ts$/, `${specifier}: declarations`);
+    assert.ok(fs.statSync(path.join(installedDir, target.types)).isFile(), `${specifier}: declarations missing`);
+    entries[specifier] = fs.realpathSync(path.join(installedDir, target.default));
+  }
 }
 fs.writeFileSync(
   path.join(empty, "import-all.js"),
-  `const names = ${JSON.stringify([...PACKAGES.map((p) => readJson(path.join(ROOT, "packages", p, "package.json")).name), ...SUBPATHS])};\n` +
-    `for (const name of names) console.log(name, Object.keys(await import(name)).length, "exports");\n` +
-    `console.log("compiler:", (await import("@premierdev/cli")).resolveCompilerBinary());\n` +
-    `console.log("lsp:", (await import("@premierdev/cli")).resolveLspBinary());\n`,
+  `import assert from "node:assert/strict";
+import fs from "node:fs";
+for (const [name, target] of Object.entries(${JSON.stringify(entries)})) {
+  assert.equal(fs.realpathSync(new URL(import.meta.resolve(name))), target, name);
+  const count = Object.keys(await import(name)).length;
+  assert.ok(count > 0, name + " has no runtime exports");
+  console.log(name, count, "exports");
+}
+const { resolveCompilerBinary, resolveLspBinary } = await import("@premierdev/cli");
+console.log("compiler:", resolveCompilerBinary());
+console.log("lsp:", resolveLspBinary());
+
+// Exercise the lazy Node loader too. A successful root import can't detect a stale .ts specifier inside load().
+const { createNodeCodeModeLoader, sealRef } = await import("@premierdev/runtime");
+const sealedRef = await sealRef(
+  { server: "smoke", allowedTools: [], maxInvocations: 0, tenantId: "t", principalId: "p", scopes: [], requestId: "r" },
+  {
+    keyRing: { activeKid: "smoke", keys: { smoke: crypto.randomUUID() } },
+    aad: { tenantId: "t", workflowId: "mcp", executionId: "e", stepSeq: 1, purpose: "mcp" },
+    expiresAtMs: Date.now() + 60_000,
+  },
+);
+const run = await createNodeCodeModeLoader().load({
+  code: "return 6 * 7;", allowedToolNames: [], globalOutbound: null,
+  timeoutMs: 10_000, maxConsoleBytes: 512, sealedRef,
+  env: { HOST: { invocationsUsed: 0, maxInvocations: 0, async invoke() { throw new Error("No tools allowed"); } } },
+});
+assert.equal(run.result, 42);
+console.log("Node Code Mode loader returned", run.result);
+`,
 );
 const imported = sh(empty, "node import-all.js");
 assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premierdev/compiler-${HOST}/`), "the compiler must come from the platform package");
 assert.match(posix(imported), new RegExp(`lsp: .*node_modules/@premierdev/compiler-${HOST}/`), "the language server must come from the platform package");
-for (const name of SUBPATHS) assert.match(imported, new RegExp(`^${name} [1-9][0-9]* exports$`, "m"), `${name} exports something`);
 
 sh(empty, "pnpm exec premier --help");
 // A real initialize request: the installed language server must answer it. Content-Length counts bytes, not UTF-16 units.
@@ -145,7 +181,10 @@ offlinePremier(app);
 sh(app, "pnpm install");
 sh(app, "pnpm run check");
 sh(app, "pnpm run compile");
-assert.ok(fs.existsSync(path.join(app, "src", "generated", "refund.compiled.ts")), "compile wrote the compiled module");
+assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "RefundCell.compiled.ts")), "compile wrote the compiled module");
+sh(app, "pnpm run build");
+assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "cloudflare.config.ts")), "build wrote the deployed configuration");
+sh(app, "pnpm run doctor");
 // With the real cf installed, so cloudflare.config.ts is checked against its types too.
 sh(app, "pnpm run typecheck");
 const tested = sh(app, "pnpm test");

@@ -145,7 +145,10 @@ pub enum StorableBuiltinKind {
     Date,
     RegExp,
     Url,
-    Map { key: PremierTypeId, value: PremierTypeId },
+    Map {
+        key: PremierTypeId,
+        value: PremierTypeId,
+    },
     Set(PremierTypeId),
     Uint8Array,
     ArrayBuffer,
@@ -231,7 +234,9 @@ impl TypeIrArena {
     }
 
     pub fn get(&self, id: PremierTypeId) -> &PremierTypeIR {
-        self.nodes.get(id.0 as usize).unwrap_or(&PremierTypeIR::Poison)
+        self.nodes
+            .get(id.0 as usize)
+            .unwrap_or(&PremierTypeIR::Poison)
     }
 
     pub fn alloc_placeholder(&mut self) -> PremierTypeId {
@@ -300,7 +305,9 @@ impl TypeIrArena {
         flat.sort_by_key(|id| id.0);
         flat.dedup();
         if flat.is_empty() {
-            return self.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire("empty-intersection".into())));
+            return self.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(
+                "empty-intersection".into(),
+            )));
         }
         if flat.len() == 1 {
             return flat[0];
@@ -309,7 +316,9 @@ impl TypeIrArena {
     }
 
     pub fn unknown_wire(&mut self, tag: &str) -> PremierTypeId {
-        self.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(tag.into())))
+        self.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(
+            tag.into(),
+        )))
     }
 }
 
@@ -371,7 +380,10 @@ fn check_storable_rec(
             if mode == OracleMode::DevLsp || !strict_unknown {
                 Ok(())
             } else {
-                Err(fmt_violation(path, "unresolved/poisoned type cannot be proven Storable"))
+                Err(fmt_violation(
+                    path,
+                    "unresolved/poisoned type cannot be proven Storable",
+                ))
             }
         }
         PremierTypeIR::RecursiveRef(target) => {
@@ -379,22 +391,53 @@ fn check_storable_rec(
         }
         PremierTypeIR::Tuple(elems) => {
             for (i, &e) in elems.iter().enumerate() {
-                check_storable_rec(e, arena, mode, strict_unknown, &join_path(path, &format!("[{i}]")), visited)?;
+                check_storable_rec(
+                    e,
+                    arena,
+                    mode,
+                    strict_unknown,
+                    &join_path(path, &format!("[{i}]")),
+                    visited,
+                )?;
             }
             Ok(())
         }
-        PremierTypeIR::Array { elem, .. } => {
-            check_storable_rec(*elem, arena, mode, strict_unknown, &join_path(path, "[0]"), visited)
-        }
-        PremierTypeIR::Object { props, index_sig, .. } => {
+        PremierTypeIR::Array { elem, .. } => check_storable_rec(
+            *elem,
+            arena,
+            mode,
+            strict_unknown,
+            &join_path(path, "[0]"),
+            visited,
+        ),
+        PremierTypeIR::Object {
+            props, index_sig, ..
+        } => {
             for p in props.iter() {
                 if p.name.as_ref() == "PREMIER_WIRE" || p.name.as_ref() == "[PREMIER_WIRE]" {
-                    return Err(fmt_violation(path, "type carries `[PREMIER_WIRE]` marker (non-Storable)"));
+                    return Err(fmt_violation(
+                        path,
+                        "type carries `[PREMIER_WIRE]` marker (non-Storable)",
+                    ));
                 }
-                check_storable_rec(p.ty, arena, mode, strict_unknown, &join_path(path, &p.name), visited)?;
+                check_storable_rec(
+                    p.ty,
+                    arena,
+                    mode,
+                    strict_unknown,
+                    &join_path(path, &p.name),
+                    visited,
+                )?;
             }
             if let Some(idx) = index_sig {
-                check_storable_rec(*idx, arena, mode, strict_unknown, &join_path(path, "[index]"), visited)?;
+                check_storable_rec(
+                    *idx,
+                    arena,
+                    mode,
+                    strict_unknown,
+                    &join_path(path, "[index]"),
+                    visited,
+                )?;
             }
             Ok(())
         }
@@ -406,12 +449,31 @@ fn check_storable_rec(
         }
         PremierTypeIR::StorableBuiltin(b) => match b {
             StorableBuiltinKind::Map { key, value } => {
-                check_storable_rec(*key, arena, mode, strict_unknown, &join_path(path, "<mapKey>"), visited)?;
-                check_storable_rec(*value, arena, mode, strict_unknown, &join_path(path, "<mapValue>"), visited)
+                check_storable_rec(
+                    *key,
+                    arena,
+                    mode,
+                    strict_unknown,
+                    &join_path(path, "<mapKey>"),
+                    visited,
+                )?;
+                check_storable_rec(
+                    *value,
+                    arena,
+                    mode,
+                    strict_unknown,
+                    &join_path(path, "<mapValue>"),
+                    visited,
+                )
             }
-            StorableBuiltinKind::Set(e) => {
-                check_storable_rec(*e, arena, mode, strict_unknown, &join_path(path, "<setElem>"), visited)
-            }
+            StorableBuiltinKind::Set(e) => check_storable_rec(
+                *e,
+                arena,
+                mode,
+                strict_unknown,
+                &join_path(path, "<setElem>"),
+                visited,
+            ),
             StorableBuiltinKind::InternalDurableRef(inner)
             | StorableBuiltinKind::SealedRef(inner)
             | StorableBuiltinKind::Redacted(inner) => {
@@ -434,15 +496,26 @@ fn check_storable_rec(
             )),
             WireOpaqueKind::RpcTarget => Err(fmt_violation(path, "non-Storable `RpcTarget`")),
             WireOpaqueKind::RpcStub => Err(fmt_violation(path, "non-Storable `RpcStub`")),
-            WireOpaqueKind::Stream(name) => Err(fmt_violation(path, &format!("non-Storable `{name}`"))),
-            WireOpaqueKind::WebHandle(name) => Err(fmt_violation(path, &format!("non-Storable `{name}`"))),
-            WireOpaqueKind::Function => Err(fmt_violation(path, "non-Storable `Function` / closure")),
-            WireOpaqueKind::ClassWithPrivate(name) => {
-                Err(fmt_violation(path, &format!("non-Storable class `{name}` with `#private` fields or unregistered prototype")))
+            WireOpaqueKind::Stream(name) => {
+                Err(fmt_violation(path, &format!("non-Storable `{name}`")))
             }
+            WireOpaqueKind::WebHandle(name) => {
+                Err(fmt_violation(path, &format!("non-Storable `{name}`")))
+            }
+            WireOpaqueKind::Function => {
+                Err(fmt_violation(path, "non-Storable `Function` / closure"))
+            }
+            WireOpaqueKind::ClassWithPrivate(name) => Err(fmt_violation(
+                path,
+                &format!(
+                    "non-Storable class `{name}` with `#private` fields or unregistered prototype"
+                ),
+            )),
             WireOpaqueKind::Promise(_) => Err(fmt_violation(path, "non-Storable `Promise<T>`")),
             WireOpaqueKind::Symbol => Err(fmt_violation(path, "non-Storable `symbol`")),
-            WireOpaqueKind::Iterator(name) => Err(fmt_violation(path, &format!("non-Storable `{name}`"))),
+            WireOpaqueKind::Iterator(name) => {
+                Err(fmt_violation(path, &format!("non-Storable `{name}`")))
+            }
             WireOpaqueKind::UnknownWire(tag) => {
                 // Explicit `[PREMIER_WIRE]` or explicit `unknown-wire` always fails closed.
                 // General `any`/`unknown`/opaque conditional types fail closed under `strict_unknown`.
@@ -500,19 +573,43 @@ fn check_wire_rec(
         PremierTypeIR::RecursiveRef(t) => check_wire_rec(*t, arena, path, strict_unknown, visited),
         PremierTypeIR::Tuple(elems) => {
             for (i, &e) in elems.iter().enumerate() {
-                check_wire_rec(e, arena, &join_path(path, &format!("[{i}]")), strict_unknown, visited)?;
+                check_wire_rec(
+                    e,
+                    arena,
+                    &join_path(path, &format!("[{i}]")),
+                    strict_unknown,
+                    visited,
+                )?;
             }
             Ok(())
         }
-        PremierTypeIR::Array { elem, .. } => {
-            check_wire_rec(*elem, arena, &join_path(path, "[0]"), strict_unknown, visited)
-        }
-        PremierTypeIR::Object { props, index_sig, .. } => {
+        PremierTypeIR::Array { elem, .. } => check_wire_rec(
+            *elem,
+            arena,
+            &join_path(path, "[0]"),
+            strict_unknown,
+            visited,
+        ),
+        PremierTypeIR::Object {
+            props, index_sig, ..
+        } => {
             for p in props.iter() {
-                check_wire_rec(p.ty, arena, &join_path(path, &p.name), strict_unknown, visited)?;
+                check_wire_rec(
+                    p.ty,
+                    arena,
+                    &join_path(path, &p.name),
+                    strict_unknown,
+                    visited,
+                )?;
             }
             if let Some(idx) = index_sig {
-                check_wire_rec(*idx, arena, &join_path(path, "[index]"), strict_unknown, visited)?;
+                check_wire_rec(
+                    *idx,
+                    arena,
+                    &join_path(path, "[index]"),
+                    strict_unknown,
+                    visited,
+                )?;
             }
             Ok(())
         }
@@ -540,12 +637,28 @@ fn check_wire_rec(
                 "internal `DurableFnRef` cannot cross external wire boundaries",
             )),
             StorableBuiltinKind::Map { key, value } => {
-                check_wire_rec(*key, arena, &join_path(path, "<mapKey>"), strict_unknown, visited)?;
-                check_wire_rec(*value, arena, &join_path(path, "<mapValue>"), strict_unknown, visited)
+                check_wire_rec(
+                    *key,
+                    arena,
+                    &join_path(path, "<mapKey>"),
+                    strict_unknown,
+                    visited,
+                )?;
+                check_wire_rec(
+                    *value,
+                    arena,
+                    &join_path(path, "<mapValue>"),
+                    strict_unknown,
+                    visited,
+                )
             }
-            StorableBuiltinKind::Set(e) => {
-                check_wire_rec(*e, arena, &join_path(path, "<setElem>"), strict_unknown, visited)
-            }
+            StorableBuiltinKind::Set(e) => check_wire_rec(
+                *e,
+                arena,
+                &join_path(path, "<setElem>"),
+                strict_unknown,
+                visited,
+            ),
             StorableBuiltinKind::SealedRef(inner) | StorableBuiltinKind::DurablePromise(inner) => {
                 check_wire_rec(*inner, arena, path, strict_unknown, visited)
             }
@@ -560,10 +673,14 @@ fn check_wire_rec(
                 path,
                 &format!("class `{name}` with `#private` fields cannot cross wire boundaries"),
             )),
-            WireOpaqueKind::Promise(inner) => check_wire_rec(*inner, arena, path, strict_unknown, visited),
+            WireOpaqueKind::Promise(inner) => {
+                check_wire_rec(*inner, arena, path, strict_unknown, visited)
+            }
             WireOpaqueKind::UnknownWire(reason) if strict_unknown => Err(fmt_violation(
                 path,
-                &format!("opaque/unknown type (`{reason}`) cannot cross external wire boundaries in `--strict` mode"),
+                &format!(
+                    "opaque/unknown type (`{reason}`) cannot cross external wire boundaries in `--strict` mode"
+                ),
             )),
             _ => Ok(()),
         },
@@ -641,7 +758,9 @@ fn ir_to_schema_root(
                     count_dfs(e, arena, ref_counts, cyclic, visited, in_stack);
                 }
             }
-            PremierTypeIR::Object { props, index_sig, .. } => {
+            PremierTypeIR::Object {
+                props, index_sig, ..
+            } => {
                 for p in props.iter() {
                     count_dfs(p.ty, arena, ref_counts, cyclic, visited, in_stack);
                 }
@@ -893,9 +1012,9 @@ fn non_array_rec(
         PremierTypeIR::WireOpaque(WireOpaqueKind::Iterator(name)) => {
             Some(format!("`{name}` (materialize with `Array.from(...)`)"))
         }
-        PremierTypeIR::WireOpaque(WireOpaqueKind::Stream(name)) => {
-            Some(format!("`{name}` (consume inside `ctx.step` or materialize)"))
-        }
+        PremierTypeIR::WireOpaque(WireOpaqueKind::Stream(name)) => Some(format!(
+            "`{name}` (consume inside `ctx.step` or materialize)"
+        )),
         PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(tag)) => {
             if strict_unknown {
                 Some(format!("opaque `{tag}` is not proven `readonly unknown[]`"))
@@ -1058,6 +1177,22 @@ impl ProjectTypeOracle {
         self.snapshot_id.load(Ordering::SeqCst)
     }
 
+    /// Files indexed by this snapshot, excluding the entry module. The CLI owns one
+    /// oracle per compilation. Index even if no durable expression needed a type query.
+    pub fn indexed_dependencies(&self, file: &Path) -> Result<Vec<PathBuf>, OracleError> {
+        let entry = normalize_path(file);
+        let mut inner = self.inner.lock().unwrap();
+        ensure_module_loaded(&mut inner, &entry, &mut HashSet::new())?;
+        let mut paths: Vec<_> = inner
+            .modules
+            .keys()
+            .filter(|p| **p != entry)
+            .cloned()
+            .collect();
+        paths.sort_unstable();
+        Ok(paths)
+    }
+
     /// Execute a closure with read access to the underlying `TypeIrArena` after ensuring `file` is indexed.
     pub fn with_arena<R>(&self, f: impl FnOnce(&TypeIrArena) -> R) -> R {
         let inner = self.inner.lock().unwrap();
@@ -1078,7 +1213,12 @@ impl ProjectTypeOracle {
             PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(inner_tid)) => *inner_tid,
             _ => tid,
         };
-        Ok(check_storable_ir(target, &inner.arena, inner.mode, strict_unknown))
+        Ok(check_storable_ir(
+            target,
+            &inner.arena,
+            inner.mode,
+            strict_unknown,
+        ))
     }
 
     /// Convenience helper: classify whether the expression/binding at `(file, span)` is `Storable`.
@@ -1090,7 +1230,12 @@ impl ProjectTypeOracle {
     ) -> Result<Result<(), String>, OracleError> {
         let tid = self.type_of_span(file, span)?;
         let inner = self.inner.lock().unwrap();
-        Ok(check_storable_ir(tid, &inner.arena, inner.mode, strict_unknown))
+        Ok(check_storable_ir(
+            tid,
+            &inner.arena,
+            inner.mode,
+            strict_unknown,
+        ))
     }
 
     /// Convenience helper: classify whether `(file, span)` is safe to cross an external wire boundary.
@@ -1225,7 +1370,11 @@ impl ProjectTypeOracle {
         let mut inner = self.inner.lock().unwrap();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
-        Ok(inner.modules.get(&key).and_then(|m| m.decls.get(name)).cloned())
+        Ok(inner
+            .modules
+            .get(&key)
+            .and_then(|m| m.decls.get(name))
+            .cloned())
     }
 
     /// Resolve a namespace-qualified symbol `ns.member` (from `import * as ns from "./..."`).
@@ -1239,10 +1388,12 @@ impl ProjectTypeOracle {
         let mut inner = self.inner.lock().unwrap();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
-        let target = inner
-            .modules
-            .get(&key)
-            .and_then(|m| m.ns_imports.iter().find(|(n, _)| n == ns).map(|(_, p)| p.clone()));
+        let target = inner.modules.get(&key).and_then(|m| {
+            m.ns_imports
+                .iter()
+                .find(|(n, _)| n == ns)
+                .map(|(_, p)| p.clone())
+        });
         let Some(target_path) = target else {
             return Ok(None);
         };
@@ -1272,7 +1423,9 @@ impl TypeOracle for ProjectTypeOracle {
             if let Some(&tid) = m
                 .span_types
                 .iter()
-                .filter(|((s, e), _)| *s <= span.start && *e >= span.end && (*e - *s) <= (span.end - span.start) + 4)
+                .filter(|((s, e), _)| {
+                    *s <= span.start && *e >= span.end && (*e - *s) <= (span.end - span.start) + 4
+                })
                 .min_by_key(|((s, e), _)| *e - *s)
                 .map(|(_, tid)| tid)
             {
@@ -1484,7 +1637,10 @@ fn load_module_pass(
                                         ));
                                     }
                                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
-                                        ns_imports.push((ns.local.name.as_str().to_owned(), target.clone()));
+                                        ns_imports.push((
+                                            ns.local.name.as_str().to_owned(),
+                                            target.clone(),
+                                        ));
                                     }
                                 }
                             }
@@ -1500,7 +1656,8 @@ fn load_module_pass(
                                         let imported = is.imported.name().as_str();
                                         let local = is.local.name.as_str();
                                         if is_premier_brand_name(imported) {
-                                            brand_aliases.insert(local.to_owned(), imported.to_owned());
+                                            brand_aliases
+                                                .insert(local.to_owned(), imported.to_owned());
                                         }
                                     }
                                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
@@ -1637,7 +1794,9 @@ fn load_module_pass(
                 _ => {}
             },
             Statement::ExportDefaultDeclaration(ed) => {
-                if let oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) = &ed.declaration {
+                if let oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) =
+                    &ed.declaration
+                {
                     local_classes.push((c.as_ref(), true));
                 }
             }
@@ -1659,7 +1818,9 @@ fn load_module_pass(
                         .map(|p| {
                             (
                                 p.name.name.as_str().to_owned(),
-                                p.default.as_ref().map(|d| d.span().source_text(&source).to_owned()),
+                                p.default
+                                    .as_ref()
+                                    .map(|d| d.span().source_text(&source).to_owned()),
                             )
                         })
                         .collect(),
@@ -1694,7 +1855,9 @@ fn load_module_pass(
                         .map(|p| {
                             (
                                 p.name.name.as_str().to_owned(),
-                                p.default.as_ref().map(|d| d.span().source_text(&source).to_owned()),
+                                p.default
+                                    .as_ref()
+                                    .map(|d| d.span().source_text(&source).to_owned()),
                             )
                         })
                         .collect(),
@@ -1725,7 +1888,9 @@ fn load_module_pass(
     // Step 4: Patch classes (detecting `#private` fields and direct/transitive/aliased/mixin/default/const `extends RpcTarget`!),
     // interfaces, and aliases.
     let mut rpc_target_names: HashSet<String> = HashSet::from(["RpcTarget".to_owned()]);
-    let rpc_target_ty = inner.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget));
+    let rpc_target_ty = inner
+        .arena
+        .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget));
     for exp_name in &external_rpc_reexports {
         rpc_target_names.insert(exp_name.clone());
         decls.insert(
@@ -1763,9 +1928,15 @@ fn load_module_pass(
     for (ns, members) in &ns_val_maps {
         for (mname, mdecl) in members {
             if mdecl.kind == SymbolKind::RpcTargetClass
-                || matches!(inner.arena.get(mdecl.ty), PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget))
+                || matches!(
+                    inner.arena.get(mdecl.ty),
+                    PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget)
+                )
             {
-                ns_rpc_target_members.entry(ns.clone()).or_default().insert(mname.clone());
+                ns_rpc_target_members
+                    .entry(ns.clone())
+                    .or_default()
+                    .insert(mname.clone());
             }
         }
     }
@@ -1807,10 +1978,13 @@ fn load_module_pass(
             let Some(id) = &cls.id else { continue };
             let cname = id.name.as_str();
             if !rpc_target_names.contains(cname)
-                && cls
-                    .heritage
-                    .as_ref()
-                    .is_some_and(|h| expr_extends_rpc_target_local(&h.expression, &rpc_target_names, &ns_rpc_target_members))
+                && cls.heritage.as_ref().is_some_and(|h| {
+                    expr_extends_rpc_target_local(
+                        &h.expression,
+                        &rpc_target_names,
+                        &ns_rpc_target_members,
+                    )
+                })
             {
                 rpc_target_names.insert(cname.to_owned());
                 changed = true;
@@ -1821,7 +1995,11 @@ fn load_module_pass(
                 if let BindingPattern::BindingIdentifier(id) = &d.id
                     && let Some(init) = &d.init
                     && !rpc_target_names.contains(id.name.as_str())
-                    && expr_extends_rpc_target_local(init, &rpc_target_names, &ns_rpc_target_members)
+                    && expr_extends_rpc_target_local(
+                        init,
+                        &rpc_target_names,
+                        &ns_rpc_target_members,
+                    )
                 {
                     rpc_target_names.insert(id.name.as_str().to_owned());
                     changed = true;
@@ -1861,13 +2039,18 @@ fn load_module_pass(
     for stmt in &ret.program.body {
         if let Statement::ExportDefaultDeclaration(ed) = stmt {
             let default_is_rpc = match &ed.declaration {
-                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) => c
-                    .heritage
-                    .as_ref()
-                    .is_some_and(|h| expr_extends_rpc_target_local(&h.expression, &rpc_target_names, &ns_rpc_target_members)),
-                other => other
-                    .as_expression()
-                    .is_some_and(|e| expr_extends_rpc_target_local(e, &rpc_target_names, &ns_rpc_target_members)),
+                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+                    c.heritage.as_ref().is_some_and(|h| {
+                        expr_extends_rpc_target_local(
+                            &h.expression,
+                            &rpc_target_names,
+                            &ns_rpc_target_members,
+                        )
+                    })
+                }
+                other => other.as_expression().is_some_and(|e| {
+                    expr_extends_rpc_target_local(e, &rpc_target_names, &ns_rpc_target_members)
+                }),
             };
             if default_is_rpc {
                 decls.insert(
@@ -1889,7 +2072,9 @@ fn load_module_pass(
         let Some(id) = &cls.id else { continue };
         let name = id.name.as_str().to_owned();
         let has_private = cls.body.body.iter().any(|el| match el {
-            ClassElement::PropertyDefinition(p) => matches!(p.key, PropertyKey::PrivateIdentifier(_)),
+            ClassElement::PropertyDefinition(p) => {
+                matches!(p.key, PropertyKey::PrivateIdentifier(_))
+            }
             ClassElement::MethodDefinition(m) => matches!(m.key, PropertyKey::PrivateIdentifier(_)),
             ClassElement::AccessorProperty(a) => matches!(a.key, PropertyKey::PrivateIdentifier(_)),
             _ => false,
@@ -1926,9 +2111,14 @@ fn load_module_pass(
 
     // Lower non-generic interfaces (including merging same-name declarations).
     // Generic interfaces are lowered on demand via `generic_templates` with `inst_cache`.
-    let mut iface_props: HashMap<String, (Vec<IrProp>, Option<PremierTypeId>, bool)> = HashMap::new();
+    let mut iface_props: HashMap<String, (Vec<IrProp>, Option<PremierTypeId>, bool)> =
+        HashMap::new();
     for (iface, _) in &local_interfaces {
-        if iface.type_parameters.as_ref().is_some_and(|tp| !tp.params.is_empty()) {
+        if iface
+            .type_parameters
+            .as_ref()
+            .is_some_and(|tp| !tp.params.is_empty())
+        {
             continue;
         }
         let name = iface.id.name.as_str().to_owned();
@@ -1949,7 +2139,9 @@ fn load_module_pass(
             depth: 0,
         };
         let (props, idx, has_wire_marker) = ctx.lower_interface_body(&iface.body.body);
-        let entry = iface_props.entry(name).or_insert_with(|| (Vec::new(), None, false));
+        let entry = iface_props
+            .entry(name)
+            .or_insert_with(|| (Vec::new(), None, false));
         entry.0.extend(props);
         if idx.is_some() {
             entry.1 = idx;
@@ -1980,11 +2172,17 @@ fn load_module_pass(
         let mut changed = false;
         // 1. Patch non-generic type aliases (generic aliases instantiate via `generic_templates`)
         for (alias, _) in &local_aliases {
-            if alias.type_parameters.as_ref().is_some_and(|tp| !tp.params.is_empty()) {
+            if alias
+                .type_parameters
+                .as_ref()
+                .is_some_and(|tp| !tp.params.is_empty())
+            {
                 continue;
             }
             let name = alias.id.name.as_str();
-            let Some(&ph) = type_decls.get(name) else { continue };
+            let Some(&ph) = type_decls.get(name) else {
+                continue;
+            };
             let mut budget = LowerBudget::new();
             let mut ctx = LowerCtx {
                 arena: &mut inner.arena,
@@ -2017,12 +2215,17 @@ fn load_module_pass(
         // 2. Resolve `interface A extends B` (plain, namespace-qualified, or generic base!)
         for (iface, _) in &local_interfaces {
             if iface.extends.is_empty()
-                || iface.type_parameters.as_ref().is_some_and(|tp| !tp.params.is_empty())
+                || iface
+                    .type_parameters
+                    .as_ref()
+                    .is_some_and(|tp| !tp.params.is_empty())
             {
                 continue;
             }
             let name = iface.id.name.as_str();
-            let Some(&ph) = type_decls.get(name) else { continue };
+            let Some(&ph) = type_decls.get(name) else {
+                continue;
+            };
             let mut merged_props: Vec<IrProp> = match inner.arena.get(ph).clone() {
                 PremierTypeIR::Object { props, .. } => props.into_vec(),
                 PremierTypeIR::WireOpaque(_) => continue,
@@ -2044,7 +2247,9 @@ fn load_module_pass(
                     let snippet = format!("type __Ext = {};", ext.span.source_text(&source));
                     let alloc_e = Allocator::default();
                     let parsed_e = Parser::new(&alloc_e, &snippet, SourceType::ts()).parse();
-                    if let Some(Statement::TSTypeAliasDeclaration(a)) = parsed_e.program.body.first() {
+                    if let Some(Statement::TSTypeAliasDeclaration(a)) =
+                        parsed_e.program.body.first()
+                    {
                         let mut budget = LowerBudget::new();
                         let mut ctx = LowerCtx {
                             arena: &mut inner.arena,
@@ -2091,7 +2296,9 @@ fn load_module_pass(
                     && !inner.arena.is_placeholder(btid)
                 {
                     match inner.arena.get(btid).clone() {
-                        PremierTypeIR::Object { props, index_sig, .. } => {
+                        PremierTypeIR::Object {
+                            props, index_sig, ..
+                        } => {
                             for bp in props.iter() {
                                 if !merged_props.iter().any(|p| p.name == bp.name) {
                                     merged_props.push(bp.clone());
@@ -2190,13 +2397,20 @@ fn load_module_pass(
             ctx.lower_ts_type(&rt.type_annotation)
         } else if func.r#async {
             let u = ctx.arena.unknown_wire("inferred-async-return");
-            ctx.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
+            ctx.arena
+                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
         } else {
             ctx.arena.unknown_wire("inferred-return")
         };
         // If `async function` has non-Promise return annotation (rare), ensure wrapped in Promise
-        let call_ret = if func.r#async && !matches!(inner.arena.get(ret_ty), PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))) {
-            inner.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(ret_ty)))
+        let call_ret = if func.r#async
+            && !matches!(
+                inner.arena.get(ret_ty),
+                PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))
+            ) {
+            inner
+                .arena
+                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(ret_ty)))
         } else {
             ret_ty
         };
@@ -2265,11 +2479,17 @@ fn load_module_pass(
 
     // Re-lower any non-generic type aliases that referenced `typeof x` now that top-level `decls` are populated!
     for (alias, _) in &local_aliases {
-        if alias.type_parameters.as_ref().is_some_and(|tp| !tp.params.is_empty()) {
+        if alias
+            .type_parameters
+            .as_ref()
+            .is_some_and(|tp| !tp.params.is_empty())
+        {
             continue;
         }
         let name = alias.id.name.as_str();
-        let Some(&ph) = type_decls.get(name) else { continue };
+        let Some(&ph) = type_decls.get(name) else {
+            continue;
+        };
         if matches!(
             inner.arena.get(ph),
             PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(r)) if r.as_ref() == "typeof"
@@ -2358,7 +2578,8 @@ fn load_module_pass(
                 exports.push(ExportedSymbol {
                     name: exp_name.clone(),
                     kind: sd.kind.clone(),
-                    is_type_only: is_type_only || matches!(sd.kind, SymbolKind::Interface | SymbolKind::TypeAlias),
+                    is_type_only: is_type_only
+                        || matches!(sd.kind, SymbolKind::Interface | SymbolKind::TypeAlias),
                     file: sd.file.clone(),
                     span_start: sd.span_start,
                     span_end: sd.span_end,
@@ -2412,7 +2633,8 @@ fn load_module_pass(
                 exports.push(ExportedSymbol {
                     name: exp_name.clone(),
                     kind: sd.kind.clone(),
-                    is_type_only: is_type_only || matches!(sd.kind, SymbolKind::Interface | SymbolKind::TypeAlias),
+                    is_type_only: is_type_only
+                        || matches!(sd.kind, SymbolKind::Interface | SymbolKind::TypeAlias),
                     file: sd.file.clone(),
                     span_start: sd.span_start,
                     span_end: sd.span_end,
@@ -2445,7 +2667,9 @@ fn load_module_pass(
                 type_decls.entry(k.clone()).or_insert(*v);
             }
             for (k, gt) in &dep.generic_templates {
-                generic_templates.entry(k.clone()).or_insert_with(|| gt.clone());
+                generic_templates
+                    .entry(k.clone())
+                    .or_insert_with(|| gt.clone());
             }
             for (k, b) in &dep.brand_aliases {
                 brand_aliases.entry(k.clone()).or_insert_with(|| b.clone());
@@ -2504,31 +2728,58 @@ fn infer_top_level_var(
     // Check `premier.durable(...)`, `premier.durable.fn(...)`, `premier.cell(...)`
     if let Some(init) = &d.init
         && let Expression::CallExpression(call) = init.get_inner_expression()
+        && let Some(pk) = detect_premier_factory(call)
     {
-        if let Some(pk) = detect_premier_factory(call) {
-            match pk {
-                "durable" => {
-                    let ret = infer_durable_handler_return(call, arena, type_decls, ns_type_maps, generic_templates, decls, ns_val_maps, brand_aliases, brand_namespaces, all_scopes, inst_cache);
-                    return (
-                        SymbolKind::DurableWorkflow,
-                        arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(ret))),
-                    );
-                }
-                "durable.fn" => {
-                    let ret = infer_durable_handler_return(call, arena, type_decls, ns_type_maps, generic_templates, decls, ns_val_maps, brand_aliases, brand_namespaces, all_scopes, inst_cache);
-                    return (
-                        SymbolKind::DurableFn,
-                        arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(ret))),
-                    );
-                }
-                "cell" => {
-                    return (
-                        SymbolKind::Cell,
-                        arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget)),
-                    );
-                }
-                _ => {}
+        match pk {
+            "durable" => {
+                let ret = infer_durable_handler_return(
+                    call,
+                    arena,
+                    type_decls,
+                    ns_type_maps,
+                    generic_templates,
+                    decls,
+                    ns_val_maps,
+                    brand_aliases,
+                    brand_namespaces,
+                    all_scopes,
+                    inst_cache,
+                );
+                return (
+                    SymbolKind::DurableWorkflow,
+                    arena.intern(PremierTypeIR::StorableBuiltin(
+                        StorableBuiltinKind::DurablePromise(ret),
+                    )),
+                );
             }
+            "durable.fn" => {
+                let ret = infer_durable_handler_return(
+                    call,
+                    arena,
+                    type_decls,
+                    ns_type_maps,
+                    generic_templates,
+                    decls,
+                    ns_val_maps,
+                    brand_aliases,
+                    brand_namespaces,
+                    all_scopes,
+                    inst_cache,
+                );
+                return (
+                    SymbolKind::DurableFn,
+                    arena.intern(PremierTypeIR::StorableBuiltin(
+                        StorableBuiltinKind::DurablePromise(ret),
+                    )),
+                );
+            }
+            "cell" => {
+                return (
+                    SymbolKind::Cell,
+                    arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget)),
+                );
+            }
+            _ => {}
         }
     }
     if let Some(ann) = &d.type_annotation {
@@ -2577,9 +2828,13 @@ fn infer_top_level_var(
                         .map(|rt| ctx.lower_ts_type(&rt.type_annotation))
                         .unwrap_or_else(|| {
                             let u = ctx.arena.unknown_wire("inferred-async");
-                            ctx.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
+                            ctx.arena
+                                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
                         });
-                    let wrapped = if matches!(arena.get(ret), PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))) {
+                    let wrapped = if matches!(
+                        arena.get(ret),
+                        PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))
+                    ) {
                         ret
                     } else {
                         arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(ret)))
@@ -2617,9 +2872,13 @@ fn infer_top_level_var(
                         .map(|rt| ctx.lower_ts_type(&rt.type_annotation))
                         .unwrap_or_else(|| {
                             let u = ctx.arena.unknown_wire("inferred-async");
-                            ctx.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
+                            ctx.arena
+                                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
                         });
-                    let wrapped = if matches!(arena.get(ret), PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))) {
+                    let wrapped = if matches!(
+                        arena.get(ret),
+                        PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(_))
+                    ) {
                         ret
                     } else {
                         arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(ret)))
@@ -2725,7 +2984,9 @@ fn infer_durable_handler_return(
             let t = ctx.lower_ts_type(&rt.type_annotation);
             return match arena.get(t).clone() {
                 PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(inner))
-                | PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(inner)) => inner,
+                | PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(inner)) => {
+                    inner
+                }
                 _ => t,
             };
         }
@@ -2750,7 +3011,10 @@ struct LowerCtx<'a> {
 }
 
 impl<'a> LowerCtx<'a> {
-    fn lower_interface_body(&mut self, sigs: &[TSSignature<'_>]) -> (Vec<IrProp>, Option<PremierTypeId>, bool) {
+    fn lower_interface_body(
+        &mut self,
+        sigs: &[TSSignature<'_>],
+    ) -> (Vec<IrProp>, Option<PremierTypeId>, bool) {
         let mut props = Vec::new();
         let mut index_sig = None;
         let mut has_wire_marker = false;
@@ -2776,7 +3040,9 @@ impl<'a> LowerCtx<'a> {
                 }
                 TSSignature::TSMethodSignature(m) => {
                     if let Some(name) = key_name(&m.key) {
-                        let ty = self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function));
+                        let ty = self
+                            .arena
+                            .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function));
                         props.push(IrProp {
                             name: name.into(),
                             ty,
@@ -2815,30 +3081,42 @@ impl<'a> LowerCtx<'a> {
             TSType::TSNumberKeyword(_) => self.arena.intern(PremierTypeIR::Number),
             TSType::TSBigIntKeyword(_) => self.arena.intern(PremierTypeIR::BigInt),
             TSType::TSStringKeyword(_) => self.arena.intern(PremierTypeIR::String),
-            TSType::TSSymbolKeyword(_) => self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Symbol)),
+            TSType::TSSymbolKeyword(_) => self
+                .arena
+                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Symbol)),
             TSType::TSAnyKeyword(_) => self.arena.unknown_wire("any"),
             TSType::TSUnknownKeyword(_) => self.arena.unknown_wire("unknown"),
             TSType::TSNeverKeyword(_) => self.arena.intern(PremierTypeIR::Undefined),
             TSType::TSObjectKeyword(_) => self.arena.unknown_wire("object"),
             TSType::TSLiteralType(lit) => match &lit.literal {
-                oxc_ast::ast::TSLiteral::BooleanLiteral(b) => {
-                    self.arena.intern(PremierTypeIR::Literal(IrLiteral::Bool(b.value)))
+                oxc_ast::ast::TSLiteral::BooleanLiteral(b) => self
+                    .arena
+                    .intern(PremierTypeIR::Literal(IrLiteral::Bool(b.value))),
+                oxc_ast::ast::TSLiteral::StringLiteral(s) => {
+                    self.arena.intern(PremierTypeIR::Literal(IrLiteral::String(
+                        s.value.as_str().unwrap_or("").into(),
+                    )))
                 }
-                oxc_ast::ast::TSLiteral::StringLiteral(s) => self.arena.intern(PremierTypeIR::Literal(
-                    IrLiteral::String(s.value.as_str().unwrap_or("").into()),
-                )),
-                oxc_ast::ast::TSLiteral::NumericLiteral(n) => self.arena.intern(PremierTypeIR::Literal(
-                    IrLiteral::NumberBits(n.value.to_bits()),
-                )),
-                oxc_ast::ast::TSLiteral::BigIntLiteral(b) => self.arena.intern(PremierTypeIR::Literal(
-                    IrLiteral::BigInt(b.raw.as_ref().map_or("0", |r| r.as_str()).into()),
-                )),
+                oxc_ast::ast::TSLiteral::NumericLiteral(n) => {
+                    self.arena
+                        .intern(PremierTypeIR::Literal(IrLiteral::NumberBits(
+                            n.value.to_bits(),
+                        )))
+                }
+                oxc_ast::ast::TSLiteral::BigIntLiteral(b) => {
+                    self.arena.intern(PremierTypeIR::Literal(IrLiteral::BigInt(
+                        b.raw.as_ref().map_or("0", |r| r.as_str()).into(),
+                    )))
+                }
                 _ => self.arena.unknown_wire("literal"),
             },
             TSType::TSParenthesizedType(p) => self.lower_ts_type(&p.type_annotation),
             TSType::TSArrayType(a) => {
                 let elem = self.lower_ts_type(&a.element_type);
-                self.arena.intern(PremierTypeIR::Array { elem, readonly: false })
+                self.arena.intern(PremierTypeIR::Array {
+                    elem,
+                    readonly: false,
+                })
             }
             TSType::TSTupleType(t) => {
                 let elems: Vec<PremierTypeId> = t
@@ -2850,28 +3128,34 @@ impl<'a> LowerCtx<'a> {
                             let u = self.arena.intern(PremierTypeIR::Undefined);
                             self.arena.union(vec![inner, u])
                         }
-                        oxc_ast::ast::TSTupleElement::TSRestType(r) => self.lower_ts_type(&r.type_annotation),
-                        oxc_ast::ast::TSTupleElement::TSNamedTupleMember(nm) => match &nm.element_type {
-                            oxc_ast::ast::TSTupleElement::TSOptionalType(o) => {
-                                let inner = self.lower_ts_type(&o.type_annotation);
-                                let u = self.arena.intern(PremierTypeIR::Undefined);
-                                self.arena.union(vec![inner, u])
+                        oxc_ast::ast::TSTupleElement::TSRestType(r) => {
+                            self.lower_ts_type(&r.type_annotation)
+                        }
+                        oxc_ast::ast::TSTupleElement::TSNamedTupleMember(nm) => {
+                            match &nm.element_type {
+                                oxc_ast::ast::TSTupleElement::TSOptionalType(o) => {
+                                    let inner = self.lower_ts_type(&o.type_annotation);
+                                    let u = self.arena.intern(PremierTypeIR::Undefined);
+                                    self.arena.union(vec![inner, u])
+                                }
+                                other => other
+                                    .as_ts_type()
+                                    .map(|tt| self.lower_ts_type(tt))
+                                    .unwrap_or_else(|| self.arena.unknown_wire("tuple-member")),
                             }
-                            other => other
-                                .as_ts_type()
-                                .map(|tt| self.lower_ts_type(tt))
-                                .unwrap_or_else(|| self.arena.unknown_wire("tuple-member")),
-                        },
+                        }
                         other => other
                             .as_ts_type()
                             .map(|tt| self.lower_ts_type(tt))
                             .unwrap_or_else(|| self.arena.unknown_wire("tuple-elem")),
                     })
                     .collect();
-                self.arena.intern(PremierTypeIR::Tuple(elems.into_boxed_slice()))
+                self.arena
+                    .intern(PremierTypeIR::Tuple(elems.into_boxed_slice()))
             }
             TSType::TSTypeLiteral(tl) => {
-                let (mut props, index_sig, has_wire_marker) = self.lower_interface_body(&tl.members);
+                let (mut props, index_sig, has_wire_marker) =
+                    self.lower_interface_body(&tl.members);
                 if has_wire_marker {
                     return self.arena.unknown_wire("PREMIER_WIRE");
                 }
@@ -2890,25 +3174,30 @@ impl<'a> LowerCtx<'a> {
                 let members = i.types.iter().map(|t| self.lower_ts_type(t)).collect();
                 self.arena.intersection(members)
             }
-            TSType::TSFunctionType(_) | TSType::TSConstructorType(_) => {
-                self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
-            }
+            TSType::TSFunctionType(_) | TSType::TSConstructorType(_) => self
+                .arena
+                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function)),
             TSType::TSTypeOperatorType(op) => match op.operator {
                 oxc_ast::ast::TSTypeOperatorOperator::Readonly => {
                     let inner = self.lower_ts_type(&op.type_annotation);
                     match self.arena.get(inner).clone() {
                         PremierTypeIR::Array { elem, .. } => {
-                            self.arena.intern(PremierTypeIR::Array { elem, readonly: true })
+                            self.arena.intern(PremierTypeIR::Array {
+                                elem,
+                                readonly: true,
+                            })
                         }
                         _ => inner,
                     }
                 }
-                oxc_ast::ast::TSTypeOperatorOperator::Unique => {
-                    self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Symbol))
-                }
+                oxc_ast::ast::TSTypeOperatorOperator::Unique => self
+                    .arena
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Symbol)),
                 oxc_ast::ast::TSTypeOperatorOperator::Keyof => self.arena.unknown_wire("keyof"),
             },
-            TSType::TSIndexedAccessType(ia) => self.lower_indexed_access(&ia.object_type, &ia.index_type),
+            TSType::TSIndexedAccessType(ia) => {
+                self.lower_indexed_access(&ia.object_type, &ia.index_type)
+            }
             TSType::TSTypeQuery(tq) => self.lower_type_query(&tq.expr_name),
             TSType::TSConditionalType(_) | TSType::TSMappedType(_) => {
                 self.arena.unknown_wire("conditional-or-mapped")
@@ -2937,7 +3226,9 @@ impl<'a> LowerCtx<'a> {
     fn project_object_keys(&mut self, obj: PremierTypeId, keys: &HashSet<String>) -> PremierTypeId {
         match self.arena.get(obj).clone() {
             PremierTypeIR::RecursiveRef(inner) => self.project_object_keys(inner, keys),
-            PremierTypeIR::Object { props, index_sig, .. } => {
+            PremierTypeIR::Object {
+                props, index_sig, ..
+            } => {
                 let mut results = Vec::new();
                 for k in keys {
                     if let Some(p) = props.iter().find(|p| p.name.as_ref() == k.as_str()) {
@@ -2969,7 +3260,10 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    fn lower_type_query(&mut self, expr_name: &oxc_ast::ast::TSTypeQueryExprName<'_>) -> PremierTypeId {
+    fn lower_type_query(
+        &mut self,
+        expr_name: &oxc_ast::ast::TSTypeQueryExprName<'_>,
+    ) -> PremierTypeId {
         match expr_name {
             oxc_ast::ast::TSTypeQueryExprName::IdentifierReference(id) => {
                 if let Some(decl) = self.val_decls.get(id.name.as_str()) {
@@ -2990,17 +3284,20 @@ impl<'a> LowerCtx<'a> {
         }
     }
 
-    fn lower_premier_brand(&mut self, brand_name: &str, args: &[&TSType<'_>]) -> Option<PremierTypeId> {
+    fn lower_premier_brand(
+        &mut self,
+        brand_name: &str,
+        args: &[&TSType<'_>],
+    ) -> Option<PremierTypeId> {
         match brand_name {
             "DurablePromise" => {
                 let inner = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.intern(PremierTypeIR::Undefined));
-                Some(
-                    self.arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(inner))),
-                )
+                Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::DurablePromise(inner),
+                )))
             }
             "Secret" => {
                 let inner = args
@@ -3023,59 +3320,57 @@ impl<'a> LowerCtx<'a> {
                         _ => None,
                     })
                     .unwrap_or("SECRET");
-                Some(
-                    self.arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::SecretRef(key.into()))),
-                )
+                Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::SecretRef(key.into()),
+                )))
             }
             "Redacted" => {
                 let inner = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.intern(PremierTypeIR::String));
-                Some(
-                    self.arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Redacted(inner))),
-                )
+                Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::Redacted(inner),
+                )))
             }
             "InternalDurableRef" => {
                 let inner = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.intern(PremierTypeIR::String));
-                Some(
-                    self.arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::InternalDurableRef(inner))),
-                )
+                Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::InternalDurableRef(inner),
+                )))
             }
             "SealedRef" => {
                 let inner = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.intern(PremierTypeIR::String));
-                Some(
-                    self.arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::SealedRef(inner))),
-                )
+                Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::SealedRef(inner),
+                )))
             }
             "DurableDisposable" => {
                 let inner = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.intern(PremierTypeIR::Undefined));
-                Some(
-                    self.arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurableDisposable(inner))),
-                )
+                Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::DurableDisposable(inner),
+                )))
             }
-            "DurableFnRef" => Some(
+            "DurableFnRef" => Some(self.arena.intern(PremierTypeIR::StorableBuiltin(
+                StorableBuiltinKind::DurableFnRef("fn".into()),
+            ))),
+            "RpcTarget" => Some(
                 self.arena
-                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurableFnRef("fn".into()))),
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget)),
             ),
-            "RpcTarget" => Some(self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcTarget))),
-            "RpcStub" | "RpcPromise" => {
-                Some(self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcStub)))
-            }
+            "RpcStub" | "RpcPromise" => Some(
+                self.arena
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::RpcStub)),
+            ),
             _ => None,
         }
     }
@@ -3170,7 +3465,9 @@ impl<'a> LowerCtx<'a> {
                     let def_snippet = format!("type __Def = {def_txt};");
                     let alloc_d = Allocator::default();
                     let parsed_d = Parser::new(&alloc_d, &def_snippet, SourceType::ts()).parse();
-                    if let Some(Statement::TSTypeAliasDeclaration(a)) = parsed_d.program.body.first() {
+                    if let Some(Statement::TSTypeAliasDeclaration(a)) =
+                        parsed_d.program.body.first()
+                    {
                         let mut def_ctx = LowerCtx {
                             arena: self.arena,
                             type_decls: def_type_decls,
@@ -3210,7 +3507,11 @@ impl<'a> LowerCtx<'a> {
                 return self.arena.unknown_wire("generic-recursion-limit");
             }
             self.budget.remaining_insts -= 1;
-            *self.budget.active_generics.entry(tmpl_key.clone()).or_insert(0) += 1;
+            *self
+                .budget
+                .active_generics
+                .entry(tmpl_key.clone())
+                .or_insert(0) += 1;
 
             // Track whether THIS instantiation (or anything beneath it) hits a depth/budget limit so we
             // NEVER leave a truncated/cut-down result in the shared `inst_cache`!
@@ -3224,26 +3525,27 @@ impl<'a> LowerCtx<'a> {
             let snippet = format!("type __Inst = {};", tmpl.body_text);
             let alloc = Allocator::default();
             let parsed = Parser::new(&alloc, &snippet, SourceType::ts()).parse();
-            let mut body_id = if let Some(Statement::TSTypeAliasDeclaration(a)) = parsed.program.body.first() {
-                let mut sub = LowerCtx {
-                    arena: self.arena,
-                    type_decls: def_type_decls,
-                    ns_type_maps: def_ns_type_maps,
-                    generic_templates: def_generic_templates,
-                    val_decls: def_val_decls,
-                    ns_val_maps: def_ns_val_maps,
-                    brand_aliases: def_brand_aliases,
-                    brand_namespaces: def_brand_namespaces,
-                    all_scopes: self.all_scopes,
-                    inst_cache: self.inst_cache,
-                    budget: self.budget,
-                    type_param_bindings: bindings.clone(),
-                    depth: self.depth + 1,
+            let mut body_id =
+                if let Some(Statement::TSTypeAliasDeclaration(a)) = parsed.program.body.first() {
+                    let mut sub = LowerCtx {
+                        arena: self.arena,
+                        type_decls: def_type_decls,
+                        ns_type_maps: def_ns_type_maps,
+                        generic_templates: def_generic_templates,
+                        val_decls: def_val_decls,
+                        ns_val_maps: def_ns_val_maps,
+                        brand_aliases: def_brand_aliases,
+                        brand_namespaces: def_brand_namespaces,
+                        all_scopes: self.all_scopes,
+                        inst_cache: self.inst_cache,
+                        budget: self.budget,
+                        type_param_bindings: bindings.clone(),
+                        depth: self.depth + 1,
+                    };
+                    sub.lower_ts_type(&a.type_annotation)
+                } else {
+                    self.arena.unknown_wire(name)
                 };
-                sub.lower_ts_type(&a.type_annotation)
-            } else {
-                self.arena.unknown_wire(name)
-            };
 
             // Merge `extends` heritage clauses for generic interfaces (`interface Sub<T> extends Base<T>`)
             if !tmpl.extends_texts.is_empty() {
@@ -3251,7 +3553,9 @@ impl<'a> LowerCtx<'a> {
                     let ext_snippet = format!("type __Ext = {ext_txt};");
                     let alloc_e = Allocator::default();
                     let parsed_e = Parser::new(&alloc_e, &ext_snippet, SourceType::ts()).parse();
-                    if let Some(Statement::TSTypeAliasDeclaration(a)) = parsed_e.program.body.first() {
+                    if let Some(Statement::TSTypeAliasDeclaration(a)) =
+                        parsed_e.program.body.first()
+                    {
                         let mut sub = LowerCtx {
                             arena: self.arena,
                             type_decls: def_type_decls,
@@ -3274,9 +3578,16 @@ impl<'a> LowerCtx<'a> {
                                 body_id = self.arena.intern(PremierTypeIR::WireOpaque(w));
                                 break;
                             }
-                            PremierTypeIR::Object { props: bprops, index_sig: bidx, .. } => {
-                                if let PremierTypeIR::Object { props, index_sig, nominal_brand } =
-                                    self.arena.get(body_id).clone()
+                            PremierTypeIR::Object {
+                                props: bprops,
+                                index_sig: bidx,
+                                ..
+                            } => {
+                                if let PremierTypeIR::Object {
+                                    props,
+                                    index_sig,
+                                    nominal_brand,
+                                } = self.arena.get(body_id).clone()
                                 {
                                     let mut merged = props.into_vec();
                                     for bp in bprops.iter() {
@@ -3330,20 +3641,43 @@ impl<'a> LowerCtx<'a> {
 
         // Builtin JS/TS Storable, Utility, and Non-Storable ambient types (ADR-0004 §2.2)
         match name {
-            "Date" => return self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Date)),
-            "RegExp" => return self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::RegExp)),
-            "URL" => return self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Url)),
-            "Uint8Array" => return self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Uint8Array)),
-            "ArrayBuffer" => return self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::ArrayBuffer)),
+            "Date" => {
+                return self
+                    .arena
+                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Date));
+            }
+            "RegExp" => {
+                return self
+                    .arena
+                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::RegExp));
+            }
+            "URL" => {
+                return self
+                    .arena
+                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Url));
+            }
+            "Uint8Array" => {
+                return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::Uint8Array,
+                ));
+            }
+            "ArrayBuffer" => {
+                return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::ArrayBuffer,
+                ));
+            }
             "Int8Array" | "Uint8ClampedArray" | "Int16Array" | "Uint16Array" | "Int32Array"
             | "Uint32Array" | "Float32Array" | "Float64Array" | "BigInt64Array"
             | "BigUint64Array" => {
+                return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::TypedArray(name.into()),
+                ));
+            }
+            "Error" | "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError"
+            | "URIError" => {
                 return self
                     .arena
-                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::TypedArray(name.into())));
-            }
-            "Error" | "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" | "URIError" => {
-                return self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Error));
+                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Error));
             }
             "Map" | "ReadonlyMap" => {
                 let key = args
@@ -3354,32 +3688,38 @@ impl<'a> LowerCtx<'a> {
                     .get(1)
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.unknown_wire("map-val"));
-                return self
-                    .arena
-                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map { key, value }));
+                return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::Map { key, value },
+                ));
             }
             "Set" | "ReadonlySet" => {
                 let elem = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.unknown_wire("set-elem"));
-                return self
-                    .arena
-                    .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(elem)));
+                return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                    StorableBuiltinKind::Set(elem),
+                ));
             }
             "Array" => {
                 let elem = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.unknown_wire("array-elem"));
-                return self.arena.intern(PremierTypeIR::Array { elem, readonly: false });
+                return self.arena.intern(PremierTypeIR::Array {
+                    elem,
+                    readonly: false,
+                });
             }
             "ReadonlyArray" => {
                 let elem = args
                     .first()
                     .map(|t| self.lower_ts_type(t))
                     .unwrap_or_else(|| self.arena.unknown_wire("array-elem"));
-                return self.arena.intern(PremierTypeIR::Array { elem, readonly: true });
+                return self.arena.intern(PremierTypeIR::Array {
+                    elem,
+                    readonly: true,
+                });
             }
             "Record" => {
                 let v = args
@@ -3405,35 +3745,55 @@ impl<'a> LowerCtx<'a> {
             "ReadableStream" | "WritableStream" | "TransformStream" => {
                 return self
                     .arena
-                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Stream(name.into())));
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Stream(
+                        name.into(),
+                    )));
             }
-            "Request" | "Response" | "Headers" | "WebSocket" | "AbortController" | "AbortSignal"
-            | "EventTarget" | "Node" | "Element" | "HTMLElement" | "Window" | "Document"
-            | "MessagePort" | "WeakMap" | "WeakSet" | "File" | "Blob" => {
+            "Request" | "Response" | "Headers" | "WebSocket" | "AbortController"
+            | "AbortSignal" | "EventTarget" | "Node" | "Element" | "HTMLElement" | "Window"
+            | "Document" | "MessagePort" | "WeakMap" | "WeakSet" | "File" | "Blob" => {
                 return self
                     .arena
-                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::WebHandle(name.into())));
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::WebHandle(
+                        name.into(),
+                    )));
             }
-            "Iterator" | "AsyncIterator" | "Iterable" | "IterableIterator" | "AsyncIterable"
-            | "AsyncIterableIterator" | "Generator" | "AsyncGenerator" => {
+            "Iterator"
+            | "AsyncIterator"
+            | "Iterable"
+            | "IterableIterator"
+            | "AsyncIterable"
+            | "AsyncIterableIterator"
+            | "Generator"
+            | "AsyncGenerator" => {
                 return self
                     .arena
-                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Iterator(name.into())));
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Iterator(
+                        name.into(),
+                    )));
             }
             "Function" => {
-                return self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function));
+                return self
+                    .arena
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function));
             }
             // Standard TypeScript utility types (preserve Storable/Wire precision!)
             "Readonly" | "Required" | "Partial" => {
                 if let Some(first) = args.first() {
                     let inner = self.lower_ts_type(first);
                     if name == "Partial"
-                        && let PremierTypeIR::Object { props, index_sig, nominal_brand } =
-                            self.arena.get(inner).clone()
+                        && let PremierTypeIR::Object {
+                            props,
+                            index_sig,
+                            nominal_brand,
+                        } = self.arena.get(inner).clone()
                     {
                         let new_props: Vec<IrProp> = props
                             .iter()
-                            .map(|p| IrProp { optional: true, ..p.clone() })
+                            .map(|p| IrProp {
+                                optional: true,
+                                ..p.clone()
+                            })
                             .collect();
                         return self.arena.intern(PremierTypeIR::Object {
                             props: new_props.into_boxed_slice(),
@@ -3451,7 +3811,12 @@ impl<'a> LowerCtx<'a> {
                         let kept: Vec<PremierTypeId> = members
                             .iter()
                             .copied()
-                            .filter(|&m| !matches!(self.arena.get(m), PremierTypeIR::Null | PremierTypeIR::Undefined))
+                            .filter(|&m| {
+                                !matches!(
+                                    self.arena.get(m),
+                                    PremierTypeIR::Null | PremierTypeIR::Undefined
+                                )
+                            })
                             .collect();
                         return self.arena.union(kept);
                     }
@@ -3463,7 +3828,9 @@ impl<'a> LowerCtx<'a> {
                     let inner = self.lower_ts_type(first);
                     return match self.arena.get(inner).clone() {
                         PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(v))
-                        | PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(v)) => v,
+                        | PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(v)) => {
+                            v
+                        }
                         _ => inner,
                     };
                 }
@@ -3473,8 +3840,11 @@ impl<'a> LowerCtx<'a> {
                     let base = self.lower_ts_type(base_t);
                     let keys = extract_string_literal_keys(keys_t);
                     if !keys.is_empty()
-                        && let PremierTypeIR::Object { props, index_sig, nominal_brand } =
-                            self.arena.get(base).clone()
+                        && let PremierTypeIR::Object {
+                            props,
+                            index_sig,
+                            nominal_brand,
+                        } = self.arena.get(base).clone()
                     {
                         let filtered: Vec<IrProp> = props
                             .iter()
@@ -3584,10 +3954,9 @@ impl<'a> BodySpanIndexer<'a> {
     fn bind(&mut self, name: String, ty: PremierTypeId) {
         if let Some(Some(active)) = self.ctx_names.last()
             && active == &name
+            && let Some(slot) = self.ctx_names.last_mut()
         {
-            if let Some(slot) = self.ctx_names.last_mut() {
-                *slot = None;
-            }
+            *slot = None;
         }
         if let Some(top) = self.scopes.last_mut() {
             top.insert(name, ty);
@@ -3629,7 +3998,8 @@ impl<'a> BodySpanIndexer<'a> {
     }
 
     fn bind_pattern(&mut self, pat: &BindingPattern<'_>, ty: PremierTypeId) {
-        self.span_types.insert((pat.span().start, pat.span().end), ty);
+        self.span_types
+            .insert((pat.span().start, pat.span().end), ty);
         match pat {
             BindingPattern::BindingIdentifier(id) => {
                 self.span_types.insert((id.span.start, id.span.end), ty);
@@ -3637,7 +4007,10 @@ impl<'a> BodySpanIndexer<'a> {
             }
             BindingPattern::AssignmentPattern(ap) => {
                 let val_ty = self.infer_expr(&ap.right);
-                let final_ty = if matches!(self.arena.get(ty), PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_))) {
+                let final_ty = if matches!(
+                    self.arena.get(ty),
+                    PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_))
+                ) {
                     val_ty
                 } else {
                     ty
@@ -3659,7 +4032,9 @@ impl<'a> BodySpanIndexer<'a> {
             }
             BindingPattern::ArrayPattern(arr) => {
                 for (i, el) in arr.elements.iter().enumerate() {
-                    let Some(p) = el.as_binding_pattern() else { continue };
+                    let Some(p) = el.as_binding_pattern() else {
+                        continue;
+                    };
                     let elem_ty = self
                         .index_type(ty, i)
                         .unwrap_or_else(|| self.arena.unknown_wire("destructured-elem"));
@@ -3674,7 +4049,9 @@ impl<'a> BodySpanIndexer<'a> {
 
     fn property_type(&mut self, obj_ty: PremierTypeId, prop: &str) -> Option<PremierTypeId> {
         match self.arena.get(obj_ty).clone() {
-            PremierTypeIR::Object { props, index_sig, .. } => {
+            PremierTypeIR::Object {
+                props, index_sig, ..
+            } => {
                 if let Some(p) = props.iter().find(|p| p.name.as_ref() == prop) {
                     return Some(p.ty);
                 }
@@ -3687,7 +4064,11 @@ impl<'a> BodySpanIndexer<'a> {
                         found.push(pt);
                     }
                 }
-                if found.is_empty() { None } else { Some(self.arena.union(found)) }
+                if found.is_empty() {
+                    None
+                } else {
+                    Some(self.arena.union(found))
+                }
             }
             PremierTypeIR::Intersection(members) => {
                 for m in members.iter() {
@@ -3733,7 +4114,10 @@ impl<'a> BodySpanIndexer<'a> {
                 self.lower_ts(&ann.type_annotation)
             } else {
                 let elem = self.arena.unknown_wire("rest-elem");
-                self.arena.intern(PremierTypeIR::Array { elem, readonly: false })
+                self.arena.intern(PremierTypeIR::Array {
+                    elem,
+                    readonly: false,
+                })
             };
             self.bind_pattern(&rest.rest.argument, ty);
         }
@@ -3831,9 +4215,9 @@ impl<'a> BodySpanIndexer<'a> {
                     PremierTypeIR::Array { elem, .. } => elem,
                     PremierTypeIR::Tuple(elems) => self.arena.union(elems.into_vec()),
                     PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(e)) => e,
-                    PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map { key, value }) => {
-                        self.arena.intern(PremierTypeIR::Tuple(Box::new([key, value])))
-                    }
+                    PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map { key, value }) => self
+                        .arena
+                        .intern(PremierTypeIR::Tuple(Box::new([key, value]))),
                     PremierTypeIR::String => self.arena.intern(PremierTypeIR::String),
                     _ => self.arena.unknown_wire("for-of-elem"),
                 };
@@ -3971,12 +4355,15 @@ impl<'a> BodySpanIndexer<'a> {
         let span = expr.span();
         let ty = match expr {
             Expression::NullLiteral(_) => self.arena.intern(PremierTypeIR::Null),
-            Expression::BooleanLiteral(b) => {
-                self.arena.intern(PremierTypeIR::Literal(IrLiteral::Bool(b.value)))
-            }
-            Expression::NumericLiteral(n) => self
+            Expression::BooleanLiteral(b) => self
                 .arena
-                .intern(PremierTypeIR::Literal(IrLiteral::NumberBits(n.value.to_bits()))),
+                .intern(PremierTypeIR::Literal(IrLiteral::Bool(b.value))),
+            Expression::NumericLiteral(n) => {
+                self.arena
+                    .intern(PremierTypeIR::Literal(IrLiteral::NumberBits(
+                        n.value.to_bits(),
+                    )))
+            }
             Expression::BigIntLiteral(b) => self.arena.intern(PremierTypeIR::Literal(
                 IrLiteral::BigInt(b.raw.as_ref().map_or("0", |r| r.as_str()).into()),
             )),
@@ -3989,13 +4376,14 @@ impl<'a> BodySpanIndexer<'a> {
                 }
                 self.arena.intern(PremierTypeIR::String)
             }
-            Expression::RegExpLiteral(_) => {
-                self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::RegExp))
-            }
+            Expression::RegExpLiteral(_) => self
+                .arena
+                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::RegExp)),
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
                 if let Some(sd) = self.module_decls.get(name) {
-                    self.span_decls.insert((id.span.start, id.span.end), sd.clone());
+                    self.span_decls
+                        .insert((id.span.start, id.span.end), sd.clone());
                 }
                 if name == "undefined" {
                     self.arena.intern(PremierTypeIR::Undefined)
@@ -4020,7 +4408,12 @@ impl<'a> BodySpanIndexer<'a> {
                     let kept: Vec<PremierTypeId> = members
                         .iter()
                         .copied()
-                        .filter(|&m| !matches!(self.arena.get(m), PremierTypeIR::Null | PremierTypeIR::Undefined))
+                        .filter(|&m| {
+                            !matches!(
+                                self.arena.get(m),
+                                PremierTypeIR::Null | PremierTypeIR::Undefined
+                            )
+                        })
                         .collect();
                     self.arena.union(kept)
                 } else {
@@ -4039,7 +4432,9 @@ impl<'a> BodySpanIndexer<'a> {
                             let st = self.infer_expr(&sp.argument);
                             match self.arena.get(st).clone() {
                                 PremierTypeIR::Array { elem, .. } => elem_tys.push(elem),
-                                PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(e)) => elem_tys.push(e),
+                                PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(e)) => {
+                                    elem_tys.push(e)
+                                }
                                 _ => elem_tys.push(self.arena.unknown_wire("spread-elem")),
                             }
                         }
@@ -4058,7 +4453,10 @@ impl<'a> BodySpanIndexer<'a> {
                 } else {
                     self.arena.union(elem_tys)
                 };
-                self.arena.intern(PremierTypeIR::Array { elem, readonly: false })
+                self.arena.intern(PremierTypeIR::Array {
+                    elem,
+                    readonly: false,
+                })
             }
             Expression::ObjectExpression(obj) => {
                 let mut props = Vec::new();
@@ -4067,12 +4465,11 @@ impl<'a> BodySpanIndexer<'a> {
                     match p {
                         ObjectPropertyKind::ObjectProperty(op) => {
                             let val_ty = self.infer_expr(&op.value);
-                            if op.key.is_computed() {
-                                if let PropertyKey::Identifier(id) = &op.key
-                                    && id.name == "PREMIER_WIRE"
-                                {
-                                    has_wire_marker = true;
-                                }
+                            if op.key.is_computed()
+                                && let PropertyKey::Identifier(id) = &op.key
+                                && id.name == "PREMIER_WIRE"
+                            {
+                                has_wire_marker = true;
                             }
                             if let Some(name) = key_name(&op.key) {
                                 props.push(IrProp {
@@ -4086,7 +4483,8 @@ impl<'a> BodySpanIndexer<'a> {
                         ObjectPropertyKind::MethodProperty(mp) => {
                             if let Some(name) = key_name(&mp.key) {
                                 let prop_ty = if mp.kind == oxc_ast::ast::ObjectMethodKind::Method {
-                                    self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
+                                    self.arena
+                                        .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
                                 } else {
                                     // Getter/setter property evaluates to its value, not a closure!
                                     self.arena.unknown_wire("accessor")
@@ -4101,7 +4499,10 @@ impl<'a> BodySpanIndexer<'a> {
                         }
                         ObjectPropertyKind::SpreadProperty(sp) => {
                             let st = self.infer_expr(&sp.argument);
-                            if let PremierTypeIR::Object { props: sp_props, .. } = self.arena.get(st).clone() {
+                            if let PremierTypeIR::Object {
+                                props: sp_props, ..
+                            } = self.arena.get(st).clone()
+                            {
                                 props.extend(sp_props.iter().cloned());
                             }
                         }
@@ -4162,29 +4563,35 @@ impl<'a> BodySpanIndexer<'a> {
                 }
                 if let Expression::Identifier(id) = ne.callee.get_inner_expression() {
                     match id.name.as_str() {
-                        "Date" => self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Date)),
-                        "RegExp" => self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::RegExp)),
-                        "URL" => self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Url)),
-                        "Uint8Array" => {
-                            self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Uint8Array))
-                        }
-                        "ArrayBuffer" => {
-                            self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::ArrayBuffer))
-                        }
-                        "Error" | "TypeError" | "RangeError" => {
-                            self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Error))
-                        }
+                        "Date" => self
+                            .arena
+                            .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Date)),
+                        "RegExp" => self
+                            .arena
+                            .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::RegExp)),
+                        "URL" => self
+                            .arena
+                            .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Url)),
+                        "Uint8Array" => self.arena.intern(PremierTypeIR::StorableBuiltin(
+                            StorableBuiltinKind::Uint8Array,
+                        )),
+                        "ArrayBuffer" => self.arena.intern(PremierTypeIR::StorableBuiltin(
+                            StorableBuiltinKind::ArrayBuffer,
+                        )),
+                        "Error" | "TypeError" | "RangeError" => self
+                            .arena
+                            .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Error)),
                         "Map" => {
                             let k = self.arena.unknown_wire("map-k");
                             let v = self.arena.unknown_wire("map-v");
-                            self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map {
-                                key: k,
-                                value: v,
-                            }))
+                            self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::Map { key: k, value: v },
+                            ))
                         }
                         "Set" => {
                             let e = self.arena.unknown_wire("set-e");
-                            self.arena.intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(e)))
+                            self.arena
+                                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Set(e)))
                         }
                         "Secret" => {
                             let inner = ne
@@ -4193,22 +4600,29 @@ impl<'a> BodySpanIndexer<'a> {
                                 .and_then(|a| a.as_expression())
                                 .map(|e| self.infer_expr(e))
                                 .unwrap_or_else(|| self.arena.intern(PremierTypeIR::String));
-                            self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Secret(inner)))
+                            self.arena
+                                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Secret(inner)))
                         }
-                        "SecretRef" => self
-                            .arena
-                            .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::SecretRef("SECRET".into()))),
+                        "SecretRef" => self.arena.intern(PremierTypeIR::StorableBuiltin(
+                            StorableBuiltinKind::SecretRef("SECRET".into()),
+                        )),
                         "ReadableStream" | "WritableStream" | "TransformStream" => self
                             .arena
-                            .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Stream(id.name.as_str().into()))),
+                            .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Stream(
+                                id.name.as_str().into(),
+                            ))),
                         "Request" | "Response" | "Headers" | "WebSocket" | "AbortController"
                         | "AbortSignal" | "EventTarget" | "WeakMap" | "WeakSet" | "MessagePort"
-                        | "File" | "Blob" => self
-                            .arena
-                            .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::WebHandle(id.name.as_str().into()))),
+                        | "File" | "Blob" => {
+                            self.arena
+                                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::WebHandle(
+                                    id.name.as_str().into(),
+                                )))
+                        }
                         "Promise" => {
                             let u = self.arena.unknown_wire("promise");
-                            self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
+                            self.arena
+                                .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(u)))
                         }
                         other => self
                             .type_decls
@@ -4233,7 +4647,8 @@ impl<'a> BodySpanIndexer<'a> {
                     }
                 }
                 self.pop_scope();
-                self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
+                self.arena
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
             }
             Expression::FunctionExpression(f) => {
                 self.push_scope();
@@ -4242,7 +4657,8 @@ impl<'a> BodySpanIndexer<'a> {
                     self.index_body(b);
                 }
                 self.pop_scope();
-                self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
+                self.arena
+                    .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Function))
             }
             Expression::ConditionalExpression(c) => {
                 self.infer_expr(&c.test);
@@ -4268,7 +4684,9 @@ impl<'a> BodySpanIndexer<'a> {
                     | oxc_ast::ast::BinaryOperator::GreaterThan
                     | oxc_ast::ast::BinaryOperator::GreaterEqualThan
                     | oxc_ast::ast::BinaryOperator::In
-                    | oxc_ast::ast::BinaryOperator::Instanceof => self.arena.intern(PremierTypeIR::Boolean),
+                    | oxc_ast::ast::BinaryOperator::Instanceof => {
+                        self.arena.intern(PremierTypeIR::Boolean)
+                    }
                     oxc_ast::ast::BinaryOperator::Addition => self.arena.unknown_wire("add"),
                     _ => self.arena.intern(PremierTypeIR::Number),
                 }
@@ -4276,11 +4694,14 @@ impl<'a> BodySpanIndexer<'a> {
             Expression::UnaryExpression(u) => {
                 self.infer_expr(&u.argument);
                 match u.operator {
-                    oxc_ast::ast::UnaryOperator::LogicalNot | oxc_ast::ast::UnaryOperator::Delete => {
+                    oxc_ast::ast::UnaryOperator::LogicalNot
+                    | oxc_ast::ast::UnaryOperator::Delete => {
                         self.arena.intern(PremierTypeIR::Boolean)
                     }
                     oxc_ast::ast::UnaryOperator::Typeof => self.arena.intern(PremierTypeIR::String),
-                    oxc_ast::ast::UnaryOperator::Void => self.arena.intern(PremierTypeIR::Undefined),
+                    oxc_ast::ast::UnaryOperator::Void => {
+                        self.arena.intern(PremierTypeIR::Undefined)
+                    }
                     _ => self.arena.intern(PremierTypeIR::Number),
                 }
             }
@@ -4316,6 +4737,77 @@ impl<'a> BodySpanIndexer<'a> {
         ty
     }
 
+    /// The argument walk already indexed callback bodies in their own scope. Use
+    /// those spans instead of re-evaluating expressions in the outer workflow.
+    /// Leave branches, dynamic options and repository handles opaque.
+    fn operation_result(&mut self, callback: &Expression<'_>) -> Option<PremierTypeId> {
+        fn returned(body: &FunctionBody<'_>) -> Option<Span> {
+            let (last, prefix) = body.statements.split_last()?;
+            if !prefix.iter().all(|s| {
+                matches!(
+                    s,
+                    Statement::ExpressionStatement(_) | Statement::VariableDeclaration(_)
+                )
+            }) {
+                return None;
+            }
+            let Statement::ReturnStatement(ret) = last else {
+                return None;
+            };
+            Some(ret.argument.as_ref()?.span())
+        }
+        let callback = match callback.get_inner_expression() {
+            Expression::ObjectExpression(obj) => {
+                let mut run = None;
+                for prop in &obj.properties {
+                    let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                        return None;
+                    };
+                    if p.key.is_computed() {
+                        return None;
+                    }
+                    if p.key.is_specific_static_name("run") {
+                        run = Some(&p.value);
+                    }
+                }
+                run?.get_inner_expression()
+            }
+            other => other,
+        };
+        let (ann, result) = match callback {
+            Expression::ArrowFunctionExpression(f) => (
+                f.return_type.as_deref(),
+                match &f.body {
+                    ArrowFunctionBody::FunctionBody(body) => returned(body),
+                    expr => expr.as_expression().map(GetSpan::span),
+                },
+            ),
+            Expression::FunctionExpression(f) => (
+                f.return_type.as_deref(),
+                f.body.as_deref().and_then(returned),
+            ),
+            _ => return None,
+        };
+        let ty = if let Some(ann) = ann {
+            self.lower_ts(&ann.type_annotation)
+        } else {
+            let span = result?;
+            *self.span_types.get(&(span.start, span.end))?
+        };
+        // Generic callback returns widen primitive literals. Changing a price
+        // from 1 to 2 alone must not invalidate a parked number.
+        Some(match self.arena.get(ty) {
+            PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(inner)) => *inner,
+            PremierTypeIR::Literal(lit) if ann.is_none() => self.arena.intern(match lit {
+                IrLiteral::NumberBits(_) => PremierTypeIR::Number,
+                IrLiteral::String(_) => PremierTypeIR::String,
+                IrLiteral::Bool(_) => PremierTypeIR::Boolean,
+                IrLiteral::BigInt(_) => PremierTypeIR::BigInt,
+            }),
+            _ => ty,
+        })
+    }
+
     fn infer_call(&mut self, call: &oxc_ast::ast::CallExpression<'_>) -> PremierTypeId {
         if matches!(detect_premier_factory(call), Some("durable" | "durable.fn")) {
             for arg in &call.arguments {
@@ -4323,7 +4815,9 @@ impl<'a> BodySpanIndexer<'a> {
                     match e.get_inner_expression() {
                         Expression::ArrowFunctionExpression(arrow) => {
                             let ctx_p = arrow.params.items.first().and_then(|p| match &p.pattern {
-                                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
+                                BindingPattern::BindingIdentifier(id) => {
+                                    Some(id.name.as_str().to_owned())
+                                }
                                 _ => None,
                             });
                             self.push_scope();
@@ -4343,7 +4837,9 @@ impl<'a> BodySpanIndexer<'a> {
                         }
                         Expression::FunctionExpression(f) => {
                             let ctx_p = f.params.items.first().and_then(|p| match &p.pattern {
-                                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_owned()),
+                                BindingPattern::BindingIdentifier(id) => {
+                                    Some(id.name.as_str().to_owned())
+                                }
                                 _ => None,
                             });
                             self.push_scope();
@@ -4363,9 +4859,9 @@ impl<'a> BodySpanIndexer<'a> {
                 }
             }
             let u = self.arena.unknown_wire("durable-factory");
-            return self
-                .arena
-                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(u)));
+            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                StorableBuiltinKind::DurablePromise(u),
+            ));
         }
 
         for arg in &call.arguments {
@@ -4376,22 +4872,44 @@ impl<'a> BodySpanIndexer<'a> {
         match call.callee.get_inner_expression() {
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
-                if name == "fetch" && !self.scopes.iter().any(|s| s.contains_key("fetch")) {
-                    let resp = self
-                        .arena
-                        .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::WebHandle("Response".into())));
-                    return self.arena.intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(resp)));
+                if self.lookup(name).is_none() {
+                    match name {
+                        "Number" => return self.arena.intern(PremierTypeIR::Number),
+                        "String" => return self.arena.intern(PremierTypeIR::String),
+                        "Boolean" => return self.arena.intern(PremierTypeIR::Boolean),
+                        "BigInt" => return self.arena.intern(PremierTypeIR::BigInt),
+                        _ => {}
+                    }
                 }
-                if name == "durableGenerate" && !self.scopes.iter().any(|s| s.contains_key("durableGenerate")) {
-                    let u = self.arena.unknown_wire("ai-result");
+                if name == "fetch" && !self.scopes.iter().any(|s| s.contains_key("fetch")) {
+                    let resp =
+                        self.arena
+                            .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::WebHandle(
+                                "Response".into(),
+                            )));
                     return self
                         .arena
-                        .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(u)));
+                        .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(resp)));
+                }
+                if name == "durableGenerate"
+                    && !self
+                        .scopes
+                        .iter()
+                        .any(|s| s.contains_key("durableGenerate"))
+                {
+                    let u = self.arena.unknown_wire("ai-result");
+                    return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                        StorableBuiltinKind::DurablePromise(u),
+                    ));
                 }
                 if let Some(sd) = self.module_decls.get(name) {
-                    self.span_decls.insert((id.span.start, id.span.end), sd.clone());
+                    self.span_decls
+                        .insert((id.span.start, id.span.end), sd.clone());
                     // Calling a function value returns its return type, never `WireOpaque(Function)`.
-                    if matches!(self.arena.get(sd.ty), PremierTypeIR::WireOpaque(WireOpaqueKind::Function)) {
+                    if matches!(
+                        self.arena.get(sd.ty),
+                        PremierTypeIR::WireOpaque(WireOpaqueKind::Function)
+                    ) {
                         return self.arena.unknown_wire(name);
                     }
                     return sd.ty;
@@ -4407,17 +4925,29 @@ impl<'a> BodySpanIndexer<'a> {
                         ("Math", "random") => return self.arena.intern(PremierTypeIR::Number),
                         ("Array", "from") => {
                             let elem = self.arena.unknown_wire("array-from-elem");
-                            return self.arena.intern(PremierTypeIR::Array { elem, readonly: false });
+                            return self.arena.intern(PremierTypeIR::Array {
+                                elem,
+                                readonly: false,
+                            });
                         }
                         ("Object", "keys") => {
                             let elem = self.arena.intern(PremierTypeIR::String);
-                            return self.arena.intern(PremierTypeIR::Array { elem, readonly: false });
+                            return self.arena.intern(PremierTypeIR::Array {
+                                elem,
+                                readonly: false,
+                            });
                         }
                         ("Object", "values" | "entries") => {
                             let elem = self.arena.unknown_wire("object-entry");
-                            return self.arena.intern(PremierTypeIR::Array { elem, readonly: false });
+                            return self.arena.intern(PremierTypeIR::Array {
+                                elem,
+                                readonly: false,
+                            });
                         }
-                        ("Promise", "resolve" | "reject" | "all" | "race" | "allSettled" | "any") => {
+                        (
+                            "Promise",
+                            "resolve" | "reject" | "all" | "race" | "allSettled" | "any",
+                        ) => {
                             let u = self.arena.unknown_wire("promise-static");
                             return self
                                 .arena
@@ -4429,7 +4959,8 @@ impl<'a> BodySpanIndexer<'a> {
                     if let Some(ns_vals) = self.ns_val_maps.get(obj.name.as_str())
                         && let Some(sd) = ns_vals.get(method)
                     {
-                        self.span_decls.insert((m.span.start, m.span.end), sd.clone());
+                        self.span_decls
+                            .insert((m.span.start, m.span.end), sd.clone());
                         return sd.ty;
                     }
                 }
@@ -4438,15 +4969,15 @@ impl<'a> BodySpanIndexer<'a> {
                     match method {
                         "sleep" | "continueAsNew" => {
                             let u = self.arena.intern(PremierTypeIR::Undefined);
-                            return self
-                                .arena
-                                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(u)));
+                            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::DurablePromise(u),
+                            ));
                         }
                         "now" => {
                             let n = self.arena.intern(PremierTypeIR::Number);
-                            return self
-                                .arena
-                                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(n)));
+                            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::DurablePromise(n),
+                            ));
                         }
                         "uuid" => return self.arena.intern(PremierTypeIR::String),
                         "random" => return self.arena.intern(PremierTypeIR::Number),
@@ -4460,9 +4991,9 @@ impl<'a> BodySpanIndexer<'a> {
                                     _ => None,
                                 })
                                 .unwrap_or("SECRET");
-                            return self
-                                .arena
-                                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::SecretRef(key.into())));
+                            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::SecretRef(key.into()),
+                            ));
                         }
                         "waitEvent" => {
                             let inner = call
@@ -4471,20 +5002,39 @@ impl<'a> BodySpanIndexer<'a> {
                                 .and_then(|ta| ta.params.first())
                                 .map(|t| self.lower_ts(t))
                                 .unwrap_or_else(|| self.arena.unknown_wire("wait-event"));
-                            return self
-                                .arena
-                                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(inner)));
+                            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::DurablePromise(inner),
+                            ));
                         }
-                        "step" | "mutate" | "all" | "allSettled" | "race" | "any" | "map" | "retry" => {
+                        "query" | "queryLive" => {
+                            // BoundRepoQuery<A, T> returns T. The first generic is the args tuple.
+                            let inner = call
+                                .type_arguments
+                                .as_ref()
+                                .and_then(|ta| ta.params.get(1))
+                                .map(|t| self.lower_ts(t))
+                                .unwrap_or_else(|| self.arena.unknown_wire("repo-query"));
+                            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::DurablePromise(inner),
+                            ));
+                        }
+                        "step" | "mutate" | "all" | "allSettled" | "race" | "any" | "map"
+                        | "retry" => {
                             let inner = call
                                 .type_arguments
                                 .as_ref()
                                 .and_then(|ta| ta.params.first())
                                 .map(|t| self.lower_ts(t))
+                                .or_else(|| {
+                                    if !matches!(method, "step" | "mutate") {
+                                        return None;
+                                    }
+                                    self.operation_result(call.arguments.get(1)?.as_expression()?)
+                                })
                                 .unwrap_or_else(|| self.arena.unknown_wire("durable-op"));
-                            return self
-                                .arena
-                                .intern(PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(inner)));
+                            return self.arena.intern(PremierTypeIR::StorableBuiltin(
+                                StorableBuiltinKind::DurablePromise(inner),
+                            ));
                         }
                         _ => {}
                     }
@@ -4493,11 +5043,13 @@ impl<'a> BodySpanIndexer<'a> {
                     let obj_ty = self.infer_expr(&m.object);
                     if matches!(
                         self.arena.get(obj_ty),
-                        PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map { .. } | StorableBuiltinKind::Set(_))
+                        PremierTypeIR::StorableBuiltin(
+                            StorableBuiltinKind::Map { .. } | StorableBuiltinKind::Set(_)
+                        )
                     ) {
-                        return self
-                            .arena
-                            .intern(PremierTypeIR::WireOpaque(WireOpaqueKind::Iterator("IterableIterator".into())));
+                        return self.arena.intern(PremierTypeIR::WireOpaque(
+                            WireOpaqueKind::Iterator("IterableIterator".into()),
+                        ));
                     }
                 }
                 self.infer_expr(&m.object);
@@ -4545,7 +5097,11 @@ impl CorsaIpcOracle {
         Self::new(bin)
     }
 
-    fn send_request(&self, method: &str, payload: serde_json::Value) -> Result<serde_json::Value, OracleError> {
+    fn send_request(
+        &self,
+        method: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, OracleError> {
         let mut guard = self.session.lock().unwrap();
         if guard.is_none() {
             let mut child = Command::new(&self.binary)
@@ -4580,7 +5136,8 @@ impl CorsaIpcOracle {
         sess.next_id += 1;
         // Corsa tuple wire framing: [type=0 (request), id, method, payload]
         let frame = serde_json::json!([0, req_id, method, payload]);
-        let mut line = serde_json::to_string(&frame).map_err(|e| OracleError::IpcError(e.to_string()))?;
+        let mut line =
+            serde_json::to_string(&frame).map_err(|e| OracleError::IpcError(e.to_string()))?;
         line.push('\n');
         let io_res = sess
             .stdin
@@ -4608,7 +5165,9 @@ impl CorsaIpcOracle {
                 let _ = sess.child.kill();
                 let _ = sess.child.wait();
                 *guard = None;
-                return Err(OracleError::IpcError("tsgo --api closed stdout unexpectedly".into()));
+                return Err(OracleError::IpcError(
+                    "tsgo --api closed stdout unexpectedly".into(),
+                ));
             }
             let parsed: serde_json::Value = match serde_json::from_str(&resp_line) {
                 Ok(v) => v,
@@ -4616,7 +5175,9 @@ impl CorsaIpcOracle {
                     let _ = sess.child.kill();
                     let _ = sess.child.wait();
                     *guard = None;
-                    return Err(OracleError::IpcError(format!("invalid tsgo --api JSON frame: {e}")));
+                    return Err(OracleError::IpcError(format!(
+                        "invalid tsgo --api JSON frame: {e}"
+                    )));
                 }
             };
             // Skip asynchronous server notifications ([1, ...]) while awaiting our request reply
@@ -4638,8 +5199,13 @@ impl CorsaIpcOracle {
             )));
         }
         if resp_type == Some(2) {
-            let msg = val.get(2).map(|v| v.to_string()).unwrap_or_else(|| "unknown error".into());
-            return Err(OracleError::IpcError(format!("tsgo --api error response: {msg}")));
+            let msg = val
+                .get(2)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown error".into());
+            return Err(OracleError::IpcError(format!(
+                "tsgo --api error response: {msg}"
+            )));
         }
         Ok(val)
     }
@@ -4666,7 +5232,9 @@ impl TypeOracle for CorsaIpcOracle {
             .and_then(|p| p.get("typeString"))
             .and_then(serde_json::Value::as_str)
         else {
-            return Err(OracleError::IpcError("tsgo --api response missing typeString".into()));
+            return Err(OracleError::IpcError(
+                "tsgo --api response missing typeString".into(),
+            ));
         };
         let mut arena = self.arena.lock().unwrap();
         Ok(normalize_tsgo_type_string(kind, &mut arena))
@@ -4680,11 +5248,27 @@ impl TypeOracle for CorsaIpcOracle {
         let Some(obj) = resp.get(3).and_then(serde_json::Value::as_object) else {
             return Ok(None);
         };
-        let name = obj.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-        let decl_file = obj.get("file").and_then(serde_json::Value::as_str).unwrap_or("");
-        let start = obj.get("start").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-        let end = obj.get("end").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
-        let ty_str = obj.get("typeString").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+        let name = obj
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let decl_file = obj
+            .get("file")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let start = obj
+            .get("start")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
+        let end = obj
+            .get("end")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
+        let ty_str = obj
+            .get("typeString")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
         let mut arena = self.arena.lock().unwrap();
         let ty = normalize_tsgo_type_string(ty_str, &mut arena);
         Ok(Some(SymbolDecl {
@@ -4693,7 +5277,10 @@ impl TypeOracle for CorsaIpcOracle {
             span_end: end,
             name,
             kind: SymbolKind::Variable,
-            is_exported: obj.get("exported").and_then(serde_json::Value::as_bool).unwrap_or(false),
+            is_exported: obj
+                .get("exported")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             ty,
         }))
     }
@@ -4709,15 +5296,31 @@ impl TypeOracle for CorsaIpcOracle {
         let mut arena = self.arena.lock().unwrap();
         let mut out = Vec::new();
         for item in arr {
-            let name = item.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-            let ty_str = item.get("typeString").and_then(serde_json::Value::as_str).unwrap_or("unknown");
+            let name = item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let ty_str = item
+                .get("typeString")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
             out.push(ExportedSymbol {
                 name,
                 kind: SymbolKind::Variable,
-                is_type_only: item.get("isTypeOnly").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                is_type_only: item
+                    .get("isTypeOnly")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
                 file: file.to_path_buf(),
-                span_start: item.get("start").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32,
-                span_end: item.get("end").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32,
+                span_start: item
+                    .get("start")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as u32,
+                span_end: item
+                    .get("end")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as u32,
                 ty: normalize_tsgo_type_string(ty_str, &mut arena),
             });
         }

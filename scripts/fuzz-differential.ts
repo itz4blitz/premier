@@ -9,10 +9,14 @@
 // Usage: node scripts/fuzz-differential.ts [--count N] [--seed S] [--print]
 //   --seed S   first seed (default 1); program i uses seed S + i, so `--seed <n> --count 1` replays one program
 //   --print    print each program instead of running it
+//   --batch    compile 64 independent programs per process using the fuzz_batch example
 
 import { isDeepStrictEqual } from "node:util";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
-import { compileSource, runCompiled, runNative, type Outcome } from "../tests/e2e/compiler/harness.ts";
+import { compileSource, loadBatchModule, runCompiled, runNative, type Outcome } from "../tests/e2e/compiler/harness.ts";
 
 const arg = (name: string, fallback: number): number => {
   const i = process.argv.indexOf(`--${name}`);
@@ -21,6 +25,9 @@ const arg = (name: string, fallback: number): number => {
 // 200 programs take about 30 s on a laptop, which keeps the CI step near a minute. Locally, run more: --seed 1000 --count 2000.
 const COUNT = arg("count", 200);
 const FIRST_SEED = arg("seed", 1);
+if (!Number.isSafeInteger(COUNT) || COUNT < 1 || !Number.isSafeInteger(FIRST_SEED) || !Number.isSafeInteger(FIRST_SEED + COUNT)) {
+  throw new Error("Expected a positive integer count and a safe integer seed range");
+}
 const MAX_FAILURES = 5;
 
 function mulberry32(seed: number): () => number {
@@ -316,7 +323,8 @@ function genProgram(seed: number): string {
   }
 
   return [
-    `function T(s: string) { (globalThis as any).__fuzzTrace.push(s); }`,
+    `export const rollbackTrace: string[] = [];`,
+    `function T(s: string) { rollbackTrace.push(s); }`,
     `const add = (x: number, y: number) => x + y;`,
     `const sum = (xs: number[]) => xs.reduce((p, q) => p + q, 0);`,
     `export const Fuzz = premier.durable({ name: "fuzz-${seed}" }, async (ctx, input) => {`,
@@ -330,15 +338,19 @@ function genProgram(seed: number): string {
 }
 
 type Traced = Outcome & { compensations: string[] };
-const trace: string[] = ((globalThis as Record<string, unknown>).__fuzzTrace = []);
-async function traced(run: () => Promise<Outcome>): Promise<Traced> {
-  trace.length = 0;
+async function traced(run: (observe: (module: Record<string, unknown>) => void) => Promise<Outcome>): Promise<Traced> {
+  let trace: string[] | undefined;
   let outcome: Outcome;
   try {
-    outcome = await run();
+    outcome = await run(module => {
+      if (!Array.isArray(module.rollbackTrace)) throw new Error("missing compensation trace");
+      trace = module.rollbackTrace;
+      trace.length = 0;
+    });
   } catch (err) {
     outcome = { ok: false, error: `the run itself threw: ${(err as Error)?.stack ?? String(err)}`, steps: [] };
   }
+  if (!trace) throw new Error("No compensation trace was attached to the program");
   return plusZero({ ...outcome, compensations: [...trace] });
 }
 
@@ -353,13 +365,36 @@ function plusZero<T>(v: T): T {
 // What the native runs did, so the summary shows the programs were not all trivial.
 const tally = { returned: 0, threw: 0, rolledBack: 0, steps: 0 };
 
+type BatchResult = { code?: string; diagnostics: unknown[] };
+
+function compileBatch(start: number, count: number): BatchResult[] {
+  const driver = join(dirname(resolveCompilerBinary()), "examples", process.platform === "win32" ? "fuzz_batch.exe" : "fuzz_batch");
+  const input = Array.from({ length: count }, (_, i) => JSON.stringify(genProgram(start + i))).join("\n");
+  const output = execFileSync(driver, [], { input, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  const results = output.trim().split(/\r?\n/).map(line => JSON.parse(line) as BatchResult);
+  if (results.length !== count) throw new Error(`Compiler produced ${results.length} of ${count} results`);
+  return results;
+}
+
 /** Null when native and compiled agree, otherwise what differed. */
-async function check(seed: number, source: string): Promise<string | null> {
+async function check(seed: number, source: string, batch?: BatchResult): Promise<string | null> {
   const input = { n: seed % 10 };
   const events = { go: { v: 3 } };
-  const { envelope, mod } = await compileSource(source);
-  if (!envelope.ok || !mod?.Fuzz) return `the compiler refused it: ${JSON.stringify(envelope.diagnostics, null, 2)}`;
-  const native = await traced(() => runNative(source, input, { events }));
+  let mod: Awaited<ReturnType<typeof compileSource>>["mod"];
+  if (batch) {
+    if (batch.diagnostics.length || !batch.code) return `batch compiler refused it: ${JSON.stringify(batch.diagnostics)}`;
+    if ((seed - FIRST_SEED) % 64 === 0) {
+      const cli = await compileSource(source);
+      if (!cli.envelope.ok || readFileSync(cli.outPath, "utf8") !== batch.code) return "batch output differs from the CLI";
+    }
+    mod = await loadBatchModule(batch.code);
+  } else {
+    const cli = await compileSource(source);
+    if (!cli.envelope.ok) return `the compiler refused it: ${JSON.stringify(cli.envelope.diagnostics, null, 2)}`;
+    mod = cli.mod;
+  }
+  if (!mod?.Fuzz) return "compiler did not emit Fuzz";
+  const native = await traced(onNativeLoad => runNative(source, input, { events, onNativeLoad, exportName: "Fuzz", standalone: !!batch }));
   tally[native.ok ? "returned" : "threw"]++;
   tally.steps += native.steps.length;
   if (native.compensations.length > 0) tally.rolledBack++;
@@ -370,7 +405,10 @@ async function check(seed: number, source: string): Promise<string | null> {
     [`a cold start after ${share * 100}% of checkpoints`, () => rnd() < share],
   ];
   for (const [name, evict] of runs) {
-    const compiled = await traced(() => runCompiled(mod.Fuzz!, input, { events, evict }));
+    const compiled = await traced(observe => {
+      observe(mod);
+      return runCompiled(mod.Fuzz!, input, { events, evict });
+    });
     if (!isDeepStrictEqual(compiled, native)) {
       return `compiled (${name}) differs from native\n  native:   ${JSON.stringify(native)}\n  compiled: ${JSON.stringify(compiled)}`;
     }
@@ -385,11 +423,14 @@ if (process.argv.includes("--print")) {
   process.env.PREMIER_COMPILE_BIN ??= resolveCompilerBinary();
   const start = performance.now();
   const failures: number[] = [];
+  const batched = process.argv.includes("--batch");
+  let results: BatchResult[] = [];
   let ran = 0;
   for (; ran < COUNT && failures.length < MAX_FAILURES; ran++) {
     const seed = FIRST_SEED + ran;
     const source = genProgram(seed);
-    const failure = await check(seed, source);
+    if (batched && ran % 64 === 0) results = compileBatch(seed, Math.min(64, COUNT - ran));
+    const failure = await check(seed, source, results[ran % 64]);
     if (!failure) continue;
     failures.push(seed);
     console.error(`\nFAIL seed ${seed}: ${failure}\n--- program (replay: node scripts/fuzz-differential.ts --seed ${seed} --count 1) ---\n${source}`);

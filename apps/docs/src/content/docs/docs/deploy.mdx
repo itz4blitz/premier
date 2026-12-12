@@ -3,42 +3,33 @@ title: Deploy
 description: Cloudflare Durable Objects configuration, Worker entrypoint, and build-time deploy safety checks.
 ---
 
-## 1. `cloudflare.config.ts`
+## 1. Configure the project
 
-This is the file `create-premier` writes, for Cloudflare's `cf` 1.0 CLI:
+Edit the `premier.config.ts` file created by `create-premier`. In a new project named `my-app`, it declares one Worker and one SQLite-backed Durable Object.
 
-```ts title="cloudflare.config.ts"
-import { defineConfig, bindings, exports } from "cf/config";
-import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+```ts title="premier.config.ts"
+import type { PremierConfig } from "@premierdev/cli";
 
-const name = "my-app";
-
-export default defineConfig({
-  worker: {
-    name,
-    entrypoint,
-    compatibilityDate: "2026-12-08",
-    compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
-    exports: {
-      RefundCell: exports.durableObject({ storage: "sqlite" }),
-    },
-    env: {
-      REFUND_CELL: bindings.durableObject({ worker: name, exportName: "RefundCell" }),
-    },
-  },
-});
+export default {
+  appId: "my-app",
+  entrypoint: "./src/worker.ts",
+  cells: [{ className: "RefundCell", binding: "REFUND_CELL", entry: "./src/refund.cell.ts" }],
+} satisfies PremierConfig;
 ```
 
-- `exports.RefundCell` declares the Durable Object class that `src/worker.ts` exports, with SQLite storage.
-- `env.REFUND_CELL` is the binding the Worker uses to reach it. Its name is what you pass to `createPremierWorkerHandler`.
+`npm run build` runs `premier build`. It compiles each cell's `entry` and writes the workflow modules and Cloudflare config to `.premier/generated/`. The project's root `cloudflare.config.ts` re-exports that config for the Cloudflare `cf` CLI. To see all output paths, run `npx premier build --json`.
 
-`emitCloudflareConfig` from `@premierdev/cli` generates a file of this shape from `{ name, entrypoint?, compatibilityDate?, compatibilityFlags?, cells?, multiJurisdiction?, containers? }`. `compatibilityFlags` defaults to `["nodejs_compat", "webcrypto_modern_algorithms"]`; a list you pass replaces it. Each cell's `binding` and `className` must be JavaScript identifiers. There is no `premier.config.ts`.
+- `className` must match the Durable Object class exported by the Worker. The compiled module takes the same name, here `RefundCell.compiled.ts`.
+- `binding` is the environment variable the Worker uses to reach the cell. Pass the same name to `createPremierWorkerHandler`.
+- Commit `premier.do-migrations.lock.json` after the first build. It records Durable Object class history so later builds can reject accidental changes to past migrations.
+
+For an existing project that manages its own Cloudflare config, `premier compile <file> -o <output.ts>` compiles a workflow independently. The `emitCloudflareConfig` helper from `@premierdev/cli` can generate a standalone config. For legacy Wrangler projects, setting `deploy.tool` to `"wrangler"` makes `premier build` write `.premier/generated/wrangler.jsonc`. Point Wrangler at that file and replace the scaffold's `cf` scripts when switching tools.
 
 ## 2. The Worker and the cell
 
 ```ts title="src/worker.ts"
 import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premierdev/runtime";
-import { RefundAgent } from "./generated/refund.compiled.ts";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
 
 // The key callers sign with. The Worker and the cell both check it.
 const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
@@ -59,6 +50,7 @@ export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcK
 | Option | Meaning |
 | :--- | :--- |
 | `workflows` | The compiled workflows this cell can run. Required. Each entry is registered with `registerVersion`: pass `[FlowV1, FlowV2]` (oldest to newest) to drain in-flight executions on `FlowV1` while starting new runs on `FlowV2`. |
+| `upgradeLenses` | Optional forward transformations created with `premier.upgrade` for moving stored workflow frames between versions. |
 | `rpcKeyRing` | A `KeyRing`, or a function that builds one from `env`. Without one, every request to `rpcPath` is answered 401 with `PREMIER_E_RPC_AUTH_REQUIRED`. |
 | `rpcPath` | RPC route suffix, default `"/_premier/rpc"`. Paths ending with it are served; the signature covers the full pathname. |
 | `authorize` | `({ cellId, method, keyId, request, args, executionId, workflow }) => boolean \| Promise<boolean>`. Runs per call after authentication and before execution or idempotency replay. Anything other than `true` (or a throw) refuses the call with `PREMIER_E_FORBIDDEN` (HTTP 403 when every call in the batch is refused). |
@@ -101,25 +93,22 @@ Things to know before you rely on a cell:
 
 ## 3. Secrets
 
-The scaffolded Worker reads two secrets:
+For local development, put `PREMIER_RPC_KEY` and `STRIPE_KEY` in the project's ignored `.dev.vars` file, one `NAME=value` per line. The scaffold uses a payment stand-in, so a dummy Stripe value works. Use a private random RPC key and share it only with the server that signs requests. The Worker rejects unsigned calls and all calls without a configured RPC key.
 
-```bash title="terminal"
-cf secret put PREMIER_RPC_KEY   # the key callers sign requests with
-cf secret put STRIPE_KEY        # read by ctx.secret("STRIPE_KEY")
-```
-
-Until `PREMIER_RPC_KEY` is set, the cell rejects every RPC call.
+For the first deploy, prepare a separate file outside the repository with the same two names and fresh values. The example below uses `../my-app.secrets`. Keep the file out of source control.
 
 ## 4. Run and deploy
 
-The scaffolded project's scripts compile the workflow first, then call `cf`:
+The project's scripts run `premier build` before calling `cf`. Run the local server first and test a [signed request](/docs/calling-from-your-app). When ready to publish, sign in to Cloudflare and pass the secrets file to `cf deploy`.
 
 ```bash title="terminal"
-pnpm run dev      # premier compile ... && cf dev
-pnpm run deploy   # premier compile ... && cf deploy
+npm run dev
+# Stop the local server before continuing in this terminal.
+npx cf auth login
+npm run deploy -- --secrets-file ../my-app.secrets
 ```
 
-The repository's tests do not run these two commands.
+To rotate an existing secret, run `npx cf workers secrets update PREMIER_RPC_KEY --type secret_text` and enter the replacement at the prompt.
 
 ## 5. Changing a workflow while executions wait
 
@@ -132,7 +121,7 @@ An execution that is waiting has a stored frame: a program counter and some vari
 - Renaming the event of a `ctx.waitEvent` does not change it. A wait that is already parked keeps the event name it parked with, so an execution in flight still wakes only on the old name.
 - A compiler upgrade can change it too.
 
-**At run time.** Each execution records the hash of the build that started it. When a build with a different hash picks the execution up, the runtime sets it to `BLOCKED` with `PREMIER_E_VERSION_MISMATCH`. Nothing runs and nothing stored changes. The same happens with `PREMIER_E_WORKFLOW_NOT_REGISTERED` when the cell no longer has a workflow of that name. Redeploying a build with the original hash unblocks it; the check is made again once per cold start.
+**At run time.** Each execution records the hash of the build that started it. If no registered version matches and no compatible upgrade is available, the runtime can mark the execution `BLOCKED` with `PREMIER_E_VERSION_MISMATCH`. A missing workflow produces `PREMIER_E_WORKFLOW_NOT_REGISTERED`. Registering the original version makes it possible to resume on the next cold start.
 
 **Before you deploy.** Keep the previous version of the source file, and compare:
 
@@ -160,4 +149,15 @@ export const RefundCell = createPremierCellClass({
 
 Pair `premier inspect <new> --diff <previous>` in CI with `[FlowV1, FlowV2]` registration: in-flight runs drain safely on `FlowV1` while new traffic starts on `FlowV2`. Once all `FlowV1` executions reach a terminal state, drop `FlowV1` in a follow-up deploy. See [Production Operations](/docs/production-operations#4-zero-downtime-deploys--versioning) for the full rollout checklist.
 
-**What does not exist.** There is no automatic state migration from one frame layout to another, and no `types.lock` file in the deploy path. `premier.upgrade` is an inert placeholder in `@premierdev/core`; nothing reads it.
+### Check the contract before deploying
+
+From the directory containing `premier.config.ts`, list every configured cell entry in one invocation. Keep the new lock under version control and the previous release's lock in an independent artifact store.
+
+```bash
+npx premier lock-gen src/refund.cell.ts -o types.lock
+npx premier lock-diff types.lock --diff previous/types.lock --db --security
+```
+
+Enable `typeOracle: { strictLocks: true }` in the config to make `premier build` and `premier doctor` verify integrity and compare the current lock with the configured source entries. For upgrades, restore the last deployed lock to a separate path in CI and set `typeOracle: { strictLocks: true, previousLock: "previous/types.lock" }`. Both commands then run the database and security comparisons and require an automatic upgrade or a declared lens recognized by the classifier. A missing baseline or a path pointing back to the current file fails the check. For a first release, omit `previousLock`.
+
+Older builds may lack type information for live slots. Adding that information can change a replay fingerprint even if the slot name stays the same. Register a synchronous `premier.upgrade` lens in `upgradeLenses` when a transformation is needed. Test an execution started with the old binary before deploying. A lock comparison cannot verify the deployed registration or the lens's business logic. For incompatible control flow, drain older executions or keep a separate compatible deployment. Keep the Durable Object migration history in `premier.do-migrations.lock.json` alongside the project.

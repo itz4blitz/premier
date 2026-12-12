@@ -1,13 +1,11 @@
 # `Premier-CDE` Binary Wire & Checkpoint Codec Specification
 
-> **Status: design document, partly implemented.** See the **Implemented today** line below for the sections `@premierdev/cde` implements. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** checkpoint compression and R2 spillover.
+> **Codec design.** See [the TypeScript codec](../../packages/cde/src/index.ts) and [spillover adapter](../../packages/runtime/src/spillover.ts) for the supported framing, compression and storage paths. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 - **Document Path:** `docs/specs/PREMIER_CDE_WIRE_SPEC.md`
 - **Status:** Normative - Premier v3 Architecture
 - **Scope:** Wire format, checkpoint serialization, R2 spillover framing, and security invariants for `@premierdev/cde` (pure TypeScript, about 5 kB gzip, zero `eval`/`new Function`).
-- **Implemented today:** §1.1, §1.2, §1.4, §2 and the vectors in §5 are what `@premierdev/cde` does and what `packages/cde/test` executes. The compression and spillover pipeline (§1.3, §4), the RFC 8746 typed-array tags and the AES-GCM `SealedRef` layout are design only: nothing in `packages/` performs them yet. §3 describes the designed `Error.cause` coercion; `@premierdev/core` ships a simpler `coerceErrorCause` (`name`, `message`, `code`, `status`, `cause`, `errors`, depth 5).
+- **Current implementation.** The TypeScript codec supports inline encoding, framed compression and bounded decompression. The runtime owns blob storage, scope checks and encryption. Consult the [codec tests](../../packages/cde/test) before relying on a proposed tag layout or error representation.
 - **Normative References:** ADR-0007, ADR-0013, ADR-0015, ADR-0021, RFC 8949 §4.2 (CBOR Core Deterministic Encoding), RFC 8746 (CBOR Typed Arrays), RFC 1951 (Raw DEFLATE), RFC 5869 (HKDF), NIST SP 800-38D (AES-256-GCM).
 
 ---
@@ -54,7 +52,7 @@ The encoder derives every flag from the payload; callers cannot set them.
 
 ### 1.3 Deterministic Threshold & Pipeline Order (ADR-0007 + ADR-0021)
 
-> **Status: design, not implemented.** `@premierdev/cde` `encode` performs step (1) only and always returns an uncompressed inline payload; no shipped code compresses or spills a checkpoint, so the largest checkpoint is the 4 MiB `STORAGE_LOCAL` limit of §2.4. `decode` accepts `FLAG_COMPRESSED_DEFLATE_RAW` when the caller supplies an inflater (§1.4).
+> **Partial.** `encode` returns an uncompressed inline payload. The asynchronous `encodeFramed` and `decodeFramed` paths support compression for local storage. See [hydration admission](../../tests/e2e/runtime/hydration-admission.test.ts) for bounds during reads.
 
 The designed pipeline, in exact order:
 
@@ -247,7 +245,7 @@ Applies to `STORAGE_LOCAL` only. In the wire profiles the encoder writes a value
 | `PREMIER_E_CDE_PROXY_FORBIDDEN` | Encode: a `Proxy` (when the caller supplies `isProxy`). |
 | `PREMIER_E_CDE_SECRET_FORBIDDEN` | Encode: a `Secret` instance anywhere in the value. |
 
-Reserved for the spillover design of §4 (raised by no shipped code): `PREMIER_E_CDE_UNKNOWN_JURISDICTION`, `PREMIER_E_CDE_MISSING_BUCKET_BINDING`, `PREMIER_E_CDE_SPILLOVER_SCOPE_VIOLATION`, `PREMIER_E_CDE_DECRYPT_FAILED`, `PREMIER_E_CDE_SHA256_MISMATCH`.
+The runtime can raise `PREMIER_E_CDE_UNKNOWN_JURISDICTION`, `PREMIER_E_JURISDICTION_BUCKET_MISSING`, `PREMIER_E_CDE_SPILLOVER_SCOPE_VIOLATION`, `PREMIER_E_CDE_DECRYPT_FAILED` and `PREMIER_E_CDE_SHA256_MISMATCH`.
 
 ---
 
@@ -432,7 +430,7 @@ export function coerceErrorCause(
 
 ## 4. R2 Spillover Encryption, Decoupled `blob_id` & Immutable AAD Specification (v4)
 
-> **Status: design, not implemented.** No shipped code writes or reads R2 spillover blobs. The codec's part is limited to the `FLAG_R2_SPILLOVER` / root `Tag 40966` rules of §1.2 and §2.2.
+> **Partial.** [Runtime spillover](../../packages/runtime/src/spillover.ts) reads and writes blobs. The codec validates the envelope. Custom stores must also bound transport reads. The proposed wire layout below still needs independent conformance testing.
 
 Spillover triggers deterministically when `rawCborBytes.byteLength > 4_096` AND (`compressedBytes.byteLength > 524_288` OR `rawCborBytes.byteLength > 4_194_304`).
 
@@ -685,7 +683,7 @@ The **Additional Authenticated Data (`AAD`)** binds **ONLY immutable envelope id
 
 ## 6. Adversarial Fuzz & Security Test Corpus (10 Mandatory Reject Vectors)
 
-CI MUST execute the reject vectors below and assert the exact error code and zero side effects (no prototype mutation, no OOM, no R2 fetch on scope violation). AV-01 to AV-08 run against `@premierdev/cde` in `packages/cde/test/hardening.test.ts`, together with the further reject cases of §2 (non-string keys, non-canonical floats, unsafe integers, bad tag payloads, unknown tags, inconsistent flags). AV-09 and AV-10 belong to the spillover design of §4 and have no shipped code to run against.
+CI should exercise the rejection vectors below and assert the error code and absence of side effects. The codec tests cover invalid keys, floats, integers, tags and flags. Check AV-09 and AV-10 at the runtime storage boundary as well, including whether an invalid scope triggered a blob fetch.
 
 | ID | Attack Vector | Wire Input / Deterministic Construction | Expected Error Code |
 | :--- | :--- | :--- | :--- |

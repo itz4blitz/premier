@@ -253,7 +253,8 @@ impl TypeArena {
     /// Allocate a placeholder slot for a recursive type; MUST be patched before hashing/subtyping.
     pub fn alloc_placeholder(&mut self) -> TypeId {
         let id = TypeId(self.nodes.len() as u32);
-        self.nodes.push(TypeNode::Poison(PoisonReason::CircularAlias));
+        self.nodes
+            .push(TypeNode::Poison(PoisonReason::CircularAlias));
         self.placeholders.insert(id);
         id
     }
@@ -337,12 +338,18 @@ impl TypeArena {
         flat.sort();
         flat.dedup();
         // `true | false` -> `boolean`
-        let has_true = flat
-            .iter()
-            .any(|&id| matches!(self.nodes[id.0 as usize], TypeNode::Literal(LiteralValue::Bool(true))));
-        let has_false = flat
-            .iter()
-            .any(|&id| matches!(self.nodes[id.0 as usize], TypeNode::Literal(LiteralValue::Bool(false))));
+        let has_true = flat.iter().any(|&id| {
+            matches!(
+                self.nodes[id.0 as usize],
+                TypeNode::Literal(LiteralValue::Bool(true))
+            )
+        });
+        let has_false = flat.iter().any(|&id| {
+            matches!(
+                self.nodes[id.0 as usize],
+                TypeNode::Literal(LiteralValue::Bool(false))
+            )
+        });
         if has_true && has_false {
             flat.retain(|&id| {
                 !matches!(
@@ -655,8 +662,10 @@ pub fn canonicalize_stir(arena: &TypeArena, root: TypeId) -> CanonicalStirResult
         for &id in &reachable {
             let cur = class_of[&id];
             let node = arena.get(id);
-            let mut child_classes: Vec<usize> =
-                outgoing_edges(node).into_iter().map(|c| class_of[&c]).collect();
+            let mut child_classes: Vec<usize> = outgoing_edges(node)
+                .into_iter()
+                .map(|c| class_of[&c])
+                .collect();
             if is_unordered_node(node) {
                 child_classes.sort_unstable();
                 child_classes.dedup();
@@ -865,7 +874,10 @@ fn hash_quotient_scc_entry(
 
     while let Some(c) = queue.pop_front() {
         let node = arena.get(rep_of_class[c]);
-        let mut children: Vec<usize> = outgoing_edges(node).into_iter().map(|t| class_of[&t]).collect();
+        let mut children: Vec<usize> = outgoing_edges(node)
+            .into_iter()
+            .map(|t| class_of[&t])
+            .collect();
         if is_unordered_node(node) {
             children.sort_by_key(|&ch| child_sort_key(ch));
             children.dedup();
@@ -928,7 +940,9 @@ fn build_lock_node_json(
         TypeNode::Literal(lit) => match lit {
             LiteralValue::Bool(b) => json!({ "kind": "lit", "valueType": "boolean", "value": b }),
             LiteralValue::String(s) => json!({ "kind": "lit", "valueType": "string", "value": s }),
-            LiteralValue::BigInt(bi) => json!({ "kind": "lit", "valueType": "bigint", "value": bi }),
+            LiteralValue::BigInt(bi) => {
+                json!({ "kind": "lit", "valueType": "bigint", "value": bi })
+            }
             LiteralValue::Number(cf) => {
                 let f = cf.to_f64();
                 if f.fract() == 0.0 && f.abs() <= ((1u64 << 53) - 1) as f64 {
@@ -1013,13 +1027,15 @@ fn build_lock_node_json(
             m.insert("closed".into(), json!(o.exact));
             m.insert("properties".into(), Value::Object(props));
             if let Some(si) = o.string_index {
-                let key_h = emit_node_json(json!({ "kind": "prim", "name": "string" }), registry).to_prefixed_hex();
+                let key_h = emit_node_json(json!({ "kind": "prim", "name": "string" }), registry)
+                    .to_prefixed_hex();
                 m.insert(
                     "indexSignature".into(),
                     json!({ "keyHash": key_h, "valueHash": edge_hex(si), "readonly": false }),
                 );
             } else if let Some(ni) = o.number_index {
-                let key_h = emit_node_json(json!({ "kind": "prim", "name": "number" }), registry).to_prefixed_hex();
+                let key_h = emit_node_json(json!({ "kind": "prim", "name": "number" }), registry)
+                    .to_prefixed_hex();
                 m.insert(
                     "indexSignature".into(),
                     json!({ "keyHash": key_h, "valueHash": edge_hex(ni), "readonly": false }),
@@ -1034,7 +1050,10 @@ fn build_lock_node_json(
             if hashes.len() >= 2 {
                 json!({ "kind": "union", "members": hashes })
             } else if let Some(only) = hashes.first() {
-                registry.get(only).cloned().unwrap_or_else(|| json!({ "kind": "never" }))
+                registry
+                    .get(only)
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "kind": "never" }))
             } else {
                 json!({ "kind": "never" })
             }
@@ -1046,7 +1065,10 @@ fn build_lock_node_json(
             if hashes.len() >= 2 {
                 json!({ "kind": "intersection", "members": hashes })
             } else if let Some(only) = hashes.first() {
-                registry.get(only).cloned().unwrap_or_else(|| json!({ "kind": "unknown" }))
+                registry
+                    .get(only)
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "kind": "unknown" }))
             } else {
                 json!({ "kind": "unknown" })
             }
@@ -1087,7 +1109,9 @@ fn build_lock_node_json(
                 json!({ "kind": "brand", "brandKind": "secret", "tag": "Secret", "underlying": edge_hex(*inner), "serializable": false })
             }
             BrandedType::SecretRef(name) => {
-                let str_hash = emit_node_json(json!({ "kind": "prim", "name": "string" }), registry).to_prefixed_hex();
+                let str_hash =
+                    emit_node_json(json!({ "kind": "prim", "name": "string" }), registry)
+                        .to_prefixed_hex();
                 json!({ "kind": "brand", "brandKind": "secretRef", "tag": name, "underlying": str_hash, "serializable": true })
             }
             BrandedType::Redacted(inner) => {
@@ -1154,7 +1178,10 @@ fn emit_class_node(
     if let Some(pos) = mu_stack.iter().position(|&c| c == class) {
         let var_id = pos as u32;
         let bit = if var_id < 64 { 1u64 << var_id } else { 0 };
-        return (emit_node_json(json!({ "kind": "recVar", "varId": var_id }), registry), bit);
+        return (
+            emit_node_json(json!({ "kind": "recVar", "varId": var_id }), registry),
+            bit,
+        );
     }
 
     let my_var_id = mu_stack.len() as u32;
@@ -1162,15 +1189,13 @@ fn emit_class_node(
     mu_stack.push(class);
 
     let mut free_mask = 0u64;
-    let mut resolve_child = |child_tid: TypeId,
-                             reg: &mut BTreeMap<String, Value>,
-                             stk: &mut Vec<usize>|
-     -> StirHash {
-        let c = class_of[&child_tid];
-        let (h, m) = emit_class_node(arena, class_of, rep_of_class, c, resolved, stk, reg);
-        free_mask |= m;
-        h
-    };
+    let mut resolve_child =
+        |child_tid: TypeId, reg: &mut BTreeMap<String, Value>, stk: &mut Vec<usize>| -> StirHash {
+            let c = class_of[&child_tid];
+            let (h, m) = emit_class_node(arena, class_of, rep_of_class, c, resolved, stk, reg);
+            free_mask |= m;
+            h
+        };
 
     let rep = rep_of_class[class];
     let node = arena.get(rep);
@@ -1178,15 +1203,29 @@ fn emit_class_node(
         TypeNode::Never => emit_node_json(json!({ "kind": "never" }), registry),
         TypeNode::Unknown => emit_node_json(json!({ "kind": "unknown" }), registry),
         TypeNode::Any | TypeNode::Poison(_) => emit_node_json(json!({ "kind": "any" }), registry),
-        TypeNode::Primitive(p) => emit_node_json(json!({ "kind": "prim", "name": p.as_lock_str() }), registry),
+        TypeNode::Primitive(p) => {
+            emit_node_json(json!({ "kind": "prim", "name": p.as_lock_str() }), registry)
+        }
         TypeNode::Literal(lit) => match lit {
-            LiteralValue::Bool(b) => emit_node_json(json!({ "kind": "lit", "valueType": "boolean", "value": b }), registry),
-            LiteralValue::String(s) => emit_node_json(json!({ "kind": "lit", "valueType": "string", "value": s }), registry),
-            LiteralValue::BigInt(bi) => emit_node_json(json!({ "kind": "lit", "valueType": "bigint", "value": bi }), registry),
+            LiteralValue::Bool(b) => emit_node_json(
+                json!({ "kind": "lit", "valueType": "boolean", "value": b }),
+                registry,
+            ),
+            LiteralValue::String(s) => emit_node_json(
+                json!({ "kind": "lit", "valueType": "string", "value": s }),
+                registry,
+            ),
+            LiteralValue::BigInt(bi) => emit_node_json(
+                json!({ "kind": "lit", "valueType": "bigint", "value": bi }),
+                registry,
+            ),
             LiteralValue::Number(cf) => {
                 let f = cf.to_f64();
                 if f.fract() == 0.0 && f.abs() <= ((1u64 << 53) - 1) as f64 {
-                    emit_node_json(json!({ "kind": "lit", "valueType": "number", "value": f as i64 }), registry)
+                    emit_node_json(
+                        json!({ "kind": "lit", "valueType": "number", "value": f as i64 }),
+                        registry,
+                    )
                 } else {
                     // P1-4: fail closed on non-integer / >2^53 numeric literals rather than silently widening to `number`!
                     emit_node_json(json!({ "kind": "any" }), registry)
@@ -1279,14 +1318,16 @@ fn emit_class_node(
             m.insert("closed".into(), json!(o.exact));
             m.insert("properties".into(), Value::Object(props));
             if let Some(si) = o.string_index {
-                let key_h = emit_node_json(json!({ "kind": "prim", "name": "string" }), registry).to_prefixed_hex();
+                let key_h = emit_node_json(json!({ "kind": "prim", "name": "string" }), registry)
+                    .to_prefixed_hex();
                 let val_h = resolve_child(si, registry, mu_stack).to_prefixed_hex();
                 m.insert(
                     "indexSignature".into(),
                     json!({ "keyHash": key_h, "valueHash": val_h, "readonly": false }),
                 );
             } else if let Some(ni) = o.number_index {
-                let key_h = emit_node_json(json!({ "kind": "prim", "name": "number" }), registry).to_prefixed_hex();
+                let key_h = emit_node_json(json!({ "kind": "prim", "name": "number" }), registry)
+                    .to_prefixed_hex();
                 let val_h = resolve_child(ni, registry, mu_stack).to_prefixed_hex();
                 m.insert(
                     "indexSignature".into(),
@@ -1306,7 +1347,10 @@ fn emit_class_node(
                 0 => emit_node_json(json!({ "kind": "never" }), registry),
                 1 => member_hashes[0],
                 _ => {
-                    let hashes: Vec<String> = member_hashes.iter().map(StirHash::to_prefixed_hex).collect();
+                    let hashes: Vec<String> = member_hashes
+                        .iter()
+                        .map(StirHash::to_prefixed_hex)
+                        .collect();
                     emit_node_json(json!({ "kind": "union", "members": hashes }), registry)
                 }
             }
@@ -1322,8 +1366,14 @@ fn emit_class_node(
                 0 => emit_node_json(json!({ "kind": "unknown" }), registry),
                 1 => member_hashes[0],
                 _ => {
-                    let hashes: Vec<String> = member_hashes.iter().map(StirHash::to_prefixed_hex).collect();
-                    emit_node_json(json!({ "kind": "intersection", "members": hashes }), registry)
+                    let hashes: Vec<String> = member_hashes
+                        .iter()
+                        .map(StirHash::to_prefixed_hex)
+                        .collect();
+                    emit_node_json(
+                        json!({ "kind": "intersection", "members": hashes }),
+                        registry,
+                    )
                 }
             }
         }
@@ -1374,7 +1424,9 @@ fn emit_class_node(
                     json!({ "kind": "brand", "brandKind": "secret", "tag": "Secret", "underlying": h, "serializable": false })
                 }
                 BrandedType::SecretRef(name) => {
-                    let str_hash = emit_node_json(json!({ "kind": "prim", "name": "string" }), registry).to_prefixed_hex();
+                    let str_hash =
+                        emit_node_json(json!({ "kind": "prim", "name": "string" }), registry)
+                            .to_prefixed_hex();
                     json!({ "kind": "brand", "brandKind": "secretRef", "tag": name, "underlying": str_hash, "serializable": true })
                 }
                 BrandedType::Redacted(inner) => {
@@ -1488,16 +1540,26 @@ pub fn gc_stir_registry_multi(
 // Import `types.lock` v1 `types` Registry back into `TypeArena` (including `mu`/`recVar`)
 // ============================================================================
 
+type ScopedTypeMemo = HashMap<(String, Vec<(u32, TypeId)>), TypeId>;
+
 pub fn import_lock_types_registry(
     types_obj: &Map<String, Value>,
     arena: &mut TypeArena,
 ) -> HashMap<String, TypeId> {
     let mut memo: HashMap<String, TypeId> = HashMap::new();
-    let mut scoped_memo: HashMap<(String, Vec<(u32, TypeId)>), TypeId> = HashMap::new();
+    let mut scoped_memo = ScopedTypeMemo::new();
     let mut env: HashMap<u32, TypeId> = HashMap::new();
     let mut in_progress: HashSet<String> = HashSet::new();
     for hash in types_obj.keys() {
-        import_one(hash, types_obj, arena, &mut memo, &mut scoped_memo, &mut env, &mut in_progress);
+        import_one(
+            hash,
+            types_obj,
+            arena,
+            &mut memo,
+            &mut scoped_memo,
+            &mut env,
+            &mut in_progress,
+        );
     }
     memo
 }
@@ -1507,7 +1569,7 @@ fn import_one(
     types_obj: &Map<String, Value>,
     arena: &mut TypeArena,
     memo: &mut HashMap<String, TypeId>,
-    scoped_memo: &mut HashMap<(String, Vec<(u32, TypeId)>), TypeId>,
+    scoped_memo: &mut ScopedTypeMemo,
     env: &mut HashMap<u32, TypeId>,
     in_progress: &mut HashSet<String>,
 ) -> TypeId {
@@ -1543,9 +1605,16 @@ fn import_one(
     let pre_placeholder = if env.is_empty()
         && matches!(
             kind,
-            "obj" | "array" | "tuple" | "union" | "intersection" | "fn" | "promise" | "brand" | "builtin"
-        )
-    {
+            "obj"
+                | "array"
+                | "tuple"
+                | "union"
+                | "intersection"
+                | "fn"
+                | "promise"
+                | "brand"
+                | "builtin"
+        ) {
         let ph = arena.alloc_placeholder();
         memo.insert(hash.to_owned(), ph);
         Some(ph)
@@ -1578,10 +1647,16 @@ fn import_one(
                     )))
                 }
                 "bigint" => arena.intern(TypeNode::Literal(LiteralValue::BigInt(
-                    val.get("value").and_then(Value::as_str).unwrap_or("0").into(),
+                    val.get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or("0")
+                        .into(),
                 ))),
                 _ => arena.intern(TypeNode::Literal(LiteralValue::String(
-                    val.get("value").and_then(Value::as_str).unwrap_or("").into(),
+                    val.get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .into(),
                 ))),
             }
         }
@@ -1599,12 +1674,16 @@ fn import_one(
                     let k = args
                         .and_then(|a| a.first())
                         .and_then(Value::as_str)
-                        .map(|h| import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress))
+                        .map(|h| {
+                            import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress)
+                        })
                         .unwrap_or_else(|| arena.unknown());
                     let v = args
                         .and_then(|a| a.get(1))
                         .and_then(Value::as_str)
-                        .map(|h| import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress))
+                        .map(|h| {
+                            import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress)
+                        })
                         .unwrap_or_else(|| arena.unknown());
                     BuiltinType::Map { key: k, value: v }
                 }
@@ -1612,7 +1691,9 @@ fn import_one(
                     let e = args
                         .and_then(|a| a.first())
                         .and_then(Value::as_str)
-                        .map(|h| import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress))
+                        .map(|h| {
+                            import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress)
+                        })
                         .unwrap_or_else(|| arena.unknown());
                     BuiltinType::Set { elem: e }
                 }
@@ -1626,11 +1707,17 @@ fn import_one(
                 .and_then(Value::as_str)
                 .map(|h| import_one(h, types_obj, arena, memo, scoped_memo, env, in_progress))
                 .unwrap_or_else(|| arena.unknown());
-            let readonly = val.get("readonly").and_then(Value::as_bool).unwrap_or(false);
+            let readonly = val
+                .get("readonly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             arena.intern(TypeNode::Array { elem, readonly })
         }
         "tuple" => {
-            let readonly = val.get("readonly").and_then(Value::as_bool).unwrap_or(false);
+            let readonly = val
+                .get("readonly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut prefix = Vec::new();
             let mut rest = None;
             let mut suffix = Vec::new();
@@ -1638,13 +1725,17 @@ fn import_one(
                 for item in arr {
                     let th = item.get("typeHash").and_then(Value::as_str).unwrap_or("");
                     let ty = import_one(th, types_obj, arena, memo, scoped_memo, env, in_progress);
-                    if item.get("rest").and_then(Value::as_bool).unwrap_or(false) && rest.is_none() {
+                    if item.get("rest").and_then(Value::as_bool).unwrap_or(false) && rest.is_none()
+                    {
                         rest = Some(ty);
                     } else {
                         let elem = TupleElem {
                             label: item.get("label").and_then(Value::as_str).map(Into::into),
                             ty,
-                            optional: item.get("optional").and_then(Value::as_bool).unwrap_or(false),
+                            optional: item
+                                .get("optional")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                         };
                         if rest.is_some() {
                             suffix.push(elem);
@@ -1668,8 +1759,14 @@ fn import_one(
                 for (name, pval) in pmap {
                     let th = pval.get("typeHash").and_then(Value::as_str).unwrap_or("");
                     let ty = import_one(th, types_obj, arena, memo, scoped_memo, env, in_progress);
-                    let optional = pval.get("optional").and_then(Value::as_bool).unwrap_or(false);
-                    let readonly = pval.get("readonly").and_then(Value::as_bool).unwrap_or(false);
+                    let optional = pval
+                        .get("optional")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let readonly = pval
+                        .get("readonly")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     props.push(PropSpec {
                         name: name.as_str().into(),
                         ty,
@@ -1742,7 +1839,10 @@ fn import_one(
                         params.push(ParamSpec {
                             name: item.get("name").and_then(Value::as_str).map(Into::into),
                             ty,
-                            optional: item.get("optional").and_then(Value::as_bool).unwrap_or(false),
+                            optional: item
+                                .get("optional")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                         });
                     }
                 }
@@ -1771,7 +1871,10 @@ fn import_one(
             arena.intern(TypeNode::Promise(resolved))
         }
         "brand" => {
-            let bk = val.get("brandKind").and_then(Value::as_str).unwrap_or("nominal");
+            let bk = val
+                .get("brandKind")
+                .and_then(Value::as_str)
+                .unwrap_or("nominal");
             let tag = val.get("tag").and_then(Value::as_str).unwrap_or("Brand");
             let underlying = val
                 .get("underlying")
@@ -1819,7 +1922,15 @@ fn import_one(
             let body_h = val.get("body").and_then(Value::as_str).unwrap_or("");
             let placeholder = arena.alloc_placeholder();
             let prev = env.insert(var_id, placeholder);
-            let body_tid = import_one(body_h, types_obj, arena, memo, scoped_memo, env, in_progress);
+            let body_tid = import_one(
+                body_h,
+                types_obj,
+                arena,
+                memo,
+                scoped_memo,
+                env,
+                in_progress,
+            );
             if let Some(p) = prev {
                 env.insert(var_id, p);
             } else {
@@ -1916,7 +2027,9 @@ impl<'a> SubtypeCtx<'a> {
             }
             (TypeNode::Any, _) | (_, TypeNode::Any) => {
                 if self.mode == SubtypeMode::LockStrict {
-                    return Err(SubtypeError::Poisoned("Any is forbidden in LockStrict mode".into()));
+                    return Err(SubtypeError::Poisoned(
+                        "Any is forbidden in LockStrict mode".into(),
+                    ));
                 }
                 return Ok((true, false));
             }
@@ -2044,9 +2157,10 @@ impl<'a> SubtypeCtx<'a> {
         }
 
         match (na, nb) {
-            (TypeNode::Primitive(pa), TypeNode::Primitive(pb)) => {
-                Ok((pa == pb || (*pa == PrimitiveKind::Undefined && *pb == PrimitiveKind::Void), false))
-            }
+            (TypeNode::Primitive(pa), TypeNode::Primitive(pb)) => Ok((
+                pa == pb || (*pa == PrimitiveKind::Undefined && *pb == PrimitiveKind::Void),
+                false,
+            )),
             (TypeNode::Literal(la), TypeNode::Literal(lb)) => Ok((la == lb, false)),
             (TypeNode::Literal(l), TypeNode::Primitive(p)) => Ok((
                 matches!(
@@ -2059,7 +2173,10 @@ impl<'a> SubtypeCtx<'a> {
                 false,
             )),
             (TypeNode::Builtin(ba), TypeNode::Builtin(bb)) => match (ba, bb) {
-                (BuiltinType::Map { key: ka, value: va }, BuiltinType::Map { key: kb, value: vb }) => {
+                (
+                    BuiltinType::Map { key: ka, value: va },
+                    BuiltinType::Map { key: kb, value: vb },
+                ) => {
                     let (ok1, c1) = self.check(*ka, *kb)?;
                     if !ok1 {
                         return Ok((false, c1));
@@ -2067,12 +2184,20 @@ impl<'a> SubtypeCtx<'a> {
                     let (ok2, c2) = self.check(*va, *vb)?;
                     Ok((ok2, c1 || c2))
                 }
-                (BuiltinType::Set { elem: ea }, BuiltinType::Set { elem: eb }) => self.check(*ea, *eb),
+                (BuiltinType::Set { elem: ea }, BuiltinType::Set { elem: eb }) => {
+                    self.check(*ea, *eb)
+                }
                 _ => Ok((ba == bb, false)),
             },
             (
-                TypeNode::Array { elem: ea, readonly: ra },
-                TypeNode::Array { elem: eb, readonly: rb },
+                TypeNode::Array {
+                    elem: ea,
+                    readonly: ra,
+                },
+                TypeNode::Array {
+                    elem: eb,
+                    readonly: rb,
+                },
             ) => {
                 // Mutable array cannot widen to readonly? No: mutable T[] <: readonly T[]; readonly T[] </: T[]!
                 if *ra && !*rb {
@@ -2084,7 +2209,11 @@ impl<'a> SubtypeCtx<'a> {
                 if ta.readonly && !tb.readonly {
                     return Ok((false, false));
                 }
-                if ta.rest.is_none() && tb.rest.is_none() && ta.suffix.is_empty() && tb.suffix.is_empty() {
+                if ta.rest.is_none()
+                    && tb.rest.is_none()
+                    && ta.suffix.is_empty()
+                    && tb.suffix.is_empty()
+                {
                     if ta.prefix.len() > tb.prefix.len() {
                         return Ok((false, false));
                     }
@@ -2143,7 +2272,9 @@ impl<'a> SubtypeCtx<'a> {
                         }
                     }
                     if (oa.string_index.is_some() && ob.string_index.is_none())
-                        || (oa.number_index.is_some() && ob.number_index.is_none() && ob.string_index.is_none())
+                        || (oa.number_index.is_some()
+                            && ob.number_index.is_none()
+                            && ob.string_index.is_none())
                     {
                         return Ok((false, false));
                     }
@@ -2211,10 +2342,11 @@ impl<'a> SubtypeCtx<'a> {
                         _ => rest,
                     }
                 };
-                if fa.params.len() > fb.params.len() && fb.rest_param.is_none() {
-                    if fa.params[fb.params.len()..].iter().any(|p| !p.optional) {
-                        return Ok((false, false));
-                    }
+                if fa.params.len() > fb.params.len()
+                    && fb.rest_param.is_none()
+                    && fa.params[fb.params.len()..].iter().any(|p| !p.optional)
+                {
+                    return Ok((false, false));
                 }
                 let mut any_cycle = false;
                 let common = fa.params.len().min(fb.params.len());
@@ -2287,8 +2419,14 @@ impl<'a> SubtypeCtx<'a> {
                     Ok((ok2, c1 || c2))
                 }
                 (
-                    BrandedType::RegisteredError { tag: ta, payload: pa },
-                    BrandedType::RegisteredError { tag: tb, payload: pb },
+                    BrandedType::RegisteredError {
+                        tag: ta,
+                        payload: pa,
+                    },
+                    BrandedType::RegisteredError {
+                        tag: tb,
+                        payload: pb,
+                    },
                 ) => {
                     if ta != tb {
                         return Ok((false, false));
@@ -2296,8 +2434,14 @@ impl<'a> SubtypeCtx<'a> {
                     self.check(*pa, *pb)
                 }
                 (
-                    BrandedType::Nominal { brand_id: bia, inner: ia },
-                    BrandedType::Nominal { brand_id: bib, inner: ib },
+                    BrandedType::Nominal {
+                        brand_id: bia,
+                        inner: ia,
+                    },
+                    BrandedType::Nominal {
+                        brand_id: bib,
+                        inner: ib,
+                    },
                 ) => {
                     if bia != bib {
                         return Ok((false, false));
@@ -2343,10 +2487,11 @@ pub fn is_subtype(
     arena: &TypeArena,
     mode: SubtypeMode,
 ) -> Result<bool, SubtypeError> {
-    if mode == SubtypeMode::LockStrict {
-        if let Some(why) = contains_any_or_poison(a, arena).or_else(|| contains_any_or_poison(b, arena)) {
-            return Err(SubtypeError::Poisoned(why));
-        }
+    if mode == SubtypeMode::LockStrict
+        && let Some(why) =
+            contains_any_or_poison(a, arena).or_else(|| contains_any_or_poison(b, arena))
+    {
+        return Err(SubtypeError::Poisoned(why));
     }
     let mut ctx = SubtypeCtx::new(arena, mode);
     let (holds, _) = ctx.check(a, b)?;
@@ -2394,16 +2539,17 @@ fn check_kind_rec(
     };
     let fail = |reason: &str| {
         Err(KindViolation {
-            path: if path.is_empty() { "<root>".into() } else { path.to_owned() },
+            path: if path.is_empty() {
+                "<root>".into()
+            } else {
+                path.to_owned()
+            },
             reason: reason.to_owned(),
         })
     };
 
     match arena.get(ty) {
-        TypeNode::Never
-        | TypeNode::Unknown
-        | TypeNode::Any
-        | TypeNode::Literal(_) => Ok(()),
+        TypeNode::Never | TypeNode::Unknown | TypeNode::Any | TypeNode::Literal(_) => Ok(()),
         TypeNode::Poison(r) => fail(&format!("unresolved/poisoned type ({r:?})")),
         TypeNode::Primitive(PrimitiveKind::Symbol) => fail("symbol is not serializable"),
         TypeNode::Primitive(_) => Ok(()),
@@ -2412,7 +2558,9 @@ fn check_kind_rec(
                 check_kind_rec(*key, arena, wire, &at("<mapKey>"), visited)?;
                 check_kind_rec(*value, arena, wire, &at("<mapValue>"), visited)
             }
-            BuiltinType::Set { elem } => check_kind_rec(*elem, arena, wire, &at("<setElem>"), visited),
+            BuiltinType::Set { elem } => {
+                check_kind_rec(*elem, arena, wire, &at("<setElem>"), visited)
+            }
             _ => Ok(()),
         },
         TypeNode::Array { elem, .. } => check_kind_rec(*elem, arena, wire, &at("[0]"), visited),
@@ -2456,7 +2604,9 @@ fn check_kind_rec(
             }
         }
         TypeNode::Brand(b) => match b {
-            BrandedType::Secret(_) => fail("Secret<T> cannot cross suspension points or wire boundaries"),
+            BrandedType::Secret(_) => {
+                fail("Secret<T> cannot cross suspension points or wire boundaries")
+            }
             BrandedType::SecretRef(_) => Ok(()),
             BrandedType::Redacted(inner) => {
                 if wire {
@@ -2483,7 +2633,9 @@ fn check_kind_rec(
             BrandedType::RegisteredError { payload, .. } => {
                 check_kind_rec(*payload, arena, wire, path, visited)
             }
-            BrandedType::Nominal { inner, .. } => check_kind_rec(*inner, arena, wire, path, visited),
+            BrandedType::Nominal { inner, .. } => {
+                check_kind_rec(*inner, arena, wire, path, visited)
+            }
         },
         TypeNode::TypeParam(tp) => {
             if let Some(c) = tp.constraint {

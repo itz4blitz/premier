@@ -275,13 +275,13 @@ export async function createTestRuntime({
     /** Drops the runtime and resumes, from storage, every execution that had work left, not only the one passed. */
     async simulateEviction(_handle?: Pick<WorkflowHandle, "executionId">): Promise<void> {
       // A cold start has the compiled modules and what was passed at construction, nothing the old runtime held in memory.
-      const savedWorkflows = new Map(cellRuntime.workflows);
+      const savedWorkflows = cellRuntime.registeredVersions();
       const savedLenses = [...cellRuntime.upgradeLenses];
       const armed = cellRuntime.crashHooks;
       isolate.kill();
       isolate = isolateView(storage);
       cellRuntime = new PremierCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
-      for (const wf of savedWorkflows.values()) cellRuntime.register(wf);
+      for (const wf of savedWorkflows) cellRuntime.registerVersion(wf);
       // Restore lenses that were registered imperatively (skip those already supplied via passThrough.upgradeLenses).
       const initialCount = passThrough.upgradeLenses?.length ?? 0;
       for (let i = initialCount; i < savedLenses.length; i++) {

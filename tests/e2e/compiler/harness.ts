@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runCompiler, type CompilerEnvelope } from "../../../packages/cli/src/index.ts";
@@ -28,6 +29,10 @@ export interface RunOpts {
   files?: Record<string, string>;
   /** Which export to run natively (default: the first durable export). */
   exportName?: string;
+  /** Observe module-local instrumentation on the native side of a differential run. */
+  onNativeLoad?: (module: Record<string, unknown>) => void;
+  /** Import-free differential programs can run without creating two temp directories per seed. */
+  standalone?: boolean;
 }
 
 export type Outcome = { ok: true; value: unknown; steps: string[] } | { ok: false; error: string; steps: string[] };
@@ -43,6 +48,12 @@ function writeModule(tsSource: string, files: Record<string, string> = {}): stri
   const srcPath = path.join(dir, "source.ts");
   fs.writeFileSync(srcPath, tsSource, "utf8");
   return srcPath;
+}
+
+/** Import-free fuzz modules only. Use the same Node type erasure as disk-backed tests. */
+export async function loadBatchModule(code: string): Promise<Record<string, CompiledWorkflow>> {
+  const js = stripTypeScriptTypes(code, { mode: "strip" });
+  return import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 }
 
 /**
@@ -127,7 +138,10 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
 
 /** Run the same source as plain JavaScript: `ctx.step` calls the callback and records the label. */
 export async function runNative(tsSource: string, input: unknown, opts: RunOpts = {}): Promise<Outcome> {
-  const mod = (await import(pathToFileURL(writeModule(tsSource, opts.files)).href)) as Record<string, unknown>;
+  const mod = (opts.standalone
+    ? await loadBatchModule(tsSource)
+    : await import(pathToFileURL(writeModule(tsSource, opts.files)).href)) as Record<string, unknown>;
+  opts.onNativeLoad?.(mod);
   const handlerOf = (v: unknown) => (typeof v === "function" ? v : (v as { handler?: unknown } | null)?.handler);
   const handler = handlerOf(opts.exportName ? mod[opts.exportName] : Object.values(mod).find((v) => typeof handlerOf(v) === "function"));
   assert.equal(typeof handler, "function", "source has no durable export to run natively");

@@ -19,7 +19,7 @@ Set `lifecycleEvents: "all"` on `createPremierCellClass` so turns, steps, retrie
 import { context, propagation, trace, metrics } from "@opentelemetry/api";
 import { createPremierCellClass } from "@premierdev/runtime";
 import { createOtelLifecycleObserver } from "@premierdev/runtime/otel";
-import { RefundAgent } from "./generated/refund.compiled.ts";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
 
 const otelObserver = createOtelLifecycleObserver({
   tracer: trace.getTracer("premier-refund-cell"),
@@ -168,6 +168,18 @@ export default createPremierWorkerHandler({
 
 - `authorize` runs **per call** in a batch after signature verification and before execution or idempotency replay. Returning anything other than `true` (or throwing) rejects that call with `PREMIER_E_FORBIDDEN` (HTTP `403` if every call in the batch is rejected).
 - Never enable `enableAdminMethods: true` without `authorize` — `premier.list` and `premier.inspect` return every execution's state in the cell.
+
+### Cold starts and point-in-time restore
+
+To enable the registry check, supply `tenantKeyRegistry` to `createPremierCellClass`. Pass a client implementing `TenantKeyRegistryClient` from `@premierdev/runtime/dr` or a factory receiving the environment and cell identity. Keep the registry in the tenant's jurisdiction and outside the cell's restore domain. Provision the tenant before enabling the check. Configure `tenantId` explicitly when it differs from the cell ID.
+
+- A registry read or restore acknowledgement has a five-second deadline by default. Set `registryTimeoutMs` to change it. An unavailable registry returns a retryable 503. Shredding and shredded tenants receive 410.
+- Record the restore intent with the pre-restore epoch **before** restoring storage. Reconstruct the cell and check its mode. During `RESTORED_PAUSED`, pending outbox work is quarantined and new requests are refused. Acknowledging the restore records the fence. The operator still needs to reconcile external effects before resuming.
+- Confirm the deployment actually supplies the registry and protects the management endpoints. The registry check alone cannot encrypt all stored values, erase independent backups or prove that a provider has discarded data.
+
+### Usage export
+
+Set `metering: {}` on a global cell to enable usage aggregation. Regional deployments need a jurisdiction-specific endpoint. Handle outbox events for `premier.metering.usage` and deduplicate by their idempotency key. A confirmed positive AI cost is recorded with settlement. An unpriced reservation contributes no confirmed charge. SQL counters require explicit measurements. Reconcile historical exports independently before switching billing systems.
 
 ## 3. Scaling, Sharding, Spillover & Retention
 

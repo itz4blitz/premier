@@ -1657,7 +1657,9 @@ impl<'a> Tier1Visitor<'a> {
         let mut has_supervisor_opts = false;
         let mut cb_expr: Option<&Expression<'_>> = None;
         for arg in &call.arguments {
-            let Some(expr) = arg.as_expression() else { continue };
+            let Some(expr) = arg.as_expression() else {
+                continue;
+            };
             let inner = Self::unwrap_expr(expr);
             match inner {
                 Expression::ObjectExpression(obj) => {
@@ -1754,7 +1756,9 @@ impl<'a> Tier1Visitor<'a> {
                 )
             {
                 using_spans.push(vd.span);
-            } else if !using_spans.is_empty() && self.direct_body_contains_ctx_await(|f| f.visit_statement(stmt)) {
+            } else if !using_spans.is_empty()
+                && self.direct_body_contains_ctx_await(|f| f.visit_statement(stmt))
+            {
                 for sp in using_spans.drain(..) {
                     self.push_error(
                         "PREMIER_E230",
@@ -1785,7 +1789,10 @@ fn step_uses_idempotency_key_or_flag(call: &CallExpression<'_>) -> bool {
             }
             walk::walk_static_member_expression(self, m);
         }
-        fn visit_computed_member_expression(&mut self, m: &oxc_ast::ast::ComputedMemberExpression<'v>) {
+        fn visit_computed_member_expression(
+            &mut self,
+            m: &oxc_ast::ast::ComputedMemberExpression<'v>,
+        ) {
             if let Expression::StringLiteral(s) = m.expression.get_inner_expression()
                 && s.value.as_str() == Some("idempotencyKey")
                 && let Expression::Identifier(id) = m.object.get_inner_expression()
@@ -1801,7 +1808,10 @@ fn step_uses_idempotency_key_or_flag(call: &CallExpression<'_>) -> bool {
                 && let Expression::Identifier(id) = init.get_inner_expression()
                 && self.step_param_name.as_deref() == Some(id.name.as_str())
                 && let BindingPattern::ObjectPattern(obj) = &d.id
-                && obj.properties.iter().any(|p| p.key.is_specific_static_name("idempotencyKey"))
+                && obj
+                    .properties
+                    .iter()
+                    .any(|p| p.key.is_specific_static_name("idempotencyKey"))
             {
                 self.found = true;
                 return;
@@ -1809,8 +1819,13 @@ fn step_uses_idempotency_key_or_flag(call: &CallExpression<'_>) -> bool {
             walk::walk_variable_declarator(self, d);
         }
     }
-    fn check_cb(params: &oxc_ast::ast::FormalParameters<'_>, walk_body: impl FnOnce(&mut IdempFinder)) -> bool {
-        let Some(first) = params.items.first() else { return false };
+    fn check_cb(
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        walk_body: impl FnOnce(&mut IdempFinder),
+    ) -> bool {
+        let Some(first) = params.items.first() else {
+            return false;
+        };
         match &first.pattern {
             BindingPattern::ObjectPattern(obj) => obj
                 .properties
@@ -1853,7 +1868,9 @@ fn step_uses_idempotency_key_or_flag(call: &CallExpression<'_>) -> bool {
                             if op.key.is_specific_static_name("run") {
                                 match op.value.get_inner_expression() {
                                     Expression::ArrowFunctionExpression(a) => {
-                                        if check_cb(&a.params, |f| f.visit_arrow_function_body(&a.body)) {
+                                        if check_cb(&a.params, |f| {
+                                            f.visit_arrow_function_body(&a.body)
+                                        }) {
                                             return true;
                                         }
                                     }
@@ -1868,7 +1885,9 @@ fn step_uses_idempotency_key_or_flag(call: &CallExpression<'_>) -> bool {
                                 }
                             }
                         }
-                        ObjectPropertyKind::MethodProperty(m) if m.key.is_specific_static_name("run") => {
+                        ObjectPropertyKind::MethodProperty(m)
+                            if m.key.is_specific_static_name("run") =>
+                        {
                             if let Some(b) = &m.value.body
                                 && check_cb(&m.value.params, |f| f.visit_function_body(b))
                             {
@@ -2068,7 +2087,10 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             && let Expression::StaticMemberExpression(m) = Self::unwrap_expr(&call.callee)
             && matches!(Self::unwrap_expr(&m.object), Expression::Identifier(id) if self.ctx.is_ctx(id))
             && (DURABLE_CTX_OPS.contains(&m.property.name.as_str())
-                || matches!(m.property.name.as_str(), "onRollback" | "uuid" | "random" | "secret"))
+                || matches!(
+                    m.property.name.as_str(),
+                    "onRollback" | "uuid" | "random" | "secret"
+                ))
         {
             self.push_error(
                 "PREMIER_E102",

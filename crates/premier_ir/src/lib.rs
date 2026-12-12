@@ -3,6 +3,7 @@
 //! edges, laminar `EX_TABLE`, `PC_MAP` source provenance, structural replay-plan hashing, and
 //! mandatory `verify_ir` invariant checker (`ADR-0005`, `ADR-0018`).
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use oxc_allocator::Allocator;
@@ -17,6 +18,9 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
+use premier_analyzer::{
+    PremierTypeIR, PremierTypeId, StorableBuiltinKind, TypeIrArena, TypeOracle, WireOpaqueKind,
+};
 use premier_oxc::{
     DURABLE_CTX_OPS, DURABLE_FREE_OPS, DiagnosticSeverity, LineCol, LineIndex, OpCtx,
     PremierDiagnostic, durable_call_name, durable_ctx, durable_op_name, is_premier_durable_call,
@@ -211,6 +215,10 @@ pub struct CfgFunction {
     /// Slots held as `{ v }` cells in a stored frame (sorted).
     #[serde(default)]
     pub cell_slots: Vec<String>,
+    /// Primitive STIR names or structural fingerprints of values read back from
+    /// a suspended frame, keyed by lowered slot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slot_types: BTreeMap<String, String>,
     /// Type aliases and interfaces declared in the handler, emitted in a scope around the whole
     /// compiled object (`step` and `compensations`) so the code that names them still type-checks.
     #[serde(default)]
@@ -489,6 +497,16 @@ pub fn compare_replay_compatibility(old: &CfgFunction, new: &CfgFunction) -> Rep
             "input slot changed: was {:?}, now {:?}",
             old.param_input, new.param_input
         ));
+    }
+    for (slot, ty) in &old.slot_types {
+        if new.slot_types.get(slot) != Some(ty) {
+            changes.push(format!("stored type of slot `{slot}` changed"));
+        }
+    }
+    for slot in new.slot_types.keys() {
+        if !old.slot_types.contains_key(slot) {
+            changes.push(format!("stored type of slot `{slot}` is now known"));
+        }
     }
     if serde_json::to_string(&old.ex_table).unwrap()
         != serde_json::to_string(&new.ex_table).unwrap()
@@ -904,16 +922,7 @@ fn lower_durable_decl(
         }
         Err(Some((span, why))) => return refuse(span, &why),
     };
-    let mut builder = CfgBuilder::new(
-        cx.file_path,
-        cx.oracle,
-        cx.source,
-        cx.scoping,
-        cx.line_index,
-        export_id.name.as_str().to_owned(),
-        durable_name,
-        op_ctx,
-    );
+    let mut builder = CfgBuilder::new(cx, export_id.name.as_str().to_owned(), durable_name, op_ctx);
     builder.diagnostics.extend(config_schema_diags);
     builder.non_storable = premier_analyzer::non_storable_bindings_with_oracle(
         Some(cx.file_path),
@@ -2268,17 +2277,17 @@ impl<'a> Visit<'a> for BranchOpFinder<'_> {
                     ) =>
                 {
                     match arg {
-                    Argument::StringLiteral(s) => {
-                        serde_json::to_string(s.value.as_str().unwrap_or("")).unwrap()
-                    }
-                    Argument::TemplateLiteral(t) if t.expressions.is_empty() => t
-                        .quasis
-                        .first()
-                        .and_then(|q| q.value.cooked)
-                        .and_then(|s| s.as_str())
-                        .map(|s| serde_json::to_string(s).unwrap())
-                        .unwrap_or_else(|| arg.span().source_text(self.source).to_owned()),
-                    _ => arg.span().source_text(self.source).to_owned(),
+                        Argument::StringLiteral(s) => {
+                            serde_json::to_string(s.value.as_str().unwrap_or("")).unwrap()
+                        }
+                        Argument::TemplateLiteral(t) if t.expressions.is_empty() => t
+                            .quasis
+                            .first()
+                            .and_then(|q| q.value.cooked)
+                            .and_then(|s| s.as_str())
+                            .map(|s| serde_json::to_string(s).unwrap())
+                            .unwrap_or_else(|| arg.span().source_text(self.source).to_owned()),
+                        _ => arg.span().source_text(self.source).to_owned(),
                     }
                 }
                 _ => String::new(),
@@ -2550,6 +2559,78 @@ struct FinallyExit {
     bump_loop: bool,
 }
 
+/// Project-local type IDs change when an unrelated module is opened. Number the
+/// reachable graph from the binding instead. Each node is visited once, even for
+/// cyclic aliases. The digest deliberately contains no filenames or source spans.
+fn slot_type_fingerprint(arena: &TypeIrArena, root: PremierTypeId) -> Option<String> {
+    match arena.get(root) {
+        PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_)) => return None,
+        PremierTypeIR::Boolean => return Some("boolean".into()),
+        PremierTypeIR::Number => return Some("number".into()),
+        PremierTypeIR::String => return Some("string".into()),
+        PremierTypeIR::BigInt => return Some("bigint".into()),
+        PremierTypeIR::Null => return Some("null".into()),
+        PremierTypeIR::Undefined => return Some("undefined".into()),
+        _ => {}
+    }
+    let mut ids = FxHashMap::default();
+    ids.insert(root, PremierTypeId(0));
+    let mut pending = vec![root];
+    let mut nodes = Vec::new();
+    while nodes.len() < pending.len() {
+        let mut node = arena.get(pending[nodes.len()]).clone();
+        let mut remap = |id: &mut PremierTypeId| {
+            *id = *ids.entry(*id).or_insert_with(|| {
+                let local = PremierTypeId(pending.len() as u32);
+                pending.push(*id);
+                local
+            });
+        };
+        match &mut node {
+            PremierTypeIR::Object {
+                props, index_sig, ..
+            } => {
+                props.sort_by(|a, b| a.name.cmp(&b.name));
+                for prop in props {
+                    remap(&mut prop.ty);
+                }
+                if let Some(ty) = index_sig {
+                    remap(ty);
+                }
+            }
+            PremierTypeIR::Tuple(elements)
+            | PremierTypeIR::Union(elements)
+            | PremierTypeIR::Intersection(elements) => {
+                for elem in elements {
+                    remap(elem);
+                }
+            }
+            PremierTypeIR::StorableBuiltin(StorableBuiltinKind::Map { key, value }) => {
+                remap(key);
+                remap(value);
+            }
+            PremierTypeIR::Array { elem, .. }
+            | PremierTypeIR::RecursiveRef(elem)
+            | PremierTypeIR::StorableBuiltin(
+                StorableBuiltinKind::Set(elem)
+                | StorableBuiltinKind::InternalDurableRef(elem)
+                | StorableBuiltinKind::SealedRef(elem)
+                | StorableBuiltinKind::Redacted(elem)
+                | StorableBuiltinKind::DurableDisposable(elem)
+                | StorableBuiltinKind::DurablePromise(elem),
+            )
+            | PremierTypeIR::WireOpaque(
+                WireOpaqueKind::Secret(elem) | WireOpaqueKind::Promise(elem),
+            ) => remap(elem),
+            _ => {}
+        }
+        nodes.push(node);
+    }
+    Some(hex::encode(Sha256::digest(
+        serde_json::to_vec(&nodes).unwrap(),
+    )))
+}
+
 struct CfgBuilder<'a> {
     file_path: &'a std::path::Path,
     oracle: &'a premier_analyzer::ProjectTypeOracle,
@@ -2658,16 +2739,15 @@ impl<'a> Visit<'a> for WriteFinder<'_> {
 }
 
 impl<'a> CfgBuilder<'a> {
-    fn new(
-        file_path: &'a std::path::Path,
-        oracle: &'a premier_analyzer::ProjectTypeOracle,
-        source: &'a str,
-        scoping: &'a Scoping,
-        line_index: &'a LineIndex,
-        export_name: String,
-        durable_name: String,
-        op_ctx: OpCtx<'a>,
-    ) -> Self {
+    fn new(cx: &DeclCx<'a>, export_name: String, durable_name: String, op_ctx: OpCtx<'a>) -> Self {
+        let DeclCx {
+            file_path,
+            oracle,
+            source,
+            scoping,
+            line_index,
+            ..
+        } = *cx;
         let entry = CfgBlock {
             pc: 0,
             instrs: Vec::new(),
@@ -2986,11 +3066,17 @@ impl<'a> CfgBuilder<'a> {
         let mut schema_finder = SchemaCallFinder { edits: Vec::new() };
         schema_finder.visit_expression(expr);
         for (call_span, ty_span) in schema_finder.edits {
-            if replaced.iter().any(|(sp, ..)| call_span.start >= sp.start && call_span.end <= sp.end) {
+            if replaced
+                .iter()
+                .any(|(sp, ..)| call_span.start >= sp.start && call_span.end <= sp.end)
+            {
                 continue;
             }
             let ty_text = ty_span.source_text(self.source);
-            match self.oracle.lower_type_text_to_schema_json(self.file_path, ty_text) {
+            match self
+                .oracle
+                .lower_type_text_to_schema_json(self.file_path, ty_text)
+            {
                 Ok(schema_json) => {
                     replaced.push((
                         call_span,
@@ -5565,14 +5651,29 @@ impl<'a> CfgBuilder<'a> {
         for cp in &checkpoints {
             stored_slots.extend(cp.live_slots.iter().map(String::as_str));
         }
+        for ex in &self.ex_table {
+            stored_slots.extend(ex.catch_live.iter().map(String::as_str));
+            stored_slots.extend(ex.finally_live.iter().map(String::as_str));
+        }
+        // Match by Oxc symbol, not source spelling. Shadowed bindings and destructured
+        // values can have different stored types even when their source names coincide.
+        let mut slot_types = BTreeMap::new();
+        for (sym, slot) in &self.sym_to_slot {
+            if stored_slots.contains(slot.as_str())
+                && let Ok(ty) = self
+                    .oracle
+                    .type_of_span(self.file_path, self.scoping.symbol_span(*sym))
+                && let Some(fingerprint) = self
+                    .oracle
+                    .with_arena(|arena| slot_type_fingerprint(arena, ty))
+            {
+                slot_types.insert(slot.clone(), fingerprint);
+            }
+        }
         for b in &self.blocks {
             if let CfgTerminator::Suspend { used_slots, .. } = &b.term {
                 stored_slots.extend(used_slots.iter().map(String::as_str));
             }
-        }
-        for ex in &self.ex_table {
-            stored_slots.extend(ex.catch_live.iter().map(String::as_str));
-            stored_slots.extend(ex.finally_live.iter().map(String::as_str));
         }
         let mut cell_slots: Vec<String> = self
             .loops
@@ -5606,7 +5707,15 @@ impl<'a> CfgBuilder<'a> {
             ))
             .unwrap()
         };
-        let replay_digest = Sha256::digest(replay_payload.as_bytes());
+        let mut replay = Sha256::new();
+        replay.update(replay_payload.as_bytes());
+        // Keep historical hashes byte-for-byte for plans with no resolved live types.
+        // Earlier typed plans can be upgraded explicitly from their old rplan or fn1.
+        if !slot_types.is_empty() {
+            replay.update(b"\0premier:slot-types:v1\0");
+            replay.update(serde_json::to_vec(&slot_types).unwrap());
+        }
+        let replay_digest = replay.finalize();
         let replay_plan_hash = format!("rplan:{}", hex::encode(&replay_digest[..16]));
         // Two block-scoped types of one name cannot share one scope: both stay dropped. Interfaces
         // of one name merge, as they would in one block.
@@ -5634,6 +5743,7 @@ impl<'a> CfgBuilder<'a> {
             compensations: self.compensations,
             compensation_lines: self.compensation_lines,
             cell_slots,
+            slot_types,
             local_types,
             config_fields: Vec::new(),
             io_types: None,
@@ -6426,6 +6536,73 @@ mod tests {
     }
 
     #[test]
+    fn replay_fingerprints_inferred_step_and_mutation_results() {
+        let build = |op: &str| {
+            let source = format!(
+                r#"export const W = premier.durable({{ name: "quote" }}, async (ctx) => {{
+                    const price = await ctx.{op};
+                    await ctx.sleep("hold", "1h");
+                    return price;
+                }});"#
+            );
+            let m = build_cfg_module("typed.ts", &source);
+            assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+            m.functions.into_iter().next().unwrap().replay_plan_hash
+        };
+        assert_eq!(
+            build("step('quote', () => 1)"),
+            build("step('quote', () => 99)")
+        );
+        assert_ne!(
+            build("step('quote', () => 1)"),
+            build("step('quote', () => '1')")
+        );
+        assert_ne!(
+            build("step('quote', { run: async () => { return 1; } })"),
+            build("step('quote', { run: async () => { return '1'; } })")
+        );
+        assert_ne!(
+            build("mutate('quote', (db) => Number(db.get('SELECT price FROM prices')?.price))"),
+            build("mutate('quote', (db) => String(db.get('SELECT price FROM prices')?.price))")
+        );
+    }
+
+    #[test]
+    fn replay_checks_live_slot_types_by_symbol_across_recursive_aliases() {
+        let build = |prefix: &str, ty: &str, unused: &str| {
+            let source = format!(
+                r#"{prefix}
+                interface Node {{ value: {ty}; next?: Node }}
+                export const W = premier.durable({{ name: "typed" }}, async (ctx, input: Node) => {{
+                    const tmp = {unused};
+                    const stored = input;
+                    await ctx.sleep("hold", "1h");
+                    return stored.value;
+                }});"#
+            );
+            let m = build_cfg_module("typed.ts", &source);
+            assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+            m.functions.into_iter().next().unwrap()
+        };
+        let a = build("", "number", "0");
+        let b = build("type Unrelated = { a: string };", "number", "'unused'");
+        let c = build("", "string", "0");
+        assert_eq!(a.slot_types.keys().collect::<Vec<_>>(), ["stored"]);
+        assert_eq!(a.replay_plan_hash, b.replay_plan_hash);
+        assert_ne!(a.replay_plan_hash, c.replay_plan_hash);
+        assert_ne!(a.function_hash(), c.function_hash());
+        let ReplayCompatVerdict::BreakingReplay { changes } = compare_replay_compatibility(&a, &c)
+        else {
+            panic!("a stored number cannot be read back as a string");
+        };
+        assert!(
+            changes
+                .iter()
+                .any(|s| s.contains("stored type of slot `stored`"))
+        );
+    }
+
+    #[test]
     fn bundle_hash_and_replay_plan_hash_ignore_comments_quotes_and_comp_order() {
         let v1 = build_cfg_module(
             "a.ts",
@@ -6937,21 +7114,39 @@ interface Tree { val: number; kids: Tree[]; }
 export const TreeSchema = premier.schema<Tree>();
 "#;
         let tree_mod = build_cfg_module("tree.ts", tree_src);
-        assert!(tree_mod.diagnostics.is_empty(), "{:?}", tree_mod.diagnostics);
+        assert!(
+            tree_mod.diagnostics.is_empty(),
+            "{:?}",
+            tree_mod.diagnostics
+        );
         let passthrough_js = &tree_mod.passthrough[1].1;
-        assert!(passthrough_js.contains(r#""k":"ref""#), "expected recursive ref: {passthrough_js}");
-        assert!(passthrough_js.contains(r#""defs":{"$d0""#), "expected defs table: {passthrough_js}");
+        assert!(
+            passthrough_js.contains(r#""k":"ref""#),
+            "expected recursive ref: {passthrough_js}"
+        );
+        assert!(
+            passthrough_js.contains(r#""defs":{"$d0""#),
+            "expected defs table: {passthrough_js}"
+        );
 
         // 2. Shared diamond DAG (20 levels) lowers in linear time without exponential blowup.
         let mut diamond = String::from("interface L0 { x: string; }\n");
         for i in 1..=20 {
-            diamond.push_str(&format!("interface L{i} {{ a: L{}; b: L{}; }}\n", i - 1, i - 1));
+            diamond.push_str(&format!(
+                "interface L{i} {{ a: L{}; b: L{}; }}\n",
+                i - 1,
+                i - 1
+            ));
         }
         diamond.push_str("export const D = premier.schema<L20>();\n");
         let t0 = std::time::Instant::now();
         let d_mod = build_cfg_module("diamond.ts", &diamond);
         assert!(d_mod.diagnostics.is_empty(), "{:?}", d_mod.diagnostics);
-        assert!(t0.elapsed().as_millis() < 500, "diamond lowering took {:?}", t0.elapsed());
+        assert!(
+            t0.elapsed().as_millis() < 500,
+            "diamond lowering took {:?}",
+            t0.elapsed()
+        );
 
         // 3. `premier.schema<T>()` inside a durable body (both variable init and inline `waitEvent` option) is lowered.
         let durable_src = r#"

@@ -53,6 +53,8 @@ export interface PremierConfig {
     mode?: "tsrs" | "tsgo-ipc";
     tsconfig?: string;
     strictLocks?: boolean;
+    /** With strictLocks, gate builds against an independently retained previous release lock. */
+    previousLock?: string;
   };
   auth?: {
     allowedOrigins?: readonly string[];
@@ -74,13 +76,31 @@ export interface PremierConfig {
   };
   bundles?: {
     r2Bucket?: string;
+    euBucket?: string;
+    fedrampBucket?: string;
     loaderBinding?: string;
+    /** Deploy-pinned ML-DSA-65 (FIPS 204) public JWKs (`kty: "AKP"`, NEVER private keys!). */
+    publicKeys?: Record<string, Record<string, unknown>>;
+    activeKid?: string;
   };
   blobs?: {
     bucket?: string;
     euBucket?: string;
     fedrampBucket?: string;
+    pitrSafeMode?: boolean;
+    softDeleteDays?: number;
+    stagingLifecycleDays?: number;
+    abortIncompleteMultipartDays?: number;
   };
+  placement?: {
+    mode?: "off" | "smart";
+  };
+  untrustedExecutor?: {
+    secrets?: readonly string[];
+    bindings?: PremierBindingsConfig;
+  };
+  runtime?: "cloudflare" | "self-hosted";
+  selfHostPortable?: boolean;
   containers?: readonly PremierContainerConfig[];
   bindings?: PremierBindingsConfig;
   limits?: {
@@ -90,10 +110,13 @@ export interface PremierConfig {
   observability?: {
     enabled?: boolean;
     otlpEndpoint?: string;
+    otelEndpoints?: Partial<Record<"global" | "eu" | "fedramp", string>>;
+    meteringEndpoints?: Partial<Record<"global" | "eu" | "fedramp", string>>;
   };
   selfHost?: {
     port?: number;
     dataDir?: string;
+    celldEgressProxyActive?: boolean;
   };
   deploy?: {
     tool?: "cf" | "wrangler";
@@ -130,6 +153,12 @@ export function validatePremierConfig(config: PremierConfig): void {
       new Error(`PREMIER_E_CONFIG: appId ${JSON.stringify(config.appId)} must be a valid Worker name`),
       { code: "PREMIER_E_CONFIG", exitCode: 2 },
     );
+  }
+  const baseline = config.typeOracle?.previousLock;
+  if (baseline !== undefined && (!config.typeOracle?.strictLocks || typeof baseline !== "string" || !baseline.trim())) {
+    throw Object.assign(new Error("typeOracle.previousLock requires a path and strictLocks: true"), {
+      code: "PREMIER_E_CONFIG", exitCode: 2,
+    });
   }
   for (const c of config.cells ?? []) {
     if (!c || typeof c !== "object" || typeof c.className !== "string" || !JS_IDENT.test(c.className)) {
@@ -302,12 +331,28 @@ function toPosixRelativeImport(fromDir: string, targetPath: string): string {
   return rel.startsWith(".") ? rel : `./${rel}`;
 }
 
+/** The worker settings shared by both generators and the static health checks. */
+export function effectiveWorkerSettings(config: PremierConfig) {
+  const flags = new Set<string>(config.compatibilityFlags ?? ["nodejs_compat", "webcrypto_modern_algorithms"]);
+  flags.add("nodejs_als");
+  const regional = config.cells?.some(c => c.jurisdiction && c.jurisdiction !== "global") ||
+    Boolean(config.blobs?.euBucket || config.blobs?.fedrampBucket || config.bundles?.euBucket || config.bundles?.fedrampBucket) ||
+    Object.values(config.bindings?.r2 ?? {}).some(b => b.jurisdiction !== undefined);
+  const placement = regional ? "off" : config.placement?.mode ?? "smart";
+  return { flags, placement };
+}
+
 /**
  * Synthesize `.premier/generated/cloudflare.config.ts` (default `deploy.tool: "cf"` for Cloudflare CLI 1.0 GA)
  * OR `.premier/generated/wrangler.jsonc` when `deploy.tool === "wrangler"` (ADR-0019 §3).
  */
 export function synthesizeProjectConfig(config: PremierConfig, synthOpts: SynthesizeOptions = {}): SynthesizedArtifact {
   validatePremierConfig(config);
+  if (config.runtime === "self-hosted") {
+    throw Object.assign(new Error("PREMIER_E_CONFIG: self-hosted deployment is unavailable in this build"), {
+      code: "PREMIER_E_CONFIG", exitCode: 2,
+    });
+  }
   const tool = config.deploy?.tool ?? "cf";
   const projectRoot = path.resolve(synthOpts.projectRoot ?? ".");
   const generatedDir = path.join(projectRoot, ".premier", "generated");
@@ -315,15 +360,8 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
   const entrypointAbs = path.resolve(projectRoot, rawEntrypoint);
   const entrypoint = toPosixRelativeImport(generatedDir, entrypointAbs);
   const compatibilityDate = config.compatibilityDate ?? "2026-12-08";
-  const flags = new Set<string>(config.compatibilityFlags ?? ["nodejs_compat", "webcrypto_modern_algorithms"]);
-  // ADR-0019 §3(2): ALWAYS ensure `nodejs_als` is enabled for `stepBarrierALS.run()`!
-  flags.add("nodejs_als");
-
+  const { flags, placement } = effectiveWorkerSettings(config);
   const cells = config.cells ?? [];
-  const multiJurisdiction =
-    cells.some((c) => c.jurisdiction && c.jurisdiction !== "global") ||
-    Boolean(config.blobs?.euBucket || config.blobs?.fedrampBucket) ||
-    Object.values(config.bindings?.r2 ?? {}).some((b) => b.jurisdiction !== undefined);
 
   const containers = (config.containers ?? []).map((ctr) => {
     const policy = ctr.schedulingPolicy === "durable_object" ? "durable-object" : ctr.schedulingPolicy;
@@ -353,6 +391,12 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
   if (config.bundles?.r2Bucket && !r2Map.PREMIER_BUNDLES) {
     r2Map.PREMIER_BUNDLES = { bucketName: config.bundles.r2Bucket };
   }
+  if (config.bundles?.euBucket && !r2Map.PREMIER_BUNDLES_EU) {
+    r2Map.PREMIER_BUNDLES_EU = { bucketName: config.bundles.euBucket, jurisdiction: "eu" };
+  }
+  if (config.bundles?.fedrampBucket && !r2Map.PREMIER_BUNDLES_FEDRAMP) {
+    r2Map.PREMIER_BUNDLES_FEDRAMP = { bucketName: config.bundles.fedrampBucket, jurisdiction: "fedramp" };
+  }
 
   if (tool === "wrangler") {
     const wrangler: Record<string, unknown> = {
@@ -361,7 +405,7 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
       main: entrypoint,
       compatibility_date: compatibilityDate,
       compatibility_flags: [...flags],
-      placement: { mode: multiJurisdiction ? "off" : "smart" },
+      placement: { mode: placement },
     };
     if (cells.length > 0 || (config.doMigrations && config.doMigrations.length > 0) || (synthOpts.previousDoMigrations && synthOpts.previousDoMigrations.length > 0)) {
       if (cells.length > 0) {
@@ -412,8 +456,8 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
       });
     }
     const r2Arg = r2.jurisdiction
-      ? `{ bucketName: ${JSON.stringify(r2.bucketName)}, jurisdiction: ${JSON.stringify(r2.jurisdiction)} }`
-      : `{ bucketName: ${JSON.stringify(r2.bucketName)} }`;
+      ? `{ name: ${JSON.stringify(r2.bucketName)}, jurisdiction: ${JSON.stringify(r2.jurisdiction)} }`
+      : `{ name: ${JSON.stringify(r2.bucketName)} }`;
     envLines.push(`      ${binding}: bindings.r2(${r2Arg}),`);
   }
   for (const [k, v] of Object.entries(vars)) {
@@ -423,7 +467,7 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
         exitCode: 2,
       });
     }
-    envLines.push(`      ${k}: ${JSON.stringify(v)},`);
+    envLines.push(`      ${k}: bindings.text(${JSON.stringify(v)}),`);
   }
 
   const lines = [
@@ -440,7 +484,7 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
     `    entrypoint,`,
     `    compatibilityDate: ${JSON.stringify(compatibilityDate)},`,
     `    compatibilityFlags: ${JSON.stringify([...flags])},`,
-    `    placement: { mode: ${JSON.stringify(multiJurisdiction ? "off" : "smart")} },`,
+    `    placement: { mode: ${JSON.stringify(placement)} },`,
   ];
   if (exportLines.length > 0) lines.push(`    exports: {`, ...exportLines, `    },`);
   if (envLines.length > 0) lines.push(`    env: {`, ...envLines, `    },`);
@@ -594,6 +638,10 @@ export function writeSynthesizedConfig(
   projectRoot: string,
   config: PremierConfig,
   synthOpts: Omit<SynthesizeOptions, "projectRoot"> = {},
+  write: (destination: string, content: string) => void = (destination, content) => {
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, content, "utf8");
+  },
 ): { outPath: string; artifact: SynthesizedArtifact; cellsBarrelPath?: string; migrationLockPath?: string } {
   const absRoot = path.resolve(projectRoot);
   const generatedDir = path.join(absRoot, ".premier", "generated");
@@ -608,10 +656,9 @@ export function writeSynthesizedConfig(
       : [];
   const artifact = synthesizeProjectConfig(config, { ...synthOpts, projectRoot: absRoot, previousDoMigrations });
   const outPath = path.resolve(absRoot, artifact.relativePath);
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
   let migrationLockPath: string | undefined;
   if (resolvedMigrations.length > 0) {
-    fs.writeFileSync(migLockPath, `${JSON.stringify(resolvedMigrations, null, 2)}\n`, "utf8");
+    write(migLockPath, `${JSON.stringify(resolvedMigrations, null, 2)}\n`);
     migrationLockPath = migLockPath;
   }
   let cellsBarrelPath: string | undefined;
@@ -625,9 +672,9 @@ export function writeSynthesizedConfig(
       }),
       ``,
     ];
-    fs.writeFileSync(cellsBarrelPath, barrelLines.join("\n"), "utf8");
+    write(cellsBarrelPath, barrelLines.join("\n"));
   }
-  fs.writeFileSync(outPath, artifact.content, "utf8");
+  write(outPath, artifact.content);
   return {
     outPath,
     artifact,

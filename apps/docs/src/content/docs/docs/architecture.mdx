@@ -53,7 +53,7 @@ The animation shows the order of events for one step, and for a crash during a s
 <ThreePhaseTurn />
 
 - **Steps run outside a transaction.** The step's function is `await`ed with no transaction open. Its result, the new frame and any compensation are then stored in one synchronous transaction.
-- **`ctx.mutate` runs inside that transaction.** That is the difference between the two: a mutate is applied exactly once together with the checkpoint, a step runs at least once.
+- **`ctx.mutate` commits SQL and a recoverable result together.** If the next checkpoint is interrupted, the runtime finds the mutation record on retry. A step that calls an external provider needs provider-side deduplication.
 - **One alarm per cell.** Sleeps, event timeouts and retry waits of every execution in the cell are rows with a wake time. The cell's single alarm is set to the earliest one. When it fires it drives every due execution side by side, and starts the ones that come due while it is still open.
 
 ## 3. What is stored
@@ -91,6 +91,6 @@ No earlier step is revisited, and there is no event history to replay.
 
 ## 5. Fan-out, rollback and long loops
 
-- `ctx.all`, `ctx.race` and `ctx.map` run branches concurrently inside one turn. See [Workflows](/docs/workflows#fan-out).
+- Fan-out operations can park branches across turns, including during sleeps, event waits and retry backoff. See [Workflows](/docs/workflows#fan-out).
 - Uncaught failures unwind registered compensations newest first, persisting each step's rollback status. See [Undo and rollback](/docs/sagas).
-- `ctx.continueAsNew(input)` starts a fresh generation with an empty frame so infinite loops stay O(1).
+- `ctx.continueAsNew(input)` starts a new generation with fresh local state. Bound the input you carry forward and monitor retained history and outstanding work.

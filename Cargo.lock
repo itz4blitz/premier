@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "premier_analyzer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "premier_compiler_cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "premier_analyzer",
  "premier_ir",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "premier_ir"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "oxc_allocator",
@@ -676,14 +676,17 @@ dependencies = [
 
 [[package]]
 name = "premier_lock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "oxc_allocator",
  "oxc_ast",
+ "oxc_ast_visit",
  "oxc_parser",
+ "oxc_semantic",
  "oxc_span",
  "premier_ir",
+ "premier_oxc",
  "serde",
  "serde_json",
  "sha2",
@@ -693,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "premier_lower"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -708,7 +711,7 @@ dependencies = [
 
 [[package]]
 name = "premier_lsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "premier_analyzer",
  "premier_ir",
@@ -720,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "premier_oxc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",

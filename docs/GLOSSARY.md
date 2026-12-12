@@ -1,8 +1,6 @@
 # Premier Glossary
 
-> **Status: design document, describes the design, not the code.** Many entries name things that are not built. The site glossary (`apps/docs/src/content/docs/docs/glossary.md`) covers only what is in the code. Checked against the source on 2026-12-10. The [README](../README.md) lists what works today.
->
-> **Not in the codebase:** STIR and the Moore-bisimulation subtype checker; the 21-table schema (the runtime creates the 13 tables in `packages/runtime/src/schema.ts`); `celld` and `premier serve`; `capnweb` (RPC is a JSON batch over `POST /_premier/rpc`); checkpoint compression and R2 spillover; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Design vocabulary.** This glossary includes proposed transports, hosts and services. The public API covers a subset of these terms. See the [implementation review](IMPLEMENTATION_REVIEW.md) for release limits.
 
 A plain-English + technically exact reference for every core concept, protocol, wire format, and runtime invariant in **Premier (`premier.dev`) v5.3** (**30 ADRs**, **21 DO SQLite system tables**). Every entry starts with a 1-2 sentence intuition before giving the exact v5.3 specification and authoritative ADR link.
 

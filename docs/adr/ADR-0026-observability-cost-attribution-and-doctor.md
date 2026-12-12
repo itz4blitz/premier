@@ -1,8 +1,6 @@
 # ADR-0026: Distributed Observability, Per-Tenant Cost Attribution (`premier.metering`), OTel Conventions & `premier doctor`
 
-> **Status: design document, not implemented.** There is no OTel export or cost attribution in the code. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Partial.** Lifecycle spans, usage aggregation, sink adapters and the doctor command are present. Live checks require operator endpoints. Estimated row costs are not a provider invoice. Export and recovery need production validation. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v4 - Observability, FinOps & Production Diagnostics)
 - **Date:** 2026-12-09

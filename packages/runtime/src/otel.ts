@@ -74,7 +74,6 @@ const COUNTERS: Record<string, string> = {
   dead_letter: "premier.dead_letters.total",
 };
 
-const HIGH_CARDINALITY_METRIC_KEYS = new Set(["premier.execution_id", "premier.fiber_id", "premier.traceparent", "premier.tracestate"]);
 const TERMINAL_OR_TURN_END = new Set(["turn_end", "execution_completed", "execution_failed", "execution_cancelled"]);
 
 export type OtelLifecycleObserver = ((event: PremierLifecycleEvent) => void) & {
@@ -135,10 +134,14 @@ export function createOtelLifecycleObserver(opts: {
     put("premier.reason", e.reason);
     const name = COUNTERS[e.type];
     if (meter && (name || (e.type === "step_end" && e.durationMs !== undefined))) {
-      const metricAttrs: OtelAttributes = {};
-      for (const [k, v] of Object.entries(attrs)) {
-        if (!HIGH_CARDINALITY_METRIC_KEYS.has(k)) metricAttrs[k] = v;
-      }
+      // Strictly enforce closed low-cardinality ALLOWED_METRIC_LABELS allowlist (ADR-0026 §2.1)!
+      const outcome =
+        e.status === "error" || e.status === "FAILED" || ERROR_EVENTS.has(e.type) || !!e.error ? "error" : "ok";
+      const metricAttrs = sanitizeMetricAttributes({
+        ...attrs,
+        "premier.op.outcome": outcome,
+        ...(e.code ?? e.error?.code ? { "premier.error_code": e.code ?? e.error?.code } : {}),
+      });
       if (name) {
         let c = counters.get(name);
         if (!c) counters.set(name, (c = meter.createCounter(name)));
@@ -179,4 +182,263 @@ export function createOtelLifecycleObserver(opts: {
   observe.closeOpenSpans = closeOpenSpans;
   observe.flush = (endTime?: number) => closeOpenSpans(undefined, endTime);
   return observe;
+}
+
+// --- ADR-0026 §2.1 Normative OpenTelemetry Semantic Conventions (`premier.*`) ---
+
+export const CANONICAL_SPAN_NAMES = /* @__PURE__ */ Object.freeze({
+  RPC_INVOKE: "premier.rpc.invoke",
+  TURN_EXEC: "premier.turn.exec",
+  STEP_RUN: "premier.step.run",
+  SAGA_COMPENSATE: "premier.saga.compensate",
+  AI_GENERATE: "premier.ai.generate",
+  CONTAINER_EXEC: "premier.container.exec",
+  ALARM_PUMP: "premier.alarm.pump",
+} as const);
+
+export type CanonicalSpanName = (typeof CANONICAL_SPAN_NAMES)[keyof typeof CANONICAL_SPAN_NAMES];
+
+/** Closed low-cardinality metric label allowlist (ADR-0026 §2.1). High-cardinality attributes are NEVER emitted on metrics! */
+export const ALLOWED_METRIC_LABELS: ReadonlySet<string> = /* @__PURE__ */ new Set([
+  "premier.runtime",
+  "premier.cell.type",
+  "premier.jurisdiction",
+  "premier.op.outcome",
+  "premier.error_code",
+  "premier.plan_tier",
+  "premier.sampling.reason",
+  "premier.ai.provider",
+  "premier.ai.model",
+]);
+
+export type AllowedMetricLabelKey =
+  | "premier.runtime"
+  | "premier.cell.type"
+  | "premier.jurisdiction"
+  | "premier.op.outcome"
+  | "premier.error_code"
+  | "premier.plan_tier"
+  | "premier.sampling.reason"
+  | "premier.ai.provider"
+  | "premier.ai.model";
+
+export type MetricAttributes = Partial<Record<AllowedMetricLabelKey, string | number | boolean>>;
+
+const TELEMETRY_SECRET_RE =
+  /(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|Basic\s+[A-Za-z0-9+/=]{6,}|-----BEGIN [A-Z0-9 ]*KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*KEY-----|$)|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:sk_live_|sk_test_|pk_live_|ghp_|gho_|xoxb-|xoxp-|AKIA|evt_cap_|pmr1_|whsec_)[A-Za-z0-9._~+/=-]{6,}\b|(?:https?:\/\/)[^@\s/]+@|(?:[?&](?:token|api_?key|secret|sig|signature|X-Amz-Signature|access_token)=)[^&#\s]+)/gi;
+
+function redactTelemetryText(raw: string): string {
+  return raw.replace(TELEMETRY_SECRET_RE, (m) => {
+    const eq = m.indexOf("=");
+    if ((m.startsWith("?") || m.startsWith("&")) && eq > 0) return `${m.slice(0, eq + 1)}[REDACTED:SECRET]`;
+    if (/^https?:\/\//i.test(m)) return `${m.slice(0, m.indexOf("://") + 3)}[REDACTED:SECRET]@`;
+    return "[REDACTED:SECRET]";
+  });
+}
+
+/** Filter attributes strictly to the closed low-cardinality `ALLOWED_METRIC_LABELS` allowlist and redact secret patterns. */
+export function sanitizeMetricAttributes(attrs: Record<string, unknown>): OtelAttributes {
+  const out: OtelAttributes = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (!ALLOWED_METRIC_LABELS.has(k)) continue;
+    if (typeof v === "string") {
+      out[k] = redactTelemetryText(v);
+    } else if (typeof v === "number" && Number.isFinite(v)) {
+      out[k] = v;
+    } else if (typeof v === "boolean") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sanitize URLs for telemetry strictly to `origin + pathname` (strips userinfo, query strings, and fragments so
+ * `?token=` and `X-Amz-Signature=` NEVER leak into spans or logs, ADR-0026 §2.1).
+ * Opaque origins (`mailto:`, `data:`, etc.) are redacted so PII never leaks; secret-looking path segments are redacted.
+ */
+export function sanitizeUrlForTelemetry(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.origin === "null" || (u.protocol !== "http:" && u.protocol !== "https:" && u.protocol !== "ws:" && u.protocol !== "wss:")) {
+      return "[REDACTED_OPAQUE_URL]";
+    }
+    const cleanPath = redactTelemetryText(u.pathname);
+    return `${u.origin}${cleanPath}`;
+  } catch {
+    return "[INVALID_URL]";
+  }
+}
+
+export interface DualSpanLink {
+  readonly relationship: "follows_from" | "workflow_root";
+  readonly context: TraceContext;
+}
+
+/** Build the two mandatory hibernation span links (`follows_from` -> `last`, `workflow_root` -> `root`, ADR-0026 §2.1). */
+export function buildDualSpanLinks(root: TraceContext | null | undefined, last: TraceContext | null | undefined): DualSpanLink[] {
+  const links: DualSpanLink[] = [];
+  if (last) links.push({ relationship: "follows_from", context: last });
+  if (root) links.push({ relationship: "workflow_root", context: root });
+  return links;
+}
+
+/** Deterministic 32-bit FNV-1a hash used for head-sampling (`fnv1a32(trace_ctx.root.traceId)`, ADR-0026 §2.1). */
+export function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+export interface TurnSamplingDecision {
+  readonly export: boolean;
+  readonly reason: "head_sampled" | "error" | "dlq" | "circuit_breaker" | "alarm_lag" | "rows_written" | "dropped";
+}
+
+/**
+ * Evaluate deterministic `head_sampling_rate` (default `0.05`) PLUS 100% tail-aware promotion
+ * on `ERROR`, `DLQ`, circuit-breaker trip, `alarmLagMs > 5_000`, or `turnRowsWritten > 50` (ADR-0026 §2.1).
+ */
+export function shouldExportTurnTrace(opts: {
+  rootTraceId: string;
+  headSamplingRate?: number;
+  hadError?: boolean;
+  hadDlq?: boolean;
+  circuitBreakerTripped?: boolean;
+  alarmLagMs?: number;
+  turnRowsWritten?: number;
+}): TurnSamplingDecision {
+  if (opts.hadError) return { export: true, reason: "error" };
+  if (opts.hadDlq) return { export: true, reason: "dlq" };
+  if (opts.circuitBreakerTripped) return { export: true, reason: "circuit_breaker" };
+  if (typeof opts.alarmLagMs === "number" && Number.isFinite(opts.alarmLagMs) && opts.alarmLagMs > 5_000) {
+    return { export: true, reason: "alarm_lag" };
+  }
+  if (typeof opts.turnRowsWritten === "number" && Number.isFinite(opts.turnRowsWritten) && opts.turnRowsWritten > 50) {
+    return { export: true, reason: "rows_written" };
+  }
+  const rate =
+    typeof opts.headSamplingRate === "number" && Number.isFinite(opts.headSamplingRate)
+      ? Math.max(0, Math.min(1, opts.headSamplingRate))
+      : 0.05;
+  if (rate <= 0) return { export: false, reason: "dropped" };
+  if (rate >= 1) return { export: true, reason: "head_sampled" };
+  const threshold = Math.floor(rate * 0x1_0000_0000);
+  const bucket = fnv1a32(opts.rootTraceId);
+  return bucket < threshold ? { export: true, reason: "head_sampled" } : { export: false, reason: "dropped" };
+}
+
+/** Resolve jurisdiction-pinned OTLP endpoint (fail-closed for `eu` and `fedramp`, ADR-0026 §3). */
+export function resolveJurisdictionalOtelEndpoint(
+  jurisdiction: string,
+  endpoints: Partial<Record<"global" | "eu" | "fedramp", string>>,
+): string {
+  const raw = typeof jurisdiction === "string" ? jurisdiction.trim().toLowerCase() : "";
+  const jur = raw === "eu" || raw === "fedramp" || raw === "global" ? raw : null;
+  if (!jur) {
+    throw Object.assign(
+      new Error(`PREMIER_E_OTEL_JURISDICTION: Unsupported jurisdiction "${String(jurisdiction)}"`),
+      { code: "PREMIER_E_OTEL_JURISDICTION" },
+    );
+  }
+  const url = Object.hasOwn(endpoints, jur) ? endpoints[jur] : undefined;
+  if (!url || typeof url !== "string" || url.trim().length === 0) {
+    throw Object.assign(
+      new Error(`PREMIER_E_OTEL_JURISDICTION: No OTLP export endpoint configured for jurisdiction "${jur}"`),
+      { code: "PREMIER_E_OTEL_JURISDICTION" },
+    );
+  }
+  return url.trim();
+}
+
+export interface BufferedTurnSpan {
+  readonly name: CanonicalSpanName;
+  readonly attributes: OtelAttributes;
+  readonly links: readonly DualSpanLink[];
+  readonly startTimeMs: number;
+  readonly endTimeMs: number;
+  readonly statusCode: 0 | 1 | 2;
+  readonly errorMessage?: string;
+}
+
+/**
+ * In-RAM per-turn tail-sampling OTel exporter (`+0 rowsWritten`, `tracePayloads: false` default, ADR-0026 §2.1).
+ * Buffers spans in volatile RAM (bounded by `maxSpans`, default 256) for the turn and exports them ONLY when
+ * `shouldExportTurnTrace` promotes or head-samples.
+ */
+export class TailSamplingTurnBuffer {
+  readonly #headSamplingRate: number;
+  readonly #tracePayloads: boolean;
+  readonly #maxSpans: number;
+  readonly #onExport: (spans: readonly BufferedTurnSpan[], decision: TurnSamplingDecision) => void;
+  readonly #spans: BufferedTurnSpan[] = [];
+  #droppedSpans = 0;
+
+  constructor(opts: {
+    headSamplingRate?: number;
+    tracePayloads?: boolean;
+    maxSpans?: number;
+    onExport: (spans: readonly BufferedTurnSpan[], decision: TurnSamplingDecision) => void;
+  }) {
+    this.#headSamplingRate = opts.headSamplingRate ?? 0.05;
+    this.#tracePayloads = opts.tracePayloads === true;
+    const rawMax = opts.maxSpans;
+    this.#maxSpans =
+      typeof rawMax === "number" && Number.isFinite(rawMax)
+        ? Math.max(1, Math.min(4_096, Math.floor(rawMax)))
+        : 256;
+    this.#onExport = opts.onExport;
+  }
+
+  get tracePayloads(): boolean {
+    return this.#tracePayloads;
+  }
+
+  get droppedSpans(): number {
+    return this.#droppedSpans;
+  }
+
+  addSpan(span: BufferedTurnSpan): void {
+    if (this.#spans.length >= this.#maxSpans) {
+      this.#droppedSpans++;
+      return;
+    }
+    const cleanAttrs: OtelAttributes = {};
+    for (const [k, v] of Object.entries(span.attributes)) {
+      const kl = k.toLowerCase();
+      if (!this.#tracePayloads && (kl.includes("payload") || kl.includes("sql.params") || kl.includes("body"))) continue;
+      if (typeof v === "string") {
+        cleanAttrs[k] = kl.includes("url") || kl.includes("uri") ? sanitizeUrlForTelemetry(v) : redactTelemetryText(v);
+      } else {
+        cleanAttrs[k] = v;
+      }
+    }
+    this.#spans.push({
+      ...span,
+      attributes: cleanAttrs,
+      ...(span.errorMessage !== undefined ? { errorMessage: redactTelemetryText(span.errorMessage) } : {}),
+    });
+  }
+
+  finishTurn(opts: {
+    rootTraceId: string;
+    hadError?: boolean;
+    hadDlq?: boolean;
+    circuitBreakerTripped?: boolean;
+    alarmLagMs?: number;
+    turnRowsWritten?: number;
+  }): TurnSamplingDecision {
+    const decision = shouldExportTurnTrace({
+      ...opts,
+      headSamplingRate: this.#headSamplingRate,
+    });
+    const batch = this.#spans.splice(0, this.#spans.length);
+    if (decision.export && batch.length > 0) {
+      this.#onExport(batch, decision);
+    }
+    return decision;
+  }
 }

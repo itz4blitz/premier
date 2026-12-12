@@ -1,8 +1,6 @@
 # ADR-0027: Multi-Tenant Webhooks, Outbound Event Delivery (`premier.webhook`) & Edge Verification Gate
 
-> **Status: design document, not implemented.** There is no webhook code; the runtime does not create `_premier_webhooks`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Building blocks.** Signature verification and a transactional outbox exist as separate building blocks. The webhook authoring API, managed subscriptions and complete outbound delivery service are absent. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Accepted
 - **Date:** 2026-12-09

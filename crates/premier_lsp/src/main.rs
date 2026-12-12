@@ -161,7 +161,12 @@ impl LspState {
                     .get_mut(uri)
                     .map(|doc| {
                         if doc.ranges.is_none()
-                            && doc.diagnostics.iter().any(|d| matches!(d.code.as_str(), "PREMIER_E243" | "PREMIER_E101" | "PREMIER_E210"))
+                            && doc.diagnostics.iter().any(|d| {
+                                matches!(
+                                    d.code.as_str(),
+                                    "PREMIER_E243" | "PREMIER_E101" | "PREMIER_E210"
+                                )
+                            })
                         {
                             doc.ranges = Some((
                                 premier_oxc::durable_handler_ctx_ranges(uri, &doc.text),
@@ -237,9 +242,7 @@ fn uri_to_path(uri: &str) -> PathBuf {
     };
     let decoded = percent_decode(rest);
     // Windows `file:///C:/foo/bar.ts` or `file:///c%3A/foo%20bar/main.ts` -> `C:/foo bar/main.ts`
-    let cleaned = if decoded.starts_with('/')
-        && decoded.as_bytes().get(2) == Some(&b':')
-    {
+    let cleaned = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
         &decoded[1..]
     } else {
         decoded.as_str()
@@ -645,7 +648,14 @@ mod tests {
         let caps = init[0]["result"]["capabilities"].as_object().unwrap();
         let mut names: Vec<&str> = caps.keys().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["codeActionProvider", "diagnosticProvider", "textDocumentSync"]);
+        assert_eq!(
+            names,
+            [
+                "codeActionProvider",
+                "diagnosticProvider",
+                "textDocumentSync"
+            ]
+        );
     }
 
     #[test]

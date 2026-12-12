@@ -1,8 +1,6 @@
 # Premier Worked Failure Scenarios & Chaos Traces
 
-> **Status: design document, describes the design, not the code.** These traces walk through the design. Crash recovery that the code does implement is tested in `tests/e2e/runtime/durability.test.ts` and `tests/e2e/runtime/sagas.test.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the 21-table schema (the runtime creates the 13 tables in `packages/runtime/src/schema.ts`); `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Failure scenarios.** These traces describe desired outcomes. The [recovery tests](../../tests/e2e/runtime/mutation-spill-recovery.test.ts) and [registry tests](../../tests/e2e/cloudflare/registry-workerd.test.ts) exercise specific failure windows. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 Ten turn-by-turn production incident walkthroughs and chaos traces demonstrating how **Premier v5.2** enforces correctness across its **21 DO SQLite tables** (13 Core + 8 Subsystem; 0 KV namespaces, 0 Queues, 0 `PRAGMA user_version` calls; cold-boot schema verified synchronously via `ctx.storage.kv.get("_premier:schema_watermark")`) and same-turn `setAlarm()` + cold-wake `reconcileAlarm()` scheduling discipline.
 

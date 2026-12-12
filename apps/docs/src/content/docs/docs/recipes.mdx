@@ -90,20 +90,22 @@ export const provisionWorkspace = premier.durable(
   async (ctx: DurableContext, req: { orgName: string; ownerEmail: string }) => {
     const stripeKey = ctx.secret("STRIPE_KEY");
 
+    const requestId = ctx.uuid();
     const customer = await ctx.step("create-stripe-customer", {
-      run: ({ secret }) => stripe.createCustomer(secret(stripeKey), req.ownerEmail),
-      compensate: (c, { secret }) => stripe.deleteCustomer(secret(stripeKey), c.id),
+      run: ({ secret }) => stripe.createCustomer(secret(stripeKey), req.ownerEmail, requestId),
+      compensate: (c, { secret, idempotencyKey }) =>
+        stripe.deleteCustomerByRequest(secret(stripeKey), requestId, c?.id, idempotencyKey),
     });
 
     const workspace = await ctx.step("create-workspace", {
-      run: () => workspaces.create(req.orgName, customer.id),
-      compensate: (w) => workspaces.destroy(w.id),
+      run: () => workspaces.create(req.orgName, customer.id, requestId),
+      compensate: (w, { idempotencyKey }) => workspaces.destroyByRequest(requestId, w?.id, idempotencyKey),
     });
 
     // If all three attempts fail, the workspace is destroyed and then the customer is deleted.
     await ctx.step("send-invite", {
       retry: { maxAttempts: 3, backoffMs: 500 },
-      run: () => mailer.sendOwnerInvite(req.ownerEmail, workspace.url),
+      run: ({ idempotencyKey }) => mailer.sendOwnerInvite(req.ownerEmail, workspace.url, idempotencyKey),
     });
 
     return { workspaceId: workspace.id, customerId: customer.id };
@@ -136,10 +138,16 @@ export const refundAgent = premier.durable(
       },
     );
 
+    const holdKey = ctx.uuid();
     const hold = await ctx.step("hold-funds", {
+      idempotencyKey: holdKey,
       run: ({ idempotencyKey, secret }) =>
         stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
-      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.holdId),
+      compensate: async (h, { secret, idempotencyKey }) => {
+        const key = secret(stripeKey);
+        const holdId = h?.holdId ?? await stripe.findHoldId(key, holdKey);
+        await stripe.release(key, holdId, idempotencyKey);
+      },
     });
 
     // Nothing runs while it waits. After seven days the wait throws and the hold is released.
@@ -150,8 +158,8 @@ export const refundAgent = premier.durable(
     );
     if (!decision.approved) throw new Error("Manager declined");
 
-    await ctx.step("capture", ({ secret }) =>
-      stripe.capture(secret(stripeKey), hold.holdId),
+    await ctx.step("capture", ({ secret, idempotencyKey }) =>
+      stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey),
     );
     return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
   },

@@ -1,6 +1,6 @@
 # ADR-0004: Two-Color Effect Lattice (`Async`/`Durable`), Value-Kind Typing (`Storable`/`Wire`) & `$premierFrame` Guard
 
-> **Status: implemented.** In the code: `crates/premier_analyzer/src/oracle.rs` & `effect_checks.rs`, `crates/premier_oxc`, and `crates/premier_ir` enforce the two-color effect lattice and type-directed `Storable`/`Wire`/`Secret`/`SecretRef` value-kind diagnostics (`PREMIER_E101`, `E102`, `E201`–`E205`, `E210`–`E211`, `E220`–`E222`, `E230`–`E231`, `E240`–`E243`, `E301`, `E303`–`E306`, plus `--strict` fail-closed mode on `check` and `compile` for `any`/`unknown`/`Poison`); `packages/runtime` enforces the 4-layer `$premierFrame` guard (`COMPILED_REGISTRY`, synchronous `#inDurableTick`, `stepBarrierALS.run()`, poisoned `DurableOp.prototype.then`) and the CDE copy-on-capture snapshot parity guard (`PREMIER_E221` / `PREMIER_E301`) on outer live slots during `ctx.step` in both dev and production (preserving DAG sharing, Map/Set identity, `structuredClone`, and frozen objects). Note: standalone `premier.durable.fn` lowering to cross-function CPS frames is not yet lowered (direct `await` on `DurablePromise` vars emits `PREMIER_E101` rather than leaking raw `await`).
+> **Partial.** The compiler rejects unsafe awaits and many nonserializable values. Runtime guards check durable calls. Dynamic callbacks and opaque types still require annotations or strict diagnostics. The subset needs differential coverage. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

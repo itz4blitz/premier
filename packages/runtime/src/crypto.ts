@@ -218,7 +218,7 @@ export async function verifyRpcRequest(opts: {
   keyRing: KeyRing;
   nowMs: number;
   windowMs?: number;
-  checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean;
+  checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean | Promise<boolean>;
 }): Promise<{ ok: true; kid: string } | { ok: false; code: string; message: string }> {
   const getH = (k: string): string | undefined =>
     opts.headers instanceof Headers ? (opts.headers.get(k) ?? undefined) : opts.headers[k] ?? opts.headers[k.toLowerCase()];
@@ -258,7 +258,7 @@ export async function verifyRpcRequest(opts: {
   }
   // The nonce is kept until the signed timestamp itself is out of the window, so a future-dated request cannot be replayed.
   const expiresAtMs = Math.max(opts.nowMs, tsMs) + windowMs + 5_000;
-  if (!opts.checkAndRecordNonce(nonce, expiresAtMs)) {
+  if (!(await opts.checkAndRecordNonce(nonce, expiresAtMs))) {
     return { ok: false, code: "PREMIER_E_RPC_REPLAY", message: "This RPC request was already received (duplicate nonce)" };
   }
   return { ok: true, kid };

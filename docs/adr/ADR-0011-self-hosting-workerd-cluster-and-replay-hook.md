@@ -1,8 +1,6 @@
 # ADR-0011: Zero-Lock-In Self-Hosting (`premier serve` on `workerd`+`celld`) & `premier replay` v1.5 Hook
 
-> **Status: design document, not implemented.** There is no `premier serve`, container adapter or `premier replay`. The runtime is run inside `workerd` through miniflare by `tests/e2e/cloudflare/workerd.test.ts`; that is a test, not a self-hosting path. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** `celld` and `premier serve`; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
+> **Design.** The storage adapter is reusable and replay helpers exist in the runtime. No supported clustered server, lease handoff, OCI adapter or serve and replay CLI is available. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

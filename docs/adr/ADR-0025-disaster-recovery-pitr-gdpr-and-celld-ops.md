@@ -1,8 +1,6 @@
 # ADR-0025: Disaster Recovery (DO SQLite PITR), Sub-60s GDPR Crypto-Shredding & Self-Hosted `celld` Cluster Operations
 
-> **Status: design document, not implemented.** There is no point-in-time restore, key rotation or crypto-shredding in the code. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** `celld` and `premier serve`; checkpoint compression and R2 spillover.
+> **Partial.** The opt-in tenant registry can pause a restored cell before signed dispatch. Tests cover separate SQLite Durable Objects and persisted quarantine. The host must configure the registry, coordinate restoration and verify reconciliation. No timed erasure, cloud restore or cluster failover is certified. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Enterprise Reliability, Compliance & Self-Hosted Ops)
 - **Date:** 2026-12-09

@@ -155,6 +155,7 @@ export const ProcessOrder = premier.durable({ name: "process-order" }, async (ct
     const oldFnHash = lock1Doc.workflows["process-order"].functionHash;
     const lock2bDoc = JSON.parse(fs.readFileSync(v2bLock, "utf8")) as Record<string, any>;
     const newFnHash = lock2bDoc.workflows["process-order"].functionHash;
+    assert.notEqual(oldFnHash, newFnHash, "the runtime cannot register a self-loop as an upgrade");
     const v2bResFile = path.join(dir, "order.v2b-resolved.ts");
     const v2bResLock = path.join(dir, "types.v2b-resolved.lock");
     fs.writeFileSync(
@@ -201,6 +202,125 @@ export const ProcessOrder = premier.durable({ name: "process-order" }, async (ct
     assert.ok(diffC.diagnostics.some((d) => d.code === "PREMIER_E404" && d.message.includes("amount")));
     assert.ok(diffC.diagnostics.some((d) => d.code === "PREMIER_E306" && d.message.includes("tenant_id")));
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("lock-gen and lock-diff enforce cell RPC signatures and waitEvent payloads", () => {
+  const dir = makeTempDir("premier-wire-contracts-");
+  try {
+    const src = `
+      import { premier } from "@premierdev/core";
+      export const Orders = premier.cell({ name: "orders" }, {
+        rpc: {
+          getOrder: { auth: "authenticated", handler: async (id: string): Promise<string> => String(id) },
+        },
+      });
+      export const Wait = premier.durable({ name: "review" }, async (ctx) => {
+        await ctx.waitEvent<{ approved: boolean }>("waiting", "order.reviewed");
+      });
+    `;
+    const file = path.join(dir, "orders.cell.ts");
+    const generate = (version: string, source: string) => {
+      const lock = path.join(dir, version + ".lock");
+      fs.writeFileSync(file, source);
+      const result = generateLockfile(file, lock);
+      assert.equal(result.ok, true, JSON.stringify(result.diagnostics));
+      assert.equal(verifyLockfile(lock).ok, true);
+      return lock;
+    };
+    const base = generate("base", src);
+    const doc = JSON.parse(fs.readFileSync(base, "utf8"));
+    assert.match(doc.rpc["orders.getOrder"].method.contractHash, /^rpc1:[a-f0-9]{64}$/);
+    assert.equal(doc.rpc["orders.getOrder"].authScope.mode, "authenticated");
+    assert.ok(doc.types[doc.events["order.reviewed"].payloadTypeHash]);
+    assert.equal(diffLockfiles(base, base, { security: true }).ok, true);
+    for (const [version, next] of [
+      ["changed", src.replace("id: string", "id: number").replace("approved: boolean", "approved: string")],
+      ["removed", src.replace("getOrder:", "findOrder:").replace("order.reviewed", "order.closed")],
+    ] as const) {
+      const diff = diffLockfiles(generate(version, next), base, { security: true });
+      assert.equal(diff.data.overallClass, "ClassC_ControlFlowBreaking");
+      for (const symbol of ["orders.getOrder", "order.reviewed"]) {
+        assert.ok(diff.diagnostics.some((d) => d.code === "PREMIER_E403" && d.message.includes(symbol)), JSON.stringify(diff.diagnostics));
+      }
+    }
+    fs.writeFileSync(file, src.replace('auth: "authenticated", ', ""));
+    const unauthorized = generateLockfile(file, path.join(dir, "missing-auth.lock"));
+    assert.equal(unauthorized.ok, false);
+    assert.ok(unauthorized.diagnostics.some((d) => d.code === "PREMIER_E306"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("same-layout upgrades use the compiler and lockfile's typed contract after eviction", async () => {
+  const dir = makeTempDir("premier-typed-resume-");
+  const rt = await createTestRuntime();
+  try {
+    const compile = async (version: string, annotation: string, init: string) => {
+      const src = `export const Price = premier.durable({ name: "price" }, async (ctx) => {
+        const total${annotation} = await ctx.step("quote", () => ${init});
+        await ctx.sleep("hold", "1h");
+        return total;
+      });`;
+      const file = path.join(dir, version + ".ts");
+      const lock = path.join(dir, version + ".lock");
+      fs.writeFileSync(file, src);
+      const generated = generateLockfile(file, lock);
+      assert.equal(generated.ok, true, JSON.stringify(generated.diagnostics));
+      const wf = (await load(src)).Price;
+      const hash = JSON.parse(fs.readFileSync(lock, "utf8")).workflows.price.functionHash;
+      assert.equal(wf.functionHash, hash);
+      return { wf, hash, lock };
+    };
+    const previous = await compile("old", ": number", "42");
+    const next = await compile("new", ": string", '"99"');
+    // A pre-typed compiler emitted this exact contract for the same frame, regardless
+    // of the annotation. An opaque step still uses that original shape-only plan.
+    const legacy = await compile("legacy", "", "42 as unknown");
+    assert.equal(legacy.hash, "fn1:6774271926a4b47fa3b2f415005939d9b66021abc5dbe1459a30355fe2aa7daa");
+    const oldLock = JSON.parse(fs.readFileSync(previous.lock, "utf8"));
+    oldLock.workflows.price.functionHash = legacy.hash;
+    fs.writeFileSync(legacy.lock, JSON.stringify(oldLock));
+    assert.equal(fixLockfile(legacy.lock, legacy.lock).ok, true);
+    assert.equal(diffLockfiles(previous.lock, legacy.lock).data.overallClass, "ClassB_TransformRequired");
+    assert.equal(diffLockfiles(next.lock, previous.lock).data.overallClass, "ClassB_TransformRequired");
+    assert.notEqual(previous.hash, next.hash);
+    assert.notEqual(previous.wf.replayPlanHash, next.wf.replayPlanHash);
+    const numeric = await compile("inferred-number", "", "123");
+    const text = await compile("inferred-string", "", '"99"');
+    assert.equal(numeric.hash, previous.hash);
+    assert.equal(text.hash, next.hash);
+    const changes = diffLockfiles(text.lock, numeric.lock);
+    assert.equal(changes.data.overallClass, "ClassB_TransformRequired");
+    assert.ok(changes.diagnostics.some((d) => d.message.includes("live slot `total`")));
+    const oldExecution = await rt.start(legacy.wf, {});
+    const h = await rt.start(previous.wf, {});
+    assert.equal(h.status()?.waitKind, "Sleep");
+    await rt.simulateEviction(h);
+    rt.runtime.register(next.wf);
+    await rt.clock.advance("2h");
+    await rt.runtime.driveTurn(oldExecution.executionId);
+    assert.equal(oldExecution.status()?.error?.code, "PREMIER_E_VERSION_MISMATCH");
+    await rt.runtime.driveTurn(h.executionId);
+    assert.equal(h.status()?.error?.code, "PREMIER_E_VERSION_MISMATCH");
+    rt.runtime.registerUpgradeLens(premier.upgrade(
+      { workflow: "price", from: previous.hash, to: next.hash },
+      (frame: Record<string, unknown>) => ({ ...frame, total: String(frame.total) }),
+    ));
+    const done = await rt.runtime.driveTurn(h.executionId);
+    assert.equal(done?.status, "COMPLETED");
+    assert.equal(done?.result, "42");
+    rt.runtime.registerUpgradeLens(premier.upgrade(
+      { workflow: "price", from: legacy.hash, to: previous.hash },
+      (frame: Record<string, unknown>) => frame,
+    ));
+    const resumed = await rt.runtime.driveTurn(oldExecution.executionId);
+    assert.equal(resumed?.status, "COMPLETED");
+    assert.equal(resumed?.result, "42");
+  } finally {
+    rt.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

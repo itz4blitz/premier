@@ -13,9 +13,12 @@ description = "types.lock v1 generator, equi-recursive STIR & coinductive subtyp
 hex.workspace = true
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
 oxc_parser.workspace = true
+oxc_semantic.workspace = true
 oxc_span.workspace = true
 premier_ir = { path = "../premier_ir" }
+premier_oxc = { path = "../premier_oxc" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

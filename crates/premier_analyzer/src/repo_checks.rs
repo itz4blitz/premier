@@ -145,7 +145,8 @@ impl ImportedAliases {
     fn from_program_with_file(program: &Program<'_>, file: Option<&Path>) -> Self {
         let mut out = Self::default();
         out.premier_idents.insert("premier".to_string());
-        out.define_repo_idents.insert("defineRepository".to_string());
+        out.define_repo_idents
+            .insert("defineRepository".to_string());
         out.define_migrations_idents
             .insert("defineAppMigrations".to_string());
         out.sql_idents.insert("sql".to_string());
@@ -589,8 +590,7 @@ pub fn run_repo_checks(
 
     // 2. Collect migrations & Drizzle tables from the current file, validating DDL & version rules.
     let root_canon = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-    let mut local_drizzle: Vec<(String, Option<SymbolId>, bool, DrizzleTableInfo)> = Vec::new();
-    collect_file_schemas(
+    let local_drizzle = collect_file_schemas(
         program,
         &aliases,
         Some(scoping),
@@ -598,7 +598,6 @@ pub fn run_repo_checks(
         Some((source, line_index, diagnostics)),
         &mut catalog,
         &mut drizzle_tables,
-        Some(&mut local_drizzle),
     );
 
     // 2b. Fix B & C: Propagate table taint across the ENTIRE import graph (catches `import * as S from "./schema"`,
@@ -637,10 +636,12 @@ pub fn run_repo_checks(
 
     // 2c. P1-B: Count ALL exported identifiers across the entire import graph + root file so a local
     //     `export const orders = sqliteTable(...)` can NEVER override a conflicting/spoofed `export const orders` in `schema.ts`!
-    let exported_name_counts = collect_graph_exported_name_counts(&root_canon, program, &visited_files);
+    let exported_name_counts =
+        collect_graph_exported_name_counts(&root_canon, program, &visited_files);
     // 2d. P1-A: Collect exported repository names across visited files (including transitive barrels) so imported repo vars get the same positive allowlist!
     let file_repo_exports = collect_graph_repo_exports(&visited_files);
-    let allowed_repo_def_call_spans = collect_allowed_repo_def_call_spans(program, scoping, &aliases);
+    let allowed_repo_def_call_spans =
+        collect_allowed_repo_def_call_spans(program, scoping, &aliases);
     let repo_var_syms = collect_repo_var_syms(file, program, scoping, &aliases, &file_repo_exports);
     let durable_ctx_syms = collect_durable_ctx_syms(program);
     let has_any_repo_context =
@@ -673,7 +674,9 @@ pub fn run_repo_checks(
                         "Drizzle sqliteTable(\"{}\") has no matching CREATE TABLE in premier.migrations.define(...)",
                         tbl.physical_table
                     ),
-                    Some("Add a migration creating this table or fix the physical table name to match your migrations"),
+                    Some(
+                        "Add a migration creating this table or fix the physical table name to match your migrations",
+                    ),
                 ),
                 Some(cols) => {
                     for (_js_key, phys_col, col_span) in &tbl.columns {
@@ -690,7 +693,9 @@ pub fn run_repo_checks(
                                     "Drizzle column \"{}.{}\" does not exist in migrated SQLite schema",
                                     tbl.physical_table, phys_col
                                 ),
-                                Some("Add an ALTER TABLE ADD COLUMN migration or fix the column name in sqliteTable(...)"),
+                                Some(
+                                    "Add an ALTER TABLE ADD COLUMN migration or fix the column name in sqliteTable(...)",
+                                ),
                             );
                         }
                     }
@@ -844,7 +849,9 @@ fn check_imported_repos(
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 import_span,
-                format!("Imported module `{spec}` could not be canonicalized and cannot be statically verified"),
+                format!(
+                    "Imported module `{spec}` could not be canonicalized and cannot be statically verified"
+                ),
                 None,
             );
             continue;
@@ -863,7 +870,9 @@ fn check_imported_repos(
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 import_span,
-                format!("CommonJS/script-mode import `{spec}` (.cjs/.cts) is forbidden in Premier ESM module graphs"),
+                format!(
+                    "CommonJS/script-mode import `{spec}` (.cjs/.cts) is forbidden in Premier ESM module graphs"
+                ),
                 None,
             );
             continue;
@@ -899,7 +908,9 @@ fn check_imported_repos(
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 import_span,
-                format!("Imported module `{spec}` is not valid UTF-8 or could not be read and cannot be statically verified"),
+                format!(
+                    "Imported module `{spec}` is not valid UTF-8 or could not be read and cannot be statically verified"
+                ),
                 None,
             );
             continue;
@@ -915,7 +926,9 @@ fn check_imported_repos(
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 import_span,
-                format!("Imported module `{spec}` failed to parse and cannot be statically verified"),
+                format!(
+                    "Imported module `{spec}` failed to parse and cannot be statically verified"
+                ),
                 None,
             );
             continue;
@@ -923,11 +936,9 @@ fn check_imported_repos(
         let sem = oxc_semantic::SemanticBuilder::new().build(&parsed.program);
         let imp_li = LineIndex::new(&src);
         let imp_aliases = ImportedAliases::from_program_with_file(&parsed.program, Some(&canon));
-        let mut imp_local_drizzle: Vec<(String, Option<SymbolId>, bool, DrizzleTableInfo)> =
-            Vec::new();
         let mut dummy_cat = SchemaCatalog::default();
         let mut dummy_tbls = HashMap::new();
-        collect_file_schemas(
+        let imp_local_drizzle = collect_file_schemas(
             &parsed.program,
             &imp_aliases,
             Some(sem.semantic.scoping()),
@@ -935,7 +946,6 @@ fn check_imported_repos(
             None,
             &mut dummy_cat,
             &mut dummy_tbls,
-            Some(&mut imp_local_drizzle),
         );
         let mut imp_table_syms = build_drizzle_table_syms(
             &canon,
@@ -959,8 +969,9 @@ fn check_imported_repos(
             file_repo_exports,
         );
         let imp_durable_ctx_syms = collect_durable_ctx_syms(&parsed.program);
-        let imp_has_repo_ctx =
-            !catalog.tables.is_empty() || !imp_repo_var_syms.is_empty() || !file_repo_exports.is_empty();
+        let imp_has_repo_ctx = !catalog.tables.is_empty()
+            || !imp_repo_var_syms.is_empty()
+            || !file_repo_exports.is_empty();
         check_forbidden_repo_imports(
             &canon,
             &src,
@@ -972,8 +983,11 @@ fn check_imported_repos(
             imp_has_repo_ctx,
             &mut imp_diags,
         );
-        let imp_allowed_repo_def_call_spans =
-            collect_allowed_repo_def_call_spans(&parsed.program, sem.semantic.scoping(), &imp_aliases);
+        let imp_allowed_repo_def_call_spans = collect_allowed_repo_def_call_spans(
+            &parsed.program,
+            sem.semantic.scoping(),
+            &imp_aliases,
+        );
         let mut v = RepoFileVisitor {
             source: &src,
             line_index: &imp_li,
@@ -989,7 +1003,11 @@ fn check_imported_repos(
             allowed_premier_member_spans: HashSet::new(),
             repo_var_syms: imp_repo_var_syms,
             durable_ctx_syms: imp_durable_ctx_syms,
-            durable_fn_syms: collect_durable_fn_syms(&parsed.program, sem.semantic.scoping(), &imp_aliases),
+            durable_fn_syms: collect_durable_fn_syms(
+                &parsed.program,
+                sem.semantic.scoping(),
+                &imp_aliases,
+            ),
             allowed_durable_ctx_spans: HashSet::new(),
             allowed_repo_var_spans: HashSet::new(),
             allowed_repo_def_call_spans: imp_allowed_repo_def_call_spans,
@@ -1027,6 +1045,10 @@ fn check_imported_repos(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared diagnostic sink takes the source location and all diagnostic fields"
+)]
 fn push_diag(
     diagnostics: &mut Vec<PremierDiagnostic>,
     source: &str,
@@ -1168,8 +1190,12 @@ fn collect_repo_handler_ctx_syms(
             {
                 for prop in &def_obj.properties {
                     if let ObjectPropertyKind::ObjectProperty(p) = prop
-                        && matches!(prop_key_name(&p.key).as_deref(), Some("queries" | "mutations"))
-                        && let Expression::ObjectExpression(methods) = p.value.get_inner_expression()
+                        && matches!(
+                            prop_key_name(&p.key).as_deref(),
+                            Some("queries" | "mutations")
+                        )
+                        && let Expression::ObjectExpression(methods) =
+                            p.value.get_inner_expression()
                     {
                         for mp in &methods.properties {
                             match mp {
@@ -1256,7 +1282,10 @@ fn find_mutated_or_escaped_table_syms(
         tainted: HashSet<SymbolId>,
     }
     impl<'a> EscapeFinder<'a> {
-        fn ident_candidate_sym(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> Option<SymbolId> {
+        fn ident_candidate_sym(
+            &self,
+            id: &oxc_ast::ast::IdentifierReference<'_>,
+        ) -> Option<SymbolId> {
             let sym = id
                 .reference_id
                 .get()
@@ -1390,7 +1419,10 @@ fn find_mutated_or_escaped_table_syms(
                             }
                         }
                     }
-                    "select" | "selectDistinct" | "returning" | "onConflictDoUpdate"
+                    "select"
+                    | "selectDistinct"
+                    | "returning"
+                    | "onConflictDoUpdate"
                     | "onConflictDoNothing" => {
                         if let Some(arg0) = call.arguments.first().and_then(|a| a.as_expression())
                             && let Expression::ObjectExpression(obj) = arg0
@@ -1419,7 +1451,9 @@ fn find_mutated_or_escaped_table_syms(
 
         fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'b>) {
             if let Some(sym) = self.ident_candidate_sym(id)
-                && !self.allowed_ref_spans.contains(&(id.span.start, id.span.end))
+                && !self
+                    .allowed_ref_spans
+                    .contains(&(id.span.start, id.span.end))
             {
                 self.tainted.insert(sym);
             }
@@ -1554,10 +1588,9 @@ fn collect_cross_module_tainted_origins(
         }
         let sem = oxc_semantic::SemanticBuilder::new().build(&parsed.program);
         let imp_aliases = ImportedAliases::from_program_with_file(&parsed.program, Some(canon));
-        let mut local_tbls: Vec<(String, Option<SymbolId>, bool, DrizzleTableInfo)> = Vec::new();
         let mut dummy_cat = SchemaCatalog::default();
         let mut dummy_tbls = HashMap::new();
-        collect_file_schemas(
+        let local_tbls = collect_file_schemas(
             &parsed.program,
             &imp_aliases,
             Some(sem.semantic.scoping()),
@@ -1565,7 +1598,6 @@ fn collect_cross_module_tainted_origins(
             None,
             &mut dummy_cat,
             &mut dummy_tbls,
-            Some(&mut local_tbls),
         );
         scan_module_for_tainted_origins(
             canon,
@@ -1699,8 +1731,7 @@ fn collect_imported_schemas(
             file_exports,
             visited,
         );
-        let mut local_tbls: Vec<(String, Option<SymbolId>, bool, DrizzleTableInfo)> = Vec::new();
-        collect_file_schemas(
+        let local_tbls = collect_file_schemas(
             &parsed.program,
             &imp_aliases,
             Some(sem.semantic.scoping()),
@@ -1708,7 +1739,6 @@ fn collect_imported_schemas(
             None,
             catalog,
             drizzle_tables,
-            Some(&mut local_tbls),
         );
         // Record ONLY genuinely exported, non-tainted top-level `const` Drizzle tables (N5/N5b)!
         let candidate_local: HashSet<SymbolId> =
@@ -1777,7 +1807,9 @@ fn collect_imported_schemas(
                     }
                 }
                 Statement::ExportDefaultDeclaration(ed) => {
-                    if let oxc_ast::ast::ExportDefaultDeclarationKind::Identifier(id) = &ed.declaration {
+                    if let oxc_ast::ast::ExportDefaultDeclarationKind::Identifier(id) =
+                        &ed.declaration
+                    {
                         if let Some(info) = local_verified.get(id.name.as_str()).cloned() {
                             mod_exports.insert("default".to_string(), info);
                         } else {
@@ -1843,6 +1875,8 @@ struct MigrationEntryAst {
     span: Span,
 }
 
+type DrizzleBinding = (String, Option<SymbolId>, bool, DrizzleTableInfo);
+
 fn collect_file_schemas(
     program: &Program<'_>,
     aliases: &ImportedAliases,
@@ -1851,8 +1885,7 @@ fn collect_file_schemas(
     mut diag_ctx: Option<(&str, &LineIndex, &mut Vec<PremierDiagnostic>)>,
     catalog: &mut SchemaCatalog,
     drizzle_tables: &mut HashMap<String, DrizzleTableInfo>,
-    mut local_drizzle: Option<&mut Vec<(String, Option<SymbolId>, bool, DrizzleTableInfo)>>,
-) {
+) -> Vec<DrizzleBinding> {
     let mut collector = SchemaAstCollector {
         aliases,
         migration_lists: Vec::new(),
@@ -1861,7 +1894,7 @@ fn collect_file_schemas(
 
     // N4/N5b: Collect `sqliteTable(...)` ONLY from direct top-level `program.body` `const` declarations
     // (NEVER block-scoped `{ const orders = ... }`, `if`, `for`, or function-nested decoys)!
-    let mut top_level_drizzle: Vec<(String, Option<SymbolId>, bool, DrizzleTableInfo)> = Vec::new();
+    let mut top_level_drizzle = Vec::new();
     for stmt in &program.body {
         match stmt {
             Statement::VariableDeclaration(decl) if decl.kind == VariableDeclarationKind::Const => {
@@ -1885,7 +1918,8 @@ fn collect_file_schemas(
                     for d in &decl.declarations {
                         if let BindingPattern::BindingIdentifier(id) = &d.id
                             && let Some(init) = &d.init
-                            && let Some(mut info) = extract_drizzle_sqlite_table(init, aliases, scoping)
+                            && let Some(mut info) =
+                                extract_drizzle_sqlite_table(init, aliases, scoping)
                         {
                             let name = id.name.to_string();
                             info.origin = origin_file.map(|p| (p.to_path_buf(), name.clone()));
@@ -1913,22 +1947,24 @@ fn collect_file_schemas(
     for list in collector.migration_lists {
         for (idx, entry) in list.into_iter().enumerate() {
             let expected = (idx + 1) as i64;
-            if entry.version != Some(expected) {
-                if let Some((src, li, diags)) = diag_ctx.as_mut() {
-                    push_diag(
-                        diags,
-                        src,
-                        li,
-                        DiagnosticSeverity::Error,
-                        "PREMIER_E512",
-                        entry.span,
-                        format!(
-                            "App migrations must declare contiguous `version` numbers starting at 1 (expected `version: {expected}`, got {:?})",
-                            entry.version
-                        ),
-                        Some("Use `{ version: 1, name: \"...\", sql: \"...\" }` with strictly ascending versions 1..N"),
-                    );
-                }
+            if entry.version != Some(expected)
+                && let Some((src, li, diags)) = diag_ctx.as_mut()
+            {
+                push_diag(
+                    diags,
+                    src,
+                    li,
+                    DiagnosticSeverity::Error,
+                    "PREMIER_E512",
+                    entry.span,
+                    format!(
+                        "App migrations must declare contiguous `version` numbers starting at 1 (expected `version: {expected}`, got {:?})",
+                        entry.version
+                    ),
+                    Some(
+                        "Use `{ version: 1, name: \"...\", sql: \"...\" }` with strictly ascending versions 1..N",
+                    ),
+                );
             }
             for (ddl, span) in entry.ddls {
                 match &mut diag_ctx {
@@ -1940,14 +1976,12 @@ fn collect_file_schemas(
             }
         }
     }
-    for (var_name, sym, is_exported, info) in top_level_drizzle {
+    for (var_name, _, _, info) in &top_level_drizzle {
         if var_name != "default" {
             drizzle_tables.insert(var_name.clone(), info.clone());
         }
-        if let Some(ref mut out) = local_drizzle {
-            out.push((var_name, sym, is_exported, info));
-        }
     }
+    top_level_drizzle
 }
 
 struct SchemaAstCollector<'a> {
@@ -1973,7 +2007,9 @@ fn extract_migrations_from_expr(expr: &Expression<'_>, out: &mut Vec<MigrationEn
         return;
     };
     for elem in &arr.elements {
-        let Some(e) = elem.as_expression() else { continue };
+        let Some(e) = elem.as_expression() else {
+            continue;
+        };
         let Expression::ObjectExpression(obj) = e.get_inner_expression() else {
             continue;
         };
@@ -1985,10 +2021,10 @@ fn extract_migrations_from_expr(expr: &Expression<'_>, out: &mut Vec<MigrationEn
             };
             match prop_key_name(&p.key).as_deref() {
                 Some("version") => {
-                    if let Expression::NumericLiteral(n) = p.value.get_inner_expression() {
-                        if n.value.fract() == 0.0 {
-                            version = Some(n.value as i64);
-                        }
+                    if let Expression::NumericLiteral(n) = p.value.get_inner_expression()
+                        && n.value.fract() == 0.0
+                    {
+                        version = Some(n.value as i64);
                     }
                 }
                 Some("sql") => {
@@ -2063,9 +2099,7 @@ fn extract_drizzle_sqlite_table(
         let ObjectPropertyKind::ObjectProperty(p) = prop else {
             return None;
         };
-        let Some(js_key) = prop_key_name(&p.key) else {
-            return None;
-        };
+        let js_key = prop_key_name(&p.key)?;
         if !seen_keys.insert(js_key.clone()) {
             return None;
         }
@@ -2175,7 +2209,16 @@ fn apply_migration_ddl(
         // MUST NOT touch `_premier_*`, `__cf_*`, `sqlite_*`, `load_extension`, or `pragma_*`!
         if let Err((code, msg)) = check_sql_reserved_and_funcs(&stmt) {
             if let Some((src, li, diags)) = diag_ctx.as_mut() {
-                push_diag(diags, src, li, DiagnosticSeverity::Error, code, span, msg, None);
+                push_diag(
+                    diags,
+                    src,
+                    li,
+                    DiagnosticSeverity::Error,
+                    code,
+                    span,
+                    msg,
+                    None,
+                );
             }
             continue;
         }
@@ -2193,7 +2236,8 @@ fn apply_migration_ddl(
                             DiagnosticSeverity::Error,
                             "PREMIER_E506",
                             span,
-                            "CREATE TEMP/TEMPORARY TABLE is forbidden in DO SQLite migrations".into(),
+                            "CREATE TEMP/TEMPORARY TABLE is forbidden in DO SQLite migrations"
+                                .into(),
                             None,
                         );
                     }
@@ -2204,22 +2248,22 @@ fn apply_migration_ddl(
                 for col in &ct.columns {
                     cols.insert(col.name.value.to_ascii_lowercase());
                 }
-                if cols.len() > MAX_COLUMNS_PER_TABLE {
-                    if let Some((src, li, diags)) = diag_ctx.as_mut() {
-                        push_diag(
-                            diags,
-                            src,
-                            li,
-                            DiagnosticSeverity::Error,
-                            "PREMIER_E515",
-                            span,
-                            format!(
-                                "Table `{tbl}` defines {} columns, exceeding DO SQLite's {MAX_COLUMNS_PER_TABLE}-column limit",
-                                cols.len()
-                            ),
-                            Some("Split wide tables or store secondary attributes in a JSON column"),
-                        );
-                    }
+                if cols.len() > MAX_COLUMNS_PER_TABLE
+                    && let Some((src, li, diags)) = diag_ctx.as_mut()
+                {
+                    push_diag(
+                        diags,
+                        src,
+                        li,
+                        DiagnosticSeverity::Error,
+                        "PREMIER_E515",
+                        span,
+                        format!(
+                            "Table `{tbl}` defines {} columns, exceeding DO SQLite's {MAX_COLUMNS_PER_TABLE}-column limit",
+                            cols.len()
+                        ),
+                        Some("Split wide tables or store secondary attributes in a JSON column"),
+                    );
                 }
                 catalog.tables.insert(tbl, cols);
             }
@@ -2230,22 +2274,22 @@ fn apply_migration_ddl(
                         AlterTableOperation::AddColumn { column_def, .. } => {
                             let entry = catalog.tables.entry(tbl.clone()).or_default();
                             entry.insert(column_def.name.value.to_ascii_lowercase());
-                            if entry.len() > MAX_COLUMNS_PER_TABLE {
-                                if let Some((src, li, diags)) = diag_ctx.as_mut() {
-                                    push_diag(
-                                        diags,
-                                        src,
-                                        li,
-                                        DiagnosticSeverity::Error,
-                                        "PREMIER_E515",
-                                        span,
-                                        format!(
-                                            "ALTER TABLE `{tbl}` brings column count to {}, exceeding DO SQLite's {MAX_COLUMNS_PER_TABLE}-column limit",
-                                            entry.len()
-                                        ),
-                                        None,
-                                    );
-                                }
+                            if entry.len() > MAX_COLUMNS_PER_TABLE
+                                && let Some((src, li, diags)) = diag_ctx.as_mut()
+                            {
+                                push_diag(
+                                    diags,
+                                    src,
+                                    li,
+                                    DiagnosticSeverity::Error,
+                                    "PREMIER_E515",
+                                    span,
+                                    format!(
+                                        "ALTER TABLE `{tbl}` brings column count to {}, exceeding DO SQLite's {MAX_COLUMNS_PER_TABLE}-column limit",
+                                        entry.len()
+                                    ),
+                                    None,
+                                );
                             }
                         }
                         AlterTableOperation::DropColumn { column_names, .. } => {
@@ -2278,7 +2322,9 @@ fn apply_migration_ddl(
                                         DiagnosticSeverity::Error,
                                         "PREMIER_E303",
                                         span,
-                                        format!("Migration DDL cannot RENAME TABLE to reserved internal name `{bad}`"),
+                                        format!(
+                                            "Migration DDL cannot RENAME TABLE to reserved internal name `{bad}`"
+                                        ),
                                         None,
                                     );
                                 }
@@ -2335,7 +2381,9 @@ fn apply_migration_ddl(
                             "Forbidden SQL statement in DO SQLite migration: {}",
                             other.to_string().chars().take(60).collect::<String>()
                         ),
-                        Some("Do not use PRAGMA, ATTACH, VACUUM, REINDEX, or manual transactions in migrations"),
+                        Some(
+                            "Do not use PRAGMA, ATTACH, VACUUM, REINDEX, or manual transactions in migrations",
+                        ),
                     );
                 }
             }
@@ -2558,7 +2606,9 @@ fn check_forbidden_repo_imports(
                         DiagnosticSeverity::Error,
                         "PREMIER_E507",
                         imp.span,
-                        format!("Importing forbidden, internal, or non-canonical module specifier `{spec}` is disallowed in Premier code"),
+                        format!(
+                            "Importing forbidden, internal, or non-canonical module specifier `{spec}` is disallowed in Premier code"
+                        ),
                         None,
                     );
                     continue;
@@ -2582,10 +2632,15 @@ fn check_forbidden_repo_imports(
                     }
                     if let Some(specs) = &imp.specifiers {
                         for s in specs {
-                            if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(sp) = s {
+                            if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(sp) = s
+                            {
                                 let imported = match &sp.imported {
-                                    oxc_ast::ast::ModuleExportName::IdentifierName(id) => id.name.as_str(),
-                                    oxc_ast::ast::ModuleExportName::IdentifierReference(id) => id.name.as_str(),
+                                    oxc_ast::ast::ModuleExportName::IdentifierName(id) => {
+                                        id.name.as_str()
+                                    }
+                                    oxc_ast::ast::ModuleExportName::IdentifierReference(id) => {
+                                        id.name.as_str()
+                                    }
                                     oxc_ast::ast::ModuleExportName::StringLiteral(st) => {
                                         st.value.as_str().unwrap_or("")
                                     }
@@ -2598,7 +2653,9 @@ fn check_forbidden_repo_imports(
                                         DiagnosticSeverity::Error,
                                         "PREMIER_E507",
                                         sp.span,
-                                        format!("Importing internal repository helper `{imported}` from `{spec}` is forbidden"),
+                                        format!(
+                                            "Importing internal repository helper `{imported}` from `{spec}` is forbidden"
+                                        ),
                                         None,
                                     );
                                 }
@@ -2612,7 +2669,10 @@ fn check_forbidden_repo_imports(
                     && let Some(specs) = &imp.specifiers
                 {
                     for s in specs {
-                        if let oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) = s {
+                        if let oxc_ast::ast::ImportDeclarationSpecifier::ImportNamespaceSpecifier(
+                            ns,
+                        ) = s
+                        {
                             push_diag(
                                 diagnostics,
                                 source,
@@ -2642,7 +2702,9 @@ fn check_forbidden_repo_imports(
                         DiagnosticSeverity::Error,
                         "PREMIER_E507",
                         ef.span,
-                        format!("Re-exporting forbidden, internal, or non-canonical module specifier `{spec}` is disallowed in Premier code"),
+                        format!(
+                            "Re-exporting forbidden, internal, or non-canonical module specifier `{spec}` is disallowed in Premier code"
+                        ),
                         None,
                     );
                     continue;
@@ -2694,7 +2756,8 @@ fn check_forbidden_repo_imports(
                     DiagnosticSeverity::Error,
                     "PREMIER_E507",
                     ie.span,
-                    "TypeScript `import ... = require(...)` is forbidden in Premier ESM modules".into(),
+                    "TypeScript `import ... = require(...)` is forbidden in Premier ESM modules"
+                        .into(),
                     None,
                 );
             }
@@ -2718,7 +2781,12 @@ fn check_forbidden_repo_imports(
         }
     }
 
-    fn eval_const_string(expr: &Expression<'_>, consts: &HashMap<SymbolId, String>, scoping: &Scoping, depth: usize) -> Option<String> {
+    fn eval_const_string(
+        expr: &Expression<'_>,
+        consts: &HashMap<SymbolId, String>,
+        scoping: &Scoping,
+        depth: usize,
+    ) -> Option<String> {
         if depth > 8 {
             return None;
         }
@@ -2769,12 +2837,46 @@ fn check_forbidden_repo_imports(
     }
 
     const BUILTIN_CTOR_IDENTS: &[&str] = &[
-        "Array", "Object", "Promise", "Error", "TypeError", "RangeError", "Date", "Map", "Set",
-        "WeakMap", "WeakSet", "RegExp", "Number", "String", "Boolean", "Symbol", "BigInt",
-        "Uint8Array", "ArrayBuffer", "DataView", "URL", "URLSearchParams", "Headers", "Request",
-        "Response", "console", "JSON", "Math", "Proxy", "Reflect", "TextEncoder", "TextDecoder",
-        "crypto", "fetch", "structuredClone", "AbortController", "AbortSignal", "ReadableStream",
-        "WritableStream", "TransformStream",
+        "Array",
+        "Object",
+        "Promise",
+        "Error",
+        "TypeError",
+        "RangeError",
+        "Date",
+        "Map",
+        "Set",
+        "WeakMap",
+        "WeakSet",
+        "RegExp",
+        "Number",
+        "String",
+        "Boolean",
+        "Symbol",
+        "BigInt",
+        "Uint8Array",
+        "ArrayBuffer",
+        "DataView",
+        "URL",
+        "URLSearchParams",
+        "Headers",
+        "Request",
+        "Response",
+        "console",
+        "JSON",
+        "Math",
+        "Proxy",
+        "Reflect",
+        "TextEncoder",
+        "TextDecoder",
+        "crypto",
+        "fetch",
+        "structuredClone",
+        "AbortController",
+        "AbortSignal",
+        "ReadableStream",
+        "WritableStream",
+        "TransformStream",
     ];
 
     fn is_numeric_expr(
@@ -2860,7 +2962,8 @@ fn check_forbidden_repo_imports(
                         let inner = unwrap_seq_inner(init);
                         if matches!(
                             inner,
-                            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
                         ) && let Some(sym) = id.symbol_id.get()
                         {
                             self.fn_syms.insert(sym);
@@ -2881,7 +2984,8 @@ fn check_forbidden_repo_imports(
                             // Only `const`/`let` initialized to a pure numeric expression (never `var`, never alias propagation!)
                             self.num_syms.insert(sym);
                         } else if self.in_const_decl
-                            && let Some(s) = eval_const_string(init, self.const_strings, self.scoping, 0)
+                            && let Some(s) =
+                                eval_const_string(init, self.const_strings, self.scoping, 0)
                             && let Some(sym) = id.symbol_id.get()
                         {
                             // Round-23 P0-A: ONLY seed `const_strings` from immutable `const` declarators (never `let` or `var`!)
@@ -2891,11 +2995,13 @@ fn check_forbidden_repo_imports(
                     BindingPattern::ArrayPattern(ap) => {
                         if let Expression::ArrayExpression(arr) = init.get_inner_expression() {
                             for (pat, el) in ap.elements.iter().zip(arr.elements.iter()) {
-                                if let oxc_ast::ast::ArrayPatternElement::BindingIdentifier(id) = pat
+                                if let oxc_ast::ast::ArrayPatternElement::BindingIdentifier(id) =
+                                    pat
                                     && let Some(e) = el.as_expression()
                                     && matches!(
                                         unwrap_seq_inner(e),
-                                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                                        Expression::ArrowFunctionExpression(_)
+                                            | Expression::FunctionExpression(_)
                                     )
                                     && let Some(sym) = id.symbol_id.get()
                                 {
@@ -2915,8 +3021,10 @@ fn check_forbidden_repo_imports(
                     a.operator,
                     oxc_ast::ast::AssignmentOperator::Addition
                         | oxc_ast::ast::AssignmentOperator::Subtraction
-                ) && matches!(a.right.get_inner_expression(), Expression::NumericLiteral(_))
-                {
+                ) && matches!(
+                    a.right.get_inner_expression(),
+                    Expression::NumericLiteral(_)
+                ) {
                     self.allowed_num_compound_spans
                         .insert((id.span.start, id.span.end));
                 }
@@ -2976,7 +3084,11 @@ fn check_forbidden_repo_imports(
             }
             walk::walk_assignment_target_property_identifier(self, prop);
         }
-        fn visit_function(&mut self, f: &oxc_ast::ast::Function<'b>, flags: oxc_semantic::ScopeFlags) {
+        fn visit_function(
+            &mut self,
+            f: &oxc_ast::ast::Function<'b>,
+            flags: oxc_semantic::ScopeFlags,
+        ) {
             if let Some(id) = &f.id
                 && let Some(sym) = id.symbol_id.get()
             {
@@ -3092,7 +3204,8 @@ fn check_forbidden_repo_imports(
                         expr = &m.object;
                     }
                     Expression::ComputedMemberExpression(cm) => {
-                        if eval_const_string(&cm.expression, self.const_strings, self.scoping, 0).as_deref()
+                        if eval_const_string(&cm.expression, self.const_strings, self.scoping, 0)
+                            .as_deref()
                             == Some("prototype")
                         {
                             return true;
@@ -3100,8 +3213,10 @@ fn check_forbidden_repo_imports(
                         expr = &cm.object;
                     }
                     Expression::Identifier(id) => {
-                        if matches!(id.name.as_str(), "globalThis" | "window" | "self" | "global")
-                            || BUILTIN_CTOR_IDENTS.contains(&id.name.as_str())
+                        if matches!(
+                            id.name.as_str(),
+                            "globalThis" | "window" | "self" | "global"
+                        ) || BUILTIN_CTOR_IDENTS.contains(&id.name.as_str())
                         {
                             return true;
                         }
@@ -3117,7 +3232,11 @@ fn check_forbidden_repo_imports(
             }
         }
 
-        fn is_forbidden_member_mutation<'b>(&self, obj: &'b Expression<'b>, prop_name: Option<&str>) -> bool {
+        fn is_forbidden_member_mutation<'b>(
+            &self,
+            obj: &'b Expression<'b>,
+            prop_name: Option<&str>,
+        ) -> bool {
             // Permit test harness globals `globalThis.__premier_*` / `__ambigLog` / `__retryHook`
             if let Expression::Identifier(id) = unwrap_seq_inner(obj)
                 && id.name == "globalThis"
@@ -3184,7 +3303,10 @@ fn check_forbidden_repo_imports(
             walk::walk_with_statement(self, it);
         }
 
-        fn visit_ts_namespace_declaration(&mut self, md: &oxc_ast::ast::TSNamespaceDeclaration<'b>) {
+        fn visit_ts_namespace_declaration(
+            &mut self,
+            md: &oxc_ast::ast::TSNamespaceDeclaration<'b>,
+        ) {
             // Round-23 P0-B: Reject runtime TypeScript `namespace N { export let i = 0; }` (writable namespace property breaks lexical analysis)!
             if !md.declare && self.has_any_repo_context {
                 push_diag(
@@ -3293,7 +3415,8 @@ fn check_forbidden_repo_imports(
                     self.check_undeclared_assign_ident(id);
                 }
                 oxc_ast::ast::AssignmentTarget::StaticMemberExpression(m) => {
-                    if self.is_forbidden_member_mutation(&m.object, Some(m.property.name.as_str())) {
+                    if self.is_forbidden_member_mutation(&m.object, Some(m.property.name.as_str()))
+                    {
                         push_diag(
                             self.diagnostics,
                             self.source,
@@ -3339,7 +3462,8 @@ fn check_forbidden_repo_imports(
                     self.check_undeclared_assign_ident(id);
                 }
                 oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(m) => {
-                    if self.is_forbidden_member_mutation(&m.object, Some(m.property.name.as_str())) {
+                    if self.is_forbidden_member_mutation(&m.object, Some(m.property.name.as_str()))
+                    {
                         push_diag(
                             self.diagnostics,
                             self.source,
@@ -3386,7 +3510,10 @@ fn check_forbidden_repo_imports(
             if expr.operator == oxc_ast::ast::UnaryOperator::Delete {
                 match expr.argument.get_inner_expression() {
                     Expression::StaticMemberExpression(m)
-                        if self.is_forbidden_member_mutation(&m.object, Some(m.property.name.as_str())) =>
+                        if self.is_forbidden_member_mutation(
+                            &m.object,
+                            Some(m.property.name.as_str()),
+                        ) =>
                     {
                         push_diag(
                             self.diagnostics,
@@ -3395,14 +3522,18 @@ fn check_forbidden_repo_imports(
                             DiagnosticSeverity::Error,
                             "PREMIER_E507",
                             expr.span,
-                            format!("Deleting built-in, prototype, or global property `.{}` is forbidden in Premier modules", m.property.name),
+                            format!(
+                                "Deleting built-in, prototype, or global property `.{}` is forbidden in Premier modules",
+                                m.property.name
+                            ),
                             None,
                         );
                     }
                     Expression::ComputedMemberExpression(cm)
                         if self.is_forbidden_member_mutation(
                             &cm.object,
-                            eval_const_string(&cm.expression, self.const_strings, self.scoping, 0).as_deref(),
+                            eval_const_string(&cm.expression, self.const_strings, self.scoping, 0)
+                                .as_deref(),
                         ) =>
                     {
                         push_diag(
@@ -3622,7 +3753,8 @@ fn check_forbidden_repo_imports(
                         DiagnosticSeverity::Error,
                         "PREMIER_E507",
                         prop.span,
-                        "Computed key assignment destructuring is forbidden in Premier modules".into(),
+                        "Computed key assignment destructuring is forbidden in Premier modules"
+                            .into(),
                         None,
                     );
                 }
@@ -3646,19 +3778,18 @@ fn check_forbidden_repo_imports(
                     self.allowed_process_env_spans
                         .insert((id.span.start, id.span.end));
                 }
-                if id.name == "globalThis" && is_safe_global_prop(m.property.name.as_str()) {
-                    if !self.has_any_repo_context
+                if id.name == "globalThis"
+                    && is_safe_global_prop(m.property.name.as_str())
+                    && (!self.has_any_repo_context
                         || Self::is_safe_test_global_hook(m.property.name.as_str())
                         || self
                             .allowed_global_member_spans
-                            .contains(&(m.span.start, m.span.end))
-                    {
-                        self.allowed_global_ident_spans
-                            .insert((id.span.start, id.span.end));
-                    }
+                            .contains(&(m.span.start, m.span.end)))
+                {
+                    self.allowed_global_ident_spans
+                        .insert((id.span.start, id.span.end));
                 }
-                if BUILTIN_CTOR_IDENTS.contains(&id.name.as_str())
-                    && m.property.name != "prototype"
+                if BUILTIN_CTOR_IDENTS.contains(&id.name.as_str()) && m.property.name != "prototype"
                 {
                     self.allowed_builtin_ident_spans
                         .insert((id.span.start, id.span.end));
@@ -3681,7 +3812,8 @@ fn check_forbidden_repo_imports(
                     | "defineProperties"
                     | "getPrototypeOf"
                     | "setPrototypeOf"
-            ) || (self.has_any_repo_context && m.property.name == "prototype") {
+            ) || (self.has_any_repo_context && m.property.name == "prototype")
+            {
                 push_diag(
                     self.diagnostics,
                     self.source,
@@ -3696,7 +3828,9 @@ fn check_forbidden_repo_imports(
                     None,
                 );
             } else if m.property.name == "getOwnPropertyDescriptor"
-                && !self.allowed_gopd_spans.contains(&(m.span.start, m.span.end))
+                && !self
+                    .allowed_gopd_spans
+                    .contains(&(m.span.start, m.span.end))
             {
                 push_diag(
                     self.diagnostics,
@@ -3717,7 +3851,8 @@ fn check_forbidden_repo_imports(
             cm: &oxc_ast::ast::ComputedMemberExpression<'b>,
         ) {
             let obj = cm.object.get_inner_expression();
-            let resolved_key = eval_const_string(&cm.expression, self.const_strings, self.scoping, 0);
+            let resolved_key =
+                eval_const_string(&cm.expression, self.const_strings, self.scoping, 0);
             if let Some(ref k) = resolved_key
                 && FORBIDDEN_DESTRUCT_KEYS.contains(&k.as_str())
             {
@@ -3762,7 +3897,8 @@ fn check_forbidden_repo_imports(
                 match static_string_value(&cm.expression).as_deref() {
                     Some(k)
                         if is_safe_global_prop(k)
-                            && (!self.has_any_repo_context || Self::is_safe_test_global_hook(k)) =>
+                            && (!self.has_any_repo_context
+                                || Self::is_safe_test_global_hook(k)) =>
                     {
                         self.allowed_global_ident_spans
                             .insert((id.span.start, id.span.end));
@@ -3973,7 +4109,8 @@ fn check_forbidden_repo_imports(
         fn visit_import_expression(&mut self, it: &oxc_ast::ast::ImportExpression<'b>) {
             match static_string_value(&it.source) {
                 Some(spec) => {
-                    if is_forbidden_internal_specifier(&spec) || is_premier_package_specifier(&spec) {
+                    if is_forbidden_internal_specifier(&spec) || is_premier_package_specifier(&spec)
+                    {
                         push_diag(
                             self.diagnostics,
                             self.source,
@@ -3981,7 +4118,9 @@ fn check_forbidden_repo_imports(
                             DiagnosticSeverity::Error,
                             "PREMIER_E507",
                             it.span,
-                            format!("Dynamic import of Premier, internal, or non-canonical module `{spec}` is forbidden"),
+                            format!(
+                                "Dynamic import of Premier, internal, or non-canonical module `{spec}` is forbidden"
+                            ),
                             None,
                         );
                     } else if let Some(target) = resolve_relative_ts_import(self.file, &spec)
@@ -3998,7 +4137,9 @@ fn check_forbidden_repo_imports(
                             DiagnosticSeverity::Error,
                             "PREMIER_E507",
                             it.span,
-                            format!("Dynamic import of repository module `{spec}` is forbidden; use a static named import"),
+                            format!(
+                                "Dynamic import of repository module `{spec}` is forbidden; use a static named import"
+                            ),
                             None,
                         );
                     }
@@ -4108,10 +4249,18 @@ fn collect_allowed_repo_def_call_spans(
 }
 
 /// P1-A: Collect exported repository names across visited files (including transitive `export *` & `export { ... } from` barrels)!
-fn collect_graph_repo_exports(visited_files: &HashSet<PathBuf>) -> HashMap<PathBuf, HashSet<String>> {
+fn collect_graph_repo_exports(
+    visited_files: &HashSet<PathBuf>,
+) -> HashMap<PathBuf, HashSet<String>> {
     enum ReExportEdge {
-        Named { target: PathBuf, imported: String, exported: String },
-        All { target: PathBuf },
+        Named {
+            target: PathBuf,
+            imported: String,
+            exported: String,
+        },
+        All {
+            target: PathBuf,
+        },
     }
     let mut out: HashMap<PathBuf, HashSet<String>> = HashMap::new();
     let mut edges: HashMap<PathBuf, Vec<ReExportEdge>> = HashMap::new();
@@ -4151,7 +4300,8 @@ fn collect_graph_repo_exports(visited_files: &HashSet<PathBuf>) -> HashMap<PathB
                         for d in &decl.declarations {
                             if let BindingPattern::BindingIdentifier(id) = &d.id
                                 && let Some(init) = &d.init
-                                && let Expression::CallExpression(call) = init.get_inner_expression()
+                                && let Expression::CallExpression(call) =
+                                    init.get_inner_expression()
                                 && aliases.is_repo_call(call, Some(sem.semantic.scoping()))
                             {
                                 local_repos.insert(id.name.to_string());
@@ -4421,7 +4571,8 @@ fn collect_durable_fn_syms(
                     a.as_expression().is_some_and(|e| {
                         matches!(
                             e.get_inner_expression(),
-                            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
                         )
                     })
                 })
@@ -4477,7 +4628,9 @@ impl<'a> RepoFileVisitor<'a> {
     /// ONLY `cctx.idempotencyKey`, `cctx.secret`, and `cctx.resultUnavailable` are permitted when ADR-0017 migrations/repos exist.
     fn check_compensation_storage_sql(&mut self, handler_expr: &Expression<'_>) {
         let (cctx_param, has_rest) = match handler_expr.get_inner_expression() {
-            Expression::ArrowFunctionExpression(f) => (f.params.items.get(1), f.params.rest.is_some()),
+            Expression::ArrowFunctionExpression(f) => {
+                (f.params.items.get(1), f.params.rest.is_some())
+            }
             Expression::FunctionExpression(f) => (f.params.items.get(1), f.params.rest.is_some()),
             _ => {
                 push_diag(
@@ -4548,8 +4701,7 @@ impl<'a> RepoFileVisitor<'a> {
                         m.property.name.as_str(),
                         "idempotencyKey" | "secret" | "resultUnavailable"
                     ) {
-                        self.allowed_cctx_spans
-                            .insert((id.span.start, id.span.end));
+                        self.allowed_cctx_spans.insert((id.span.start, id.span.end));
                     } else {
                         push_diag(
                             self.diagnostics,
@@ -4644,10 +4796,7 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
         walk::walk_export_default_declaration(self, decl);
     }
 
-    fn visit_export_named_declaration(
-        &mut self,
-        decl: &oxc_ast::ast::ExportNamedDeclaration<'a>,
-    ) {
+    fn visit_export_named_declaration(&mut self, decl: &oxc_ast::ast::ExportNamedDeclaration<'a>) {
         // Round-17 P2 ergonomics: allow `const r = premier.repo(...); export { r };`!
         for sp in &decl.specifiers {
             if let oxc_ast::ast::ModuleExportName::IdentifierReference(id) = &sp.local
@@ -4932,7 +5081,8 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                             "Spread arguments are forbidden on `ctx.query(...)`; pass `(label, <verifiedRepo>.queries.<method>, ...)` explicitly".into(),
                             None,
                         );
-                    } else if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression()) {
+                    } else if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression())
+                    {
                         if is_verified_repo_method(arg, "queries") {
                             self.mark_allowed_repo_method_ref(arg);
                         } else if on_durable_ctx || looks_like_repo_member(arg) {
@@ -4977,7 +5127,8 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                             "Spread arguments are forbidden on `ctx.queryLive(...)`; pass `(<verifiedRepo>.queries.<method>, ...)` explicitly".into(),
                             None,
                         );
-                    } else if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
+                    } else if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression())
+                    {
                         if is_verified_repo_method(arg, "queries") {
                             self.mark_allowed_repo_method_ref(arg);
                         } else if on_durable_ctx || looks_like_repo_member(arg) {
@@ -5022,7 +5173,8 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                             "Spread arguments are forbidden on `ctx.mutate(...)`; pass `(label, <verifiedRepo>.mutations.<method>, ...)` explicitly".into(),
                             None,
                         );
-                    } else if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression()) {
+                    } else if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression())
+                    {
                         if is_verified_repo_method(arg, "mutations") {
                             self.mark_allowed_repo_method_ref(arg);
                         } else {
@@ -5071,7 +5223,8 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                             "Spread arguments are forbidden on `ctx.mutateBatch(...)`".into(),
                             None,
                         );
-                    } else if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression()) {
+                    } else if let Some(arg) = call.arguments.get(1).and_then(|a| a.as_expression())
+                    {
                         if let Expression::ArrayExpression(arr) = arg.get_inner_expression() {
                             for el in &arr.elements {
                                 let Some(Expression::ObjectExpression(obj)) =
@@ -5128,7 +5281,9 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                                                     "Computed property keys are forbidden inside `ctx.mutateBatch(...)` entry objects (could overwrite `fn`)".into(),
                                                     None,
                                                 );
-                                            } else if prop_key_name(&op.key).as_deref() == Some("fn") {
+                                            } else if prop_key_name(&op.key).as_deref()
+                                                == Some("fn")
+                                            {
                                                 if saw_fn {
                                                     push_diag(
                                                         self.diagnostics,
@@ -5143,9 +5298,13 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                                                 }
                                                 saw_fn = true;
                                                 if is_verified_repo_method(&op.value, "mutations") {
-                                                    if let Expression::StaticMemberExpression(mm) = &op.value
-                                                        && let Expression::StaticMemberExpression(qm) = &mm.object
-                                                        && let Expression::Identifier(id) = &qm.object
+                                                    if let Expression::StaticMemberExpression(mm) =
+                                                        &op.value
+                                                        && let Expression::StaticMemberExpression(
+                                                            qm,
+                                                        ) = &mm.object
+                                                        && let Expression::Identifier(id) =
+                                                            &qm.object
                                                     {
                                                         self.allowed_repo_var_spans
                                                             .insert((id.span.start, id.span.end));
@@ -5317,7 +5476,9 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
     fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'a>) {
         let prop = m.property.name.as_str();
         // Mark `premier.<non-repo>` or direct `premier.repo(...)` as an allowed reference to `premier` / `P.premier`!
-        let is_direct_repo = self.direct_repo_callee_spans.contains(&(m.span.start, m.span.end));
+        let is_direct_repo = self
+            .direct_repo_callee_spans
+            .contains(&(m.span.start, m.span.end));
         if let Expression::Identifier(id) = m.object.get_inner_expression() {
             if ImportedAliases::matches_ident_or_sym(
                 &self.aliases.premier_idents,
@@ -5365,7 +5526,9 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 m.span,
-                format!("Accessing internal repository helper `{prop}` on a Premier namespace import is forbidden"),
+                format!(
+                    "Accessing internal repository helper `{prop}` on a Premier namespace import is forbidden"
+                ),
                 None,
             );
         }
@@ -5418,7 +5581,9 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
             &self.aliases.define_repo_syms,
             id,
             Some(self.scoping),
-        ) && !self.direct_repo_callee_spans.contains(&(id.span.start, id.span.end))
+        ) && !self
+            .direct_repo_callee_spans
+            .contains(&(id.span.start, id.span.end))
         {
             push_diag(
                 self.diagnostics,
@@ -5604,7 +5769,8 @@ impl<'a> RepoFileVisitor<'a> {
                                     DiagnosticSeverity::Error,
                                     "PREMIER_E507",
                                     p.value.span(),
-                                    "`cellGlobalTables` entries must be static string literals".into(),
+                                    "`cellGlobalTables` entries must be static string literals"
+                                        .into(),
                                     None,
                                 );
                             }
@@ -5617,7 +5783,8 @@ impl<'a> RepoFileVisitor<'a> {
                             DiagnosticSeverity::Error,
                             "PREMIER_E507",
                             p.value.span(),
-                            "`cellGlobalTables` must be a static array of table name literals".into(),
+                            "`cellGlobalTables` must be a static array of table name literals"
+                                .into(),
                             None,
                         );
                     }
@@ -5769,7 +5936,8 @@ impl<'a> RepoFileVisitor<'a> {
                             DiagnosticSeverity::Error,
                             "PREMIER_E507",
                             obj.span,
-                            "Repository method descriptor is missing an inline `handler` function".into(),
+                            "Repository method descriptor is missing an inline `handler` function"
+                                .into(),
                             None,
                         );
                         return;
@@ -5924,7 +6092,8 @@ impl<'a> RepoFileVisitor<'a> {
                         DiagnosticSeverity::Error,
                         "PREMIER_E507",
                         pat.span(),
-                        "Repository context parameter must be a simple identifier `(ctx, ...)`".into(),
+                        "Repository context parameter must be a simple identifier `(ctx, ...)`"
+                            .into(),
                         None,
                     );
                 }
@@ -6054,19 +6223,23 @@ impl<'a> RepoHandlerChecker<'a> {
         if let Expression::Identifier(id) = expr.get_inner_expression()
             && self.is_ctx_ident(expr)
         {
-            self.allowed_ctx_ref_spans.insert((id.span.start, id.span.end));
+            self.allowed_ctx_ref_spans
+                .insert((id.span.start, id.span.end));
         }
     }
 
     fn mark_allowed_sql_tag_expr(&mut self, expr: &Expression<'_>) {
         match expr.get_inner_expression() {
             Expression::Identifier(id) => {
-                self.allowed_sql_ref_spans.insert((id.span.start, id.span.end));
+                self.allowed_sql_ref_spans
+                    .insert((id.span.start, id.span.end));
             }
             Expression::StaticMemberExpression(m) => {
-                self.allowed_sql_ref_spans.insert((m.span.start, m.span.end));
+                self.allowed_sql_ref_spans
+                    .insert((m.span.start, m.span.end));
                 if let Expression::Identifier(id) = m.object.get_inner_expression() {
-                    self.allowed_sql_ref_spans.insert((id.span.start, id.span.end));
+                    self.allowed_sql_ref_spans
+                        .insert((id.span.start, id.span.end));
                 }
             }
             _ => {}
@@ -6116,8 +6289,7 @@ impl<'a> RepoHandlerChecker<'a> {
     }
 
     fn check_sql_client_call(&mut self, call: &CallExpression<'_>, method: &str) {
-        if self.mode == RepoMode::Read
-            && matches!(method, "run" | "returningAll" | "returningOne")
+        if self.mode == RepoMode::Read && matches!(method, "run" | "returningAll" | "returningOne")
         {
             push_diag(
                 self.diagnostics,
@@ -6126,8 +6298,12 @@ impl<'a> RepoHandlerChecker<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E505",
                 call.span,
-                format!("Write method `ctx.sql.{method}(...)` is forbidden inside repository queries"),
-                Some("Move this operation to `mutations` or use `all`/`one`/`maybeOne` with a SELECT query"),
+                format!(
+                    "Write method `ctx.sql.{method}(...)` is forbidden inside repository queries"
+                ),
+                Some(
+                    "Move this operation to `mutations` or use `all`/`one`/`maybeOne` with a SELECT query",
+                ),
             );
         }
 
@@ -6140,7 +6316,9 @@ impl<'a> RepoHandlerChecker<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 call.span,
-                format!("`ctx.sql.{method}(...)` requires explicit non-spread arguments so static SQL & tenant checks can verify it"),
+                format!(
+                    "`ctx.sql.{method}(...)` requires explicit non-spread arguments so static SQL & tenant checks can verify it"
+                ),
                 Some("Pass a `sql\\`...\\`` tagged template directly without argument spreads"),
             );
             return;
@@ -6294,7 +6472,9 @@ impl<'a> RepoHandlerChecker<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E515",
                 call.span,
-                format!("SQL query binds {param_count} parameters, exceeding DO SQLite's {MAX_BOUND_PARAMS}-parameter limit"),
+                format!(
+                    "SQL query binds {param_count} parameters, exceeding DO SQLite's {MAX_BOUND_PARAMS}-parameter limit"
+                ),
                 Some("Batch parameters or pass a JSON array via json_each()"),
             );
         }
@@ -6306,7 +6486,10 @@ impl<'a> RepoHandlerChecker<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E515",
                 call.span,
-                format!("SQL statement is {} bytes, exceeding DO SQLite's {MAX_SQL_BYTES}-byte limit", sql_text.len()),
+                format!(
+                    "SQL statement is {} bytes, exceeding DO SQLite's {MAX_SQL_BYTES}-byte limit",
+                    sql_text.len()
+                ),
                 None,
             );
         }
@@ -6352,7 +6535,9 @@ impl<'a> RepoHandlerChecker<'a> {
                     let Expression::CallExpression(call) = inner else {
                         return false;
                     };
-                    if let Expression::StaticMemberExpression(m) = call.callee.get_inner_expression() {
+                    if let Expression::StaticMemberExpression(m) =
+                        call.callee.get_inner_expression()
+                    {
                         self.mark_allowed_sql_tag_expr(&m.object);
                     }
                     let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) else {
@@ -6420,12 +6605,7 @@ impl<'a> RepoHandlerChecker<'a> {
         true
     }
 
-    fn validate_parsed_sql(
-        &mut self,
-        sql: &str,
-        tenant_params: &HashSet<usize>,
-        span: Span,
-    ) {
+    fn validate_parsed_sql(&mut self, sql: &str, tenant_params: &HashSet<usize>, span: Span) {
         let dialect = SQLiteDialect {};
         let stmts = match SqlParser::parse_sql(&dialect, sql) {
             Ok(s) => s,
@@ -6438,7 +6618,9 @@ impl<'a> RepoHandlerChecker<'a> {
                     "PREMIER_E506",
                     span,
                     format!("Invalid SQLite query in repository: {e}"),
-                    Some("Ensure SQL syntax is valid and interpolations are only used in value positions"),
+                    Some(
+                        "Ensure SQL syntax is valid and interpolations are only used in value positions",
+                    ),
                 );
                 return;
             }
@@ -6511,29 +6693,40 @@ impl<'a> RepoHandlerChecker<'a> {
         let mut schema_diags: Vec<(DiagnosticSeverity, &'static str, String)> = Vec::new();
         validate_stmt_schema(stmt, self.catalog, &mut schema_diags);
         for (sev, code, msg) in schema_diags {
-            push_diag(self.diagnostics, self.source, self.line_index, sev, code, span, msg, None);
+            push_diag(
+                self.diagnostics,
+                self.source,
+                self.line_index,
+                sev,
+                code,
+                span,
+                msg,
+                None,
+            );
         }
 
         // 4. Full recursive tenant-bound isolation proof (E509)
-        if self.tenant_bound {
-            if let Err(msg) = check_stmt_tenant_bound(
+        if self.tenant_bound
+            && let Err(msg) = check_stmt_tenant_bound(
                 stmt,
                 tenant_params,
                 self.cell_global_tables,
                 self.catalog,
                 &HashSet::new(),
-            ) {
-                push_diag(
-                    self.diagnostics,
-                    self.source,
-                    self.line_index,
-                    DiagnosticSeverity::Error,
-                    "PREMIER_E509",
-                    span,
-                    msg,
-                    Some("Scope every non-global table and subquery with top-level conjunctive `AND tenant_id = ${ctx.tenantId}` (or declare `cellGlobalTables` / `tenantBound: false`)"),
-                );
-            }
+            )
+        {
+            push_diag(
+                self.diagnostics,
+                self.source,
+                self.line_index,
+                DiagnosticSeverity::Error,
+                "PREMIER_E509",
+                span,
+                msg,
+                Some(
+                    "Scope every non-global table and subquery with top-level conjunctive `AND tenant_id = ${ctx.tenantId}` (or declare `cellGlobalTables` / `tenantBound: false`)",
+                ),
+            );
         }
     }
 
@@ -6545,9 +6738,11 @@ impl<'a> RepoHandlerChecker<'a> {
             && query_m.property.name == "query"
             && self.is_ctx_member(&query_m.object, "db")
         {
-            if let Expression::StaticMemberExpression(db_m) = query_m.object.get_inner_expression() {
+            if let Expression::StaticMemberExpression(db_m) = query_m.object.get_inner_expression()
+            {
                 self.mark_allowed_ctx_ident(&db_m.object);
-                self.allowed_ctx_db_spans.insert((db_m.span.start, db_m.span.end));
+                self.allowed_ctx_db_spans
+                    .insert((db_m.span.start, db_m.span.end));
             }
             if !self
                 .checked_drizzle_roots
@@ -6561,9 +6756,7 @@ impl<'a> RepoHandlerChecker<'a> {
                 .get(tbl_key)
                 .map(|t| t.physical_table.clone())
                 .unwrap_or_else(|| tbl_key.to_string());
-            if self.tenant_bound
-                && !self.cell_global_tables.contains(&phys.to_ascii_lowercase())
-            {
+            if self.tenant_bound && !self.cell_global_tables.contains(&phys.to_ascii_lowercase()) {
                 // Fail closed: relational query builder `ctx.db.query.<tbl>.findMany(...)` must prove tenant isolation
                 // and MUST NOT carry unscoped `with` relations or raw `sql` in `extras`!
                 let ok = root_call
@@ -6583,7 +6776,9 @@ impl<'a> RepoHandlerChecker<'a> {
                             "Tenant-bound Drizzle relational query `ctx.db.query.{tbl_key}.{}` is missing provable `eq(..., ctx.tenantId)` isolation (or uses unverified `with`/`extras`)",
                             outer_m.property.name
                         ),
-                        Some("Use `ctx.db.select().from(...).where(eq(tbl.tenantId, ctx.tenantId))` or a proven `where: (t, { eq }) => eq(t.tenantId, ctx.tenantId)` without unverified `with`/`extras`"),
+                        Some(
+                            "Use `ctx.db.select().from(...).where(eq(tbl.tenantId, ctx.tenantId))` or a proven `where: (t, { eq }) => eq(t.tenantId, ctx.tenantId)` without unverified `with`/`extras`",
+                        ),
                     );
                 }
             }
@@ -6598,10 +6793,7 @@ impl<'a> RepoHandlerChecker<'a> {
         let mut db_member_span: Option<(u32, u32)> = None;
         let mut db_ctx_span: Option<(u32, u32)> = None;
 
-        loop {
-            let Expression::StaticMemberExpression(m) = cur else {
-                break;
-            };
+        while let Expression::StaticMemberExpression(m) = cur {
             chain.push((m.property.name.as_str(), current_call));
             if self.is_ctx_member(&m.object, "db") {
                 roots_at_db = true;
@@ -6632,7 +6824,10 @@ impl<'a> RepoHandlerChecker<'a> {
         }
 
         for (_, c) in &chain {
-            if !self.checked_drizzle_roots.insert((c.span.start, c.span.end)) {
+            if !self
+                .checked_drizzle_roots
+                .insert((c.span.start, c.span.end))
+            {
                 return;
             }
         }
@@ -6678,7 +6873,9 @@ impl<'a> RepoHandlerChecker<'a> {
                     DiagnosticSeverity::Error,
                     "PREMIER_E507",
                     call.span,
-                    format!("Indirect Drizzle invocation `.{method}(...)` is forbidden inside Premier repositories"),
+                    format!(
+                        "Indirect Drizzle invocation `.{method}(...)` is forbidden inside Premier repositories"
+                    ),
                     None,
                 );
                 continue;
@@ -6696,7 +6893,9 @@ impl<'a> RepoHandlerChecker<'a> {
                             DiagnosticSeverity::Error,
                             "PREMIER_E507",
                             e.span(),
-                            format!("Raw SQL template inside Drizzle `.{method}(...)` cannot be statically proven tenant-safe; use `ctx.sql` with `sql\\`...\\`` or Drizzle typed operators"),
+                            format!(
+                                "Raw SQL template inside Drizzle `.{method}(...)` cannot be statically proven tenant-safe; use `ctx.sql` with `sql\\`...\\`` or Drizzle typed operators"
+                            ),
                             None,
                         );
                     }
@@ -6712,8 +6911,12 @@ impl<'a> RepoHandlerChecker<'a> {
                         DiagnosticSeverity::Error,
                         "PREMIER_E510",
                         call.span,
-                        format!("Drizzle `ctx.db.{method}(...)` is forbidden inside Premier repositories (Premier already wraps mutations in a single DO SQLite transactionSync)"),
-                        Some("Execute queries directly on `ctx.db` or group multiple mutations with `ctx.mutateBatch`"),
+                        format!(
+                            "Drizzle `ctx.db.{method}(...)` is forbidden inside Premier repositories (Premier already wraps mutations in a single DO SQLite transactionSync)"
+                        ),
+                        Some(
+                            "Execute queries directly on `ctx.db` or group multiple mutations with `ctx.mutateBatch`",
+                        ),
                     );
                 }
                 "$dynamic" => {
@@ -6743,7 +6946,9 @@ impl<'a> RepoHandlerChecker<'a> {
                             DiagnosticSeverity::Error,
                             "PREMIER_E505",
                             call.span,
-                            format!("Drizzle write `ctx.db.{method}(...)` is forbidden inside repository queries"),
+                            format!(
+                                "Drizzle write `ctx.db.{method}(...)` is forbidden inside repository queries"
+                            ),
                             Some("Move this write to `mutations`"),
                         );
                     }
@@ -6757,7 +6962,9 @@ impl<'a> RepoHandlerChecker<'a> {
                                 DiagnosticSeverity::Error,
                                 "PREMIER_E507",
                                 arg.span(),
-                                format!("Drizzle `.{method}(...)` target must be a static table identifier"),
+                                format!(
+                                    "Drizzle `.{method}(...)` target must be a static table identifier"
+                                ),
                                 None,
                             ),
                             None => {}
@@ -6775,7 +6982,8 @@ impl<'a> RepoHandlerChecker<'a> {
                                 DiagnosticSeverity::Error,
                                 "PREMIER_E507",
                                 arg.span(),
-                                "Drizzle `.from(...)` target must be a static table identifier".into(),
+                                "Drizzle `.from(...)` target must be a static table identifier"
+                                    .into(),
                                 None,
                             ),
                             None => {}
@@ -6787,7 +6995,9 @@ impl<'a> RepoHandlerChecker<'a> {
                         if let Some(pair) = self.resolve_drizzle_table_arg(arg) {
                             let joined_var = pair.0.clone();
                             required_tables.push(pair);
-                            if let Some(on_arg) = call.arguments.get(1).and_then(|a| a.as_expression()) {
+                            if let Some(on_arg) =
+                                call.arguments.get(1).and_then(|a| a.as_expression())
+                            {
                                 let mut on_scoped = HashSet::new();
                                 let mut on_pairs = Vec::new();
                                 self.extract_drizzle_conjunctive_tenant_proof(
@@ -6820,14 +7030,18 @@ impl<'a> RepoHandlerChecker<'a> {
                                 DiagnosticSeverity::Error,
                                 "PREMIER_E507",
                                 arg.span(),
-                                format!("Drizzle `.{method}(...)` target must be a statically verified `sqliteTable(...)` identifier"),
+                                format!(
+                                    "Drizzle `.{method}(...)` target must be a statically verified `sqliteTable(...)` identifier"
+                                ),
                                 None,
                             );
                         }
                     }
                 }
                 "set" => {
-                    let target_info = required_tables.first().and_then(|(_, _, info)| info.as_ref());
+                    let target_info = required_tables
+                        .first()
+                        .and_then(|(_, _, info)| info.as_ref());
                     if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
                         let is_dynamic = self.check_drizzle_set_object(arg, target_info);
                         if is_dynamic && !self.has_column_contract {
@@ -6845,7 +7059,9 @@ impl<'a> RepoHandlerChecker<'a> {
                     }
                 }
                 "onConflictDoUpdate" => {
-                    let target_info = required_tables.first().and_then(|(_, _, info)| info.as_ref());
+                    let target_info = required_tables
+                        .first()
+                        .and_then(|(_, _, info)| info.as_ref());
                     let mut upsert_where_ok = false;
                     let mut upsert_has_opaque_prop = false;
                     if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression())
@@ -6856,7 +7072,8 @@ impl<'a> RepoHandlerChecker<'a> {
                                 ObjectPropertyKind::ObjectProperty(op) => {
                                     match prop_key_name(&op.key).as_deref() {
                                         Some("set") => {
-                                            let is_dynamic = self.check_drizzle_set_object(&op.value, target_info);
+                                            let is_dynamic = self
+                                                .check_drizzle_set_object(&op.value, target_info);
                                             if is_dynamic && !self.has_column_contract {
                                                 push_diag(
                                                     self.diagnostics,
@@ -6875,12 +7092,7 @@ impl<'a> RepoHandlerChecker<'a> {
                                             let mut s = HashSet::new();
                                             let mut pairs = Vec::new();
                                             self.extract_drizzle_conjunctive_tenant_proof(
-                                                &op.value,
-                                                &mut s,
-                                                &mut pairs,
-                                                None,
-                                                None,
-                                                None,
+                                                &op.value, &mut s, &mut pairs, None, None, None,
                                             );
                                             if required_tables.iter().all(|(js_var, phys, _)| {
                                                 self.cell_global_tables
@@ -6934,7 +7146,9 @@ impl<'a> RepoHandlerChecker<'a> {
                     }
                 }
                 "values" => {
-                    let target_info = required_tables.first().and_then(|(_, _, info)| info.as_ref());
+                    let target_info = required_tables
+                        .first()
+                        .and_then(|(_, _, info)| info.as_ref());
                     if let Some(arg) = call.arguments.first().and_then(|a| a.as_expression()) {
                         has_values_with_tenant = self.drizzle_values_prove_tenant(arg, target_info);
                     }
@@ -6990,7 +7204,9 @@ impl<'a> RepoHandlerChecker<'a> {
                         format!(
                             "Tenant-bound Drizzle query on `{phys}` is missing provable tenant isolation in {verb}"
                         ),
-                        Some("Use top-level conjunctive `eq(tbl.tenantId, ctx.tenantId)` or `and(eq(tbl.tenantId, ctx.tenantId), ...)`"),
+                        Some(
+                            "Use top-level conjunctive `eq(tbl.tenantId, ctx.tenantId)` or `and(eq(tbl.tenantId, ctx.tenantId), ...)`",
+                        ),
                     );
                 }
             }
@@ -7016,19 +7232,18 @@ impl<'a> RepoHandlerChecker<'a> {
     ///   2. That unique table is a verified, untainted table in THIS file whose ORIGINAL export name
     ///      (NEVER a local import alias like `import { invoices as orders }`) equals `tbl_key`!
     fn is_drizzle_tenant_prop(&self, tbl_var: Option<&str>, prop: &str) -> bool {
-        if let Some(tv) = tbl_var {
-            if self.exported_name_counts.get(tv).copied().unwrap_or(0) == 1 {
-                let matching: Vec<&DrizzleTableInfo> = self
-                    .drizzle_table_syms
-                    .values()
-                    .filter(|info| {
-                        info.exported_or_imported
-                            && info.original_export_name.as_deref() == Some(tv)
-                    })
-                    .collect();
-                if matching.len() == 1 {
-                    return Self::is_drizzle_tenant_prop_info(matching[0], prop);
-                }
+        if let Some(tv) = tbl_var
+            && self.exported_name_counts.get(tv).copied().unwrap_or(0) == 1
+        {
+            let matching: Vec<&DrizzleTableInfo> = self
+                .drizzle_table_syms
+                .values()
+                .filter(|info| {
+                    info.exported_or_imported && info.original_export_name.as_deref() == Some(tv)
+                })
+                .collect();
+            if matching.len() == 1 {
+                return Self::is_drizzle_tenant_prop_info(matching[0], prop);
             }
         }
         // Fail closed when tenant-bound: NEVER trust aliased, conflicted, tainted, or non-exported tables!
@@ -7039,9 +7254,9 @@ impl<'a> RepoHandlerChecker<'a> {
     }
 
     fn is_drizzle_tenant_prop_info(info: &DrizzleTableInfo, prop: &str) -> bool {
-        info.columns
-            .iter()
-            .any(|(js_key, phys_col, _)| js_key == prop && phys_col.eq_ignore_ascii_case("tenant_id"))
+        info.columns.iter().any(|(js_key, phys_col, _)| {
+            js_key == prop && phys_col.eq_ignore_ascii_case("tenant_id")
+        })
     }
 
     fn extract_drizzle_tenant_col_table(
@@ -7154,7 +7369,10 @@ impl<'a> RepoHandlerChecker<'a> {
                             };
                             let is_tenant = match target_info {
                                 Some(info) => Self::is_drizzle_tenant_prop_info(info, &k),
-                                None => !self.tenant_bound && matches!(k.as_str(), "tenantId" | "tenant_id"),
+                                None => {
+                                    !self.tenant_bound
+                                        && matches!(k.as_str(), "tenantId" | "tenant_id")
+                                }
                             };
                             if is_tenant {
                                 if tenant_ok.is_some() {
@@ -7448,12 +7666,11 @@ fn scan_sql_quasi(chunk: &str, initial_state: SqlLexState) -> (SqlLexState, bool
                 } else if b == b'[' {
                     state = SqlLexState::Bracket;
                     i += 1;
-                } else if b == b'?' {
-                    return (state, true);
-                } else if matches!(b, b':' | b'@' | b'$')
-                    && bytes
-                        .get(i + 1)
-                        .is_some_and(|n| n.is_ascii_alphanumeric() || *n == b'_')
+                } else if b == b'?'
+                    || matches!(b, b':' | b'@' | b'$')
+                        && bytes
+                            .get(i + 1)
+                            .is_some_and(|n| n.is_ascii_alphanumeric() || *n == b'_')
                 {
                     return (state, true);
                 } else {
@@ -7681,8 +7898,8 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
             || self.is_ctx_member(&m.object, "db")
             || self.is_ctx_member(&m.object, "storage")
         {
-            let is_db_internal = self.is_ctx_member(&m.object, "db")
-                || self.is_ctx_member(&m.object, "storage");
+            let is_db_internal =
+                self.is_ctx_member(&m.object, "db") || self.is_ctx_member(&m.object, "storage");
             push_diag(
                 self.diagnostics,
                 self.source,
@@ -7707,7 +7924,10 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
         }
         // Positive allowlist check on `ctx.sql` & `ctx.db`: if NOT inside a verified direct call/chain, reject escape!
         if self.is_ctx_ident(&m.object) && prop == "sql" {
-            if self.allowed_ctx_sql_spans.contains(&(m.span.start, m.span.end)) {
+            if self
+                .allowed_ctx_sql_spans
+                .contains(&(m.span.start, m.span.end))
+            {
                 self.mark_allowed_ctx_ident(&m.object);
             } else {
                 push_diag(
@@ -7724,7 +7944,10 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
                 self.mark_allowed_ctx_ident(&m.object);
             }
         } else if self.is_ctx_ident(&m.object) && prop == "db" {
-            if self.allowed_ctx_db_spans.contains(&(m.span.start, m.span.end)) {
+            if self
+                .allowed_ctx_db_spans
+                .contains(&(m.span.start, m.span.end))
+            {
                 self.mark_allowed_ctx_ident(&m.object);
             } else {
                 push_diag(
@@ -7751,11 +7974,12 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E303",
                 m.span,
-                format!("Accessing Drizzle internal `.{prop}` is forbidden inside Premier repositories"),
+                format!(
+                    "Accessing Drizzle internal `.{prop}` is forbidden inside Premier repositories"
+                ),
                 Some("Use `ctx.sql` or Drizzle query methods on `ctx.db`"),
             );
-        } else if matches!(prop, "call" | "apply" | "bind")
-            && self.expr_roots_at_ctx_db(&m.object)
+        } else if matches!(prop, "call" | "apply" | "bind") && self.expr_roots_at_ctx_db(&m.object)
         {
             push_diag(
                 self.diagnostics,
@@ -7764,7 +7988,9 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
                 DiagnosticSeverity::Error,
                 "PREMIER_E507",
                 m.span,
-                format!("Indirect Drizzle invocation `.{prop}` is forbidden inside Premier repositories"),
+                format!(
+                    "Indirect Drizzle invocation `.{prop}` is forbidden inside Premier repositories"
+                ),
                 None,
             );
         } else if prop == "sql" && self.is_ctx_member(&m.object, "storage") {
@@ -7785,7 +8011,9 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
                 m.object.get_inner_expression(),
                 Expression::Identifier(id) if ImportedAliases::matches_ident_or_sym(&self.aliases.premier_namespaces, &self.aliases.premier_ns_syms, id, Some(self.scoping))
             )
-            && !self.allowed_sql_ref_spans.contains(&(m.span.start, m.span.end))
+            && !self
+                .allowed_sql_ref_spans
+                .contains(&(m.span.start, m.span.end))
         {
             push_diag(
                 self.diagnostics,
@@ -7819,7 +8047,9 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
         // P0-C: Positive allowlist on `ctx_symbol` — ANY use not marked as a direct safe member access is an escape!
         if let Some(ctx_sym) = self.ctx_symbol
             && self.ref_symbol(id) == Some(ctx_sym)
-            && !self.allowed_ctx_ref_spans.contains(&(id.span.start, id.span.end))
+            && !self
+                .allowed_ctx_ref_spans
+                .contains(&(id.span.start, id.span.end))
         {
             push_diag(
                 self.diagnostics,
@@ -7839,7 +8069,9 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
             &self.aliases.sql_syms,
             id,
             Some(self.scoping),
-        ) && !self.allowed_sql_ref_spans.contains(&(id.span.start, id.span.end))
+        ) && !self
+            .allowed_sql_ref_spans
+            .contains(&(id.span.start, id.span.end))
         {
             push_diag(
                 self.diagnostics,
@@ -7878,7 +8110,8 @@ impl<'a> Visit<'a> for RepoHandlerChecker<'a> {
             && self.is_ctx_member(&m.object, "sql")
         {
             if let Expression::StaticMemberExpression(sql_m) = m.object.get_inner_expression() {
-                self.allowed_ctx_sql_spans.insert((sql_m.span.start, sql_m.span.end));
+                self.allowed_ctx_sql_spans
+                    .insert((sql_m.span.start, sql_m.span.end));
                 self.mark_allowed_ctx_ident(&sql_m.object);
             }
             self.check_sql_client_call(call, m.property.name.as_str());
@@ -8007,7 +8240,9 @@ fn check_sql_reserved_and_funcs(stmt: &SqlStatement) -> Result<(), (&'static str
             if let Some(bad) = object_name_has_reserved(name) {
                 self.err = Some((
                     "PREMIER_E303",
-                    format!("Direct SQL access to reserved internal identifier `{bad}` is forbidden"),
+                    format!(
+                        "Direct SQL access to reserved internal identifier `{bad}` is forbidden"
+                    ),
                 ));
                 return ControlFlow::Break(());
             }
@@ -8061,15 +8296,18 @@ fn check_sql_reserved_and_funcs(stmt: &SqlStatement) -> Result<(), (&'static str
                         match op {
                             AlterTableOperation::AddColumn { column_def, .. } => {
                                 for opt in &column_def.options {
-                                    if let sqlparser::ast::ColumnOption::ForeignKey(fk) = &opt.option {
+                                    if let sqlparser::ast::ColumnOption::ForeignKey(fk) =
+                                        &opt.option
+                                    {
                                         self.check_name(&fk.foreign_table)?;
                                     }
                                 }
                             }
-                            AlterTableOperation::AddConstraint { constraint, .. } => {
-                                if let sqlparser::ast::TableConstraint::ForeignKey(fk) = constraint {
-                                    self.check_name(&fk.foreign_table)?;
-                                }
+                            AlterTableOperation::AddConstraint {
+                                constraint: sqlparser::ast::TableConstraint::ForeignKey(fk),
+                                ..
+                            } => {
+                                self.check_name(&fk.foreign_table)?;
                             }
                             _ => {}
                         }
@@ -8100,7 +8338,10 @@ fn check_sql_reserved_and_funcs(stmt: &SqlStatement) -> Result<(), (&'static str
                 SqlExpr::Identifier(id) if is_reserved_internal_ident(&id.value) => {
                     self.err = Some((
                         "PREMIER_E303",
-                        format!("Direct SQL access to reserved internal identifier `{}` is forbidden", id.value),
+                        format!(
+                            "Direct SQL access to reserved internal identifier `{}` is forbidden",
+                            id.value
+                        ),
                     ));
                     ControlFlow::Break(())
                 }
@@ -8109,7 +8350,10 @@ fn check_sql_reserved_and_funcs(stmt: &SqlStatement) -> Result<(), (&'static str
                         if is_reserved_internal_ident(&id.value) {
                             self.err = Some((
                                 "PREMIER_E303",
-                                format!("Direct SQL access to reserved internal identifier `{}` is forbidden", id.value),
+                                format!(
+                                    "Direct SQL access to reserved internal identifier `{}` is forbidden",
+                                    id.value
+                                ),
                             ));
                             return ControlFlow::Break(());
                         }
@@ -8190,29 +8434,31 @@ fn validate_stmt_schema(
             if let Some(src) = &ins.source {
                 validate_query_schema(src, catalog, check_catalog, &HashMap::new(), out);
             }
-            if let Some(sqlparser::ast::OnInsert::OnConflict(oc)) = &ins.on {
-                if let sqlparser::ast::OnConflictAction::DoUpdate(du) = &oc.action {
-                    for assign in &du.assignments {
-                        if check_catalog
-                            && let Some(cols) = catalog.tables.get(&tbl)
-                        {
-                            for cname in assignment_target_columns(&assign.target) {
-                                if !cols.contains(&cname) {
-                                    out.push((
-                                        DiagnosticSeverity::Error,
-                                        "PREMIER_E508",
-                                        format!("Unknown column `{tbl}.{cname}` in ON CONFLICT DO UPDATE"),
-                                    ));
-                                }
+            if let Some(sqlparser::ast::OnInsert::OnConflict(oc)) = &ins.on
+                && let sqlparser::ast::OnConflictAction::DoUpdate(du) = &oc.action
+            {
+                for assign in &du.assignments {
+                    if check_catalog && let Some(cols) = catalog.tables.get(&tbl) {
+                        for cname in assignment_target_columns(&assign.target) {
+                            if !cols.contains(&cname) {
+                                out.push((
+                                    DiagnosticSeverity::Error,
+                                    "PREMIER_E508",
+                                    format!(
+                                        "Unknown column `{tbl}.{cname}` in ON CONFLICT DO UPDATE"
+                                    ),
+                                ));
                             }
                         }
-                        if check_catalog {
-                            validate_expr_columns(&assign.value, &scope, &HashSet::new(), catalog, out);
-                        }
                     }
-                    if let Some(sel) = &du.selection && check_catalog {
-                        validate_expr_columns(sel, &scope, &HashSet::new(), catalog, out);
+                    if check_catalog {
+                        validate_expr_columns(&assign.value, &scope, &HashSet::new(), catalog, out);
                     }
+                }
+                if let Some(sel) = &du.selection
+                    && check_catalog
+                {
+                    validate_expr_columns(sel, &scope, &HashSet::new(), catalog, out);
                 }
             }
             if let Some(ret) = &ins.returning {
@@ -8252,29 +8498,46 @@ fn validate_stmt_schema(
                     UpdateTableFromKind::BeforeSet(v) | UpdateTableFromKind::AfterSet(v) => v,
                 };
                 for twj in from_list {
-                    register_table_factor(&twj.relation, catalog, check_catalog, &HashMap::new(), &mut scope, out);
+                    register_table_factor(
+                        &twj.relation,
+                        catalog,
+                        check_catalog,
+                        &HashMap::new(),
+                        &mut scope,
+                        out,
+                    );
                     for join in &twj.joins {
-                        register_table_factor(&join.relation, catalog, check_catalog, &HashMap::new(), &mut scope, out);
+                        register_table_factor(
+                            &join.relation,
+                            catalog,
+                            check_catalog,
+                            &HashMap::new(),
+                            &mut scope,
+                            out,
+                        );
                     }
                 }
             }
-            if let Some(ref tbl) = target_tbl && check_catalog {
-                if let Some(cols) = catalog.tables.get(tbl) {
-                    for assign in &upd.assignments {
-                        for cname in assignment_target_columns(&assign.target) {
-                            if !cols.contains(&cname) {
-                                out.push((
-                                    DiagnosticSeverity::Error,
-                                    "PREMIER_E508",
-                                    format!("Unknown column `{tbl}.{cname}` in UPDATE SET"),
-                                ));
-                            }
+            if let Some(ref tbl) = target_tbl
+                && check_catalog
+                && let Some(cols) = catalog.tables.get(tbl)
+            {
+                for assign in &upd.assignments {
+                    for cname in assignment_target_columns(&assign.target) {
+                        if !cols.contains(&cname) {
+                            out.push((
+                                DiagnosticSeverity::Error,
+                                "PREMIER_E508",
+                                format!("Unknown column `{tbl}.{cname}` in UPDATE SET"),
+                            ));
                         }
-                        validate_expr_columns(&assign.value, &scope, &HashSet::new(), catalog, out);
                     }
+                    validate_expr_columns(&assign.value, &scope, &HashSet::new(), catalog, out);
                 }
             }
-            if let Some(sel) = &upd.selection && check_catalog {
+            if let Some(sel) = &upd.selection
+                && check_catalog
+            {
                 validate_expr_columns(sel, &scope, &HashSet::new(), catalog, out);
             }
             if let Some(ret) = &upd.returning {
@@ -8312,7 +8575,10 @@ fn validate_stmt_schema(
                     }
                 }
             }
-            if let Some(sel) = &del.selection && check_catalog && !scope.is_empty() {
+            if let Some(sel) = &del.selection
+                && check_catalog
+                && !scope.is_empty()
+            {
                 validate_expr_columns(sel, &scope, &HashSet::new(), catalog, out);
             }
             if let Some(ret) = &del.returning {
@@ -8393,7 +8659,14 @@ fn validate_select_schema(
     for twj in &sel.from {
         register_table_factor(&twj.relation, catalog, check_catalog, ctes, &mut scope, out);
         for join in &twj.joins {
-            register_table_factor(&join.relation, catalog, check_catalog, ctes, &mut scope, out);
+            register_table_factor(
+                &join.relation,
+                catalog,
+                check_catalog,
+                ctes,
+                &mut scope,
+                out,
+            );
         }
     }
 
@@ -8485,7 +8758,9 @@ fn register_table_factor(
                 }
             }
         }
-        TableFactor::Derived { subquery, alias, .. } => {
+        TableFactor::Derived {
+            subquery, alias, ..
+        } => {
             validate_query_schema(subquery, catalog, check_catalog, ctes, out);
             let key = alias
                 .as_ref()
@@ -8534,7 +8809,15 @@ fn validate_expr_columns(
             let col = id.value.to_ascii_lowercase();
             if matches!(
                 col.as_str(),
-                "rowid" | "_rowid_" | "oid" | "true" | "false" | "null" | "current_timestamp" | "current_date" | "current_time"
+                "rowid"
+                    | "_rowid_"
+                    | "oid"
+                    | "true"
+                    | "false"
+                    | "null"
+                    | "current_timestamp"
+                    | "current_date"
+                    | "current_time"
             ) || select_aliases.contains(&col)
             {
                 return;
@@ -8562,7 +8845,10 @@ fn validate_expr_columns(
                 out.push((
                     DiagnosticSeverity::Error,
                     "PREMIER_E508",
-                    format!("Ambiguous column `{}` across joined tables (qualify with table alias)", id.value),
+                    format!(
+                        "Ambiguous column `{}` across joined tables (qualify with table alias)",
+                        id.value
+                    ),
                 ));
             }
         }
@@ -8974,7 +9260,13 @@ fn check_stmt_tenant_bound(
             }
             if let Some(ret) = &upd.returning {
                 for item in ret {
-                    check_select_item_subqueries(item, tenant_params, cell_global_tables, catalog, ctes)?;
+                    check_select_item_subqueries(
+                        item,
+                        tenant_params,
+                        cell_global_tables,
+                        catalog,
+                        ctes,
+                    )?;
                 }
             }
             check_where_scopes_tables(
@@ -9016,7 +9308,13 @@ fn check_stmt_tenant_bound(
             }
             if let Some(ret) = &del.returning {
                 for item in ret {
-                    check_select_item_subqueries(item, tenant_params, cell_global_tables, catalog, ctes)?;
+                    check_select_item_subqueries(
+                        item,
+                        tenant_params,
+                        cell_global_tables,
+                        catalog,
+                        ctes,
+                    )?;
                 }
             }
             check_where_scopes_tables(
@@ -9063,7 +9361,9 @@ fn check_stmt_tenant_bound(
                 match &*src.body {
                     SetExpr::Values(Values { rows, .. }) => {
                         if rows.is_empty() {
-                            return Err(format!("Tenant-bound INSERT into `{phys}` has empty VALUES"));
+                            return Err(format!(
+                                "Tenant-bound INSERT into `{phys}` has empty VALUES"
+                            ));
                         }
                         for row in rows {
                             for expr in row.iter() {
@@ -9090,41 +9390,53 @@ fn check_stmt_tenant_bound(
                     _ => {
                         // `INSERT INTO tbl (..., tenant_id, ...) SELECT ...`:
                         // 1. Source query must be tenant-bound!
-                        check_query_tenant_bound(src, tenant_params, cell_global_tables, catalog, ctes)?;
+                        check_query_tenant_bound(
+                            src,
+                            tenant_params,
+                            cell_global_tables,
+                            catalog,
+                            ctes,
+                        )?;
                         // 2. Projected expression at `pos` in EVERY SELECT branch MUST be `<tenant_param>`!
-                        check_insert_select_tenant_projection(&src.body, pos, tenant_params, &phys)?;
+                        check_insert_select_tenant_projection(
+                            &src.body,
+                            pos,
+                            tenant_params,
+                            &phys,
+                        )?;
                     }
                 }
                 // `ON CONFLICT ... DO UPDATE`: prevent cross-tenant upsert overwrite on global PKs!
-                if let Some(sqlparser::ast::OnInsert::OnConflict(oc)) = &ins.on {
-                    if let sqlparser::ast::OnConflictAction::DoUpdate(du) = &oc.action {
-                        for assign in &du.assignments {
-                            for col in assignment_target_columns(&assign.target) {
-                                if col == "tenant_id" {
-                                    return Err(format!(
-                                        "Tenant-bound ON CONFLICT DO UPDATE on `{phys}` cannot overwrite `tenant_id`"
-                                    ));
-                                }
+                if let Some(sqlparser::ast::OnInsert::OnConflict(oc)) = &ins.on
+                    && let sqlparser::ast::OnConflictAction::DoUpdate(du) = &oc.action
+                {
+                    for assign in &du.assignments {
+                        for col in assignment_target_columns(&assign.target) {
+                            if col == "tenant_id" {
+                                return Err(format!(
+                                    "Tenant-bound ON CONFLICT DO UPDATE on `{phys}` cannot overwrite `tenant_id`"
+                                ));
                             }
-                            check_expr_subqueries_tenant_bound(
-                                &assign.value,
-                                tenant_params,
-                                cell_global_tables,
-                                catalog,
-                                ctes,
-                            )?;
                         }
-                        if let Some(sel) = &du.selection {
-                            check_expr_subqueries_tenant_bound(
-                                sel,
-                                tenant_params,
-                                cell_global_tables,
-                                catalog,
-                                ctes,
-                            )?;
-                        }
-                        // Require `DO UPDATE ... WHERE tenant_id = ${ctx.tenantId}`!
-                        check_where_scopes_tables(
+                        check_expr_subqueries_tenant_bound(
+                            &assign.value,
+                            tenant_params,
+                            cell_global_tables,
+                            catalog,
+                            ctes,
+                        )?;
+                    }
+                    if let Some(sel) = &du.selection {
+                        check_expr_subqueries_tenant_bound(
+                            sel,
+                            tenant_params,
+                            cell_global_tables,
+                            catalog,
+                            ctes,
+                        )?;
+                    }
+                    // Require `DO UPDATE ... WHERE tenant_id = ${ctx.tenantId}`!
+                    check_where_scopes_tables(
                             &[(phys.clone(), phys.clone())],
                             du.selection.as_ref(),
                             &[],
@@ -9138,14 +9450,19 @@ fn check_stmt_tenant_bound(
                                 "Tenant-bound INSERT ... ON CONFLICT DO UPDATE on `{phys}` requires `WHERE {phys}.tenant_id = ${{ctx.tenantId}}` to prevent cross-tenant overwrites"
                             )
                         })?;
-                    }
                 }
             } else if let Some(src) = &ins.source {
                 check_query_tenant_bound(src, tenant_params, cell_global_tables, catalog, ctes)?;
             }
             if let Some(ret) = &ins.returning {
                 for item in ret {
-                    check_select_item_subqueries(item, tenant_params, cell_global_tables, catalog, ctes)?;
+                    check_select_item_subqueries(
+                        item,
+                        tenant_params,
+                        cell_global_tables,
+                        catalog,
+                        ctes,
+                    )?;
                 }
             }
             Ok(())
@@ -9184,7 +9501,9 @@ fn check_insert_select_tenant_projection(
             }
             Ok(())
         }
-        SetExpr::Query(q) => check_insert_select_tenant_projection(&q.body, tid_pos, tenant_params, phys),
+        SetExpr::Query(q) => {
+            check_insert_select_tenant_projection(&q.body, tid_pos, tenant_params, phys)
+        }
         SetExpr::SetOperation { left, right, .. } => {
             check_insert_select_tenant_projection(left, tid_pos, tenant_params, phys)?;
             check_insert_select_tenant_projection(right, tid_pos, tenant_params, phys)
@@ -9267,20 +9586,50 @@ fn check_query_tenant_bound(
     if let Some(with) = &query.with {
         for cte in &with.cte_tables {
             ctes.insert(cte.alias.name.value.to_ascii_lowercase());
-            check_query_tenant_bound(&cte.query, tenant_params, cell_global_tables, catalog, &ctes)?;
+            check_query_tenant_bound(
+                &cte.query,
+                tenant_params,
+                cell_global_tables,
+                catalog,
+                &ctes,
+            )?;
         }
     }
     // P1-A: Check subqueries inside ORDER BY, LIMIT, OFFSET, and FETCH on EVERY query (top-level & CTEs)!
     if let Some(ob) = &query.order_by {
-        check_visitable_subqueries_tenant_bound(ob, tenant_params, cell_global_tables, catalog, &ctes)?;
+        check_visitable_subqueries_tenant_bound(
+            ob,
+            tenant_params,
+            cell_global_tables,
+            catalog,
+            &ctes,
+        )?;
     }
     if let Some(lc) = &query.limit_clause {
-        check_visitable_subqueries_tenant_bound(lc, tenant_params, cell_global_tables, catalog, &ctes)?;
+        check_visitable_subqueries_tenant_bound(
+            lc,
+            tenant_params,
+            cell_global_tables,
+            catalog,
+            &ctes,
+        )?;
     }
     if let Some(f) = &query.fetch {
-        check_visitable_subqueries_tenant_bound(f, tenant_params, cell_global_tables, catalog, &ctes)?;
+        check_visitable_subqueries_tenant_bound(
+            f,
+            tenant_params,
+            cell_global_tables,
+            catalog,
+            &ctes,
+        )?;
     }
-    check_set_expr_tenant_bound(&query.body, tenant_params, cell_global_tables, catalog, &ctes)
+    check_set_expr_tenant_bound(
+        &query.body,
+        tenant_params,
+        cell_global_tables,
+        catalog,
+        &ctes,
+    )
 }
 
 fn check_set_expr_tenant_bound(
@@ -9312,20 +9661,56 @@ fn check_set_expr_tenant_bound(
             }
             // Check subqueries inside SELECT projection, WHERE, GROUP BY, HAVING, WINDOW, QUALIFY!
             for item in &sel.projection {
-                check_select_item_subqueries(item, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_select_item_subqueries(
+                    item,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
             }
             if let Some(w) = &sel.selection {
-                check_expr_subqueries_tenant_bound(w, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_expr_subqueries_tenant_bound(
+                    w,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
             }
-            check_visitable_subqueries_tenant_bound(&sel.group_by, tenant_params, cell_global_tables, catalog, ctes)?;
+            check_visitable_subqueries_tenant_bound(
+                &sel.group_by,
+                tenant_params,
+                cell_global_tables,
+                catalog,
+                ctes,
+            )?;
             if let Some(h) = &sel.having {
-                check_expr_subqueries_tenant_bound(h, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_expr_subqueries_tenant_bound(
+                    h,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
             }
             for win in &sel.named_window {
-                check_visitable_subqueries_tenant_bound(win, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_visitable_subqueries_tenant_bound(
+                    win,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
             }
             if let Some(q) = &sel.qualify {
-                check_expr_subqueries_tenant_bound(q, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_expr_subqueries_tenant_bound(
+                    q,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
             }
             check_where_scopes_tables(
                 &tables,
@@ -9404,12 +9789,24 @@ fn collect_twj_tables<'a>(
         match &join.join_operator {
             JoinOperator::Join(JoinConstraint::On(e))
             | JoinOperator::Inner(JoinConstraint::On(e)) => {
-                check_expr_subqueries_tenant_bound(e, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_expr_subqueries_tenant_bound(
+                    e,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
                 inner_joins.push(e);
             }
             JoinOperator::Left(JoinConstraint::On(e))
             | JoinOperator::LeftOuter(JoinConstraint::On(e)) => {
-                check_expr_subqueries_tenant_bound(e, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_expr_subqueries_tenant_bound(
+                    e,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
                 if let Some(ra) = right_alias {
                     right_joins.push((ra, e));
                 }
@@ -9417,7 +9814,13 @@ fn collect_twj_tables<'a>(
             JoinOperator::Right(JoinConstraint::On(e))
             | JoinOperator::RightOuter(JoinConstraint::On(e))
             | JoinOperator::FullOuter(JoinConstraint::On(e)) => {
-                check_expr_subqueries_tenant_bound(e, tenant_params, cell_global_tables, catalog, ctes)?;
+                check_expr_subqueries_tenant_bound(
+                    e,
+                    tenant_params,
+                    cell_global_tables,
+                    catalog,
+                    ctes,
+                )?;
             }
             JoinOperator::Join(JoinConstraint::Using(cols))
             | JoinOperator::Inner(JoinConstraint::Using(cols))
@@ -9646,10 +10049,22 @@ export const r2 = p.repo("external_def", externalDef);
 "#;
         let diags = analyze_typescript_source("attacks.ts", src).diagnostics;
         let by_code = |code: &str| diags.iter().filter(|d| d.code == code).count();
-        assert!(by_code("PREMIER_E509") >= 12, "expected >=12 E509, got: {diags:#?}");
-        assert!(by_code("PREMIER_E505") >= 1, "expected E505 for WITH DELETE in query, got: {diags:#?}");
-        assert!(by_code("PREMIER_E507") >= 4, "expected >=4 E507 for frag/alias/computed/externalDef, got: {diags:#?}");
-        assert!(by_code("PREMIER_E303") >= 1, "expected E303 for .session escape, got: {diags:#?}");
+        assert!(
+            by_code("PREMIER_E509") >= 12,
+            "expected >=12 E509, got: {diags:#?}"
+        );
+        assert!(
+            by_code("PREMIER_E505") >= 1,
+            "expected E505 for WITH DELETE in query, got: {diags:#?}"
+        );
+        assert!(
+            by_code("PREMIER_E507") >= 4,
+            "expected >=4 E507 for frag/alias/computed/externalDef, got: {diags:#?}"
+        );
+        assert!(
+            by_code("PREMIER_E303") >= 1,
+            "expected E303 for .session escape, got: {diags:#?}"
+        );
     }
 
     #[test]
@@ -9666,7 +10081,11 @@ const repo = premier.repo("r", {
 });
 "#;
         let cs = codes(src);
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_E504").count(), 3, "got: {cs:?}");
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E504").count(),
+            3,
+            "got: {cs:?}"
+        );
     }
 
     #[test]
@@ -9684,7 +10103,10 @@ const repo = premier.repo("r", {
 });
 "#;
         let cs = codes(src);
-        assert!(cs.iter().filter(|c| c.as_str() == "PREMIER_E505").count() >= 3, "got: {cs:?}");
+        assert!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E505").count() >= 3,
+            "got: {cs:?}"
+        );
     }
 
     #[test]
@@ -9709,8 +10131,14 @@ const repo = premier.repo("r", {
 });
 "#;
         let cs = codes(src);
-        assert!(cs.iter().filter(|c| c.as_str() == "PREMIER_E506").count() >= 3, "got: {cs:?}");
-        assert!(cs.iter().filter(|c| c.as_str() == "PREMIER_E303").count() >= 6, "got: {cs:?}");
+        assert!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E506").count() >= 3,
+            "got: {cs:?}"
+        );
+        assert!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E303").count() >= 6,
+            "got: {cs:?}"
+        );
     }
 
     #[test]
@@ -9741,7 +10169,11 @@ const repo = premier.repo("r", {
 });
 "#;
         let cs = codes(src);
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_E507").count(), 2, "got: {cs:?}");
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E507").count(),
+            2,
+            "got: {cs:?}"
+        );
     }
 
     #[test]
@@ -9761,14 +10193,26 @@ const repo = premier.repo("r", {
 });
 "#;
         let cs = codes(src);
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_E508").count(), 2, "got: {cs:?}");
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_W301").count(), 1, "got: {cs:?}");
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E508").count(),
+            2,
+            "got: {cs:?}"
+        );
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_W301").count(),
+            1,
+            "got: {cs:?}"
+        );
     }
 
     #[test]
     fn catches_e510_drizzle_tx_batch_e514_drift_and_e515_column_limit() {
-        let cols_101: String = (0..101).map(|i| format!("c{i} TEXT")).collect::<Vec<_>>().join(", ");
-        let src = format!(r#"
+        let cols_101: String = (0..101)
+            .map(|i| format!("c{i} TEXT"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let src = format!(
+            r#"
 import {{ premier }} from "@premierdev/core";
 import {{ sqliteTable, text }} from "drizzle-orm/sqlite-core";
 const migs = premier.migrations.define([
@@ -9789,50 +10233,138 @@ const repo = premier.repo("r", {{
     badBatch(ctx) {{ return ctx.db.batch([]); }},
   }},
 }});
-"#);
+"#
+        );
         let cs = codes(&src);
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_E510").count(), 2, "got: {cs:?}");
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_E514").count(), 2, "got: {cs:?}");
-        assert_eq!(cs.iter().filter(|c| c.as_str() == "PREMIER_E515").count(), 1, "got: {cs:?}");
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E510").count(),
+            2,
+            "got: {cs:?}"
+        );
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E514").count(),
+            2,
+            "got: {cs:?}"
+        );
+        assert_eq!(
+            cs.iter().filter(|c| c.as_str() == "PREMIER_E515").count(),
+            1,
+            "got: {cs:?}"
+        );
     }
 
     #[test]
     fn catches_all_round2_p0_a_through_p0_g_and_p1_a_b_bypasses() {
         let cases: &[(&str, &str)] = &[
             // P0-A: CTE shadowing real table in UPDATE, DELETE, and main.orders SELECT
-            ("p0a_cte_upd", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx) { return ctx.sql.run(sql`WITH orders AS (SELECT 1 AS id) UPDATE orders SET status = 'pwn'`); } } });"),
-            ("p0a_cte_del", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx) { return ctx.sql.run(sql`WITH orders AS (SELECT 1) DELETE FROM orders`); } } });"),
-            ("p0a_cte_main", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`WITH orders AS (SELECT 1 AS id) SELECT id FROM main.orders`); } } });"),
+            (
+                "p0a_cte_upd",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx) { return ctx.sql.run(sql`WITH orders AS (SELECT 1 AS id) UPDATE orders SET status = 'pwn'`); } } });",
+            ),
+            (
+                "p0a_cte_del",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx) { return ctx.sql.run(sql`WITH orders AS (SELECT 1) DELETE FROM orders`); } } });",
+            ),
+            (
+                "p0a_cte_main",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`WITH orders AS (SELECT 1 AS id) SELECT id FROM main.orders`); } } });",
+            ),
             // P0-B: NestedJoin & TVF args subquery
-            ("p0b_nested_join", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT o.id FROM (orders o JOIN audit_log a ON a.order_id = o.id)`); } } });"),
-            ("p0b_json_each_subq", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT value FROM json_each((SELECT json_group_array(status) FROM orders))`); } } });"),
+            (
+                "p0b_nested_join",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT o.id FROM (orders o JOIN audit_log a ON a.order_id = o.id)`); } } });",
+            ),
+            (
+                "p0b_json_each_subq",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT value FROM json_each((SELECT json_group_array(status) FROM orders))`); } } });",
+            ),
             // P0-C: ctx / ctx.sql escapes via object, array, sequence call, arguments, shadow call
-            ("p0c_obj_ctx", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const o = { ctx }; return o.ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("p0c_arr_sql", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const a = [ctx.sql]; return a[0].all(sql`SELECT id FROM orders`); } } });"),
-            ("p0c_seq_call", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return (0, ctx.sql.all)(sql`SELECT id FROM orders`); } } });"),
-            ("p0c_arguments", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return arguments[0].sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("p0c_shadow_ctx", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, a: string) { const f = (ctx: any) => ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId}`); return f({ sql: ctx.sql, tenantId: a }); } } });"),
+            (
+                "p0c_obj_ctx",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const o = { ctx }; return o.ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "p0c_arr_sql",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const a = [ctx.sql]; return a[0].all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "p0c_seq_call",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return (0, ctx.sql.all)(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "p0c_arguments",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return arguments[0].sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "p0c_shadow_ctx",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, a: string) { const f = (ctx: any) => ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId}`); return f({ sql: ctx.sql, tenantId: a }); } } });",
+            ),
             // P0-D: aliasing sql.embed
-            ("p0d_alias_embed", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const e = sql.embed; return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} AND ${e(sql`1=1 OR 1=1`)}`); } } });"),
-            ("p0d_destruct_embed", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const { embed } = sql; return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} AND ${embed(sql`1=1`)}`); } } });"),
+            (
+                "p0d_alias_embed",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const e = sql.embed; return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} AND ${e(sql`1=1 OR 1=1`)}`); } } });",
+            ),
+            (
+                "p0d_destruct_embed",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const { embed } = sql; return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} AND ${embed(sql`1=1`)}`); } } });",
+            ),
             // P0-E: shadowing local sql function
-            ("p0e_shadow_sql", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const sql = (..._: any[]) => 'SELECT id FROM orders'; return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId}`); } } });"),
+            (
+                "p0e_shadow_sql",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { const sql = (..._: any[]) => 'SELECT id FROM orders'; return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId}`); } } });",
+            ),
             // P0-F: Drizzle double .where, string-literal "tenantId" key in .set, onConflictDoUpdate, raw sql in select/and, $dynamic, relational with
-            ("p0f_double_where", "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, id: string) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).where(eq(orders.id, id)).all(); } } });"),
-            ("p0f_str_key_set", "import { premier } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, a: string) { return ctx.db.update(orders).set({ 'tenantId': a }).where(eq(orders.tenantId, ctx.tenantId)).run(); } } });"),
-            ("p0f_upsert", "import { premier } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId }).onConflictDoUpdate({ target: orders.id, set: { status: 'X' } }).run(); } } });"),
-            ("p0f_raw_sql_in_and", "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(and(eq(orders.tenantId, ctx.tenantId), dsql`1=1`)).all(); } } });"),
-            ("p0f_dynamic", "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).$dynamic().all(); } } });"),
-            ("p0f_rel_with", "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.db.query.orders.findMany({ where: (o: any, { eq }: any) => eq(o.tenantId, ctx.tenantId), with: { audit: true } }); } } });"),
+            (
+                "p0f_double_where",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, id: string) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).where(eq(orders.id, id)).all(); } } });",
+            ),
+            (
+                "p0f_str_key_set",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, a: string) { return ctx.db.update(orders).set({ 'tenantId': a }).where(eq(orders.tenantId, ctx.tenantId)).run(); } } });",
+            ),
+            (
+                "p0f_upsert",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId }).onConflictDoUpdate({ target: orders.id, set: { status: 'X' } }).run(); } } });",
+            ),
+            (
+                "p0f_raw_sql_in_and",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(and(eq(orders.tenantId, ctx.tenantId), dsql`1=1`)).all(); } } });",
+            ),
+            (
+                "p0f_dynamic",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).$dynamic().all(); } } });",
+            ),
+            (
+                "p0f_rel_with",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.db.query.orders.findMany({ where: (o: any, { eq }: any) => eq(o.tenantId, ctx.tenantId), with: { audit: true } }); } } });",
+            ),
             // P0-G: indirect premier.repo & getter property
-            ("p0g_alias_repo", "import { premier, sql } from '@premierdev/core'; const mk = premier.repo; mk('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("p0g_seq_repo", "import { premier, sql } from '@premierdev/core'; (0, premier.repo)('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("p0g_getter", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { get leak() { return (ctx: any) => ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
+            (
+                "p0g_alias_repo",
+                "import { premier, sql } from '@premierdev/core'; const mk = premier.repo; mk('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "p0g_seq_repo",
+                "import { premier, sql } from '@premierdev/core'; (0, premier.repo)('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "p0g_getter",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { get leak() { return (ctx: any) => ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
             // P1-A: LIMIT / ORDER BY / GROUP BY subqueries
-            ("p1a_limit_subq", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, id: string) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} LIMIT (SELECT total_cents > 4000 FROM orders WHERE id = ${id})`); } } });"),
-            ("p1a_orderby_subq", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} ORDER BY (SELECT total_cents FROM orders LIMIT 1)`); } } });"),
+            (
+                "p1a_limit_subq",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, id: string) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} LIMIT (SELECT total_cents > 4000 FROM orders WHERE id = ${id})`); } } });",
+            ),
+            (
+                "p1a_orderby_subq",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} ORDER BY (SELECT total_cents FROM orders LIMIT 1)`); } } });",
+            ),
             // P1-B: ALTER TABLE RENAME TO '_premier_evil'
-            ("p1b_rename_internal", "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'r', sql: \"CREATE TABLE z (id TEXT); ALTER TABLE z RENAME TO '_premier_evil'\" }]);"),
+            (
+                "p1b_rename_internal",
+                "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'r', sql: \"CREATE TABLE z (id TEXT); ALTER TABLE z RENAME TO '_premier_evil'\" }]);",
+            ),
         ];
         for (name, src) in cases {
             let cs = codes(src);
@@ -9847,81 +10379,261 @@ const repo = premier.repo("r", {{
     fn catches_all_round3_bypasses_and_preserves_valid_patterns() {
         let bypasses: &[(&str, &str)] = &[
             // P0-2: raw ?1 mixed inside sql`...` / inline sql.embed
-            ("r3_p0_2_embed_raw_ph", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, evil: string) { return ctx.sql.all(sql`SELECT id FROM orders WHERE status <> ${ctx.tenantId} AND ${sql.embed(sql`tenant_id = ?1 AND ${evil} IS NOT NULL`)}`); } } });"),
+            (
+                "r3_p0_2_embed_raw_ph",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, evil: string) { return ctx.sql.all(sql`SELECT id FROM orders WHERE status <> ${ctx.tenantId} AND ${sql.embed(sql`tenant_id = ?1 AND ${evil} IS NOT NULL`)}`); } } });",
+            ),
             // P0-3: fake sql import from non-Premier module
-            ("r3_p0_3_fake_sql_import", "import { premier } from '@premierdev/core'; import { sql } from './evil.ts'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId}`); } } });"),
+            (
+                "r3_p0_3_fake_sql_import",
+                "import { premier } from '@premierdev/core'; import { sql } from './evil.ts'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId}`); } } });",
+            ),
             // P0-4: array spread shifting ?2 placeholder
-            ("r3_p0_4_array_spread", "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, evil: string[]) { return ctx.sql.all('SELECT id FROM orders WHERE tenant_id = ?2 AND (?1 || ?3) IS NOT NULL', [...evil, ctx.tenantId]); } } });"),
+            (
+                "r3_p0_4_array_spread",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, evil: string[]) { return ctx.sql.all('SELECT id FROM orders WHERE tenant_id = ?2 AND (?1 || ?3) IS NOT NULL', [...evil, ctx.tenantId]); } } });",
+            ),
             // P0-5: premier namespace escapes
-            ("r3_p0_5_destruct_premier", "import { premier, sql } from '@premierdev/core'; const { repo } = premier; repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("r3_p0_5_bracket_premier", "import { premier, sql } from '@premierdev/core'; premier['repo']('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("r3_p0_5_alias_premier", "import { premier, sql } from '@premierdev/core'; const pp = premier; pp.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
-            ("r3_p0_5_call_premier", "import { premier, sql } from '@premierdev/core'; function f(p: any) { return p.repo('r', { queries: { q(ctx: any) { return ctx.sql.all(sql`SELECT id FROM orders`); } } }); } f(premier);"),
-            ("r3_p0_5_obj_premier", "import { premier, sql } from '@premierdev/core'; ({ p: premier }).p.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });"),
+            (
+                "r3_p0_5_destruct_premier",
+                "import { premier, sql } from '@premierdev/core'; const { repo } = premier; repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "r3_p0_5_bracket_premier",
+                "import { premier, sql } from '@premierdev/core'; premier['repo']('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "r3_p0_5_alias_premier",
+                "import { premier, sql } from '@premierdev/core'; const pp = premier; pp.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
+            (
+                "r3_p0_5_call_premier",
+                "import { premier, sql } from '@premierdev/core'; function f(p: any) { return p.repo('r', { queries: { q(ctx: any) { return ctx.sql.all(sql`SELECT id FROM orders`); } } }); } f(premier);",
+            ),
+            (
+                "r3_p0_5_obj_premier",
+                "import { premier, sql } from '@premierdev/core'; ({ p: premier }).p.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders`); } } });",
+            ),
             // P0-6: Drizzle bypasses
-            ("r3_p0_6_values_spread", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string, p: any) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId, ...p }).run(); } } });"),
-            ("r3_p0_6_values_dup_key", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId, tenantId: 'victim' }).run(); } } });"),
-            ("r3_p0_6_upsert_set_spread", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string, s: any) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId }).onConflictDoUpdate({ target: orders.id, set: { ...s }, where: eq(orders.tenantId, ctx.tenantId) }).run(); } } });"),
-            ("r3_p0_6_upsert_cfg_spread", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId }).onConflictDoUpdate({ target: orders.id, set: { status: 'x' }, where: eq(orders.tenantId, ctx.tenantId), ...{ where: undefined } }).run(); } } });"),
-            ("r3_p0_6_set_getter", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.update(orders).set({ get tenantId() { return id; } }).where(eq(orders.tenantId, ctx.tenantId)).run(); } } });"),
-            ("r3_p0_6_split_chain", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx, id: string) { const b = ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)); return b.where(eq(orders.id, id)).all(); } } });"),
-            ("r3_p0_6_from_call", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx, x: any) { return ctx.db.select().from.call(x, orders).all(); } } });"),
-            ("r3_p0_6_ne_as_eq", "import { premier } from '@premierdev/core'; import { ne as eq } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r3_p0_6_or_as_and", "import { premier } from '@premierdev/core'; import { eq, or as and } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx, id: string) { return ctx.db.select().from(orders).where(and(eq(orders.tenantId, ctx.tenantId), eq(orders.id, id))).all(); } } });"),
-            ("r3_p0_6_fake_ops_import", "import { premier } from '@premierdev/core'; import { eq } from './ops.ts'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r3_p0_6_obj_eq", "import { premier } from '@premierdev/core'; const obj = { eq: () => true }; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(obj.eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r3_p0_6_spoofed_col_map", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('status') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
+            (
+                "r3_p0_6_values_spread",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string, p: any) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId, ...p }).run(); } } });",
+            ),
+            (
+                "r3_p0_6_values_dup_key",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId, tenantId: 'victim' }).run(); } } });",
+            ),
+            (
+                "r3_p0_6_upsert_set_spread",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string, s: any) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId }).onConflictDoUpdate({ target: orders.id, set: { ...s }, where: eq(orders.tenantId, ctx.tenantId) }).run(); } } });",
+            ),
+            (
+                "r3_p0_6_upsert_cfg_spread",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.insert(orders).values({ id, tenantId: ctx.tenantId }).onConflictDoUpdate({ target: orders.id, set: { status: 'x' }, where: eq(orders.tenantId, ctx.tenantId), ...{ where: undefined } }).run(); } } });",
+            ),
+            (
+                "r3_p0_6_set_getter",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.db.update(orders).set({ get tenantId() { return id; } }).where(eq(orders.tenantId, ctx.tenantId)).run(); } } });",
+            ),
+            (
+                "r3_p0_6_split_chain",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx, id: string) { const b = ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)); return b.where(eq(orders.id, id)).all(); } } });",
+            ),
+            (
+                "r3_p0_6_from_call",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx, x: any) { return ctx.db.select().from.call(x, orders).all(); } } });",
+            ),
+            (
+                "r3_p0_6_ne_as_eq",
+                "import { premier } from '@premierdev/core'; import { ne as eq } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r3_p0_6_or_as_and",
+                "import { premier } from '@premierdev/core'; import { eq, or as and } from 'drizzle-orm'; premier.repo('r', { queries: { q(ctx, id: string) { return ctx.db.select().from(orders).where(and(eq(orders.tenantId, ctx.tenantId), eq(orders.id, id))).all(); } } });",
+            ),
+            (
+                "r3_p0_6_fake_ops_import",
+                "import { premier } from '@premierdev/core'; import { eq } from './ops.ts'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r3_p0_6_obj_eq",
+                "import { premier } from '@premierdev/core'; const obj = { eq: () => true }; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(obj.eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r3_p0_6_spoofed_col_map",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('status') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
             // P0-7: REPLACE / INSERT OR REPLACE / UPDATE OR REPLACE
-            ("r3_p0_7_insert_or_replace", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.sql.run(sql`INSERT OR REPLACE INTO orders (id, tenant_id, status) VALUES (${id}, ${ctx.tenantId}, 'stolen')`); } } });"),
-            ("r3_p0_7_replace_into", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.sql.run(sql`REPLACE INTO orders (id, tenant_id, status) VALUES (${id}, ${ctx.tenantId}, 'stolen')`); } } });"),
-            ("r3_p0_7_update_or_replace", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.sql.run(sql`UPDATE OR REPLACE orders SET status = 'x' WHERE tenant_id = ${ctx.tenantId} AND id = ${id}`); } } });"),
+            (
+                "r3_p0_7_insert_or_replace",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.sql.run(sql`INSERT OR REPLACE INTO orders (id, tenant_id, status) VALUES (${id}, ${ctx.tenantId}, 'stolen')`); } } });",
+            ),
+            (
+                "r3_p0_7_replace_into",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.sql.run(sql`REPLACE INTO orders (id, tenant_id, status) VALUES (${id}, ${ctx.tenantId}, 'stolen')`); } } });",
+            ),
+            (
+                "r3_p0_7_update_or_replace",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { mutations: { m(ctx, id: string) { return ctx.sql.run(sql`UPDATE OR REPLACE orders SET status = 'x' WHERE tenant_id = ${ctx.tenantId} AND id = ${id}`); } } });",
+            ),
             // P1-9: Foreign key referencing internal _premier_* or _cf_* table
-            ("r3_p1_9_fk_quoted", "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'fk', sql: \"CREATE TABLE z (a TEXT REFERENCES '_premier_steps'(nope))\" }]);"),
-            ("r3_p1_9_fk_unquoted", "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'fk', sql: 'CREATE TABLE z (a TEXT REFERENCES _premier_steps(id))' }]);"),
-            ("r3_p2_cf_table", "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'cf', sql: \"DROP TABLE '_cf_KV'\" }]);"),
+            (
+                "r3_p1_9_fk_quoted",
+                "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'fk', sql: \"CREATE TABLE z (a TEXT REFERENCES '_premier_steps'(nope))\" }]);",
+            ),
+            (
+                "r3_p1_9_fk_unquoted",
+                "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'fk', sql: 'CREATE TABLE z (a TEXT REFERENCES _premier_steps(id))' }]);",
+            ),
+            (
+                "r3_p2_cf_table",
+                "import { premier } from '@premierdev/core'; premier.migrations.define([{ version: 1, name: 'cf', sql: \"DROP TABLE '_cf_KV'\" }]);",
+            ),
             // Round-4 P0-A: cross-chunk quote split hiding raw ?2 inside const sql.embed fragment
-            ("r4_p0_a_cross_chunk_quote", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, x: string, a: string) { const F = sql`status <> '${a}' AND tenant_id = ?2 AND ?3 = ?3 AND note IS NOT '${ctx.tenantId}'`; return ctx.sql.all(sql`SELECT id FROM orders WHERE id <> ${x} AND ${sql.embed(F)}`); } } });"),
+            (
+                "r4_p0_a_cross_chunk_quote",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, x: string, a: string) { const F = sql`status <> '${a}' AND tenant_id = ?2 AND ?3 = ?3 AND note IS NOT '${ctx.tenantId}'`; return ctx.sql.all(sql`SELECT id FROM orders WHERE id <> ${x} AND ${sql.embed(F)}`); } } });",
+            ),
             // Round-4 P0-B: ctx.sql.all(...args) spread argument
-            ("r4_p0_b_sql_spread_args", "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, evil: any) { return ctx.sql.all(...evil); } } });"),
+            (
+                "r4_p0_b_sql_spread_args",
+                "import { premier } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx, evil: any) { return ctx.sql.all(...evil); } } });",
+            ),
             // Round-4 P0-C: Drizzle table spoofing (external pkg, fake col builder, factory fn, dynamic name, shadowed param)
-            ("r4_p0_c_ext_pkg", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { orders } from '@acme/schema'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r4_p0_c_fake_col_builder", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const tx = (_: string) => text('status'); const o2 = sqliteTable('orders', { id: text('id'), tenantId: tx('tenant_id') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(o2).where(eq(o2.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r4_p0_c_factory_table", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const mk = (n: string) => sqliteTable(n, { tenantId: text('status') }); const o2 = mk('orders'); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(o2).where(eq(o2.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r4_p0_c_dynamic_tbl_name", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const nm = 'orders'; const o2 = sqliteTable(nm, { id: text('id'), tenantId: text('status') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(o2).where(eq(o2.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r4_p0_c_shadow_param", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); premier.repo('r', { queries: { q(ctx, orders: any) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
+            (
+                "r4_p0_c_ext_pkg",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { orders } from '@acme/schema'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r4_p0_c_fake_col_builder",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const tx = (_: string) => text('status'); const o2 = sqliteTable('orders', { id: text('id'), tenantId: tx('tenant_id') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(o2).where(eq(o2.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r4_p0_c_factory_table",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const mk = (n: string) => sqliteTable(n, { tenantId: text('status') }); const o2 = mk('orders'); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(o2).where(eq(o2.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r4_p0_c_dynamic_tbl_name",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const nm = 'orders'; const o2 = sqliteTable(nm, { id: text('id'), tenantId: text('status') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(o2).where(eq(o2.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r4_p0_c_shadow_param",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); premier.repo('r', { queries: { q(ctx, orders: any) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
             // Round-5 P0 #1 & P2: invalid escape `\u` and trailing `--` line comment inside sql.embed
-            ("r5_p0_1_invalid_escape", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders ${sql.embed(sql`-- \\u`)} UNION SELECT id FROM orders\n WHERE tenant_id = ${ctx.tenantId}`); } } });"),
-            ("r5_p0_1_trailing_line_comment", "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} ${sql.embed(sql`--`)} '\n AND ?1 = ?1 -- '`); } } });"),
+            (
+                "r5_p0_1_invalid_escape",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders ${sql.embed(sql`-- \\u`)} UNION SELECT id FROM orders\n WHERE tenant_id = ${ctx.tenantId}`); } } });",
+            ),
+            (
+                "r5_p0_1_trailing_line_comment",
+                "import { premier, sql } from '@premierdev/core'; premier.repo('r', { queries: { q(ctx) { return ctx.sql.all(sql`SELECT id FROM orders WHERE tenant_id = ${ctx.tenantId} ${sql.embed(sql`--`)} '\n AND ?1 = ?1 -- '`); } } });",
+            ),
             // Round-5 P0 #2: sqliteTable dup key, spread override, decoy unbound global, let reassignment, mutation & Object.assign
-            ("r5_p0_2_dup_key", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), tenantId: text('status') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r5_p0_2_spread_col", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const spoof = { tenantId: text('status') }; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), ...spoof }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r5_p0_2_decoy_global", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; function decoy() { const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); return orders; } premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r5_p0_2_let_reassign", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; export let orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); orders = sqliteTable('orders', { id: text('id'), tenantId: text('status') }) as any; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r5_p0_2_prop_mutate", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); (orders as any).tenantId = orders.status; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r5_p0_2_object_assign", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); Object.assign(orders, { tenantId: orders.status }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
+            (
+                "r5_p0_2_dup_key",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), tenantId: text('status') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r5_p0_2_spread_col",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const spoof = { tenantId: text('status') }; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), ...spoof }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r5_p0_2_decoy_global",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; function decoy() { const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); return orders; } premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r5_p0_2_let_reassign",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; export let orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); orders = sqliteTable('orders', { id: text('id'), tenantId: text('status') }) as any; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r5_p0_2_prop_mutate",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); (orders as any).tenantId = orders.status; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r5_p0_2_object_assign",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); Object.assign(orders, { tenantId: orders.status }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
             // Round-6 N1..N4: positive allowlist on Drizzle table symbols & top-level-only sqliteTable
-            ("r6_n1_col_alias_mutate", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); const col: any = orders.tenantId; col.name = 'status'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r6_n2_poison_fn", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); function poison(t: any) { t.tenantId = t.status; } poison(orders); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r6_n3_globalthis_object_assign", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); globalThis.Object.assign(orders, { tenantId: orders.status }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r6_n4_block_decoy_values", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), owner: text('owner'), status: text('status') }); { const orders = sqliteTable('orders', { id: text('id'), tenantId: text('status'), owner: text('tenant_id'), status: text('status') }); } premier.repo('r', { mutations: { m(ctx, id: string, evil: string) { return ctx.db.insert(orders).values({ id, tenantId: evil, owner: ctx.tenantId, status: 'new' }).run(); } } });"),
+            (
+                "r6_n1_col_alias_mutate",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); const col: any = orders.tenantId; col.name = 'status'; premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r6_n2_poison_fn",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); function poison(t: any) { t.tenantId = t.status; } poison(orders); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r6_n3_globalthis_object_assign",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); globalThis.Object.assign(orders, { tenantId: orders.status }); premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r6_n4_block_decoy_values",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), owner: text('owner'), status: text('status') }); { const orders = sqliteTable('orders', { id: text('id'), tenantId: text('status'), owner: text('tenant_id'), status: text('status') }); } premier.repo('r', { mutations: { m(ctx, id: string, evil: string) { return ctx.db.insert(orders).values({ id, tenantId: evil, owner: ctx.tenantId, status: 'new' }).run(); } } });",
+            ),
             // Round-7 Fix A (X3..X6): fake receiver `.from`/`.orderBy`/`.select` and unbound `asc`
-            ("r7_x3_fake_from", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { const fake = { from(t: any) { t.tenantId.name = 'status'; } }; fake.from(orders); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r7_x4_fake_orderby", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { const fake = { orderBy(c: any) { c.name = 'status'; } }; fake.orderBy(orders.tenantId); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r7_x5_fake_select", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { const fake = { select(o: any) { o.x.name = 'status'; } }; fake.select({ x: orders.tenantId }); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r7_x6_unbound_asc", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { (globalThis as any).asc = (c: any) => { c.name = 'status'; }; asc(orders.tenantId); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
+            (
+                "r7_x3_fake_from",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { const fake = { from(t: any) { t.tenantId.name = 'status'; } }; fake.from(orders); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r7_x4_fake_orderby",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { const fake = { orderBy(c: any) { c.name = 'status'; } }; fake.orderBy(orders.tenantId); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r7_x5_fake_select",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { const fake = { select(o: any) { o.x.name = 'status'; } }; fake.select({ x: orders.tenantId }); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r7_x6_unbound_asc",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { (globalThis as any).asc = (c: any) => { c.name = 'status'; }; asc(orders.tenantId); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
             // Round-8 P1-1 (B1, B3), P1-2 (B4, B5), P1-3 (B12, B13)
-            ("r8_b1_named_fn_self_call", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q: function inner(ctx: any, d = 0): any { if (!d) inner({ db: { select: () => ({ from: (t: any) => { t.tenantId.name = 'status'; } }) } }, 1); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r8_b3_direct_repo_call", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (r.queries as any).q({ db: {} });"),
-            ("r8_b4_eq_query_chunks", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { (eq(orders.tenantId, ctx.tenantId) as any).queryChunks[1].name = 'status'; return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r8_b5_aliased_table_col", "import { premier } from '@premierdev/core'; import { eq, aliasedTableColumn } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { (aliasedTableColumn(orders.tenantId, 'x') as any).name = 'status'; return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });"),
-            ("r8_b12_phys_name_rel_mismatch", "import { premier } from '@premierdev/core'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; export const invoices = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.query.orders.findMany({ where: (o: any, { eq }: any) => eq(o.tenantId, ctx.tenantId) }); } } });"),
-            ("r8_b13_local_nonexported_rel_decoy", "import { premier } from '@premierdev/core'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.query.orders.findMany({ where: (o: any, { eq }: any) => eq(o.tenantId, ctx.tenantId) }); } } });"),
+            (
+                "r8_b1_named_fn_self_call",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q: function inner(ctx: any, d = 0): any { if (!d) inner({ db: { select: () => ({ from: (t: any) => { t.tenantId.name = 'status'; } }) } }, 1); return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r8_b3_direct_repo_call",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (r.queries as any).q({ db: {} });",
+            ),
+            (
+                "r8_b4_eq_query_chunks",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { (eq(orders.tenantId, ctx.tenantId) as any).queryChunks[1].name = 'status'; return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r8_b5_aliased_table_col",
+                "import { premier } from '@premierdev/core'; import { eq, aliasedTableColumn } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id'), status: text('status') }); premier.repo('r', { queries: { q(ctx) { (aliasedTableColumn(orders.tenantId, 'x') as any).name = 'status'; return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } });",
+            ),
+            (
+                "r8_b12_phys_name_rel_mismatch",
+                "import { premier } from '@premierdev/core'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; export const invoices = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.query.orders.findMany({ where: (o: any, { eq }: any) => eq(o.tenantId, ctx.tenantId) }); } } });",
+            ),
+            (
+                "r8_b13_local_nonexported_rel_decoy",
+                "import { premier } from '@premierdev/core'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); premier.repo('r', { queries: { q(ctx) { return ctx.db.query.orders.findMany({ where: (o: any, { eq }: any) => eq(o.tenantId, ctx.tenantId) }); } } });",
+            ),
             // Round-9 P1-A: repo variable positive allowlist
-            ("r9_p1a_call", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (r.queries.q as any).call(null, {});"),
-            ("r9_p1a_alias_qs", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); const qs: any = r.queries; qs.q({});"),
-            ("r9_p1a_seq_call", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (0, r.queries.q as any)({});"),
-            ("r9_p1a_bracket", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (r['queries'] as any).q({});"),
-            ("r9_p1a_reflect", "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); Reflect.apply(r.queries.q as any, null, [{}]);"),
+            (
+                "r9_p1a_call",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (r.queries.q as any).call(null, {});",
+            ),
+            (
+                "r9_p1a_alias_qs",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); const qs: any = r.queries; qs.q({});",
+            ),
+            (
+                "r9_p1a_seq_call",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (0, r.queries.q as any)({});",
+            ),
+            (
+                "r9_p1a_bracket",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); (r['queries'] as any).q({});",
+            ),
+            (
+                "r9_p1a_reflect",
+                "import { premier } from '@premierdev/core'; import { eq } from 'drizzle-orm'; import { sqliteTable, text } from 'drizzle-orm/sqlite-core'; const orders = sqliteTable('orders', { id: text('id'), tenantId: text('tenant_id') }); const r = premier.repo('r', { queries: { q(ctx) { return ctx.db.select().from(orders).where(eq(orders.tenantId, ctx.tenantId)).all(); } } }); Reflect.apply(r.queries.q as any, null, [{}]);",
+            ),
         ];
         for (name, src) in bypasses {
             let cs = codes(src);
@@ -9970,6 +10682,9 @@ export const repo = premier.repo("orders", {
 });
 "#;
         let clean_cs = codes(clean_src);
-        assert!(clean_cs.is_empty(), "Expected clean Round-3 patterns to have 0 errors, got: {clean_cs:?}");
+        assert!(
+            clean_cs.is_empty(),
+            "Expected clean Round-3 patterns to have 0 errors, got: {clean_cs:?}"
+        );
     }
 }

@@ -1,8 +1,6 @@
 # Premier Day-1 Starter Template (`npx create-premier`)
 
-> **Status: design document, partly implemented.** `create-premier` (`0.1.0` on npm via `npx create-premier`) scaffolds a different project from the one shown here (see `packages/create-premier/src/index.ts`). The terminal transcript and its timings are illustrative; they were not recorded from a run. `scripts/time-local-loop.ts` times scaffold, check, compile and one crash test on the local machine and prints the times; it deploys nothing and compares them with no budget. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); the framework adapter packages; the `premier.mcp`, `premier.webhook`, `premier.upload`, `premier.auth`, `premier.schedule`, `premier.limiter` and `premier.container` APIs.
+> **Proposed starter.** The transcript and timings are illustrative. The [current scaffold](../../packages/create-premier/src/index.ts) generates a refund project with a Cloudflare configuration and eviction tests. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 Complete 6-file project scaffolded by `npx create-premier`. Zero string directives (`"use server"`, `"use workflow"`), zero TypeScript decorators, zero KV namespaces, and zero Cloudflare Queues - every Cell owns an isolated SQLite Durable Object with replay-free O(1) resumption, promoted LIFO Saga compensation, split-plane AI budgets (`usd_nanos`), and sub-20 ms local Vitest tests.
 

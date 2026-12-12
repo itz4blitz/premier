@@ -7,6 +7,8 @@ import { Steps, FileTree } from "@astrojs/starlight/components";
 
 Requires Node 24+.
 
+The commands below fetch the published starter. A source checkout can contain newer features. To validate the local packages and starter together, run `pnpm smoke:pack` from the repository root after building the native compiler and language server.
+
 <Steps>
 
 1. **Create a project**
@@ -20,7 +22,8 @@ Requires Node 24+.
    <FileTree>
    - my-app/
      - package.json
-     - cloudflare.config.ts
+     - **premier.config.ts** Worker and cell settings
+     - cloudflare.config.ts entry for the Cloudflare CLI
      - src/
        - **refund.cell.ts** workflow
        - lib.ts local stand-ins for payment & model calls
@@ -50,16 +53,20 @@ Requires Node 24+.
        prompt: `Score a refund of ${req.amountCents} cents on ${req.orderId}: ${req.reason}`,
        provider: riskModel,
      });
+     const holdKey = "hold:" + req.orderId + ":" + ctx.uuid();
      const hold = await ctx.step("hold-funds", {
+       idempotencyKey: holdKey,
        retry: { maxAttempts: 3 },
        run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
-       compensate: async (h, { secret }) => {
-         await stripe.release(secret(stripeKey), h.holdId);
+       compensate: async (receipt, { idempotencyKey, resultUnavailable, secret }) => {
+         const key = secret(stripeKey);
+         const holdId = resultUnavailable || !receipt ? await stripe.findHoldId(key, holdKey) : receipt.holdId;
+         await stripe.release(key, holdId, idempotencyKey);
        },
      });
      const decision = await ctx.waitEvent<{ approved: boolean }>("await-mgr", "manager-approval", { timeout: "7d" });
      if (!decision.approved) throw new Error("Manager declined");
-     await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.holdId));
+     await ctx.step("capture", ({ idempotencyKey, secret }) => stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey));
      return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
    });
    ```
@@ -71,7 +78,7 @@ Requires Node 24+.
    npm run compile
    ```
 
-   `check` validates determinism and secret isolation. `compile` emits the state machine to `src/generated/refund.compiled.ts`. See the [compiler examples](/compiler-examples) for generated output, or try workflows in the [live playground](https://demo.premier.dev).
+   `check` validates determinism and secret isolation. In a scaffolded project, `npm run compile` and `npm run build` both run `premier build`. The build reads `premier.config.ts`, writes the state machine to `.premier/generated/RefundCell.compiled.ts` and generates the [Cloudflare config](/docs/deploy). See the [compiler examples](/compiler-examples) for generated output, or try workflows in the [live playground](https://demo.premier.dev).
 
 4. **Run the tests**
 
@@ -85,12 +92,12 @@ Requires Node 24+.
    import assert from "node:assert/strict";
    import { test } from "node:test";
    import { createTestRuntime } from "@premierdev/testing";
-   import { RefundAgent } from "../src/generated/refund.compiled.ts";
+   import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
    import { holds } from "../src/lib.ts";
 
-   test("an approved refund is captured, even when the cell is evicted while it waits", async () => {
+   test("capture after eviction", async () => {
      const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
-     const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" });
+     const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" }, { executionId: "refund:ord_1" });
      assert.equal(holds.get("h_ord_1"), "held");
 
      await rt.clock.advance("2d");
@@ -105,4 +112,6 @@ Requires Node 24+.
 
 </Steps>
 
-Next: [Workflows](/docs/workflows), [How It Works](/docs/architecture), [Deploy](/docs/deploy), or try the [live demo](https://demo.premier.dev).
+The starter uses in-memory maps to stand in for a payment provider. Replace them with a durable provider that supports idempotent writes and lookup by the original request key before handling real payments.
+
+[Migrate one background job](/docs/migrating-a-job/) to practice a lost response and a restart, or continue with [Workflows](/docs/workflows), [How It Works](/docs/architecture) and [Deploy](/docs/deploy).

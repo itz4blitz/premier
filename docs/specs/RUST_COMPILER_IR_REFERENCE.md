@@ -1,8 +1,6 @@
 # Premier Rust Compiler IR, STIR Subtyping, `napi-rs` FFI & `types.lock` Reference
 
-> **Status: design document, partly implemented.** `crates/premier_ir` and `crates/premier_lock` exist; their types are simpler than the listings here, which were not compared line by line. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); STIR and the Moore-bisimulation subtype checker; `premier_native` and `napi-rs` bindings; Rolldown integration.
+> **IR design.** The [control-flow IR](../../crates/premier_ir/src/lib.rs) and [structural type representation](../../crates/premier_lock/src/stir.rs) implement a subset of the listings below. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 > Companion implementation reference to [ADR-0018](../adr/ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md) (v3 reconciled).
 

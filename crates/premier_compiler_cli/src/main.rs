@@ -172,8 +172,10 @@ fn run() -> ExitCode {
     // Allow flags like `--strict` or `--json` before OR after the target file for single-target commands!
     let mut target_owned = args[2].clone();
     let mut rest_owned: Vec<String> = args[3..].to_vec();
-    if matches!(cmd, "check" | "compile" | "inspect" | "lock-verify" | "lock-fix" | "lock-diff")
-        && target_owned.starts_with('-')
+    if matches!(
+        cmd,
+        "check" | "compile" | "inspect" | "lock-verify" | "lock-fix" | "lock-diff"
+    ) && target_owned.starts_with('-')
         && let Some(pos) = args[2..].iter().enumerate().find_map(|(idx, a)| {
             if a.starts_with('-') {
                 return None;
@@ -227,13 +229,16 @@ fn run() -> ExitCode {
                 }
             };
             let cfg = if parsed_opts.strict {
-                let oracle = premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+                let oracle =
+                    premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
                 oracle.set_overlay(target, &source);
                 premier_ir::build_cfg_module_with_oracle(
                     target,
                     &source,
                     &oracle,
-                    premier_analyzer::EffectCheckOptions { strict_unknown: true },
+                    premier_analyzer::EffectCheckOptions {
+                        strict_unknown: true,
+                    },
                 )
             } else {
                 build_cfg_module(target, &source)
@@ -297,17 +302,24 @@ fn run() -> ExitCode {
                     );
                 }
             };
-            let cfg = if parsed_opts.strict {
-                let oracle = premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
-                oracle.set_overlay(target, &source);
-                premier_ir::build_cfg_module_with_oracle(
-                    target,
-                    &source,
-                    &oracle,
-                    premier_analyzer::EffectCheckOptions { strict_unknown: true },
-                )
+            let oracle =
+                premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+            oracle.set_overlay(target, &source);
+            let cfg = premier_ir::build_cfg_module_with_oracle(
+                target,
+                &source,
+                &oracle,
+                premier_analyzer::EffectCheckOptions {
+                    strict_unknown: parsed_opts.strict,
+                },
+            );
+            // Vite needs these even when a dependency makes the entry fail compilation.
+            let dependencies = if as_json && cfg.parse_errors.is_empty() {
+                oracle
+                    .indexed_dependencies(std::path::Path::new(target))
+                    .unwrap_or_default()
             } else {
-                build_cfg_module(target, &source)
+                Vec::new()
             };
             if !cfg.diagnostics.is_empty() {
                 return emit(
@@ -315,7 +327,7 @@ fn run() -> ExitCode {
                     false,
                     1,
                     start,
-                    json!({ "file": target }),
+                    json!({ "file": target, "dependencies": dependencies }),
                     serde_json::to_value(&cfg.diagnostics).unwrap(),
                     as_json,
                 );
@@ -328,7 +340,7 @@ fn run() -> ExitCode {
                     false,
                     1,
                     start,
-                    json!({ "file": target }),
+                    json!({ "file": target, "dependencies": dependencies }),
                     serde_json::to_value(&lowered.diagnostics).unwrap(),
                     as_json,
                 );
@@ -378,6 +390,7 @@ fn run() -> ExitCode {
                 json!({
                     "file": target,
                     "outPath": out_path,
+                    "dependencies": dependencies,
                     "functions": lowered.functions,
                     "jsCode": if out_path.is_none() { Value::String(lowered.js_code) } else { Value::Null },
                     "sourceMap": lowered.source_map
@@ -568,15 +581,39 @@ fn run() -> ExitCode {
                     opt @ ("-o" | "--out") => {
                         i += 1;
                         let Some(val) = rest.get(i) else {
-                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("{opt} needs an output file")}]), as_json);
+                            return emit(
+                                cmd,
+                                false,
+                                2,
+                                start,
+                                json!(null),
+                                json!([{"code": "CLI", "message": format!("{opt} needs an output file")}]),
+                                as_json,
+                            );
                         };
                         if val.is_empty() || val.starts_with('-') {
-                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("{opt} needs an output file")}]), as_json);
+                            return emit(
+                                cmd,
+                                false,
+                                2,
+                                start,
+                                json!(null),
+                                json!([{"code": "CLI", "message": format!("{opt} needs an output file")}]),
+                                as_json,
+                            );
                         }
                         out_path = Some(val.clone());
                     }
                     other if other.starts_with('-') => {
-                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("Unexpected argument: {other}")}]), as_json);
+                        return emit(
+                            cmd,
+                            false,
+                            2,
+                            start,
+                            json!(null),
+                            json!([{"code": "CLI", "message": format!("Unexpected argument: {other}")}]),
+                            as_json,
+                        );
                     }
                     file_arg => input_files.push(file_arg.to_owned()),
                 }
@@ -606,14 +643,30 @@ fn run() -> ExitCode {
                         source,
                     }),
                     Err(e) => {
-                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": format!("{path_str}: {e}")}]), as_json);
+                        return emit(
+                            cmd,
+                            false,
+                            2,
+                            start,
+                            json!(null),
+                            json!([{"code": "IO", "message": format!("{path_str}: {e}")}]),
+                            as_json,
+                        );
                     }
                 }
             }
             match generate_lockfile(&sources) {
                 Ok(generated) => {
                     if !generated.diagnostics.is_empty() {
-                        return emit(cmd, false, 1, start, json!({ "files": input_files }), Value::Array(generated.diagnostics), as_json);
+                        return emit(
+                            cmd,
+                            false,
+                            1,
+                            start,
+                            json!({ "files": input_files }),
+                            Value::Array(generated.diagnostics),
+                            as_json,
+                        );
                     }
                     if let Some(ref out) = out_path {
                         if let Some(parent) = std::path::Path::new(out).parent()
@@ -622,7 +675,15 @@ fn run() -> ExitCode {
                             let _ = fs::create_dir_all(parent);
                         }
                         if let Err(e) = fs::write(out, &generated.canonical_json) {
-                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json);
+                            return emit(
+                                cmd,
+                                false,
+                                2,
+                                start,
+                                json!(null),
+                                json!([{"code": "IO", "message": e.to_string()}]),
+                                as_json,
+                            );
                         }
                     } else if !as_json {
                         print!("{}", generated.canonical_json);
@@ -666,44 +727,132 @@ fn run() -> ExitCode {
                     "--diff" => {
                         i += 1;
                         let Some(val) = rest.get(i) else {
-                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": "--diff needs the previous lockfile"}]), as_json);
+                            return emit(
+                                cmd,
+                                false,
+                                2,
+                                start,
+                                json!(null),
+                                json!([{"code": "CLI", "message": "--diff needs the previous lockfile"}]),
+                                as_json,
+                            );
                         };
                         if val.is_empty() || val.starts_with('-') {
-                            return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": "--diff needs the previous lockfile"}]), as_json);
+                            return emit(
+                                cmd,
+                                false,
+                                2,
+                                start,
+                                json!(null),
+                                json!([{"code": "CLI", "message": "--diff needs the previous lockfile"}]),
+                                as_json,
+                            );
                         }
                         old_path = Some(val.clone());
                     }
                     other => {
-                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": format!("Unexpected argument: {other}")}]), as_json);
+                        return emit(
+                            cmd,
+                            false,
+                            2,
+                            start,
+                            json!(null),
+                            json!([{"code": "CLI", "message": format!("Unexpected argument: {other}")}]),
+                            as_json,
+                        );
                     }
                 }
                 i += 1;
             }
             let Some(prev_path) = old_path else {
-                return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": "lock-diff requires --diff <previous.lock>"}]), as_json);
+                return emit(
+                    cmd,
+                    false,
+                    2,
+                    start,
+                    json!(null),
+                    json!([{"code": "CLI", "message": "lock-diff requires --diff <previous.lock>"}]),
+                    as_json,
+                );
             };
             let new_raw = match fs::read_to_string(target) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": format!("{target}: {e}")}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": format!("{target}: {e}")}]),
+                        as_json,
+                    );
+                }
             };
             let old_raw = match fs::read_to_string(&prev_path) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": format!("{prev_path}: {e}")}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": format!("{prev_path}: {e}")}]),
+                        as_json,
+                    );
+                }
             };
             let new_doc: Value = match serde_json::from_str(&new_raw) {
                 Ok(v) => v,
-                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": format!("{target}: {e}")}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        1,
+                        start,
+                        json!(null),
+                        json!([{"code": "JSON", "message": format!("{target}: {e}")}]),
+                        as_json,
+                    );
+                }
             };
             let old_doc: Value = match serde_json::from_str(&old_raw) {
                 Ok(v) => v,
-                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": format!("{prev_path}: {e}")}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        1,
+                        start,
+                        json!(null),
+                        json!([{"code": "JSON", "message": format!("{prev_path}: {e}")}]),
+                        as_json,
+                    );
+                }
             };
             // Fail closed if either lockfile's integrity hash has been tampered with.
             if let Err(e) = verify_lockfile_integrity(&old_doc) {
-                return emit(cmd, false, 1, start, json!({ "previousFile": prev_path }), json!([{"code": "LOCK_INTEGRITY", "message": format!("{prev_path}: {e}")}]), as_json);
+                return emit(
+                    cmd,
+                    false,
+                    1,
+                    start,
+                    json!({ "previousFile": prev_path }),
+                    json!([{"code": "LOCK_INTEGRITY", "message": format!("{prev_path}: {e}")}]),
+                    as_json,
+                );
             }
             if let Err(e) = verify_lockfile_integrity(&new_doc) {
-                return emit(cmd, false, 1, start, json!({ "file": target }), json!([{"code": "LOCK_INTEGRITY", "message": format!("{target}: {e}")}]), as_json);
+                return emit(
+                    cmd,
+                    false,
+                    1,
+                    start,
+                    json!({ "file": target }),
+                    json!([{"code": "LOCK_INTEGRITY", "message": format!("{target}: {e}")}]),
+                    as_json,
+                );
             }
             let report = diff_lockfiles(&old_doc, &new_doc, opts);
             let diags = serde_json::to_value(&report.diagnostics).unwrap();
@@ -726,22 +875,58 @@ fn run() -> ExitCode {
             let parsed_opts = match parse_opts(rest, true, false) {
                 Ok(o) => o,
                 Err(msg) => {
-                    return emit(cmd, false, 2, start, json!(null), json!([{"code": "CLI", "message": msg}]), as_json);
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "CLI", "message": msg}]),
+                        as_json,
+                    );
                 }
             };
             let raw = match fs::read_to_string(target) {
                 Ok(s) => s,
-                Err(e) => return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        2,
+                        start,
+                        json!(null),
+                        json!([{"code": "IO", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             let doc: Value = match serde_json::from_str(&raw) {
                 Ok(v) => v,
-                Err(e) => return emit(cmd, false, 1, start, json!(null), json!([{"code": "JSON", "message": e.to_string()}]), as_json),
+                Err(e) => {
+                    return emit(
+                        cmd,
+                        false,
+                        1,
+                        start,
+                        json!(null),
+                        json!([{"code": "JSON", "message": e.to_string()}]),
+                        as_json,
+                    );
+                }
             };
             match fix_lockfile_integrity(&doc) {
                 Ok((_updated, formatted, integrity)) => {
                     let dest = parsed_opts.out_path.as_deref().unwrap_or(target.as_str());
                     if let Err(e) = fs::write(dest, &formatted) {
-                        return emit(cmd, false, 2, start, json!(null), json!([{"code": "IO", "message": e.to_string()}]), as_json);
+                        return emit(
+                            cmd,
+                            false,
+                            2,
+                            start,
+                            json!(null),
+                            json!([{"code": "IO", "message": e.to_string()}]),
+                            as_json,
+                        );
                     }
                     emit(
                         cmd,

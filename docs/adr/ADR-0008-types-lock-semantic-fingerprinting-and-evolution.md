@@ -1,8 +1,6 @@
 # ADR-0008: `types.lock`, Semantic Suspension Fingerprinting, Forward Lenses & Expand-and-Contract DB Gate
 
-> **Status: largely implemented.** Canonical `types.lock` v1 generation (`premier lock-gen` / `crates/premier_lock`), RFC 8785 UTF-16 JCS integrity verification & repair (`lock-verify`, `lock-fix`), equi-recursive STIR Moore bisimulation + coinductive `is_subtype` (`LockStrict`), semantic suspension fingerprinting (`labelKind: "explicit" | "auto"`, `enclosingLoops`, `enclosingHandlers`, `META.labelToPc`/`targetLabelToPc`), Three-Class diff (`lock-diff` emitting `PREMIER_E402` / `PREMIER_E403`), Expand-and-Contract DB gate (`--db` emitting `PREMIER_E404` / `PREMIER_W302`), Security gate (`--security` emitting `PREMIER_E301` / `PREMIER_E306`), and runtime transactional pure forward upgrade lenses (`premier.upgrade`, transitive chains, 1:1 injective `labelMap`, encrypted R2 spillover hydration/re-spill, Saga safety) are implemented and tested end-to-end. Checked against the source on 2026-12-10.
->
-> **Not yet in the codebase:** external cross-file `tsgo`/`CorsaIpcOracle` type resolution (Slice 5), `PremierVersionRegistry` 2-step `versions drain`/`prune` CLI (Slice 10), and Dynamic Worker legacy bundle archiving (`env.PREMIER_BUNDLES`).
+> **Partial.** The lock generator records contracts. Typed fingerprints, lock comparisons and explicit forward lenses protect upgrades. Strict builds can check an independent previous release lock. Retaining earlier code and validating lens registration remain host responsibilities. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

@@ -625,18 +625,28 @@ test("ADR-0019: stateless Edge Worker stream protocol (WS credit backpressure + 
   assert.equal(badCancel.status, 401);
 });
 
-test("ADR-0019: premier.config.ts synthesis (cf 1.0 + wrangler), container guardrail, and `premier build --json` exit codes", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "premier-build-cfg-"));
+test("ADR-0019: premier.config.ts synthesis (cf 1.0 + wrangler), container guardrail, and `premier build --json` exit codes", async () => {
+  // Use the demo's real cf/config and Premier dependencies for both tsc and the cf config parser.
+  const dir = fs.mkdtempSync(path.resolve("apps/demo/.premier-build-cfg-"));
   const cliEntry = path.resolve("packages/cli/src/cli.ts");
   const cliIdxUrl = pathToFileURL(path.resolve("packages/cli/src/index.ts")).href;
   try {
     // 1. Valid project with EU jurisdiction cell + container (`schedulingPolicy: "durable_object"`, no `maxInstances`)
     fs.writeFileSync(
       path.join(dir, "orders.cell.ts"),
-      `export const OrderFlow = premier.durable({ name: "order-flow", jurisdiction: "eu" }, async (ctx, req: { id: string }) => {
+      `import { premier } from "@premierdev/core";
+export const OrderFlow = premier.durable({ name: "order-flow", jurisdiction: "eu" }, async (ctx, req: { id: string }) => {
   const x = await ctx.step("a", () => req.id);
   return x;
 });
+`,
+    );
+    fs.writeFileSync(
+      path.join(dir, "worker.ts"),
+      `import { createPremierCellClass, createPremierWorkerHandler } from "@premierdev/runtime";
+import { OrdersCellModule } from "./.premier/generated/cells.ts";
+export const OrdersCell = createPremierCellClass({ workflows: [OrdersCellModule.OrderFlow] });
+export default createPremierWorkerHandler({ cellBindingName: "ORDERS_CELL" });
 `,
     );
     fs.writeFileSync(
@@ -647,6 +657,8 @@ export default defineConfig({
   entrypoint: "./worker.ts",
   cells: [{ className: "OrdersCell", binding: "ORDERS_CELL", entry: "./orders.cell.ts", jurisdiction: "eu" }],
   blobs: { bucket: "premier-blobs", euBucket: "premier-blobs-eu" },
+  bundles: { euBucket: "premier-bundles-eu", fedrampBucket: "premier-bundles-fed" },
+  bindings: { vars: { REGION: "eu" } },
   containers: [{ name: "sandbox", schedulingPolicy: "durable_object", images: { default: { dockerfile: "./Dockerfile" } } }],
 });
 `,
@@ -665,24 +677,46 @@ export default defineConfig({
     assert.equal(buildJson.data.compiledCells.length, 1);
     assert.ok(fs.existsSync(buildJson.data.compiledCells[0].outPath));
 
-    const cfCfg = fs.readFileSync(buildJson.data.generatedConfig, "utf8");
-    assert.ok(cfCfg.includes('import { defineConfig, bindings, exports } from "cf/config";'), cfCfg);
-    assert.ok(cfCfg.includes('OrdersCell: exports.durableObject({ storage: "sqlite" })'), cfCfg);
-    assert.ok(cfCfg.includes('"nodejs_als"'), cfCfg);
-    assert.ok(cfCfg.includes('placement: { mode: "off" }'), cfCfg);
-    assert.ok(cfCfg.includes('SANDBOX_TRANSPORT: "rpc"'), cfCfg);
-    assert.ok(cfCfg.includes('jurisdiction: "eu"'), cfCfg);
+    fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify({
+      extends: "../../../tsconfig.json",
+      include: [".premier/generated/cloudflare.config.ts"],
+    }));
+    const typed = spawnSync(process.execPath, [path.resolve("node_modules/typescript/bin/tsc"), "-p", dir], { encoding: "utf8" });
+    assert.equal(typed.status, 0, typed.stdout + typed.stderr);
+    const cf = fs.realpathSync(path.resolve("apps/demo/node_modules/cf"));
+    const { loadAndParseConfig } = await import(pathToFileURL(path.resolve(cf, "../@cloudflare/config/dist/index.mjs")).href);
+    const { worker } = (await loadAndParseConfig(buildJson.data.generatedConfig, { mode: "production" })).config;
+    assert.equal(path.resolve(worker.entrypoint), path.join(dir, "worker.ts"));
+    assert.equal(worker.exports.OrdersCell.storage, "sqlite");
+    assert.equal(worker.env.ORDERS_CELL.exportName, "OrdersCell");
+    assert.ok(worker.compatibilityFlags.includes("nodejs_als"));
+    assert.equal(worker.placement.mode, "off");
+    assert.equal(worker.env.SANDBOX_TRANSPORT.value, "rpc");
+    assert.equal(worker.env.REGION.value, "eu");
+    assert.equal(worker.env.PREMIER_BLOBS.name, "premier-blobs");
+    assert.equal(worker.env.PREMIER_BLOBS_EU.name, "premier-blobs-eu");
+    assert.equal(worker.env.PREMIER_BLOBS_EU.jurisdiction, "eu");
+    assert.equal(worker.env.PREMIER_BUNDLES_EU.name, "premier-bundles-eu");
+    assert.equal(worker.env.PREMIER_BUNDLES_EU.jurisdiction, "eu");
+    assert.equal(worker.env.PREMIER_BUNDLES_FEDRAMP.name, "premier-bundles-fed");
+    assert.equal(worker.env.PREMIER_BUNDLES_FEDRAMP.jurisdiction, "fedramp");
 
     // 2. Legacy Wrangler synthesis (`deploy: { tool: "wrangler" }`)
     const wr = synthesizeProjectConfig({
       appId: "premier-legacy",
       cells: [{ className: "OrdersCell", binding: "ORDERS_CELL" }],
+      bundles: { euBucket: "premier-bundles-eu" },
       deploy: { tool: "wrangler" },
     });
     assert.equal(wr.tool, "wrangler");
     assert.equal(wr.relativePath, ".premier/generated/wrangler.jsonc");
     assert.ok(wr.content.includes('"new_sqlite_classes"'));
     assert.ok(wr.content.includes('"nodejs_als"'));
+    const wrangler = JSON.parse(wr.content.slice(wr.content.indexOf("{")));
+    assert.deepEqual(wrangler.r2_buckets, [
+      { binding: "PREMIER_BUNDLES_EU", bucket_name: "premier-bundles-eu", jurisdiction: "eu" },
+    ]);
+    assert.equal(wrangler.placement.mode, "off");
 
     // 3. Container guardrail: `schedulingPolicy: "durable_object"` + `maxInstances` -> exit code 2!
     fs.writeFileSync(
@@ -937,7 +971,8 @@ export const TreeSchema = premier.schema<Tree>();
         },
       },
     });
-    const streamCell = new StreamCell({ storage: rt.storage, id: { name: "sc", toString: () => "sc" }, blockConcurrencyWhile: (fn) => Promise.resolve(fn()) }, {});
+    const streamRt = await createTestRuntime();
+    const streamCell = new StreamCell({ storage: streamRt.storage, id: { name: "sc", toString: () => "sc" }, blockConcurrencyWhile: (fn) => Promise.resolve(fn()) }, {});
     const protoProcRes = await streamCell.fetch(new Request("https://cell.local/__premier/stream/toString", { method: "POST", body: "{}" }));
     assert.equal(protoProcRes.status, 404, "prototype key must not resolve as a stream procedure");
     const badStreamPct = await streamCell.fetch(new Request("https://cell.local/__premier/stream/%ZZ", { method: "POST", body: "{}" }));
@@ -991,7 +1026,8 @@ export const TreeSchema = premier.schema<Tree>();
         },
       },
     });
-    const authCell = new AuthCell({ storage: rt.storage, id: { name: "ac", toString: () => "ac" }, blockConcurrencyWhile: (fn) => Promise.resolve(fn()) }, {});
+    const authRt = await createTestRuntime();
+    const authCell = new AuthCell({ storage: authRt.storage, id: { name: "ac", toString: () => "ac" }, blockConcurrencyWhile: (fn) => Promise.resolve(fn()) }, {});
     const crossRevoke = await authCell.fetch(
       new Request("https://cell.local/__premier/ch-revoke", {
         method: "POST",

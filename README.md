@@ -2,7 +2,9 @@
 
 Replay-free durable execution for TypeScript. Write multi-day jobs, checkouts, and approval flows as plain `async` functions (`ctx.step`, `ctx.sleep`, `ctx.waitEvent`). A fast Rust compiler (`@premierdev/cli`) rewrites them into plain TypeScript state machines, and `@premierdev/runtime` persists live variables to SQLite through `DoStorageAdapter`.
 
-After a crash, eviction, or seven-day wait, execution jumps straight to the last checkpoint with zero replay. Failures automatically unwind finished steps in reverse order via `compensate`.
+After eviction or a seven-day wait, a supported workflow resumes at its saved checkpoint. A crash after a provider call but before its receipt is committed can repeat that call. Pass the step's idempotency key to the provider. On failure, registered compensations run in reverse order and can themselves retry.
+
+The [implementation review](docs/IMPLEMENTATION_REVIEW.md) explains the recovery guarantees and open release risks. The [ADR index](docs/adr/README.md) tracks all 30 design decisions against the local source.
 
 Ships with **Cloudflare Durable Objects** (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`) and local **Node `node:sqlite`** tests (`@premierdev/testing`). Live demo: [demo.premier.dev](https://demo.premier.dev) · Docs: [premier.dev](https://premier.dev) · [Benchmarks](https://premier.dev/docs/benchmarks).
 
@@ -11,20 +13,26 @@ import { premier } from "@premierdev/core";
 
 export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id: string; cents: number }) => {
   const key = ctx.secret("STRIPE_KEY");
+  const holdKey = ctx.uuid();
   const hold = await ctx.step("hold", {
-    run: ({ secret }) => stripe.hold(secret(key), req.id, req.cents),
-    compensate: (h, { secret }) => stripe.release(secret(key), h.id),
+    idempotencyKey: holdKey,
+    run: ({ secret, idempotencyKey }) => stripe.hold(secret(key), req.id, req.cents, idempotencyKey),
+    compensate: async (receipt, { secret, idempotencyKey }) => {
+      const apiKey = secret(key);
+      const id = receipt?.holdId ?? await stripe.findHoldId(apiKey, holdKey);
+      await stripe.release(apiKey, id, idempotencyKey);
+    },
   });
   const decision = await ctx.waitEvent<{ approved: boolean }>("approve", "manager-approval", { timeout: "7d" });
   if (!decision.approved) throw new Error("declined"); // releases the hold
-  await ctx.step("capture", ({ secret }) => stripe.capture(secret(key), hold.id));
-  return { ok: true, holdId: hold.id };
+  await ctx.step("capture", ({ secret, idempotencyKey }) => stripe.capture(secret(key), hold.holdId, idempotencyKey));
+  return { ok: true, holdId: hold.holdId };
 });
 ```
 
 ## Quickstart
 
-Requires Node 24+ (prebuilt compiler binaries install automatically):
+Requires Node 24+. The starter supplies the example payment adapter. These commands use the npm registry. For unreleased source changes use `pnpm smoke:pack` after the local build.
 
 ```bash
 npx create-premier my-app
@@ -35,11 +43,11 @@ npm run compile
 npm test
 ```
 
-## Packages (`v0.1.0`)
+## Packages in this checkout
 
 | Area | What it does |
 | --- | --- |
-| Compiler (`@premierdev/cli`) | `premier check`, `compile`, `inspect`, `lock-verify`. Lowers `premier.durable` handlers into `switch ($f.$pc)` state machines with backward-liveness slot pruning, `try`/`catch`/`finally`, loops, and capture lifting. |
+| Compiler (`@premierdev/cli`) | `premier check`, `compile`, `inspect`, `build`, `doctor` and lockfile commands. Lowers supported `premier.durable` handlers into state machines with live-slot pruning, `try`/`catch`/`finally`, loops and capture lifting. |
 | Durable operations (`@premierdev/core`) | `ctx.step` (`compensate`, `retry`, `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent`, `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
 | Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` over `DoStorageAdapter` (SQLite + KV + `transactionSync` + `setAlarm`), Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), R2 checkpoint spillover (`@premierdev/runtime/spillover`), OpenTelemetry observer (`@premierdev/runtime/otel`), and pure WebCrypto signing (`@premierdev/runtime/crypto`: signed RPC, `sealRef`, `ML-DSA-65` manifest signing). |
 | Rollback | Compensations run in LIFO order on failure or cancel, persisted across restarts. |
@@ -52,7 +60,7 @@ npm test
 
 ### Roadmap / design documents
 
-The specs under `docs/adr` and `docs/specs` cover longer-term work not yet shipped in v0.1: built-in adapters beyond Cloudflare/Node (Postgres, AWS, Fly, self-hosted clusters), state migrations, streaming RPC, durable schedules/limiters as workflow primitives, checkpoint compression, and a type oracle.
+The checkout includes a project type oracle, migrations, streaming, schedules, limiters and checkpoint compression. Each has limits described in the [decision index](docs/adr/README.md). Clustered self-hosting, remote version placement, asset pipelines and hybrid search are still proposals.
 
 ## Developing from source
 
@@ -62,7 +70,7 @@ Requires Node 24+, pnpm 10+, and Rust 1.88+:
 git clone https://github.com/itz4blitz/premier.git
 cd premier
 pnpm install
-cargo build -p premier_compiler_cli
+cargo build -p premier_compiler_cli -p premier_lsp
 pnpm test
 ```
 
@@ -74,7 +82,7 @@ pnpm test
 
 ### Design documents
 
-These describe where the project is meant to go. They are not a description of the code. Each starts with a status banner.
+Read the [implementation review](docs/IMPLEMENTATION_REVIEW.md) first. Proposed designs describe the longer-term direction.
 
 - [`docs/adr`](docs/adr/README.md): 30 architecture decision records, with an index that gives the status of each.
 - [`docs/specs`](docs/specs): design specifications, including the wire format of the codec and a competitive comparison.

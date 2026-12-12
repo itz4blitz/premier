@@ -41,7 +41,7 @@ import {
   writeSynthesizedConfig,
 } from "../../../packages/cli/src/index.ts";
 import { compileSource } from "../compiler/harness.ts";
-import { crash, isCrash, load } from "./helpers.ts";
+import { CORE_SPEC_FROM_HARNESS, crash, isCrash, load } from "./helpers.ts";
 
 const ORDER_MIGRATIONS = premier.migrations.define([
   {
@@ -157,8 +157,6 @@ const orderRepo = premier.repo("orders", {
     },
   },
 });
-
-const CORE_SPEC_FROM_HARNESS = `../../${path.relative(os.tmpdir(), path.resolve("packages/core/src/index.ts")).replace(/\\/g, "/")}`;
 
 describe("ADR-0017: Repository Layer, 3-Tier Migrations, Drizzle & Static SQL Checks", () => {
   it("compiled workflow executes ctx.mutate, ctx.mutateBatch, ctx.query, ctx.queryLive across crash & eviction", async () => {

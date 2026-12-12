@@ -1,6 +1,6 @@
 # ADR-0003: Read-Only `TypeOracle` (`tsrs_api` / `tsgo` IPC) & Standalone Companion LSP (`premier lsp`)
 
-> **Status: implemented (in-process Rust `ProjectTypeOracle` + `CorsaIpcOracle` + LSP 3.17 push/pull diagnostics & quick-fixes).** In the code: `crates/premier_analyzer/src/oracle.rs` implements the 3-method `TypeOracle` trait (`type_of_span`, `symbol_decl`, `module_exports`), the exact 16-variant `PremierTypeIR`, cross-file virtual-FS + disk resolution with memoized recursive generics (`ProjectTypeOracle`, with `--strict` fail-closed mode on `check` and `compile`), and the optional external `tsgo --api` stdio IPC backend (`CorsaIpcOracle`); `crates/premier_lsp` wires `ProjectTypeOracle` (`OracleMode::DevLsp`) with percent-decoded file URIs, unsaved overlays, LSP 3.17 pull/push diagnostics, and `E101`/`E210`/`E243` `TextEdit` quick-fixes. (Note: `tsrs_api` crates.io dependency is replaced by our zero-dependency in-process Rust `ProjectTypeOracle` + optional `tsgo --api` IPC escape hatch.)
+> **Partial.** The Rust project oracle and language server follow local types and report diagnostics. The optional Corsa bridge has no production caller. Its protocol and semantic parity with TypeScript need integration tests. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

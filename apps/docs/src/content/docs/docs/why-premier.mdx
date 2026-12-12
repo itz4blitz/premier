@@ -26,12 +26,12 @@ What follows from the design, and is covered by tests in the repository:
 
 What does not follow automatically:
 
-- Changing a workflow while executions are waiting is still a compatibility question. Premier answers it with a hash of the checkpoint layout. See [Deploy](/docs/deploy). There is no migration of stored state from one layout to another.
+- Changing a workflow while executions are waiting requires a compatibility check. Keep the earlier build registered or use a tested forward lens for a supported transformation. An incompatible execution without either option blocks. See [Deploy](/docs/deploy).
 - The compiler flags `Date.now()`, `Math.random()` and similar calls in a workflow, but these are lints with limits. See [Secrets and security](/docs/security).
 
 ## What Premier has today
 
-1. **Checkpoints and your own SQL in one transaction.** `ctx.mutate` runs SQL against the cell's SQLite database in the same transaction that stores the checkpoint, so the write and the workflow's progress commit together.
+1. **Recoverable SQL mutations.** `ctx.mutate` commits domain writes and their recorded result together in the cell's SQLite database. If the process fails before the next checkpoint, the runtime can recover the result without applying the writes twice.
 2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime runs the compensations of finished steps in reverse order, and the rollback itself survives a restart. See [Undo and rollback](/docs/sagas).
 3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` crashes a workflow at three points around each step (discovering step labels automatically) and checks that it still ends with the same result. See [Testing](/docs/testing).
 4. **A deploy check.** `premier inspect <new> --diff <previous>` reports whether a new build can resume what the previous one stored. At run time an execution that does not match its build is blocked instead of run.

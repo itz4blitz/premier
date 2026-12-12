@@ -28,7 +28,8 @@ export const RefundAgent = premier.durable(
       retry: { maxAttempts: 3 },
       run: ({ idempotencyKey, secret }) =>
         stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
-      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.holdId),
+      compensate: (h, { secret, idempotencyKey }) =>
+        stripe.release(secret(stripeKey), h?.holdId ?? stripe.holdId(req.orderId, req.amountCents), idempotencyKey),
     });
     ctx.onRollback("audit-rollback", refundRepo.record, {
       id: txId,
@@ -39,7 +40,7 @@ export const RefundAgent = premier.durable(
     if (!decision.approved) throw new Error("Manager declined");
     // Optional pause between approval and capture: the cell sleeps, and its alarm wakes it.
     if (req.coolingOffMs) await ctx.sleep("cooling-off", req.coolingOffMs);
-    await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.holdId));
+    await ctx.step("capture", ({ secret, idempotencyKey }) => stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey));
     await ctx.mutate("audit-refund", refundRepo.record, {
       id: txId,
       status: "refunded",

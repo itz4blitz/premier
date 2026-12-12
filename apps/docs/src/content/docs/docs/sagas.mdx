@@ -15,18 +15,18 @@ export const checkout = premier.durable(
   { name: "checkout" },
   async (ctx, order: { id: string; sku: string; cents: number }) => {
     const hold = await ctx.step("charge-hold", {
-      run: () => payments.hold(order.id, order.cents),
-      compensate: (h) => payments.release(h.id),
+      run: ({ idempotencyKey }) => payments.hold(order.id, order.cents, idempotencyKey),
+      compensate: (h, { idempotencyKey }) => payments.releaseForOrder(order.id, h?.id, idempotencyKey),
     });
 
     const lock = await ctx.step("reserve-sku", {
-      run: () => inventory.reserve(order.sku),
-      compensate: (r) => inventory.release(r.reservationId),
+      run: ({ idempotencyKey }) => inventory.reserve(order.id, order.sku, idempotencyKey),
+      compensate: (r, { idempotencyKey }) => inventory.releaseForOrder(order.id, r?.reservationId, idempotencyKey),
     });
 
-    // If this throws, the runtime runs inventory.release(...) and then payments.release(...)
-    await ctx.step("ship", () => carrier.createLabel(order.id, lock.reservationId));
-    await ctx.step("capture", () => payments.capture(hold.id));
+    // If label creation fails, release inventory first and then the payment hold.
+    await ctx.step("ship", ({ idempotencyKey }) => carrier.createLabel(order.id, lock.reservationId, idempotencyKey));
+    await ctx.step("capture", ({ idempotencyKey }) => payments.capture(hold.id, idempotencyKey));
   },
 );
 ```
@@ -36,7 +36,7 @@ A compensation receives two arguments:
 1. The result of its step, as it was stored.
 2. A context `{ secret, idempotencyKey }`. `secret(ref)` reads a secret as in a step. `idempotencyKey` is the same on every attempt of this compensation.
 
-If a step's function finished but its result could not be stored, the step fails and its compensation is still registered, because the effect happened. The compensation then gets `undefined` as its first argument and `resultUnavailable: true` in its context. Undo by `idempotencyKey` in that case.
+If a step finishes but its result cannot be stored, its compensation can receive `undefined` and `resultUnavailable: true`. The result type is `T | undefined`. The compensation key identifies the undo operation. To locate the original transaction, capture a unique provider lookup key before the step or use a unique business reference. Here the adapters support one active reservation per order and can look it up by order ID. If a provider cannot determine which transaction to undo, stop for reconciliation.
 
 `ctx.onRollback(label, fn, args?)` registers a compensation that is not tied to a step. `fn` receives `args`.
 
@@ -83,9 +83,10 @@ A cancelled workflow unwinds like one that threw, with two differences:
 
 ```ts
 try {
+  const requestId = ctx.uuid();
   const vm = await ctx.step("provision-vm", {
-    run: () => cloud.boot(),
-    compensate: (v) => cloud.destroy(v.id),
+    run: () => cloud.boot(requestId),
+    compensate: (v, { idempotencyKey }) => cloud.destroyByRequest(requestId, v?.id, idempotencyKey),
   });
   await ctx.waitEvent("await-ready", "ready", { timeout: "1h" });
 } catch (err) {

@@ -141,10 +141,14 @@ fn subtype_hashes(
         new_map.get(sup_hash)
     };
     let Some(&a) = sub_tid else {
-        return Err(SubtypeError::Poisoned(format!("missing type hash {sub_hash}")));
+        return Err(SubtypeError::Poisoned(format!(
+            "missing type hash {sub_hash}"
+        )));
     };
     let Some(&b) = sup_tid else {
-        return Err(SubtypeError::Poisoned(format!("missing type hash {sup_hash}")));
+        return Err(SubtypeError::Poisoned(format!(
+            "missing type hash {sup_hash}"
+        )));
     };
     is_subtype(a, b, arena, SubtypeMode::LockStrict)
 }
@@ -169,7 +173,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
 
     for (wf_name, old_wf) in old_wfs {
         let Some(new_wf) = new_wfs.get(wf_name) else {
-            let msg = format!("workflow `{wf_name}` was removed while in-flight executions may still exist");
+            let msg = format!(
+                "workflow `{wf_name}` was removed while in-flight executions may still exist"
+            );
             overall = worst_class(overall, EvolutionClass::ClassC);
             entries.push(SymbolDiffEntry {
                 registry: "workflows".into(),
@@ -193,9 +199,8 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
         let mut wf_reasons: Vec<String> = Vec::new();
         let old_fn_hash = old_wf["functionHash"].as_str().unwrap_or("");
         let new_fn_hash = new_wf["functionHash"].as_str().unwrap_or("");
-        let wf_level_lens = migrations
-            .exact
-            .contains_key(&(
+        let wf_level_lens = old_fn_hash != new_fn_hash
+            && migrations.exact.contains_key(&(
                 "workflows".into(),
                 wf_name.clone(),
                 old_fn_hash.to_owned(),
@@ -207,11 +212,15 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
             old_wf["returnTypeHash"].as_str(),
             new_wf["returnTypeHash"].as_str(),
         ) {
-            match subtype_hashes(&arena, &old_types, &new_types, new_ret, old_ret, false, true) {
+            match subtype_hashes(
+                &arena, &old_types, &new_types, new_ret, old_ret, false, true,
+            ) {
                 Ok(true) => {}
                 Ok(false) => {
                     wf_class = worst_class(wf_class, EvolutionClass::ClassC);
-                    let msg = format!("workflow `{wf_name}` return type is no longer a subtype of the previous return type");
+                    let msg = format!(
+                        "workflow `{wf_name}` return type is no longer a subtype of the previous return type"
+                    );
                     wf_reasons.push(msg.clone());
                     diagnostics.push(LockDiffDiagnostic {
                         code: "PREMIER_E403".into(),
@@ -219,12 +228,16 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                         registry: "workflows".into(),
                         symbol: wf_name.clone(),
                         message: msg,
-                        suggested_fix: Some("Preserve return type covariance or pin the previous version".into()),
+                        suggested_fix: Some(
+                            "Preserve return type covariance or pin the previous version".into(),
+                        ),
                     });
                 }
                 Err(SubtypeError::Poisoned(why)) => {
                     wf_class = worst_class(wf_class, EvolutionClass::ClassC);
-                    let msg = format!("workflow `{wf_name}` return type failed strict subtype check: {why}");
+                    let msg = format!(
+                        "workflow `{wf_name}` return type failed strict subtype check: {why}"
+                    );
                     wf_reasons.push(msg.clone());
                     diagnostics.push(LockDiffDiagnostic {
                         code: "PREMIER_E403".into(),
@@ -232,7 +245,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                         registry: "workflows".into(),
                         symbol: wf_name.clone(),
                         message: msg,
-                        suggested_fix: Some("Replace `any`/unresolved types with concrete Storable types".into()),
+                        suggested_fix: Some(
+                            "Replace `any`/unresolved types with concrete Storable types".into(),
+                        ),
                     });
                 }
             }
@@ -275,7 +290,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                         registry: "workflows".into(),
                         symbol: format!("{wf_name}.{old_lbl}"),
                         message: msg,
-                        suggested_fix: Some("Use a 1:1 injective `aliasOf` or pin the previous version".into()),
+                        suggested_fix: Some(
+                            "Use a 1:1 injective `aliasOf` or pin the previous version".into(),
+                        ),
                     });
                     continue;
                 }
@@ -283,14 +300,16 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 None
             };
 
-            let Some((new_lbl, new_sp)) = matched else {
+            let Some((_, new_sp)) = matched else {
                 wf_class = worst_class(wf_class, EvolutionClass::ClassC);
                 let auto_hint = if old_sp["labelKind"].as_str() == Some("auto") {
                     " (auto-labeled checkpoint shifted or removed)"
                 } else {
                     ""
                 };
-                let msg = format!("workflow `{wf_name}` checkpoint `{old_lbl}` was removed or shifted{auto_hint}");
+                let msg = format!(
+                    "workflow `{wf_name}` checkpoint `{old_lbl}` was removed or shifted{auto_hint}"
+                );
                 wf_reasons.push(msg.clone());
                 diagnostics.push(LockDiffDiagnostic {
                     code: "PREMIER_E403".into(),
@@ -322,10 +341,14 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                     detail.push(format!("kind changed ({old_kind} -> {new_kind})"));
                 }
                 if old_loops != new_loops {
-                    detail.push(format!("enclosingLoops changed ({old_loops:?} -> {new_loops:?})"));
+                    detail.push(format!(
+                        "enclosingLoops changed ({old_loops:?} -> {new_loops:?})"
+                    ));
                 }
                 if old_handlers != new_handlers {
-                    detail.push(format!("enclosingHandlers changed ({old_handlers:?} -> {new_handlers:?})"));
+                    detail.push(format!(
+                        "enclosingHandlers changed ({old_handlers:?} -> {new_handlers:?})"
+                    ));
                 }
                 let msg = format!(
                     "workflow `{wf_name}` checkpoint `{old_lbl}` control-flow/handler skeleton changed: {}",
@@ -338,7 +361,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                     registry: "workflows".into(),
                     symbol: format!("{wf_name}.{old_lbl}"),
                     message: msg,
-                    suggested_fix: Some("Pin the previous workflow version via `pinVersion`".into()),
+                    suggested_fix: Some(
+                        "Pin the previous workflow version via `pinVersion`".into(),
+                    ),
                 });
                 continue;
             }
@@ -357,9 +382,13 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                     let old_req = old_slot["required"].as_bool().unwrap_or(true);
                     let old_th = old_slot["typeHash"].as_str().unwrap_or("");
                     if !old_req && new_req {
-                        frame_issues.push(format!("live slot `{slot_name}` tightened from optional to required"));
+                        frame_issues.push(format!(
+                            "live slot `{slot_name}` tightened from optional to required"
+                        ));
                     }
-                    match subtype_hashes(&arena, &old_types, &new_types, old_th, new_th, true, false) {
+                    match subtype_hashes(
+                        &arena, &old_types, &new_types, old_th, new_th, true, false,
+                    ) {
                         Ok(true) => {}
                         Ok(false) => {
                             frame_issues.push(format!(
@@ -368,11 +397,15 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                         }
                         Err(SubtypeError::Poisoned(why)) => {
                             poisoned = true;
-                            frame_issues.push(format!("live slot `{slot_name}` failed strict subtype check: {why}"));
+                            frame_issues.push(format!(
+                                "live slot `{slot_name}` failed strict subtype check: {why}"
+                            ));
                         }
                     }
                 } else if new_req {
-                    frame_issues.push(format!("new required live slot `{slot_name}` missing from V1 frame"));
+                    frame_issues.push(format!(
+                        "new required live slot `{slot_name}` missing from V1 frame"
+                    ));
                 }
             }
 
@@ -389,7 +422,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                     }
                     Err(SubtypeError::Poisoned(why)) => {
                         poisoned = true;
-                        frame_issues.push(format!("awaitResultHash failed strict subtype check: {why}"));
+                        frame_issues.push(format!(
+                            "awaitResultHash failed strict subtype check: {why}"
+                        ));
                     }
                 }
             }
@@ -408,27 +443,17 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                         registry: "workflows".into(),
                         symbol: format!("{wf_name}.{old_lbl}"),
                         message: msg,
-                        suggested_fix: Some("Eliminate `any` / unresolved types before upgrading".into()),
+                        suggested_fix: Some(
+                            "Eliminate `any` / unresolved types before upgrading".into(),
+                        ),
                     });
                 } else {
-                    let old_fh = old_sp["frameHash"].as_str().unwrap_or("");
-                    let new_fh = new_sp["frameHash"].as_str().unwrap_or("");
-                    let frame_lens = migrations.exact.contains_key(&(
-                        "workflows".into(),
-                        wf_name.clone(),
-                        old_fh.to_owned(),
-                        new_fh.to_owned(),
-                    )) || migrations.exact.contains_key(&(
-                        "workflows".into(),
-                        format!("{wf_name}.{new_lbl}"),
-                        old_fh.to_owned(),
-                        new_fh.to_owned(),
-                    )) || wf_level_lens;
-
-                    if frame_lens {
+                    // The runtime selects a migration chain by workflow hash before
+                    // inspecting individual frames. A frame-only lens cannot unblock it.
+                    if wf_level_lens {
                         wf_class = worst_class(wf_class, EvolutionClass::ClassBResolved);
                         wf_reasons.push(format!(
-                            "checkpoint `{old_lbl}` frame change resolved by registered upgrade lens ({})",
+                            "checkpoint `{old_lbl}` frame change resolved by workflow upgrade lens ({})",
                             frame_issues.join("; ")
                         ));
                     } else {
@@ -453,6 +478,32 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
             }
         }
 
+        // The runtime can only resume a different replay plan through a registered
+        // forward lens. This includes a pre-typed plan whose STIR annotations were
+        // already correct, and inferred types that the lock represented as unknown.
+        if wf_class == EvolutionClass::ClassA && old_fn_hash != new_fn_hash {
+            if wf_level_lens {
+                wf_class = EvolutionClass::ClassBResolved;
+                wf_reasons
+                    .push("replay plan changed with a registered workflow upgrade lens".into());
+            } else {
+                wf_class = EvolutionClass::ClassB;
+                let msg = format!(
+                    "workflow `{wf_name}` has a different replay plan and requires an upgrade lens"
+                );
+                wf_reasons.push(msg.clone());
+                diagnostics.push(LockDiffDiagnostic {
+                    code: "PREMIER_E402".into(),
+                    severity: "error".into(),
+                    registry: "workflows".into(),
+                    symbol: wf_name.clone(),
+                    message: msg,
+                    suggested_fix: Some(format!(
+                        "Register a workflow lens from `{old_fn_hash}` to `{new_fn_hash}`. Use an identity lens only after verifying the stored values and resume locations are compatible"
+                    )),
+                });
+            }
+        }
         overall = worst_class(overall, wf_class);
         entries.push(SymbolDiffEntry {
             registry: "workflows".into(),
@@ -485,7 +536,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "cells".into(),
                 symbol: cell_name.clone(),
                 message: msg,
-                suggested_fix: Some("Retain the cell until all state is migrated and drained".into()),
+                suggested_fix: Some(
+                    "Retain the cell until all state is migrated and drained".into(),
+                ),
             });
             continue;
         };
@@ -509,7 +562,10 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "cells".into(),
                 symbol: cell_name.clone(),
                 message: msg,
-                suggested_fix: Some("Create a new cell in the target jurisdiction and migrate data explicitly".into()),
+                suggested_fix: Some(
+                    "Create a new cell in the target jurisdiction and migrate data explicitly"
+                        .into(),
+                ),
             });
         }
     }
@@ -547,36 +603,52 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
         if let (Some(op), Some(np)) = (om["paramsHash"].as_str(), nm["paramsHash"].as_str()) {
             match subtype_hashes(&arena, &old_types, &new_types, op, np, true, false) {
                 Ok(true) => {}
-                Ok(false) => rpc_issues.push("RPC params broke contravariance (Params_V1 </: Params_V2)".into()),
-                Err(SubtypeError::Poisoned(w)) => rpc_issues.push(format!("RPC params poisoned: {w}")),
+                Ok(false) => rpc_issues
+                    .push("RPC params broke contravariance (Params_V1 </: Params_V2)".into()),
+                Err(SubtypeError::Poisoned(w)) => {
+                    rpc_issues.push(format!("RPC params poisoned: {w}"))
+                }
             }
         }
         // Covariant return: newReturn <: oldReturn
-        if let (Some(or), Some(nr)) = (om["returnTypeHash"].as_str(), nm["returnTypeHash"].as_str()) {
+        if let (Some(or), Some(nr)) = (om["returnTypeHash"].as_str(), nm["returnTypeHash"].as_str())
+        {
             match subtype_hashes(&arena, &old_types, &new_types, nr, or, false, true) {
                 Ok(true) => {}
-                Ok(false) => rpc_issues.push("RPC return type broke covariance (Return_V2 </: Return_V1)".into()),
-                Err(SubtypeError::Poisoned(w)) => rpc_issues.push(format!("RPC return poisoned: {w}")),
+                Ok(false) => rpc_issues
+                    .push("RPC return type broke covariance (Return_V2 </: Return_V1)".into()),
+                Err(SubtypeError::Poisoned(w)) => {
+                    rpc_issues.push(format!("RPC return poisoned: {w}"))
+                }
             }
         }
         // Covariant errors: newErrors <: oldErrors
-        if let (Some(oe), Some(ne)) = (om["errorUnionHash"].as_str(), nm["errorUnionHash"].as_str()) {
+        if let (Some(oe), Some(ne)) = (om["errorUnionHash"].as_str(), nm["errorUnionHash"].as_str())
+        {
             match subtype_hashes(&arena, &old_types, &new_types, ne, oe, false, true) {
                 Ok(true) => {}
-                Ok(false) => rpc_issues.push("RPC error union broke covariance (Errors_V2 </: Errors_V1)".into()),
-                Err(SubtypeError::Poisoned(w)) => rpc_issues.push(format!("RPC error union poisoned: {w}")),
+                Ok(false) => rpc_issues
+                    .push("RPC error union broke covariance (Errors_V2 </: Errors_V1)".into()),
+                Err(SubtypeError::Poisoned(w)) => {
+                    rpc_issues.push(format!("RPC error union poisoned: {w}"))
+                }
             }
         }
         if !rpc_issues.is_empty() {
             overall = worst_class(overall, EvolutionClass::ClassC);
-            let msg = format!("RPC `{rpc_name}` breaking wire change: {}", rpc_issues.join("; "));
+            let msg = format!(
+                "RPC `{rpc_name}` breaking wire change: {}",
+                rpc_issues.join("; ")
+            );
             diagnostics.push(LockDiffDiagnostic {
                 code: "PREMIER_E403".into(),
                 severity: "error".into(),
                 registry: "rpc".into(),
                 symbol: rpc_name.clone(),
                 message: msg.clone(),
-                suggested_fix: Some("Add a new versioned RPC endpoint or widen parameters / narrow returns".into()),
+                suggested_fix: Some(
+                    "Add a new versioned RPC endpoint or widen parameters / narrow returns".into(),
+                ),
             });
             entries.push(SymbolDiffEntry {
                 registry: "rpc".into(),
@@ -601,12 +673,23 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "events".into(),
                 symbol: ev_name.clone(),
                 message: msg.clone(),
-                suggested_fix: Some("Keep event contract registered until waiting workflows drain".into()),
+                suggested_fix: Some(
+                    "Keep event contract registered until waiting workflows drain".into(),
+                ),
             });
-            entries.push(SymbolDiffEntry { registry: "events".into(), symbol: ev_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: vec![msg] });
+            entries.push(SymbolDiffEntry {
+                registry: "events".into(),
+                symbol: ev_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: vec![msg],
+            });
             continue;
         };
-        if let (Some(op), Some(np)) = (old_ev["payloadTypeHash"].as_str(), new_ev["payloadTypeHash"].as_str()) {
+        if let (Some(op), Some(np)) = (
+            old_ev["payloadTypeHash"].as_str(),
+            new_ev["payloadTypeHash"].as_str(),
+        ) {
             match subtype_hashes(&arena, &old_types, &new_types, op, np, true, false) {
                 Ok(true) => {}
                 Ok(false) | Err(_) => {
@@ -618,9 +701,17 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                         registry: "events".into(),
                         symbol: ev_name.clone(),
                         message: msg.clone(),
-                        suggested_fix: Some("Widen event payloads additively or version the event name".into()),
+                        suggested_fix: Some(
+                            "Widen event payloads additively or version the event name".into(),
+                        ),
                     });
-                    entries.push(SymbolDiffEntry { registry: "events".into(), symbol: ev_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: vec![msg] });
+                    entries.push(SymbolDiffEntry {
+                        registry: "events".into(),
+                        symbol: ev_name.clone(),
+                        evolution_class: EvolutionClass::ClassC,
+                        breaking: true,
+                        reasons: vec![msg],
+                    });
                 }
             }
         }
@@ -636,25 +727,43 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "errors".into(),
                 symbol: err_name.clone(),
                 message: msg.clone(),
-                suggested_fix: Some("Keep registered errors until existing executions finish".into()),
+                suggested_fix: Some(
+                    "Keep registered errors until existing executions finish".into(),
+                ),
             });
-            entries.push(SymbolDiffEntry { registry: "errors".into(), symbol: err_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: vec![msg] });
+            entries.push(SymbolDiffEntry {
+                registry: "errors".into(),
+                symbol: err_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: vec![msg],
+            });
             continue;
         };
-        if let (Some(op), Some(np)) = (old_err["payloadTypeHash"].as_str(), new_err["payloadTypeHash"].as_str()) {
-            if !matches!(subtype_hashes(&arena, &old_types, &new_types, np, op, false, true), Ok(true)) {
-                let msg = format!("registered error `{err_name}` payload type broke covariance");
-                overall = worst_class(overall, EvolutionClass::ClassC);
-                diagnostics.push(LockDiffDiagnostic {
-                    code: "PREMIER_E403".into(),
-                    severity: "error".into(),
-                    registry: "errors".into(),
-                    symbol: err_name.clone(),
-                    message: msg.clone(),
-                    suggested_fix: Some("Keep error payloads backward-compatible".into()),
-                });
-                entries.push(SymbolDiffEntry { registry: "errors".into(), symbol: err_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: vec![msg] });
-            }
+        if let (Some(op), Some(np)) = (
+            old_err["payloadTypeHash"].as_str(),
+            new_err["payloadTypeHash"].as_str(),
+        ) && !matches!(
+            subtype_hashes(&arena, &old_types, &new_types, np, op, false, true),
+            Ok(true)
+        ) {
+            let msg = format!("registered error `{err_name}` payload type broke covariance");
+            overall = worst_class(overall, EvolutionClass::ClassC);
+            diagnostics.push(LockDiffDiagnostic {
+                code: "PREMIER_E403".into(),
+                severity: "error".into(),
+                registry: "errors".into(),
+                symbol: err_name.clone(),
+                message: msg.clone(),
+                suggested_fix: Some("Keep error payloads backward-compatible".into()),
+            });
+            entries.push(SymbolDiffEntry {
+                registry: "errors".into(),
+                symbol: err_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: vec![msg],
+            });
         }
     }
 
@@ -668,20 +777,34 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "schedules".into(),
                 symbol: sched_name.clone(),
                 message: msg.clone(),
-                suggested_fix: Some("Pause or delete schedules explicitly before removing their contract".into()),
+                suggested_fix: Some(
+                    "Pause or delete schedules explicitly before removing their contract".into(),
+                ),
             });
-            entries.push(SymbolDiffEntry { registry: "schedules".into(), symbol: sched_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: vec![msg] });
+            entries.push(SymbolDiffEntry {
+                registry: "schedules".into(),
+                symbol: sched_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: vec![msg],
+            });
             continue;
         };
         let mut issues = Vec::new();
         if old_sc["targetWorkflow"] != new_sc["targetWorkflow"] {
-            issues.push(format!("targetWorkflow changed ({} -> {})", old_sc["targetWorkflow"], new_sc["targetWorkflow"]));
+            issues.push(format!(
+                "targetWorkflow changed ({} -> {})",
+                old_sc["targetWorkflow"], new_sc["targetWorkflow"]
+            ));
         }
         if old_sc["placement"] != new_sc["placement"] {
             issues.push("placement scope/jurisdiction changed".into());
         }
         if !issues.is_empty() {
-            let msg = format!("schedule `{sched_name}` breaking change: {}", issues.join("; "));
+            let msg = format!(
+                "schedule `{sched_name}` breaking change: {}",
+                issues.join("; ")
+            );
             overall = worst_class(overall, EvolutionClass::ClassC);
             diagnostics.push(LockDiffDiagnostic {
                 code: "PREMIER_E403".into(),
@@ -689,9 +812,17 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "schedules".into(),
                 symbol: sched_name.clone(),
                 message: msg,
-                suggested_fix: Some("Create a new schedule name when changing target workflow or placement".into()),
+                suggested_fix: Some(
+                    "Create a new schedule name when changing target workflow or placement".into(),
+                ),
             });
-            entries.push(SymbolDiffEntry { registry: "schedules".into(), symbol: sched_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: issues });
+            entries.push(SymbolDiffEntry {
+                registry: "schedules".into(),
+                symbol: sched_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: issues,
+            });
         }
     }
 
@@ -705,20 +836,37 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "limiters".into(),
                 symbol: lim_name.clone(),
                 message: msg.clone(),
-                suggested_fix: Some("Drain active leases before removing a limiter contract".into()),
+                suggested_fix: Some(
+                    "Drain active leases before removing a limiter contract".into(),
+                ),
             });
-            entries.push(SymbolDiffEntry { registry: "limiters".into(), symbol: lim_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: vec![msg] });
+            entries.push(SymbolDiffEntry {
+                registry: "limiters".into(),
+                symbol: lim_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: vec![msg],
+            });
             continue;
         };
         let mut issues = Vec::new();
         if old_lim["strategy"] != new_lim["strategy"] {
-            issues.push(format!("strategy changed ({} -> {})", old_lim["strategy"], new_lim["strategy"]));
+            issues.push(format!(
+                "strategy changed ({} -> {})",
+                old_lim["strategy"], new_lim["strategy"]
+            ));
         }
         if old_lim["scope"] != new_lim["scope"] {
-            issues.push(format!("scope changed ({} -> {})", old_lim["scope"], new_lim["scope"]));
+            issues.push(format!(
+                "scope changed ({} -> {})",
+                old_lim["scope"], new_lim["scope"]
+            ));
         }
         if !issues.is_empty() {
-            let msg = format!("limiter `{lim_name}` breaking change: {}", issues.join("; "));
+            let msg = format!(
+                "limiter `{lim_name}` breaking change: {}",
+                issues.join("; ")
+            );
             overall = worst_class(overall, EvolutionClass::ClassC);
             diagnostics.push(LockDiffDiagnostic {
                 code: "PREMIER_E403".into(),
@@ -726,9 +874,17 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 registry: "limiters".into(),
                 symbol: lim_name.clone(),
                 message: msg,
-                suggested_fix: Some("Use a new limiter name when changing strategy or sharding scope".into()),
+                suggested_fix: Some(
+                    "Use a new limiter name when changing strategy or sharding scope".into(),
+                ),
             });
-            entries.push(SymbolDiffEntry { registry: "limiters".into(), symbol: lim_name.clone(), evolution_class: EvolutionClass::ClassC, breaking: true, reasons: issues });
+            entries.push(SymbolDiffEntry {
+                registry: "limiters".into(),
+                symbol: lim_name.clone(),
+                evolution_class: EvolutionClass::ClassC,
+                breaking: true,
+                reasons: issues,
+            });
         }
     }
 
@@ -743,7 +899,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter(|m| m["registry"].as_str() == Some("tables") && m["phase"].as_str() == Some("contract"))
+            .filter(|m| {
+                m["registry"].as_str() == Some("tables") && m["phase"].as_str() == Some("contract")
+            })
             .filter_map(|m| m["targetSymbol"].as_str().map(str::to_owned))
             .collect();
 
@@ -788,7 +946,9 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
             for (col_name, old_col) in old_cols {
                 let col_sym = format!("{tbl_name}.{col_name}");
                 let Some(new_col) = new_cols.get(col_name) else {
-                    if !contracted_tables.contains(&col_sym) && !contracted_tables.contains(tbl_name) {
+                    if !contracted_tables.contains(&col_sym)
+                        && !contracted_tables.contains(tbl_name)
+                    {
                         tbl_violations.push(format!("column `{col_name}` was dropped/renamed"));
                     }
                     continue;
@@ -802,18 +962,28 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
                 let old_null = old_col["nullable"].as_bool().unwrap_or(false);
                 let new_null = new_col["nullable"].as_bool().unwrap_or(false);
                 if old_null && !new_null {
-                    tbl_violations.push(format!("column `{col_name}` narrowed from nullable to NOT NULL"));
+                    tbl_violations.push(format!(
+                        "column `{col_name}` narrowed from nullable to NOT NULL"
+                    ));
                 }
                 let old_def = old_col["hasDefault"].as_bool().unwrap_or(false);
                 let new_def = new_col["hasDefault"].as_bool().unwrap_or(false);
                 if !new_null && old_def && !new_def {
-                    tbl_violations.push(format!("NOT NULL column `{col_name}` dropped its DEFAULT value"));
+                    tbl_violations.push(format!(
+                        "NOT NULL column `{col_name}` dropped its DEFAULT value"
+                    ));
                 }
-                if let (Some(oth), Some(nth)) = (old_col["typeHash"].as_str(), new_col["typeHash"].as_str()) {
+                if let (Some(oth), Some(nth)) =
+                    (old_col["typeHash"].as_str(), new_col["typeHash"].as_str())
+                {
                     match subtype_hashes(&arena, &old_types, &new_types, oth, nth, true, false) {
                         Ok(true) => {}
-                        Ok(false) => tbl_violations.push(format!("column `{col_name}` type narrowed (`{oth}` </: `{nth}`)")),
-                        Err(SubtypeError::Poisoned(w)) => tbl_violations.push(format!("column `{col_name}` poisoned: {w}")),
+                        Ok(false) => tbl_violations.push(format!(
+                            "column `{col_name}` type narrowed (`{oth}` </: `{nth}`)"
+                        )),
+                        Err(SubtypeError::Poisoned(w)) => {
+                            tbl_violations.push(format!("column `{col_name}` poisoned: {w}"))
+                        }
                     }
                 }
             }
@@ -897,7 +1067,12 @@ pub fn diff_lockfiles(old_doc: &Value, new_doc: &Value, opts: DiffOptions) -> Lo
         }
         // 5b. Every RPC must declare `authScope` and pass `Wire` checks on params/return/errors (E306).
         for (rpc_name, rpc) in new_rpcs {
-            if rpc.get("authScope").and_then(|a| a.get("mode")).and_then(Value::as_str).is_none() {
+            if rpc
+                .get("authScope")
+                .and_then(|a| a.get("mode"))
+                .and_then(Value::as_str)
+                .is_none()
+            {
                 overall = worst_class(overall, EvolutionClass::ClassC);
                 diagnostics.push(LockDiffDiagnostic {
                     code: "PREMIER_E306".into(),

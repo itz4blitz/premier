@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { build, type Rollup } from "vite";
+import { build, createServer, normalizePath, type Rollup } from "vite";
 import { premierVitePlugin } from "../src/index.ts";
 
 const TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "premier-vite-")));
@@ -167,5 +167,57 @@ test("a hot update of a cell file drops its compiled copy, even when its size an
   } finally {
     if (before === undefined) delete process.env.PREMIER_COMPILE_BIN;
     else process.env.PREMIER_COMPILE_BIN = before;
+  }
+});
+
+test("local changes refresh compiler diagnostics through type-only barrel imports without HMR", () => {
+  const file = path.join(TMP, "shipment.cell.ts");
+  const types = path.join(TMP, "shipment.types.ts");
+  fs.writeFileSync(types, "export interface Shipment { tag: string }");
+  fs.writeFileSync(path.join(TMP, "barrel.ts"), 'export type { Shipment } from "./shipment.types.js";');
+  fs.writeFileSync(file, `import type { Shipment } from "./barrel";
+    export const Ship = premier.durable({ name: "ship" }, async (ctx, req: Shipment) => {
+      await ctx.sleep("pause", "1s");
+      return req.tag;
+    });`);
+  const plugin = premierVitePlugin();
+  transform(plugin, file);
+  fs.writeFileSync(types, "export interface Shipment { tag: string; stream: ReadableStream }");
+  assert.throws(() => transform(plugin, file), /PREMIER_E301/);
+  fs.writeFileSync(types, "export interface Shipment { tag: string }");
+  assert.doesNotThrow(() => transform(plugin, file));
+});
+
+test("Vite receives just the affected cells for erased type and transitive helper edits", async () => {
+  const plugin = premierVitePlugin();
+  const cell = path.join(TMP, "refresh.cell.ts");
+  const other = path.join(TMP, "independent.cell.ts");
+  const types = path.join(TMP, "refresh.types.ts");
+  const helper = path.join(TMP, "nested.ts");
+  fs.writeFileSync(types, "export interface Request { tag: string }");
+  fs.writeFileSync(helper, 'export const helper = () => "ok";');
+  fs.writeFileSync(path.join(TMP, "outer.ts"), 'export { helper } from "./nested.ts";');
+  fs.writeFileSync(cell, `import type { Request } from "./refresh.types.ts";
+    import { helper } from "./outer";
+    export const Job = premier.durable({ name: "refresh" }, async (ctx, req: Request) => {
+      await ctx.step("send", () => helper());
+      return req.tag;
+    });`);
+  fs.writeFileSync(other, 'export const Other = premier.durable({ name: "independent" }, async () => 42);');
+  const server = await createServer({ root: TMP, configFile: false, logLevel: "silent", plugins: [plugin],
+    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } });
+  try {
+    await server.transformRequest("/refresh.cell.ts");
+    await server.transformRequest("/independent.cell.ts");
+    const hot = plugin.handleHotUpdate as (ctx: object) => Array<{ file: string }> | undefined;
+    const original = { file: normalizePath(helper) };
+    for (const file of [types, helper]) {
+      const modules = hot({ server, file: normalizePath(file), modules: [original] });
+      assert.deepEqual(modules?.map((m) => m.file), [original.file, normalizePath(cell)]);
+      transform(plugin, cell);
+    }
+    assert.equal(hot({ server, file: normalizePath(path.join(TMP, "nothing.ts")), modules: [] }), undefined);
+  } finally {
+    await server.close();
   }
 });

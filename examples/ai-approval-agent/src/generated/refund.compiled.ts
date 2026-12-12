@@ -14,15 +14,17 @@ export const RefundAgent = Object.freeze({
   $kind: "premier.compiled" as const,
   name: "refund-agent",
   $io: undefined as { readonly input: RefundRequest; readonly output: unknown } | undefined,
-  bundleHash: "sha256:881aeeff2f098b9483eecdaa741d52ca1b6b5876d14c35473b754ffd66422ffb",
-  replayPlanHash: "rplan:56d05f13278f760f52569a45cd08abc0",
+  bundleHash: "sha256:af3cf8b3a83922cc1c9bc70ee95db15cbf32b4331ad4e74131bd4ea92c133da3",
+  replayPlanHash: "rplan:8c5b0dcf51481c8da5e56770a01f0f5d",
+  functionHash: "fn1:6fc1225781e4b1dec8b7b629c433fa02946179ba17f8839d85a3534d42b08267",
   inputSlot: "req",
   exTable: [],
   compensations: {
-    "compensate:hold-funds": ($c: any, $arg: any, $cctx: any) => (((h, { secret }) => stripe.release(secret($c.stripeKey), h.holdId)) as (...a: any[]) => unknown)($arg, $cctx),
+    "compensate:hold-funds": ($c: any, $arg: any, $cctx: any) => (((h, { secret, idempotencyKey }) =>
+        stripe.release(secret($c.stripeKey), h?.holdId ?? stripe.holdId($c.req.orderId, $c.req.amountCents), idempotencyKey)) as (...a: any[]) => unknown)($arg, $cctx),
     "onRollback:audit-rollback": ($c: any, $arg: any, $cctx: any) => ((refundRepo.record) as (...a: any[]) => unknown)($arg, $cctx),
   },
-  meta: { checkpoints: [{"branch_ops":[],"kind":"DurableGenerate","label":"assess-risk","pc":0,"result_slot":"risk","resume_pc":1},{"branch_ops":[],"kind":"Step","label":"hold-funds","pc":1,"result_slot":"hold","resume_pc":2},{"branch_ops":[],"kind":"WaitEvent","label":"await-mgr","pc":2,"result_slot":"decision","resume_pc":3},{"branch_ops":[],"kind":"Sleep","label":"cooling-off","pc":7,"result_slot":null,"resume_pc":10},{"branch_ops":[],"kind":"Step","label":"capture","pc":9,"result_slot":null,"resume_pc":11},{"branch_ops":[],"kind":"Mutate","label":"audit-refund","pc":11,"result_slot":null,"resume_pc":12}], pcMap: [{"pc":0,"line":22,"col_utf16":10,"kind":"DurableGenerate","label":"assess-risk"},{"pc":1,"line":27,"col_utf16":10,"kind":"Step","label":"hold-funds"},{"pc":2,"line":38,"col_utf16":10,"kind":"WaitEvent","label":"await-mgr"},{"pc":3,"line":39,"col_utf16":4,"kind":"Branch","label":null},{"pc":4,"line":39,"col_utf16":28,"kind":"Throw","label":null},{"pc":6,"line":41,"col_utf16":4,"kind":"Branch","label":null},{"pc":7,"line":41,"col_utf16":26,"kind":"Sleep","label":"cooling-off"},{"pc":9,"line":42,"col_utf16":4,"kind":"Step","label":"capture"},{"pc":11,"line":43,"col_utf16":4,"kind":"Mutate","label":"audit-refund"},{"pc":12,"line":48,"col_utf16":4,"kind":"Return","label":null}], slots: ["req","txId","stripeKey","risk","hold","decision"] },
+  meta: { checkpoints: [{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"DurableGenerate","label":"assess-risk","label_kind":"explicit","pc":0,"result_slot":"risk","resume_pc":1},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Step","label":"hold-funds","label_kind":"explicit","pc":1,"result_slot":"hold","resume_pc":2},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"WaitEvent","label":"await-mgr","label_kind":"explicit","pc":2,"result_slot":"decision","resume_pc":3},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Sleep","label":"cooling-off","label_kind":"explicit","pc":7,"result_slot":null,"resume_pc":10},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Step","label":"capture","label_kind":"explicit","pc":9,"result_slot":null,"resume_pc":11},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Mutate","label":"audit-refund","label_kind":"explicit","pc":11,"result_slot":null,"resume_pc":12}], pcMap: [{"pc":0,"line":22,"col_utf16":10,"kind":"DurableGenerate","label":"assess-risk"},{"pc":1,"line":27,"col_utf16":10,"kind":"Step","label":"hold-funds"},{"pc":2,"line":39,"col_utf16":10,"kind":"WaitEvent","label":"await-mgr"},{"pc":3,"line":40,"col_utf16":4,"kind":"Branch","label":null},{"pc":4,"line":40,"col_utf16":28,"kind":"Throw","label":null},{"pc":6,"line":42,"col_utf16":4,"kind":"Branch","label":null},{"pc":7,"line":42,"col_utf16":26,"kind":"Sleep","label":"cooling-off"},{"pc":9,"line":43,"col_utf16":4,"kind":"Step","label":"capture"},{"pc":11,"line":44,"col_utf16":4,"kind":"Mutate","label":"audit-refund"},{"pc":12,"line":49,"col_utf16":4,"kind":"Return","label":null}], slots: ["req","txId","stripeKey","risk","hold","decision"], labelToPc: {"assess-risk":0,"audit-refund":11,"await-mgr":2,"capture":9,"cooling-off":7,"hold-funds":1}, targetLabelToPc: {"assess-risk":1,"audit-refund":12,"await-mgr":3,"capture":11,"cooling-off":10,"hold-funds":2} },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {
       $f.s[$f.$resSlot] = $resumeVal;
@@ -47,7 +49,7 @@ export const RefundAgent = Object.freeze({
       retry: { maxAttempts: 3 },
       run: ({ idempotencyKey, secret }) =>
         stripe.hold(secret($f.s.stripeKey), $f.s.req.orderId, $f.s.req.amountCents, idempotencyKey),
-      compensate: { $handler: "compensate:hold-funds", $captures: { stripeKey: $f.s.stripeKey } } as never,
+      compensate: { $handler: "compensate:hold-funds", $captures: { stripeKey: $f.s.stripeKey, req: $f.s.req } } as never,
     }));
           $f.$pc = 2;
           $f.$resSlot = "hold";
@@ -98,7 +100,7 @@ export const RefundAgent = Object.freeze({
           continue;
         }
         case 9: {
-          const $op = (ctx.step("capture", ({ secret }) => stripe.capture(secret($f.s.stripeKey), $f.s.hold.holdId)));
+          const $op = (ctx.step("capture", ({ secret, idempotencyKey }) => stripe.capture(secret($f.s.stripeKey), $f.s.hold.holdId, idempotencyKey)));
           $f.$pc = 11;
           $f.$resSlot = null;
           return { kind: "SUSPEND" as const, suspendKind: "Step", label: "capture", op: $op, nextPc: 11 };

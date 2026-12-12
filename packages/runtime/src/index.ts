@@ -77,6 +77,9 @@ import {
 } from "./replay.ts";
 import type { PremierChannelHub } from "./channel.ts";
 import type { KeyRing } from "./crypto.ts";
+import type { CellOpMode, ColdBootCheckResult, TenantKeyRegistryClient } from "./dr.ts";
+import type { TenantMeteringEngine } from "./metering.ts";
+import { mintEventCapabilityToken, verifyEventCapabilityToken } from "./security.ts";
 import {
   createPremierDrizzleAdapter,
   DomainRollbackError,
@@ -796,6 +799,14 @@ export interface PremierCellRuntimeOptions {
   maxConsecutiveZeroStepContinuations?: number;
   /** Optional per-generation AI `usd_nanos` cap in addition to lifetime `maxBudgetNanos` (ADR-0020 §3). */
   maxGenBudgetNanos?: bigint;
+  /** Optional regional per-tenant `TenantKeyRegistry` for fail-closed cold boot, PITR quarantine, key rotation, and GDPR shredding (ADR-0025). */
+  tenantKeyRegistry?: TenantKeyRegistryClient;
+  /** Deadline per registry read or restore acknowledgement during cold boot. Defaults to 5000 ms. */
+  registryTimeoutMs?: number;
+  /** Enforce write-once `_premier_meta('tenant_id')` binding when `tenantId` is explicitly supplied (default `true`, ADR-0013 §2.2). */
+  enforceWriteOnceTenantBinding?: boolean;
+  /** Optional `TenantMeteringEngine` for eviction-safe real-time telemetry & durable billing attribution (ADR-0026 §2.2). */
+  metering?: TenantMeteringEngine;
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -1081,6 +1092,13 @@ export class PremierCellRuntime {
   readonly #turnPinnedBlobs = new Map<string, string[]>();
   /** Decoded-heap bytes currently leased by each execution's active turn (distinguishes self-overflow from multi-DO contention). */
   readonly #execLeaseBytes = new Map<string, number>();
+  /** Keep replayed values charged until the frame using them parks, checkpoints or fails. */
+  readonly #frameReads = new AsyncLocalStorage<{
+    executionId: string;
+    closed: boolean;
+    releases: Array<() => void>;
+    pending: Set<Promise<unknown>>;
+  }>();
   /** `ctx.onRollback` registrations whose checkpoints must spill (an async write) before they commit, per execution, in call order. */
   readonly #deferredRollbacks = new Map<string, { key: string; name: string; handler: string; captures: Uint8Array | null; args: Uint8Array; generation: number }[]>();
   readonly #pendingDeletes = new Set<Promise<void>>();
@@ -1135,6 +1153,11 @@ export class PremierCellRuntime {
   readonly #execReplayRecorders = new Map<string, ReplayRecorder>();
   readonly #capabilityInterceptor?: CapabilityInterceptor;
   #channelHub?: PremierChannelHub;
+  readonly #tenantKeyRegistry?: TenantKeyRegistryClient;
+  readonly #registryTimeoutMs: number;
+  readonly #metering?: TenantMeteringEngine;
+  #coldBootVerified = false;
+  #coldBootFailed = false;
   readonly maxContinuationsPerMinute: number;
   readonly maxConsecutiveZeroStepContinuations: number;
   readonly maxGenBudgetNanos?: bigint;
@@ -1187,6 +1210,10 @@ export class PremierCellRuntime {
     maxContinuationsPerMinute = 20,
     maxConsecutiveZeroStepContinuations = 3,
     maxGenBudgetNanos,
+    tenantKeyRegistry,
+    registryTimeoutMs = 5000,
+    enforceWriteOnceTenantBinding = true,
+    metering,
   }: PremierCellRuntimeOptions) {
     const atLeastOne = (name: string, n: number): number => {
       if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be a finite number of at least 1, got ${n}`);
@@ -1249,11 +1276,19 @@ export class PremierCellRuntime {
     this.#replayRecorder = replayRecorder;
     this.#capabilityInterceptor = capabilityInterceptor;
     this.#channelHub = channelHub;
+    this.#tenantKeyRegistry = tenantKeyRegistry;
+    if (!Number.isInteger(registryTimeoutMs) || registryTimeoutMs <= 0 || registryTimeoutMs > 0x7fffffff) {
+      throw new RangeError("registryTimeoutMs must be a positive 32-bit integer");
+    }
+    this.#registryTimeoutMs = registryTimeoutMs;
+    this.#metering = metering;
+    this.#coldBootVerified = !tenantKeyRegistry;
     this.maxContinuationsPerMinute = atLeastOne("maxContinuationsPerMinute", maxContinuationsPerMinute);
     this.maxConsecutiveZeroStepContinuations = atLeastOne("maxConsecutiveZeroStepContinuations", maxConsecutiveZeroStepContinuations);
     this.maxGenBudgetNanos = maxGenBudgetNanos;
     this.#lastFlowSweepMs = this.clock.now();
     this.tenantId = tenantId ?? this.doId;
+    this.#metering?.assertBinding(this.storage, this.tenantId, this.doId, this.jurisdiction);
     if (drizzleDb) {
       const wrappedWrite = createPremierDrizzleAdapter(drizzleDb);
       this.#drizzleRead = drizzleReadDb ? createPremierDrizzleAdapter(drizzleReadDb).read : wrappedWrite.read;
@@ -1263,6 +1298,23 @@ export class PremierCellRuntime {
     for (let ri = 0; ri < repoList.length; ri++) this.repositories.register(repoList[ri]);
     if (repoList.length > 0) this.repositories.setStrict(true);
     ensureRuntimeSchema(this.storage);
+    // ADR-0013 §2.2: Write-once `_premier_meta('tenant_id')` DO binding prevents cross-tenant DO reuse (even if tenantId is omitted).
+    if (enforceWriteOnceTenantBinding) {
+      const bound = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'tenant_id'`);
+      if (!bound) {
+        if (tenantId !== undefined) {
+          this.storage.run(`INSERT INTO _premier_meta (key, value) VALUES ('tenant_id', ?)`, [this.tenantId]);
+        }
+      } else if (tenantId === undefined || String(bound.value) !== this.tenantId) {
+        throw Object.assign(
+          coded(
+            "PREMIER_E_TENANT_MISMATCH",
+            `Cell is permanently bound to tenant "${String(bound.value)}", refusing activation for "${tenantId ?? "<unspecified>"}"`,
+          ),
+          { httpStatus: 403 },
+        );
+      }
+    }
     // Always enforce app schema downgrade refusal (PREMIER_E513) even when `migrations` is omitted or empty!
     const appMigList = migrations ?? [];
     if (appMigList.length > 0) {
@@ -1284,7 +1336,10 @@ export class PremierCellRuntime {
     this.schedules = new ScheduleEngine({
       storage: this.storage,
       clock: this.clock,
-      isExecutionRunning: (id) => this.storage.get(`SELECT status FROM _premier_executions WHERE execution_id = ?`, [id])?.status === "RUNNING",
+      isExecutionRunning: (id) => {
+        const run = this.storage.get(`SELECT status FROM _premier_executions WHERE execution_id = ?`, [id]);
+        return !!run && !TERMINAL.has(String(run.status));
+      },
       startScheduledWorkflowInTx: (targetName, input, executionId) => {
         const wf = this.workflows.get(targetName);
         if (!wf) {
@@ -1318,18 +1373,22 @@ export class PremierCellRuntime {
       },
       syncAlarm: () => this.syncAlarm(),
       getScheduledAlarmMs: () => this.#lastAlarmAtMs,
+      assertOperational: () => this.assertOperational(),
     });
     this.limiters = new LimiterEngine({
       storage: this.storage,
       clock: this.clock,
       deliverLimiterEvent: (executionId, eventName, payload) => {
+        // Commit the notification and lease together. The limiter syncs the alarm after commit.
         try {
-          this.deliverEvent(executionId, eventName, payload);
-        } catch {
-          // target execution may have completed/cancelled before promotion
+          this.#deliverEventInTx(executionId, eventName, encodeSafe(payload));
+        } catch (err) {
+          // A pruned target has no wait to wake. Preserve all other failures for retry.
+          if (codeOf(err) !== "PREMIER_E_EXECUTION_NOT_FOUND") throw err;
         }
       },
       syncAlarm: () => this.syncAlarm(),
+      assertOperational: () => this.assertOperational(),
     });
     this.outbox = new OutboxInboxEngine({
       storage: this.storage,
@@ -1341,6 +1400,7 @@ export class PremierCellRuntime {
         return blob;
       },
       syncAlarm: () => this.syncAlarm(),
+      assertOperational: () => this.assertOperational(),
       onOutboxDeadLetter: (item, errMsg) => {
         this.#emit("dead_letter", item.executionId, {
           reason: "outbox_dead_letter",
@@ -1592,12 +1652,11 @@ export class PremierCellRuntime {
     if (key) {
       if (spilledInfo && !spilledInfo.deduplicated && spilledInfo.storedBytes > 0) {
         opts.onStoredBytes?.(spilledInfo.storedBytes);
-        if (!bypassSpillBreaker && !opts.freshGenerationBudget && Number.isFinite(this.maxSpilledBytesPerExecution)) {
-          this.storage.run(`UPDATE _premier_executions SET spilled_bytes = spilled_bytes + ? WHERE execution_id = ?`, [
-            spilledInfo.storedBytes,
-            executionId,
-          ]);
-        }
+        const addSpill = !bypassSpillBreaker && !opts.freshGenerationBudget && Number.isFinite(this.maxSpilledBytesPerExecution) ? spilledInfo.storedBytes : 0;
+        this.storage.run(
+          `UPDATE _premier_executions SET spilled_bytes = spilled_bytes + ?, bill_bytes_delta = bill_bytes_delta + ? WHERE execution_id = ?`,
+          [addSpill, spilledInfo.storedBytes, executionId],
+        );
       }
       let set = this.#spilled.get(executionId);
       if (!set) this.#spilled.set(executionId, (set = new Set()));
@@ -1663,19 +1722,49 @@ export class PremierCellRuntime {
   }
 
   async #load(executionId: string, blob: ArrayLike<number>): Promise<unknown> {
-    const raw = await this.#hydrate(executionId, blob);
-    const release = this.#acquireMemoryLease(executionId, raw.byteLength);
+    const frame = this.#frameReads.getStore();
+    const hydration = this.#hydrate(executionId, blob);
+    const pending = frame && !frame.closed && frame.executionId === executionId ? frame.pending : undefined;
+    pending?.add(hydration);
+    let retained = false;
+    let release: (() => void) | undefined;
     try {
-      return this.#dec(raw);
+      const checkpoint = await hydration;
+      release = checkpoint.release;
+      const raw = checkpoint.raw;
+      const value = this.#dec(raw);
+      if (frame && !frame.closed && frame.executionId === executionId) {
+        rtIdxPush(frame.releases, release);
+        retained = true;
+      }
+      return value;
     } finally {
-      release();
+      pending?.delete(hydration);
+      if (!retained) release?.();
     }
   }
 
   /** A row's pointer may only name a blob of its own execution (or own cell/jurisdiction when encrypted). */
-  #hydrate(executionId: string, blob: ArrayLike<number>): Promise<Uint8Array> {
+  async #hydrate(executionId: string, blob: ArrayLike<number>): Promise<{ raw: Uint8Array; release: () => void }> {
     const expectedPrefix = this.spilloverEncryption ? undefined : `${executionId}/`;
-    return hydrateIfSpilled(new Uint8Array(blob), this.blobStore, this.maxSpilloverBytes, expectedPrefix, this.spilloverEncryption);
+    let reserved = 0;
+    const leases: Array<() => void> = [];
+    const reserve = (size: number) => {
+      if (size <= reserved) return;
+      rtIdxPush(leases, this.#acquireMemoryLease(executionId, size - reserved));
+      reserved = size;
+    };
+    const release = () => {
+      for (let i = 0; i < leases.length; i++) leases[i]();
+      leases.length = 0;
+    };
+    try {
+      const raw = await hydrateIfSpilled(blob, this.blobStore, this.maxSpilloverBytes, expectedPrefix, this.spilloverEncryption, reserve);
+      return { raw, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
 
   /** Blob-store keys the execution's rows point to now. Only pointer rows (short, spillover flag set) are read. */
@@ -1954,6 +2043,12 @@ export class PremierCellRuntime {
   /** Register a workflow version alongside previously registered builds of the same name so in-flight runs drain safely. */
   registerVersion(compiledWorkflow: CompiledWorkflow): CompiledWorkflow {
     return this.register(compiledWorkflow, { keepPreviousVersions: true });
+  }
+
+  /** Snapshot retained builds in registration order for a new host, with each active build last. */
+  registeredVersions(): CompiledWorkflow[] {
+    const retained = Array.from(this.#byReplayHash.values()).filter(wf => this.workflows.get(wf.name) !== wf);
+    return retained.concat(Array.from(this.workflows.values()));
   }
 
   /**
@@ -2367,9 +2462,607 @@ export class PremierCellRuntime {
     }
   }
 
+  /** Current operational mode stored in `_premier_meta('op_mode')` (ADR-0025 §2.1/§2.2). */
+  get opMode(): CellOpMode {
+    const row = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'op_mode'`);
+    const v = row ? String(row.value) : "ACTIVE";
+    return v === "RESTORED_PAUSED" || v === "SHREDDING" || v === "SHREDDED" ? v : "ACTIVE";
+  }
+
+  /** Monotonic PITR boot epoch stored in `_premier_meta('boot_epoch')`. */
+  get bootEpoch(): number {
+    const row = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'boot_epoch'`);
+    return row ? Math.max(0, Math.floor(Number(row.value) || 0)) : 0;
+  }
+
+  /** Monotonic search epoch incremented before exiting `RESTORED_PAUSED -> ACTIVE` (ADR-0025 §2.1 / ADR-0029). */
+  get searchEpoch(): number {
+    const row = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'search_epoch'`);
+    return row ? Math.max(0, Math.floor(Number(row.value) || 0)) : 0;
+  }
+
+  /** Active `tenant_salt` key version recorded in `_premier_meta('active_key_version')`. */
+  get activeKeyVersion(): number {
+    const row = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'active_key_version'`);
+    return row ? Math.max(1, Math.floor(Number(row.value) || 1)) : 1;
+  }
+
+  /** Verify caller tenant matches this Cell's write-once bound `tenant_id` (ADR-0013 §2.2). */
+  assertCallerTenant(callerTenantId: string): void {
+    const bound = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'tenant_id'`);
+    const expected = bound ? String(bound.value) : this.tenantId;
+    if (callerTenantId !== expected) {
+      throw Object.assign(
+        coded("PREMIER_E_TENANT_MISMATCH", `Caller tenant "${callerTenantId}" does not match bound cell tenant "${expected}"`),
+        { httpStatus: 403 },
+      );
+    }
+  }
+
+  /**
+   * Fail-closed operational guard enforced before EVERY workflow turn, alarm, event delivery, or outbox dispatch:
+   * - Refuses execution (`503`, retryable) if `TenantKeyRegistry` cold-boot check failed or hasn't completed.
+   * - Refuses execution (`503`) while in `RESTORED_PAUSED` PITR safe-mode quarantine.
+   * - Refuses execution (`410`) when tenant is `SHREDDING` or `SHREDDED` (GDPR Art. 17).
+   */
+  /** Non-throwing operational status check (used by cold-boot constructors to avoid throwing on quarantined/shredded Cells). */
+  isOperational(): boolean {
+    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) return false;
+    return this.opMode === "ACTIVE";
+  }
+
+  assertOperational(): void {
+    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
+      throw Object.assign(
+        coded("PREMIER_E_KEY_REGISTRY_UNAVAILABLE", "Cold-boot TenantKeyRegistry verification has not succeeded; failing closed"),
+        { httpStatus: 503, retryable: true },
+      );
+    }
+    const mode = this.opMode;
+    if (mode === "SHREDDING" || mode === "SHREDDED") {
+      throw Object.assign(
+        coded("PREMIER_E_TENANT_SHREDDED", `Tenant "${this.tenantId}" is ${mode}`),
+        { httpStatus: 410 },
+      );
+    }
+    if (mode === "RESTORED_PAUSED") {
+      throw Object.assign(
+        coded("PREMIER_E_RESTORED_PAUSED", "Cell is quarantined in RESTORED_PAUSED safe mode pending operator reconciliation"),
+        { httpStatus: 503, retryable: true },
+      );
+    }
+  }
+
+  /**
+   * Mandatory Fail-Closed Cold-Boot Check against regional `TenantKeyRegistry` (ADR-0025 §2.1):
+   * - RPC error/timeout fails closed (`503`, retryable) with ZERO alarm/outbox/step execution.
+   * - Detects `SHREDDING`/`SHREDDED` tombstone -> persists tombstone locally and fails closed (`410`).
+   * - Detects pending PITR restore intent -> atomically bumps `boot_epoch`, enters `RESTORED_PAUSED`,
+   *   increments `fencing_token` on all non-terminal fibers, and quarantines all `PENDING` outbox rows!
+   */
+  async coldBootSync(): Promise<ColdBootCheckResult | null> {
+    if (!this.#tenantKeyRegistry) {
+      this.#coldBootVerified = true;
+      this.#coldBootFailed = false;
+      return null;
+    }
+    this.#coldBootVerified = false;
+    let res: ColdBootCheckResult;
+    try {
+      res = await this.#registryCall(registry => registry.coldBootCheck(this.tenantId, this.doId, this.clock.now()));
+      const pending = res.pendingRestore;
+      if (res.tenantId !== this.tenantId || res.jurisdiction !== this.jurisdiction ||
+          !["ACTIVE", "SHREDDING", "SHREDDED"].includes(res.tenantState) ||
+          (res.tenantState === "ACTIVE" && (!Number.isSafeInteger(res.activeKeyVersion) || res.activeKeyVersion < 1)) ||
+          (pending !== null && (pending.tenantId !== this.tenantId || pending.cellId !== this.doId ||
+            typeof pending.restoreId !== "string" || !pending.restoreId.trim() || pending.appliedAtMs !== null ||
+            !Number.isSafeInteger(pending.preRestoreBootEpoch) || pending.preRestoreBootEpoch < 0 ||
+            pending.preRestoreBootEpoch >= Number.MAX_SAFE_INTEGER))) {
+        throw new Error("Invalid registry response");
+      }
+    } catch {
+      this.#coldBootFailed = true;
+      this.#coldBootVerified = false;
+      throw Object.assign(
+        coded(
+          "PREMIER_E_KEY_REGISTRY_UNAVAILABLE",
+          "TenantKeyRegistry cold-boot verification failed",
+        ),
+        { httpStatus: 503, retryable: true },
+      );
+    }
+
+    // A local fence installed during the RPC takes precedence over an older registry response.
+    if (this.opMode === "SHREDDING" || this.opMode === "SHREDDED") {
+      this.#coldBootVerified = true;
+      this.#coldBootFailed = false;
+      this.assertOperational();
+    }
+    if (res.tenantState !== "ACTIVE") {
+      this.storage.run(
+        `INSERT INTO _premier_meta (key, value) VALUES ('op_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [res.tenantState],
+      );
+      this.#coldBootVerified = true;
+      this.#coldBootFailed = false;
+      throw Object.assign(
+        coded("PREMIER_E_TENANT_SHREDDED", `Tenant "${this.tenantId}" is ${res.tenantState}`),
+        { httpStatus: 410 },
+      );
+    }
+
+    const lastRestoreRow = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'last_restore_id'`);
+    const lastRestoreId = lastRestoreRow ? String(lastRestoreRow.value) : null;
+    const pendingAckRow = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'pending_restore_ack'`);
+    const pendingAckId = pendingAckRow ? String(pendingAckRow.value) : null;
+    if (res.pendingRestore && res.pendingRestore.restoreId !== lastRestoreId) {
+      const nextBootEpoch = Math.max(this.bootEpoch, res.pendingRestore.preRestoreBootEpoch) + 1;
+      const restoreId = res.pendingRestore.restoreId;
+      this.storage.transactionSync(() => {
+        this.storage.run(
+          `INSERT INTO _premier_meta(key, value) VALUES
+             ('boot_epoch', CAST(? AS TEXT)),
+             ('op_mode', 'RESTORED_PAUSED'),
+             ('last_restore_id', ?),
+             ('pending_restore_ack', ?),
+             ('active_key_version', CAST(? AS TEXT))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          [nextBootEpoch, restoreId, restoreId, res.activeKeyVersion],
+        );
+        this.storage.run(
+          `UPDATE _premier_fibers
+           SET fencing_token = fencing_token + 1
+           WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'FORCE_CANCELLED')`,
+        );
+        this.storage.run(
+          `UPDATE _premier_outbox
+           SET status = 'QUARANTINED_POST_RESTORE'
+           WHERE status = 'PENDING'`,
+        );
+      });
+      await this.#ackRestore(restoreId);
+      this.storage.run(`DELETE FROM _premier_meta WHERE key = 'pending_restore_ack'`);
+    } else {
+      if (pendingAckId) {
+        await this.#ackRestore(pendingAckId);
+        this.storage.run(`DELETE FROM _premier_meta WHERE key = 'pending_restore_ack'`);
+      } else if (res.pendingRestore && res.pendingRestore.restoreId === lastRestoreId) {
+        await this.#ackRestore(res.pendingRestore.restoreId);
+      }
+      this.storage.run(
+        `INSERT INTO _premier_meta (key, value) VALUES ('active_key_version', CAST(? AS TEXT))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [res.activeKeyVersion],
+      );
+    }
+
+    this.#coldBootVerified = true;
+    this.#coldBootFailed = false;
+    return res;
+  }
+
+  // Race the external operation only. A late reply must never execute the local activation path.
+  async #registryCall<T>(call: (registry: TenantKeyRegistryClient) => T | Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Registry deadline exceeded")), this.#registryTimeoutMs);
+      });
+      return await Promise.race([call(this.#tenantKeyRegistry!), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #ackRestore(restoreId: string): Promise<void> {
+    try {
+      await this.#registryCall(registry => registry.markRestoreApplied(this.tenantId, this.doId, restoreId, this.clock.now()));
+    } catch {
+      this.#coldBootFailed = true;
+      throw Object.assign(coded("PREMIER_E_KEY_REGISTRY_UNAVAILABLE", "Restore acknowledgement failed"), {
+        httpStatus: 503, retryable: true,
+      });
+    }
+  }
+
+  /**
+   * Deliver an external callback guarded by per-fiber `fencing_token` (ADR-0025 §2.1):
+   * late pre-restore or forged future callbacks (`fencingToken !== currentToken`) return `409 FENCING_TOKEN_STALE`!
+   */
+  deliverFencedCallback(
+    executionId: string,
+    fiberId: string,
+    fencingToken: number,
+    eventName: string,
+    payload: unknown,
+  ): boolean {
+    assertValidExecutionId(executionId);
+    // Fail closed BEFORE inspecting fiber state on unverified 503 or SHREDDED 410!
+    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
+      this.assertOperational();
+    }
+    const mode = this.opMode;
+    if (mode === "SHREDDING" || mode === "SHREDDED") this.assertOperational();
+    const fib = this.storage.get(
+      `SELECT fencing_token FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+      [executionId, fiberId],
+    );
+    if (!fib) throw coded("PREMIER_E_FIBER_NOT_FOUND", `Fiber "${fiberId}" not found for execution "${executionId}"`);
+    const currentToken = Number(fib.fencing_token ?? 1);
+    if (!Number.isSafeInteger(fencingToken) || fencingToken !== currentToken) {
+      throw Object.assign(
+        coded(
+          "FENCING_TOKEN_STALE",
+          `Callback fencing_token ${fencingToken} does not match current fencing_token (${currentToken})`,
+        ),
+        { httpStatus: 409 },
+      );
+    }
+    this.assertOperational();
+    return this.deliverEvent(executionId, eventName, payload);
+  }
+
+  #collectActiveBundleHashes(strictSchedules = false): string[] {
+    const hashes = new Set<string>();
+    const q = (sql: string) => {
+      for (const r of this.storage.all(sql)) if (r.bundle_hash) hashes.add(String(r.bundle_hash));
+    };
+    q(`SELECT DISTINCT bundle_hash FROM _premier_executions WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')`);
+    q(`SELECT DISTINCT e.bundle_hash FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id WHERE c.status IN ('PENDING', 'LOSER')`);
+    q(`SELECT DISTINCT e.bundle_hash FROM _premier_outbox o JOIN _premier_executions e ON e.execution_id = o.execution_id WHERE o.status IN ('PENDING', 'QUARANTINED_POST_RESTORE')`);
+    q(`SELECT DISTINCT e.bundle_hash FROM _premier_schedules s JOIN _premier_executions e ON e.execution_id = s.active_run_id WHERE s.state = 1`);
+    for (const r of this.storage.all(`SELECT DISTINCT target_name FROM _premier_schedules WHERE state = 1`)) {
+      const targetName = String(r.target_name);
+      const wf = this.workflows.get(targetName);
+      if (wf?.bundleHash) {
+        hashes.add(wf.bundleHash);
+      } else if (strictSchedules) {
+        throw coded(
+          "ERR_MISSING_BUNDLE_ARTIFACT",
+          `Active schedule targets unregistered workflow "${targetName}"; refusing to exit RESTORED_PAUSED`,
+        );
+      }
+    }
+    return [...hashes].sort();
+  }
+
+  #minLocalAeadKid(): number | null {
+    let minKid: number | null = null;
+    const tables = this.storage.all(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE '__cf_%'`,
+    );
+    for (const t of tables) {
+      const name = String(t.name);
+      const qName = `"${name.replace(/"/g, '""')}"`;
+      const cols = this.storage.all(`PRAGMA table_info(${qName})`);
+      for (const c of cols) {
+        const cn = String(c.name);
+        if (cn === "secret_kid" || cn === "aead_kid") {
+          const row = this.storage.get(`SELECT MIN("${cn}") AS mk FROM ${qName} WHERE "${cn}" IS NOT NULL`);
+          if (row?.mk != null) {
+            const k = Number(row.mk);
+            if (Number.isFinite(k)) minKid = minKid === null ? k : Math.min(minKid, k);
+          }
+        }
+      }
+    }
+    return minKid;
+  }
+
+  /**
+   * Exit `RESTORED_PAUSED -> ACTIVE` enforcing all 3 ADR-0025 §2.1 gates:
+   *  1. Collects EVERY active `bundle_hash` across executions, compensations, outbox, and schedules and fails closed
+   *     with `ERR_MISSING_BUNDLE_ARTIFACT` if ANY resurrected bundle is missing.
+   *  2. Executes synchronous `rekeyLocalAeadTables(activeKeyVersion)` inside `transactionSync()` + bumps monotonic `search_epoch`
+   *     (refusing activation if local AEAD tables still have `kid < activeKeyVersion`!).
+   *  3. Emits idempotent `VERSION_PRESENCE_FULL_SNAPSHOT` (`snapshotMode: "REPLACE"`) and attests `min_active_kid`.
+   */
+  async resumeFromRestoredPaused(opts: {
+    verifyBundlePresent: (bundleHash: string) => Promise<boolean> | boolean;
+    rekeyLocalAeadTables?: (currentKid: number) => number;
+    emitVersionPresenceSnapshot?: (snapshot: {
+      cellId: string;
+      bootEpoch: number;
+      snapshotMode: "REPLACE";
+      activeBundleHashes: string[];
+    }) => Promise<void> | void;
+  }): Promise<{ bootEpoch: number; searchEpoch: number; activeBundleHashes: string[]; rekeyedRows: number }> {
+    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
+      this.assertOperational();
+    }
+    const mode = this.opMode;
+    if (mode === "SHREDDING" || mode === "SHREDDED") {
+      throw Object.assign(coded("PREMIER_E_TENANT_SHREDDED", `Tenant "${this.tenantId}" is ${mode}`), { httpStatus: 410 });
+    }
+    if (mode !== "RESTORED_PAUSED") {
+      throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${mode}", expected RESTORED_PAUSED`);
+    }
+
+    const activeBundleHashes = this.#collectActiveBundleHashes(true);
+    for (const h of activeBundleHashes) {
+      const ok = await opts.verifyBundlePresent(h);
+      if (!ok) {
+        throw coded(
+          "ERR_MISSING_BUNDLE_ARTIFACT",
+          `Resurrected bundle "${h}" is missing from bundle store; refusing to exit RESTORED_PAUSED`,
+        );
+      }
+    }
+
+    const assertStillRestoredPaused = (): void => {
+      if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
+        this.assertOperational();
+      }
+      const curMode = this.opMode;
+      if (curMode === "SHREDDING" || curMode === "SHREDDED") {
+        throw Object.assign(coded("PREMIER_E_TENANT_SHREDDED", `Tenant "${this.tenantId}" is ${curMode}`), { httpStatus: 410 });
+      }
+      if (curMode !== "RESTORED_PAUSED") {
+        throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${curMode}", expected RESTORED_PAUSED`);
+      }
+    };
+
+    const currentKid = this.activeKeyVersion;
+    const preMinAeadKid = this.#minLocalAeadKid();
+    if (preMinAeadKid !== null && preMinAeadKid < currentKid && !opts.rekeyLocalAeadTables) {
+      throw coded(
+        "PREMIER_E_REKEY_REQUIRED",
+        `Local AEAD rows at kid=${preMinAeadKid} < activeKeyVersion=${currentKid} require rekeyLocalAeadTables before activation`,
+      );
+    }
+    const nextSearchEpoch = this.searchEpoch + 1;
+    let rekeyedRows = 0;
+
+    // Step 1: Perform & verify local AEAD rekey BEFORE emitting any VERSION_PRESENCE_FULL_SNAPSHOT!
+    this.storage.transactionSync(() => {
+      assertStillRestoredPaused();
+      if (opts.rekeyLocalAeadTables) {
+        rekeyedRows = Number(opts.rekeyLocalAeadTables(currentKid) || 0);
+      }
+      const postMinAeadKid = this.#minLocalAeadKid();
+      if (postMinAeadKid !== null && postMinAeadKid < currentKid) {
+        throw coded(
+          "PREMIER_E_REKEY_REQUIRED",
+          `Local AEAD tables still contain kid=${postMinAeadKid} < ${currentKid} after rekey`,
+        );
+      }
+    });
+
+    // Step 2: Emit idempotent VERSION_PRESENCE_FULL_SNAPSHOT only after rekey succeeded.
+    if (opts.emitVersionPresenceSnapshot) {
+      await opts.emitVersionPresenceSnapshot({
+        cellId: this.doId,
+        bootEpoch: this.bootEpoch,
+        snapshotMode: "REPLACE",
+        activeBundleHashes,
+      });
+    }
+
+    // Step 3: Re-assert op_mode === RESTORED_PAUSED atomically so an in-flight GDPR shred can NEVER be resurrected!
+    this.storage.transactionSync(() => {
+      assertStillRestoredPaused();
+      this.storage.run(
+        `INSERT INTO _premier_meta(key, value) VALUES
+           ('search_epoch', CAST(? AS TEXT)),
+           ('op_mode', 'ACTIVE'),
+           ('last_reconciled_at_ms', CAST(? AS TEXT))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [nextSearchEpoch, this.clock.now()],
+      );
+    });
+
+    if (this.#tenantKeyRegistry) {
+      const minBlobKidRow = this.storage.get(
+        `SELECT MIN(kid) AS mk FROM _premier_blob_refs WHERE state IN ('PENDING', 'ACTIVE')`,
+      );
+      const postMinAeadKid = this.#minLocalAeadKid();
+      let minActiveKid = currentKid;
+      if (minBlobKidRow?.mk != null) minActiveKid = Math.min(minActiveKid, Number(minBlobKidRow.mk));
+      if (postMinAeadKid !== null) minActiveKid = Math.min(minActiveKid, postMinAeadKid);
+      await this.#tenantKeyRegistry.attestCellMinActiveKid(this.tenantId, this.doId, minActiveKid, this.clock.now());
+    }
+
+    return { bootEpoch: this.bootEpoch, searchEpoch: nextSearchEpoch, activeBundleHashes, rekeyedRows };
+  }
+
+  /** Step (b) of GDPR Art. 17 4-step shred fence: halt alarms, outbox, and turns atomically & emit 1->0 version drops (ADR-0025 §2.2). */
+  enterShredFence(opts?: { emitVersionPresenceDrop?: (bundleHashes: string[]) => void }): string[] {
+    const droppedBundles = this.#collectActiveBundleHashes();
+    this.storage.transactionSync(() => {
+      this.storage.run(
+        `INSERT INTO _premier_meta (key, value) VALUES ('op_mode', 'SHREDDING')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      );
+    });
+    for (const ac of this.#turnAborts.values()) ac.abort(new Error("TENANT_SHREDDING"));
+    this.storage.deleteAlarm?.();
+    opts?.emitVersionPresenceDrop?.(droppedBundles);
+    return droppedBundles;
+  }
+
+  /** Physically wipe ALL runtime & user SQLite tables inside this Cell (dropping triggers & bypassing FK order, retaining only the immutable `SHREDDED` tombstone). */
+  purgeAllData(): number {
+    let purged = 0;
+    const fkRow = this.storage.get(`PRAGMA foreign_keys`);
+    const fkWasOn = fkRow ? Number(Object.values(fkRow)[0] ?? 0) === 1 : false;
+    if (fkWasOn) this.storage.exec(`PRAGMA foreign_keys = OFF`);
+    try {
+      this.storage.transactionSync(() => {
+        // Drop ALL triggers first so BEFORE/AFTER DELETE triggers cannot abort or re-insert PII!
+        const triggers = this.storage.all(`SELECT name FROM sqlite_master WHERE type = 'trigger'`);
+        for (const tr of triggers) {
+          this.storage.exec(`DROP TRIGGER IF EXISTS "${String(tr.name).replace(/"/g, '""')}"`);
+        }
+        // Drop ALL virtual tables (e.g., FTS5 standard/contentless/external-content) first so their defensive shadow tables are removed cleanly!
+        const vtables = this.storage.all(
+          `SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'`,
+        );
+        for (const vt of vtables) {
+          const quoted = `"${String(vt.name).replace(/"/g, '""')}"`;
+          try {
+            const cnt = Number(this.storage.get(`SELECT COUNT(*) AS c FROM ${quoted}`)?.c ?? 0);
+            purged += Math.max(1, cnt);
+          } catch {
+            purged += 1; // Contentless FTS5 does not support SELECT COUNT(*)
+          }
+          this.storage.exec(`DROP TABLE IF EXISTS ${quoted}`);
+        }
+        const tableRows = this.storage.all(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%'
+             AND name NOT LIKE '_cf_%'
+             AND name NOT LIKE '__cf_%'
+             AND name != '_premier_meta'`,
+        );
+        for (const row of tableRows) {
+          const quoted = `"${String(row.name).replace(/"/g, '""')}"`;
+          const cnt = Number(this.storage.get(`SELECT COUNT(*) AS c FROM ${quoted}`)?.c ?? 0);
+          if (cnt > 0) {
+            this.storage.run(`DELETE FROM ${quoted}`);
+            purged += cnt;
+          }
+        }
+        this.storage.run(`DELETE FROM _premier_meta WHERE key NOT IN ('tenant_id', 'op_mode')`);
+        this.storage.run(
+          `INSERT INTO _premier_meta (key, value) VALUES ('op_mode', 'SHREDDED')
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        );
+      });
+    } finally {
+      if (fkWasOn) this.storage.exec(`PRAGMA foreign_keys = ON`);
+    }
+    this.#execReplayRecorders.clear();
+    this.storage.deleteAlarm?.();
+    return purged;
+  }
+
+  /**
+   * Mint a single-use Event Capability Token (`evt_cap_...`) for a fiber parked on `WaitEvent`,
+   * persisting ONLY `SHA-256(token)` in `_premier_fibers.wait_event_token_hash` (ADR-0013 §2.4).
+   */
+  async mintWaitEventCapability(
+    executionId: string,
+    fiberId: string,
+    keyRing: KeyRing,
+    ttlMs: number = 3_600_000,
+  ): Promise<{ token: string; tokenHash: string; expiresAtMs: number }> {
+    assertValidExecutionId(executionId);
+    this.assertOperational();
+    const fib = this.storage.get(
+      `SELECT status, wait_kind, wait_event, pc, fencing_token FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+      [executionId, fiberId],
+    );
+    if (!fib || fib.status !== "WAITING" || fib.wait_kind !== "WaitEvent" || !fib.wait_event) {
+      throw coded("PREMIER_E_WAIT_EVENT_NOT_PARKED", `Fiber "${fiberId}" on "${executionId}" is not waiting on an event`);
+    }
+    const expiresAtMs = this.clock.now() + Math.max(1_000, Math.floor(ttlMs));
+    const waitNonce = `${String(fib.pc)}:${String(fib.fencing_token)}:${fiberId}`;
+    const expectedPc = Number(fib.pc);
+    const expectedFence = Number(fib.fencing_token);
+    const expectedEvent = String(fib.wait_event);
+    const minted = await mintEventCapabilityToken({
+      keyRing,
+      doId: this.doId,
+      executionId,
+      waitNonce,
+      eventType: expectedEvent,
+      expiresAtMs,
+    });
+    // Re-check operational status + fiber park CAS inside transactionSync after async WebCrypto await (prevents TOCTOU)!
+    this.storage.transactionSync(() => {
+      this.assertOperational();
+      const cur = this.storage.get(
+        `SELECT status, wait_kind, wait_event, pc, fencing_token FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+        [executionId, fiberId],
+      );
+      if (
+        !cur ||
+        cur.status !== "WAITING" ||
+        cur.wait_kind !== "WaitEvent" ||
+        String(cur.wait_event) !== expectedEvent ||
+        Number(cur.pc) !== expectedPc ||
+        Number(cur.fencing_token) !== expectedFence
+      ) {
+        throw coded("PREMIER_E_WAIT_EVENT_NOT_PARKED", `Fiber "${fiberId}" on "${executionId}" is no longer parked at the same waitEvent`);
+      }
+      this.storage.run(
+        `UPDATE _premier_fibers SET wait_event_token_hash = ? WHERE execution_id = ? AND fiber_id = ?`,
+        [minted.tokenHash, executionId, fiberId],
+      );
+    });
+    return { ...minted, expiresAtMs };
+  }
+
+  /**
+   * Verify and atomically consume a single-use `evt_cap_...` token before delivering the event (ADR-0013 §2.4).
+   * Prevents cross-execution replay and enforces single-use consumption (`wait_event_token_hash = NULL`).
+   */
+  async deliverCapabilityEvent(
+    executionId: string,
+    fiberId: string,
+    token: string,
+    payload: unknown,
+    keyRing: KeyRing,
+  ): Promise<boolean> {
+    assertValidExecutionId(executionId);
+    this.assertOperational();
+    const fib = this.storage.get(
+      `SELECT status, wait_kind, wait_event, pc, fencing_token, wait_event_token_hash FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+      [executionId, fiberId],
+    );
+    if (!fib || fib.status !== "WAITING" || fib.wait_kind !== "WaitEvent" || !fib.wait_event || !fib.wait_event_token_hash) {
+      throw Object.assign(coded("PREMIER_E_EVENT_CAP_INVALID", "No active event capability token for this fiber"), { httpStatus: 403 });
+    }
+    const waitNonce = `${String(fib.pc)}:${String(fib.fencing_token)}:${fiberId}`;
+    const verified = await verifyEventCapabilityToken(token, {
+      keyRing,
+      expectedDoId: this.doId,
+      expectedExecutionId: executionId,
+      expectedWaitNonce: waitNonce,
+      expectedEventType: String(fib.wait_event),
+      expectedTokenHash: String(fib.wait_event_token_hash),
+      nowMs: this.clock.now(),
+    });
+    if (!verified.valid) {
+      throw Object.assign(
+        coded("PREMIER_E_EVENT_CAP_INVALID", verified.reason ?? "Invalid event capability token"),
+        { httpStatus: 403 },
+      );
+    }
+    // Atomic operational re-check + single-use token consumption + fiber-bound event enqueue + wakeup in ONE transactionSync!
+    const eventName = String(fib.wait_event);
+    const blob = encodeSafe(payload);
+    let woke = false;
+    this.storage.transactionSync(() => {
+      this.assertOperational();
+      const cur = this.storage.get(
+        `SELECT status, wait_kind, wait_event, wait_event_token_hash FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+        [executionId, fiberId],
+      );
+      if (
+        !cur ||
+        cur.status !== "WAITING" ||
+        cur.wait_kind !== "WaitEvent" ||
+        String(cur.wait_event) !== eventName ||
+        String(cur.wait_event_token_hash ?? "") !== String(fib.wait_event_token_hash)
+      ) {
+        throw Object.assign(coded("PREMIER_E_EVENT_CAP_INVALID", "Event capability token was already consumed"), { httpStatus: 403 });
+      }
+      woke = this.#deliverEventInTx(executionId, eventName, blob, fiberId);
+      this.storage.run(
+        `UPDATE _premier_fibers SET wait_event_token_hash = NULL WHERE execution_id = ? AND fiber_id = ?`,
+        [executionId, fiberId],
+      );
+    });
+    if (woke && !this.#turnQueues.has(executionId)) this.syncAlarm();
+    return woke;
+  }
+
   /** `traceparent`: the W3C trace context the execution reports under; a malformed or missing one starts a new trace. */
   startExecution(executionId: string, compiledWorkflow: CompiledWorkflow, input: unknown, opts: { traceparent?: string | null } = {}): void {
     assertValidExecutionId(executionId);
+    this.assertOperational();
     // ADR-0021 §2.2: fail-closed jurisdictional residency enforcement against workflow config.
     if (compiledWorkflow.config?.jurisdiction !== undefined) {
       const wfJurisdiction = normalizeJurisdiction(compiledWorkflow.config.jurisdiction);
@@ -2406,56 +3099,82 @@ export class PremierCellRuntime {
     });
   }
 
+  #deliverEventInTx(executionId: string, eventName: string, blob: Uint8Array, capabilityFiberId?: string): boolean {
+    const exec = this.storage.get(`SELECT status, active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+    if (!exec) throw coded("PREMIER_E_EXECUTION_NOT_FOUND", `Execution not found: ${executionId}`);
+    if (exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
+      return false;
+    }
+    if (capabilityFiberId === undefined) {
+      // ADR-0013 §2.4: plain deliverEvent() MUST NOT bypass a capability-gated waitEvent fiber!
+      const gated = this.storage.get(
+        `SELECT 1 AS found FROM _premier_fibers
+         WHERE execution_id = ? AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? AND wait_event_token_hash IS NOT NULL
+         LIMIT 1`,
+        [executionId, eventName],
+      );
+      if (gated) {
+        throw Object.assign(
+          coded("PREMIER_E_EVENT_CAP_REQUIRED", `Event "${eventName}" on "${executionId}" requires a valid evt_cap_ capability token`),
+          { httpStatus: 403 },
+        );
+      }
+    }
+    const pending = Number(
+      this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_events WHERE execution_id = ? AND consumed = 0`, [executionId])?.cnt ?? 0,
+    );
+    if (pending >= this.maxPendingEvents) {
+      throw coded(
+        "PREMIER_E_EVENT_QUEUE_FULL",
+        `execution "${executionId}" already has ${pending} unconsumed events (limit ${this.maxPendingEvents})`,
+      );
+    }
+    this.storage.run(
+      `INSERT INTO _premier_events (execution_id, event_key, visible_gen, consumed, payload_cde, target_fiber_id) VALUES (?, ?, ?, 0, ?, ?)`,
+      [executionId, eventName, exec.active_generation, blob, capabilityFiberId ?? null],
+    );
+    const fib = this.storage.get(
+      `SELECT fiber_id, status, wait_kind, wait_event FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`,
+      [executionId],
+    );
+    if (fib && fib.status === "WAITING" && fib.wait_kind === "WaitEvent" && fib.wait_event === eventName) {
+      this.storage.run(
+        `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
+        [executionId],
+      );
+      return true;
+    }
+    if (fib && fib.status === "WAITING" && fib.wait_kind === "Join") {
+      const waitingChild = capabilityFiberId
+        ? this.storage.get(
+            `SELECT 1 AS found FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? LIMIT 1`,
+            [executionId, capabilityFiberId, eventName],
+          )
+        : this.storage.get(
+            `SELECT 1 AS found FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root' AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? LIMIT 1`,
+            [executionId, eventName],
+          );
+      if (waitingChild) {
+        this.storage.run(
+          `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
+          [executionId],
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
   deliverEvent(executionId: string, eventName: string, payload: unknown): boolean {
     assertValidExecutionId(executionId);
+    this.assertOperational();
     if (typeof eventName !== "string" || eventName.length === 0 || eventName.length > MAX_EVENT_NAME_LENGTH) {
       throw coded("PREMIER_E_INVALID_EVENT", `eventName must be a non-empty string of at most ${MAX_EVENT_NAME_LENGTH} characters`);
     }
     const blob = encodeSafe(payload);
     let woke = false;
     this.storage.transactionSync(() => {
-      const exec = this.storage.get(`SELECT status, active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
-      if (!exec) throw coded("PREMIER_E_EXECUTION_NOT_FOUND", `Execution not found: ${executionId}`);
-      if (exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
-        return;
-      }
-      const pending = Number(
-        this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_events WHERE execution_id = ? AND consumed = 0`, [executionId])?.cnt ?? 0,
-      );
-      if (pending >= this.maxPendingEvents) {
-        throw coded(
-          "PREMIER_E_EVENT_QUEUE_FULL",
-          `execution "${executionId}" already has ${pending} unconsumed events (limit ${this.maxPendingEvents})`,
-        );
-      }
-      this.storage.run(
-        `INSERT INTO _premier_events (execution_id, event_key, visible_gen, consumed, payload_cde) VALUES (?, ?, ?, 0, ?)`,
-        [executionId, eventName, exec.active_generation, blob],
-      );
-      const fib = this.storage.get(
-        `SELECT fiber_id, status, wait_kind, wait_event FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`,
-        [executionId],
-      );
-      if (fib && fib.status === "WAITING" && fib.wait_kind === "WaitEvent" && fib.wait_event === eventName) {
-        this.storage.run(
-          `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
-          [executionId],
-        );
-        woke = true;
-      } else if (fib && fib.status === "WAITING" && fib.wait_kind === "Join") {
-        // ADR-0014: wake a parent parked in a combinator join when any child fiber is waiting for this event!
-        const waitingChild = this.storage.get(
-          `SELECT 1 AS found FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root' AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? LIMIT 1`,
-          [executionId, eventName],
-        );
-        if (waitingChild) {
-          this.storage.run(
-            `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
-            [executionId],
-          );
-          woke = true;
-        }
-      }
+      woke = this.#deliverEventInTx(executionId, eventName, blob);
     });
     if (woke && !this.#turnQueues.has(executionId)) this.syncAlarm();
     return woke;
@@ -2463,6 +3182,7 @@ export class PremierCellRuntime {
 
   requestCancel(executionId: string, opts?: { force?: boolean }): void {
     assertValidExecutionId(executionId);
+    this.assertOperational();
     const force = opts?.force === true;
     let abort = false;
     this.storage.transactionSync(() => {
@@ -2531,6 +3251,7 @@ export class PremierCellRuntime {
    */
   retryFailedCompensations(executionId: string): number {
     assertValidExecutionId(executionId);
+    this.assertOperational();
     let reset = 0;
     this.storage.transactionSync(() => {
       const exec = this.storage.get(`SELECT status, error_cde, active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
@@ -2662,6 +3383,7 @@ export class PremierCellRuntime {
 
   /** Delete channel log entries created before `olderThanMs` (batched). Returns how many rows were deleted. */
   pruneChannelLog(olderThanMs: number, limit = 1000): number {
+    this.assertOperational();
     const seqs = this.storage
       .all(`SELECT seq FROM _premier_channel_log WHERE created_at_ms < ? ORDER BY created_at_ms, seq LIMIT ?`, [olderThanMs, limit])
       .map((r) => r.seq);
@@ -2674,6 +3396,7 @@ export class PremierCellRuntime {
 
   /** Delete up to `limit` executions that ended (COMPLETED, FAILED, CANCELLED) before `olderThanMs`, with all their rows. Returns how many. */
   pruneTerminalExecutions(olderThanMs: number, limit = 100): number {
+    this.assertOperational();
     const ids = this.storage
       .all(
         `SELECT execution_id FROM _premier_executions WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED') AND updated_at_ms < ? ORDER BY updated_at_ms, execution_id LIMIT ?`,
@@ -2754,6 +3477,11 @@ export class PremierCellRuntime {
    */
   driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
     assertValidExecutionId(executionId);
+    try {
+      this.assertOperational();
+    } catch (err) {
+      return Promise.reject(err);
+    }
     const run = () => {
       const info = { yielded: false, keepRetryAt: false };
       const ac = new AbortController();
@@ -2815,7 +3543,20 @@ export class PremierCellRuntime {
             }
             // ADR-0023 §2.1 + P1-5: synchronously enqueue any coalesced `bufferOne` fire (never blocking A's turn or skipping syncAlarm).
             let bufferedIds: string[] = [];
-            if (state && (state.status === "COMPLETED" || state.status === "FAILED" || state.status === "CANCELLED")) {
+            if (state && state.status !== before && TERMINAL.has(state.status)) {
+              if (this.#metering) {
+                this.#metering.flushToOutbox({
+                  executionId,
+                  enqueueOutbox: (topic, payload, idemKey) => {
+                    this.outbox.enqueueInTx(executionId, {
+                      idempotencyKey: idemKey,
+                      targetKind: "event",
+                      targetRef: topic,
+                      payload,
+                    });
+                  },
+                });
+              }
               try {
                 bufferedIds = this.schedules.onExecutionTerminal(executionId);
               } catch (err) {
@@ -2894,6 +3635,7 @@ export class PremierCellRuntime {
    * A blocked execution has no wake time: only a cold start looks at it again.
    */
   syncAlarm(): void {
+    this.assertOperational();
     const next = this.storage.get(`SELECT MIN(t) AS t FROM (${DUE_TIMED_SQL} UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)`, [
       Number.MAX_SAFE_INTEGER,
       Number.MAX_SAFE_INTEGER,
@@ -2946,6 +3688,8 @@ export class PremierCellRuntime {
       const outboxDue = this.outbox.nextDueMs();
       if (outboxDue !== null) at = at === null ? outboxDue : Math.min(at, outboxDue);
     }
+    const meterDue = this.#metering?.nextFlushDueMs() ?? null;
+    if (meterDue !== null) at = at === null ? meterDue : Math.min(at, meterDue);
     if (this.#alarmCooldownUntilMs > now && at !== null && at < this.#alarmCooldownUntilMs) {
       at = this.#alarmCooldownUntilMs;
     }
@@ -2967,6 +3711,7 @@ export class PremierCellRuntime {
    * others; `#turnFailed` says when it is tried again. One that yields at `maxStepsPerTurn` waits for the next alarm.
    */
   async alarm(): Promise<number> {
+    this.assertOperational();
     const alarmStartNow = this.clock.now();
     this.#lastAlarmAtMs = null;
     // ADR-0015 §2.4: Alarm spin-loop cooldown guard.
@@ -3109,6 +3854,25 @@ export class PremierCellRuntime {
       this.outbox.pruneExpiredInbox(1000);
       this.limiters.sweepIdleRateLimits();
     }
+    if (this.#metering) {
+      const meterDue = this.#metering.nextFlushDueMs();
+      if (meterDue !== null && this.clock.now() >= meterDue) {
+        const flushed = this.#metering.flushToOutbox({
+          enqueueOutbox: (topic, payload, idemKey) => {
+            this.outbox.enqueueInTx(this.doId, {
+              idempotencyKey: idemKey,
+              targetKind: "event",
+              targetRef: topic,
+              payload,
+            });
+          },
+        });
+        if (flushed) {
+          driven++;
+          progressed++;
+        }
+      }
+    }
     if (this.retentionMs > 0) this.pruneTerminalExecutions(this.clock.now() - this.retentionMs);
     const reapRes = await this.reapGenerationsChunk(REAP_CHUNK_LIMIT);
     driven += reapRes.compactedGenerations > 0 ? reapRes.compactedGenerations : reapRes.deletedRows > 0 ? 1 : 0;
@@ -3149,6 +3913,7 @@ export class PremierCellRuntime {
    * atomically decrementing `_premier_blob_refs`, emitting `premier.compacted`, and running incremental vacuum.
    */
   async reapGenerationsChunk(limit: number = REAP_CHUNK_LIMIT): Promise<{ deletedRows: number; compactedGenerations: number }> {
+    this.assertOperational();
     const chunkCap = Math.max(1, Math.floor(limit));
     const reaping = this.storage.all(
       `SELECT execution_id, generation, archive_key, replay_key FROM _premier_generations WHERE state = 'REAPING' ORDER BY execution_id ASC, generation ASC LIMIT 16`,
@@ -3432,7 +4197,7 @@ export class PremierCellRuntime {
     try {
     this.storage.transactionSync(() => {
       this.storage.run(
-        `UPDATE _premier_executions SET wake_count = wake_count + 1, updated_at_ms = ? WHERE execution_id = ?`,
+        `UPDATE _premier_executions SET wake_count = wake_count + 1, bill_turns_delta = bill_turns_delta + 1, updated_at_ms = ? WHERE execution_id = ?`,
         [this.clock.now(), executionId],
       );
     });
@@ -3528,10 +4293,10 @@ export class PremierCellRuntime {
         continue;
       }
 
-      const slotsRaw = await this.#hydrate(executionId, fib.slots_cde as ArrayLike<number>);
+      let slotsRaw: Uint8Array;
       let releaseSlotsLease: () => void;
       try {
-        releaseSlotsLease = this.#acquireMemoryLease(executionId, slotsRaw.byteLength);
+        ({ raw: slotsRaw, release: releaseSlotsLease } = await this.#hydrate(executionId, fib.slots_cde as ArrayLike<number>));
       } catch (err) {
         if (codeOf(err) === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
           const e = err as Error & { code: string };
@@ -3542,11 +4307,12 @@ export class PremierCellRuntime {
         }
         throw err;
       }
+      const reads = { executionId, closed: false, releases: [] as Array<() => void>, pending: new Set<Promise<unknown>>() };
       try {
       const slots = this.#dec(slotsRaw) as Record<string, unknown>;
       let pendingCompRaw: PendingComp | null;
       try {
-        pendingCompRaw = await this.#decodePendingComp(executionId, fib.pending_comp);
+        pendingCompRaw = await this.#frameReads.run(reads, () => this.#decodePendingComp(executionId, fib!.pending_comp));
       } catch (err) {
         if (codeOf(err) === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
           const e = err as Error & { code: string };
@@ -3608,22 +4374,30 @@ export class PremierCellRuntime {
       // storage is always enough to continue from. A WaitEvent fiber is READY once deliverEvent woke it.
       if (fib.wait_kind === "WaitEvent") {
         const eventName = String(fib.wait_event);
-        // Only this turn consumes the execution's events, so the one peeked at is the one taken below.
-        const peek = this.#nextEvent(executionId, eventName, activeGen);
+        const capLocked = fib.wait_event_token_hash != null;
+        // A capability-gated WaitEvent fiber MUST NOT consume any event until its own evt_cap_ token has been verified & cleared!
+        const peek = capLocked ? undefined : this.#nextEvent(executionId, eventName, activeGen, "root");
         const resumed = peek && (await this.#resumeBlob(executionId, frame, decodeSafe(peek.payload_cde as ArrayLike<number>)));
         let racedCancel = false;
-        const consumed = this.storage.transactionSync(() => {
-          if (this.#isCancelling(executionId)) {
-            racedCancel = true;
-            return false;
-          }
-          const ev = this.#takeEvent(executionId, eventName, activeGen);
-          if (ev) this.#resume(executionId, frame, ev.payload, resumed || undefined);
-          return !!ev;
-        });
+        const consumed = capLocked
+          ? false
+          : this.storage.transactionSync(() => {
+              if (this.#isCancelling(executionId)) {
+                racedCancel = true;
+                return false;
+              }
+              const ev = this.#takeEvent(executionId, eventName, activeGen, "root");
+              if (ev) this.#resume(executionId, frame, ev.payload, resumed || undefined);
+              return !!ev;
+            });
         if (racedCancel) continue;
         if (!consumed) {
           if (fib.wake_at_ms == null || this.clock.now() < Number(fib.wake_at_ms)) return this.getExecutionState(executionId);
+          // Clear any stale capability hash on timeout so a subsequent waitEvent after catch{} is not locked!
+          this.storage.run(
+            `UPDATE _premier_fibers SET wait_event_token_hash = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
+            [executionId],
+          );
           const err = Object.assign(new Error(`Timeout waiting for event "${eventName}"`), { code: "PREMIER_E_WAIT_TIMEOUT" });
           await this.#unwind(executionId, wf, frame, { t: 2, error: err });
           continue;
@@ -3896,14 +4670,20 @@ export class PremierCellRuntime {
             continue;
           }
           this.storage.run(
-            `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ? WHERE execution_id = ?`,
+            `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ?, bill_steps_delta = bill_steps_delta + 1 WHERE execution_id = ?`,
             [curTotal, labelKey, nextConsecutive, executionId],
           );
         }
         let suspendResult: OpResult;
         try {
-          suspendResult = await this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal);
+          suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal));
         } catch (err) {
+          // Promise.all rejects on the first failed admission. Drain already admitted GETs
+          // before rollback or retry so they cannot starve the recovery turn.
+          if (reads.pending.size) {
+            reads.closed = true;
+            await Promise.allSettled(reads.pending);
+          }
           if (await handleBreakerOrMemLimit(err)) continue;
           throw err;
         } finally {
@@ -3962,8 +4742,7 @@ export class PremierCellRuntime {
             }
             const blob = this.#encFor(executionId, frame.s, "checkpoint");
             if (!this.blobStore || blob.byteLength <= this.spilloverThresholdBytes || !suspendResult.stepWhere) return writeFrame(blob);
-            // Too large for the row, and nothing awaits inside a transaction: check spill budget BEFORE committing
-            // the step row so a breaker trip rolls back the mutate cleanly instead of stranding result_cde = NULL.
+            // Check the spill budget while a breaker trip can still roll back the mutation.
             const valBlob = this.#encFor(executionId, value, "ctx.mutate");
             const inlineVal = valBlob.byteLength <= this.spilloverThresholdBytes ? valBlob : null;
             if (Number.isFinite(this.maxSpilledBytesPerExecution)) {
@@ -3981,10 +4760,7 @@ export class PremierCellRuntime {
               }
             }
             if (!inlineVal) spillStepVal = valBlob;
-            this.storage.run(
-              `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, generation) VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?, ?)`,
-              [suspendResult.stepWhere[0], suspendResult.stepWhere[1], suspendResult.stepWhere[2], `idem:${String(suspendResult.stepWhere[2])}`, inlineVal, activeGen],
-            );
+            this.#journalMutationResult(suspendResult.stepWhere, activeGen, valBlob, !inlineVal);
             spillAfter = blob;
           });
         } catch (err) {
@@ -4015,11 +4791,7 @@ export class PremierCellRuntime {
           const spilledVal = spillStepVal ? await this.#spill(executionId, spillStepVal, true) : undefined;
           this.storage.transactionSync(() => {
             if (spilledVal && suspendResult.stepWhere) {
-              const sw = suspendResult.stepWhere;
-              this.storage.run(
-                `UPDATE _premier_steps SET result_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
-                [spilledVal, sw[0], sw[1], sw[2]],
-              );
+              this.#finishMutationSpill(suspendResult.stepWhere, spilledVal);
             }
             writeFrame(spilled);
           });
@@ -4027,6 +4799,10 @@ export class PremierCellRuntime {
         if (suspendResult.inTx) this.maybeCrash(`after-${op.kind === "mutate" || op.kind === "mutateBatch" ? "mutate" : "wake"}:${String((op.payload as { label?: unknown }).label)}`);
       }
       } finally {
+        // A detached race loser completing later observes the closed scope and releases its own read.
+        reads.closed = true;
+        for (let i = 0; i < reads.releases.length; i++) reads.releases[i]();
+        reads.releases.length = 0;
         releaseSlotsLease();
       }
     }
@@ -4313,18 +5089,19 @@ export class PremierCellRuntime {
     return committed;
   }
 
-  #nextEvent(executionId: string, eventName: string, activeGen: number): Record<string, unknown> | undefined {
+  #nextEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root"): Record<string, unknown> | undefined {
     return this.storage.get(
       `SELECT event_seq, payload_cde FROM _premier_events
        WHERE execution_id = ? AND event_key = ? AND consumed = 0 AND visible_gen <= ?
-       ORDER BY event_seq ASC LIMIT 1`,
-      [executionId, eventName, activeGen],
+         AND (target_fiber_id IS NULL OR target_fiber_id = ?)
+       ORDER BY CASE WHEN target_fiber_id = ? THEN 0 ELSE 1 END, event_seq ASC LIMIT 1`,
+      [executionId, eventName, activeGen, fiberId, fiberId],
     );
   }
 
   /** Consume the oldest buffered event of that name, if any. The caller's transaction must also store the payload. */
-  #takeEvent(executionId: string, eventName: string, activeGen: number): { eventSeq: number; payload: unknown } | null {
-    const row = this.#nextEvent(executionId, eventName, activeGen);
+  #takeEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root"): { eventSeq: number; payload: unknown } | null {
+    const row = this.#nextEvent(executionId, eventName, activeGen, fiberId);
     if (!row) return null;
     this.storage.run(`UPDATE _premier_events SET consumed = 1 WHERE event_seq = ?`, [row.event_seq]);
     return { eventSeq: Number(row.event_seq), payload: decodeSafe(row.payload_cde as ArrayLike<number>) };
@@ -4341,7 +5118,8 @@ export class PremierCellRuntime {
         this.storage.get(
           `SELECT 1 AS found FROM _premier_fibers f JOIN _premier_events e
             ON e.execution_id = f.execution_id AND e.event_key = f.wait_event AND e.consumed = 0 AND e.visible_gen <= ?
-            WHERE f.execution_id = ? AND f.fiber_id != 'root' AND f.status = 'WAITING' AND f.wait_kind = 'WaitEvent' LIMIT 1`,
+              AND (e.target_fiber_id IS NULL OR e.target_fiber_id = f.fiber_id)
+            WHERE f.execution_id = ? AND f.fiber_id != 'root' AND f.status = 'WAITING' AND f.wait_kind = 'WaitEvent' AND f.wait_event_token_hash IS NULL LIMIT 1`,
           [activeGen, executionId],
         ),
     );
@@ -4434,6 +5212,55 @@ export class PremierCellRuntime {
       if (r?.parked && r.wakeAtMs != null) min = min === null ? r.wakeAtMs : Math.min(min, r.wakeAtMs);
     }
     return min;
+  }
+
+  /** In the domain transaction, preserve the exact CDE result before any asynchronous upload.
+   * STAGED stores the byte count in result_cde and the bytes in rows below the DO SQLite row limit. */
+  #journalMutationResult(where: unknown[], generation: number, bytes: Uint8Array, stage: boolean): void {
+    this.storage.run(
+      `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, generation)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+      [where[0], where[1], where[2], `idem:${String(where[2])}`, stage ? "STAGED" : "COMPLETED", stage ? encodeSafe(bytes.byteLength) : bytes, generation],
+    );
+    if (!stage) return;
+    const partSize = 512 * 1024;
+    for (let offset = 0; offset < bytes.byteLength; offset += partSize) {
+      this.storage.run(
+        `INSERT INTO _premier_mutation_chunks (execution_id, fiber_id, step_key, part, data) VALUES (?, ?, ?, ?, ?)`,
+        [where[0], where[1], where[2], offset / partSize, bytes.subarray(offset, offset + partSize)],
+      );
+    }
+  }
+
+  /** Replace the staging rows with the durable pointer in the caller's transaction. */
+  #finishMutationSpill(where: unknown[], result: Uint8Array): void {
+    this.storage.run(
+      `UPDATE _premier_steps SET status = 'COMPLETED', result_cde = ?
+       WHERE execution_id = ? AND fiber_id = ? AND step_key = ? AND status = 'STAGED'`,
+      [result, where[0], where[1], where[2]],
+    );
+    this.storage.run(`DELETE FROM _premier_mutation_chunks WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
+  }
+
+  #readMutationChunks(where: unknown[], size: number): Uint8Array {
+    if (!Number.isSafeInteger(size) || size < 4 || size > this.#effectiveMaxSpillBytes()) {
+      throw coded("PREMIER_E_MUTATION_RESULT_INVALID", "Invalid staged mutation result length");
+    }
+    const parts = this.storage.all(
+      `SELECT part, data FROM _premier_mutation_chunks WHERE execution_id = ? AND fiber_id = ? AND step_key = ? ORDER BY part`,
+      where,
+    );
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const data = part.data instanceof Uint8Array ? part.data : new Uint8Array(part.data as ArrayBuffer);
+      if (part.part !== i || data.byteLength > size - offset) break;
+      bytes.set(data, offset);
+      offset += data.byteLength;
+    }
+    if (offset !== size) throw coded("PREMIER_E_MUTATION_RESULT_INVALID", "Incomplete staged mutation result");
+    return bytes;
   }
 
   async #handleSuspendOp(
@@ -4544,7 +5371,7 @@ export class PremierCellRuntime {
       if (fiberId !== "root") {
         // ADR-0014: durable child fiber waitEvent inside all/allSettled/race/any/map.
         const existing = this.storage.get(
-          `SELECT status, wake_at_ms, slots_cde, unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
+          `SELECT status, wake_at_ms, slots_cde, unwind_cde, wait_event_token_hash FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
           [executionId, fiberId],
         );
         if (existing?.status === "COMPLETED") {
@@ -4559,27 +5386,29 @@ export class PremierCellRuntime {
         if (branchAbortSignal?.aborted) {
           return { parked: false, threw: true, error: new Error("Cancelled") };
         }
-        // P0-3 + P1-A: take the event AND store its exact payload + event_seq (in rng_seq) atomically in one transaction.
+        // P0-3 + P1-A + P0-1A: take ONLY an event allowed for this fiber (and NEVER while capability-locked!)
         let taken: { eventSeq: number; payload: unknown } | null = null;
         let rawVal: Uint8Array | null = null;
-        this.storage.transactionSync(() => {
-          if (branchAbortSignal?.aborted) return;
-          taken = this.#takeEvent(executionId, eventName, activeGen);
-          if (!taken) return;
-          rawVal = this.#encFor(executionId, taken.payload, `waitEvent("${eventName}")`);
-          if (existing) {
-            this.storage.run(
-              `UPDATE _premier_fibers SET status = 'COMPLETED', rng_seq = ?, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = ?`,
-              [taken.eventSeq, rawVal, executionId, fiberId],
-            );
-          } else {
-            this.storage.run(
-              `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wait_event, wake_at_ms, slots_cde)
-               VALUES (?, ?, 'root', 'COMPLETED', 0, 0, ?, 1, 'WaitEvent', ?, ?, NULL, ?)`,
-              [fiberId, executionId, taken.eventSeq, payload.label ?? eventName, eventName, rawVal],
-            );
-          }
-        });
+        if (existing?.wait_event_token_hash == null) {
+          this.storage.transactionSync(() => {
+            if (branchAbortSignal?.aborted) return;
+            taken = this.#takeEvent(executionId, eventName, activeGen, fiberId);
+            if (!taken) return;
+            rawVal = this.#encFor(executionId, taken.payload, `waitEvent("${eventName}")`);
+            if (existing) {
+              this.storage.run(
+                `UPDATE _premier_fibers SET status = 'COMPLETED', rng_seq = ?, wake_at_ms = NULL, wait_event_token_hash = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = ?`,
+                [taken.eventSeq, rawVal, executionId, fiberId],
+              );
+            } else {
+              this.storage.run(
+                `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wait_event, wake_at_ms, slots_cde)
+                 VALUES (?, ?, 'root', 'COMPLETED', 0, 0, ?, 1, 'WaitEvent', ?, ?, NULL, ?)`,
+                [fiberId, executionId, taken.eventSeq, payload.label ?? eventName, eventName, rawVal],
+              );
+            }
+          });
+        }
         if (taken) {
           if (rawVal && this.blobStore && (rawVal as Uint8Array).byteLength > this.spilloverThresholdBytes) {
             const spilled = await this.#spill(executionId, rawVal);
@@ -4601,7 +5430,7 @@ export class PremierCellRuntime {
             };
             this.storage.transactionSync(() => {
               this.storage.run(
-                `UPDATE _premier_fibers SET status = 'FAILED', wake_at_ms = NULL, unwind_cde = ? WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING'`,
+                `UPDATE _premier_fibers SET status = 'FAILED', wake_at_ms = NULL, wait_event_token_hash = NULL, unwind_cde = ? WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING'`,
                 [encodeSafe(recorded), executionId, fiberId],
               );
             });
@@ -4647,7 +5476,7 @@ export class PremierCellRuntime {
           return;
         }
         this.storage.run(
-          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'WaitEvent', wait_label = ?, wait_event = ?, wake_at_ms = ?, pending_comp = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'WaitEvent', wait_label = ?, wait_event = ?, wake_at_ms = ?, wait_event_token_hash = NULL, pending_comp = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
           [frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label, payload.eventName, wakeAt, compEncoded, slotsBlob, executionId],
         );
       });
@@ -4832,76 +5661,57 @@ export class PremierCellRuntime {
         }
       }
       const where = [executionId, fiberId, stepKey];
-      // The root fiber commits the effect together with its frame checkpoint. A frame too large for its row commits
-      // the effect with a step row instead (see `#turn`), which this finds if the turn was cut off before the frame.
-      if (fiberId === "root") {
-        const done = this.storage.get(`SELECT status, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
-        if (done) {
-          if (done.status === "COMPLETED" && done.result_cde != null) {
-            return { parked: false, value: await this.#load(executionId, done.result_cde as ArrayLike<number>) };
-          }
-          if (done.status === "FAILED" && done.error_cde != null) {
-            return { parked: false, threw: true, error: thrown(decodeSafe(done.error_cde as ArrayLike<number>) as RecordedError) };
-          }
+      const done = this.storage.get(`SELECT status, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
+      let resBlob: Uint8Array;
+      if (done) {
+        if (done.status === "COMPLETED" && done.result_cde != null) {
+          return { parked: false, value: await this.#load(executionId, done.result_cde as ArrayLike<number>) };
         }
+        if (done.status === "FAILED" && done.error_cde != null) {
+          return { parked: false, threw: true, error: thrown(decodeSafe(done.error_cde as ArrayLike<number>) as RecordedError) };
+        }
+        // Pre-migration COMPLETED/NULL rows have already applied their SQL but lost the result.
+        // Repeating that mutation would duplicate the effect.
+        if (done.status !== "STAGED" || done.result_cde == null) {
+          return { parked: false, threw: true, error: coded("PREMIER_E_MUTATION_RESULT_MISSING", `Cannot recover committed mutation "${String(payload.label)}"`) };
+        }
+        resBlob = this.#readMutationChunks(where, Number(decodeSafe(done.result_cde as ArrayLike<number>)));
+      } else if (fiberId === "root") {
+        // Commit the domain effect with the frame, or stage its result if the frame needs R2.
         return { parked: false, inTx: apply, stepWhere: where };
-      }
-      // A branch has no checkpoint until the whole group settles, so its effect commits with a row that says it
-      // happened and what it returned: entering the group again after a crash reads the row and applies nothing.
-      try {
-        const existingMut = this.storage.get(`SELECT status, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
-        if (existingMut) {
-          if (existingMut.status === "COMPLETED" && existingMut.result_cde != null) {
-            return { parked: false, value: await this.#load(executionId, existingMut.result_cde as ArrayLike<number>) };
-          }
-          if (existingMut.status === "FAILED" && existingMut.error_cde != null) {
-            return { parked: false, threw: true, error: thrown(decodeSafe(existingMut.error_cde as ArrayLike<number>) as RecordedError) };
-          }
-        }
-        let resBlob: Uint8Array | undefined;
-        let needsSpill = false;
-        this.storage.transactionSync(() => {
-          const done = this.storage.get(`SELECT result_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ? AND status = 'COMPLETED'`, where);
-          if (done && done.result_cde != null) {
-            resBlob = new Uint8Array(done.result_cde as ArrayLike<number>);
-            return;
-          }
-          const res = apply();
-          resBlob = this.#encFor(executionId, res, `ctx.${kind}("${String(payload.label)}")`);
-          const inlineVal = !this.blobStore || resBlob.byteLength <= this.spilloverThresholdBytes ? resBlob : null;
-          if (!inlineVal) needsSpill = true;
-          this.storage.run(
-            `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, generation) VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?, ?)`,
-            [where[0], where[1], where[2], `idem:${stepKey}`, inlineVal, activeGen],
-          );
-        });
-        if (needsSpill && resBlob) {
-          if (!this.#genLive(executionId, activeGen)) {
-            return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.${kind}("${String(payload.label)}") finished after its generation ended`) };
-          }
-          const spilled = await this.#spill(executionId, resBlob);
-          if (this.#genLive(executionId, activeGen)) {
-            this.storage.run(
-              `UPDATE _premier_steps SET result_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
-              [spilled, where[0], where[1], where[2]],
-            );
-          }
-          return { parked: false, value: this.#dec(resBlob) };
-        }
-        return { parked: false, value: await this.#load(executionId, resBlob!) };
-      } catch (err) {
-        if (isTransientStorageError(err)) throw err;
-        if (isIntentionalDomainRollback(err)) {
-          const errBlob = encodeSafe(recordableError(err, (s) => this.#scrub(s)));
-          this.storage.transactionSync(() => {
-            this.storage.run(
-              `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation) VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
-              [where[0], where[1], where[2], `idem:${stepKey}`, errBlob, activeGen],
-            );
+      } else {
+        // Child fibers need a durable result until the entire group has settled.
+        try {
+          resBlob = this.storage.transactionSync(() => {
+            const bytes = this.#encFor(executionId, apply(), `ctx.${kind}("${String(payload.label)}")`);
+            this.#journalMutationResult(where, activeGen, bytes, Boolean(this.blobStore) && bytes.byteLength > this.spilloverThresholdBytes);
+            return bytes;
           });
+        } catch (err) {
+          if (isFatalTurnAbort(err) || isTransientStorageError(err)) throw err;
+          if (isIntentionalDomainRollback(err)) {
+            const errBlob = encodeSafe(recordableError(err, (s) => this.#scrub(s)));
+            this.storage.transactionSync(() => {
+              this.storage.run(
+                `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation) VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
+                [where[0], where[1], where[2], `idem:${stepKey}`, errBlob, activeGen],
+              );
+            });
+          }
+          return { parked: false, threw: true, error: err };
         }
-        return { parked: false, threw: true, error: err };
+        if (!this.blobStore || resBlob.byteLength <= this.spilloverThresholdBytes) {
+          return { parked: false, value: await this.#load(executionId, resBlob) };
+        }
       }
+
+      // The SQL already committed. Upload errors must retry the turn, never become a domain rollback.
+      const spilled = await this.#spill(executionId, resBlob, fiberId === "root");
+      if (!this.#genLive(executionId, activeGen)) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.${kind}("${String(payload.label)}") finished after its generation ended`) };
+      }
+      this.storage.transactionSync(() => this.#finishMutationSpill(where, spilled));
+      return { parked: false, value: this.#dec(resBlob) };
     }
 
     if (kind === "continueAsNew") {
@@ -5168,7 +5978,15 @@ export class PremierCellRuntime {
         return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `durableGenerate("${label}") finished after its generation ended; nothing was recorded`) };
       }
       this.storage.transactionSync(() => {
-        this.storage.run(`UPDATE _premier_ai_ledger SET status = ?, settled_nanos = ? WHERE entry_id = ?`, [ledgerStatus, rtIdxBigIntToString(settledNanos), entryId]);
+        const settled = this.storage.get(
+          `UPDATE _premier_ai_ledger SET status = ?, settled_nanos = ?
+           WHERE entry_id = ? AND status = 'RESERVED' RETURNING entry_id`,
+          [ledgerStatus, rtIdxBigIntToString(settledNanos), entryId],
+        );
+        // A replay prefix did not dispatch a provider request. Unpriced calls reserve budget only.
+        if (settled && ledgerStatus === "SETTLED" && dispatched && !interceptedFromPrefix) {
+          this.#metering?.recordAiSettlementInTx(settledNanos);
+        }
         this.storage.run(
           `UPDATE _premier_steps SET status = ?, result_cde = ?, error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
           [failure ? "FAILED" : "COMPLETED", storedOut, failure ? encodeSafe(failure) : null, where[0], where[1], where[2]],
@@ -5311,6 +6129,7 @@ export class PremierCellRuntime {
       let failure: unknown;
       let res: unknown;
       let encodedRes: Uint8Array | undefined;
+      let storedRes: Uint8Array | undefined;
       let ran = false;
       while (true) {
         attempt++;
@@ -5510,17 +6329,26 @@ export class PremierCellRuntime {
             ? Object.assign(new Error(`step "${label}" returned a value that cannot be checkpointed: ${err.message}`), { name: "CdeError", code: err.code })
             : err;
         }
+        if (encodedRes) {
+          // Never upload for a detached loser from a superseded generation.
+          if (fiberId !== "root" && !this.#genLive(executionId, activeGen)) {
+            activeSecrets.clear();
+            return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.step("${label}") finished after its generation ended; nothing was recorded`) };
+          }
+          try {
+            storedRes = await this.#spill(executionId, encodedRes);
+          } catch (err) {
+            // A deterministic budget rejection after the effect ran owes the same undo as an
+            // unencodable result. Transient storage failures still use the normal turn retry.
+            if (codeOf(err) !== "PREMIER_E_CIRCUIT_BREAKER_SPILL") throw err;
+            failure = err;
+            encodedRes = undefined;
+          }
+        }
         this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: encodedRes ? "ok" : "error", ...(encodedRes ? {} : errInfo(recordableError(failure, makeScrubber(activeSecrets)))) });
         break;
       }
 
-      // Check generation BEFORE spilling so a detached race loser from a dead/superseded generation never writes to R2.
-      if (fiberId !== "root" && !this.#genLive(executionId, activeGen)) {
-        activeSecrets.clear();
-        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.step("${label}") finished after its generation ended; nothing was recorded`) };
-      }
-      // Written before the final generation check, so nothing awaits between that check and the commit.
-      const storedRes = encodedRes && (await this.#spill(executionId, encodedRes));
       // A branch that outlived its run (a race loser after continueAsNew or a prune) writes nothing into a newer generation.
       if (fiberId !== "root" && !this.#genLive(executionId, activeGen)) {
         activeSecrets.clear();
@@ -5548,6 +6376,9 @@ export class PremierCellRuntime {
           if (fiberId !== "root") this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`, [executionId, fiberId]);
         });
         if (needsComp && branchComps) rtIdxPush(branchComps, stepKey);
+        if (ran && recorded.code === "PREMIER_E_CIRCUIT_BREAKER_SPILL") {
+          this.#emit("dead_letter", executionId, { reason: "circuit_breaker_spill", code: recorded.code, error: recorded });
+        }
         if (this.#replayRecorder || this.#capabilityInterceptor instanceof ReplayInterceptor) {
           const commitStepNum = Number(
             this.storage.get(`SELECT total_steps FROM _premier_executions WHERE execution_id = ?`, [executionId])?.total_steps ?? frame.$pc,

@@ -9,6 +9,8 @@ Premier compiles `async` TypeScript workflows into resumable state machines back
 
 If a later step fails, registered `compensate` handlers unwind finished steps in reverse order. Runs on Cloudflare Durable Objects via `DoStorageAdapter` and locally in Node on `node:sqlite`.
 
+An external provider can accept a request just before the cell crashes. Pass the step's idempotency key to that provider so a retry returns the same receipt. The [migration guide](/docs/migrating-a-job/) walks through this failure and the restart test.
+
 ## The problem it addresses
 
 A flow that spans several API calls and a multi-day wait usually ends up as a status column, a cron job and hand-written cleanup code. With Premier the same flow is one function:

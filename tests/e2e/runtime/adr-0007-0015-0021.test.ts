@@ -759,4 +759,3 @@ test("Adversarial regressions: P0 #1 large compressed return, P0 #2 cyclic pendi
   const hSpillTry = await rtSpillTry.start(spillTryMod.SpillTry, {});
   assert.deepEqual(await hSpillTry.result(), { caught: "PREMIER_E_CIRCUIT_BREAKER_SPILL" });
 });
-

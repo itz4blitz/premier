@@ -4,13 +4,13 @@ description: Core terms used across Premier's compiler, runtime, and storage mod
 ---
 
 - **Cell:** One Cloudflare Durable Object made by `createPremierCellClass`. It has its own SQLite database and one alarm, and can hold many executions. See [How it works](/docs/architecture).
-- **Channel:** A named stream of messages over WebSockets. *Partly implemented:* the cell class has `acceptChannelSocket` and `publishChannel` helpers, but no route serves them and the client has no channel API. See [WebSocket channels](/docs/primitives#websocket-channels-helpers-only).
+- **Channel** carries named messages over WebSockets. Clients can use `ActorSocketPool` from `@premierdev/client/channel` to share connections across subscriptions. See [WebSocket channels](/docs/primitives#websocket-channels-and-streams).
 - **Checkpoint:** A point in a workflow where its state is stored: every `await` of a `ctx` operation. Also the stored state itself.
 - **Compensation (`compensate`):** A function attached to a step that undoes it. Compensations of finished steps run newest first when the workflow fails or is cancelled. See [Undo and rollback](/docs/sagas).
 - **`continueAsNew`:** Ends a run and starts the same workflow again with a new input and an empty frame. See [Workflows](/docs/workflows).
 - **Execution:** One run of a workflow, identified by the `executionId` you chose. Its status is `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`.
 - **Frame:** What is stored at a checkpoint: a program counter and the variables that are still live.
-- **`Premier-CDE` (`@premierdev/cde`):** The deterministic CBOR codec used for everything the runtime stores. See [The codec](/docs/primitives#the-codec-premiercde).
+- **`Premier-CDE` (`@premierdev/cde`):** The deterministic CBOR codec used for everything the runtime stores. See [The codec](/docs/primitives#the-codec-premierdevcde).
 - **Replay hash:** A hash of a compiled workflow's checkpoint layout. Two builds with the same hash can resume each other's executions. See [Deploy](/docs/deploy).
 - **`SealedRef`:** A signed token made by `sealRef`. Its payload is readable; it is signed, not encrypted. See [Secrets and security](/docs/security).
 - **`SecretRef` (`ctx.secret`):** A reference to a secret by name. Safe to keep across a wait. The value is read inside a step with `secret(ref)`.

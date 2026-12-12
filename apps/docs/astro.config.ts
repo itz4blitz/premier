@@ -66,6 +66,7 @@ export default defineConfig({
             { label: "What is Premier?", slug: "docs/what-is-premier" },
             { label: "Why Premier?", slug: "docs/why-premier" },
             { label: "Quickstart", slug: "docs/quickstart" },
+            { label: "Migrate a job", slug: "docs/migrating-a-job" },
             { label: "Where Does It Run?", slug: "docs/where-it-runs" },
           ],
         },

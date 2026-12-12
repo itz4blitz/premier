@@ -2,7 +2,13 @@
 
 The premier command: check, compile and inspect durable workflows with the native Premier compiler.
 
-Run `premier --help` for the commands: `check`, `compile`, `inspect` (with `--diff`), `lock-verify` and `lsp`.
+Run `premier --help` for all commands and options. Use `check`, `compile` and `inspect --diff` on individual workflows.
+
+In a [scaffolded project](https://premier.dev/docs/quickstart), `premier build` reads `premier.config.ts` and writes workflow modules and Cloudflare config under `.premier/generated/`. Run `premier doctor --json` for the project's health report.
+
+Use `lock-gen`, `lock-verify`, `lock-diff` and `lock-fix` to generate, verify, compare and reformat contract snapshots.
+
+Set `typeOracle.strictLocks` to verify the current `types.lock` against every configured cell entry on build and during `doctor`. Generate it from the project root. An optional `typeOracle.previousLock` points to a separately retained deployed lock and enables upgrade, database and security checks. Review [deploy safety](../../apps/docs/src/content/docs/docs/deploy.mdx) before upgrading a live workflow.
 
 `premier lsp` runs the Premier language server over stdin and stdout; point your editor's LSP client at it.
 

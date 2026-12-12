@@ -12,6 +12,8 @@ import {
   type CreatePremierMcpHandlerOptions,
 } from "./mcp.ts";
 import type { CapabilityInterceptor, ReplayRecorder } from "./replay.ts";
+import type { TenantKeyRegistryClient } from "./dr.ts";
+import { TenantMeteringEngine, type TenantMeteringEngineOptions } from "./metering.ts";
 import { createPremierStreamHandler, type PremierStreamHandlerOptions } from "./stream.ts";
 import {
   createR2BlobStore,
@@ -99,6 +101,17 @@ type KeyRingOption = KeyRing | ((env: Record<string, unknown>) => KeyRing | unde
 const refuse = (status: number, code: string, message: string): Response =>
   new Response(JSON.stringify({ error: { code, message } }), { status, headers: { "content-type": "application/json" } });
 
+function operationalRefusal(err: unknown): Response {
+  const code = (err as { code?: string })?.code;
+  switch (code) {
+    case "PREMIER_E_TENANT_SHREDDED": return refuse(410, code, "Cell is no longer available");
+    case "PREMIER_E_RESTORED_PAUSED": return refuse(503, code, "Cell is paused pending restore reconciliation");
+    case "PREMIER_E_KEY_REGISTRY_UNAVAILABLE": return refuse(503, code, "Tenant registry verification unavailable");
+    case "PREMIER_E_TENANT_MISMATCH": return refuse(403, code, "Cell tenant mismatch");
+    default: return refuse(503, "PREMIER_E_UNAVAILABLE", "Cell is not operational");
+  }
+}
+
 const TRUSTED_RPC_ERR = Symbol("premier.trustedRpcError");
 const rpcError = (code: string, message: string): Error => Object.assign(new Error(message), { code, [TRUSTED_RPC_ERR]: true });
 const isTrustedPremierError = (err: unknown): boolean =>
@@ -139,7 +152,7 @@ async function readCapped(request: Request, max: number): Promise<Uint8Array<Arr
  */
 async function readRpcBody(
   request: Request,
-  auth: { keyRing: KeyRing | undefined; cellId: string | undefined; nowMs: number; checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean } | null,
+  auth: { keyRing: KeyRing | undefined; cellId: string | undefined; nowMs: number; checkAndRecordNonce: (nonce: string, expiresAtMs: number) => boolean | Promise<boolean> } | null,
   maxBytes: number,
 ): Promise<{ body: Uint8Array<ArrayBuffer>; kid?: string } | Response> {
   const tooLarge = (): Response => refuse(413, "PREMIER_E_RPC_BODY_TOO_LARGE", `The RPC request body is larger than ${maxBytes} bytes`);
@@ -160,6 +173,7 @@ async function readRpcBody(
   let body: Uint8Array<ArrayBuffer> | null | undefined;
   let typeRefused: Response | null = null;
   let verdict: Awaited<ReturnType<typeof verifyRpcRequest>>;
+  let authenticated = false;
   try {
     verdict = await verifyRpcRequest({
       headers: request.headers,
@@ -175,9 +189,14 @@ async function readRpcBody(
       keyRing: auth.keyRing,
       cellId: auth.cellId,
       nowMs: auth.nowMs,
-      checkAndRecordNonce: auth.checkAndRecordNonce,
+      checkAndRecordNonce: (nonce, expiry) => {
+        authenticated = true;
+        return auth.checkAndRecordNonce(nonce, expiry);
+      },
     });
-  } catch {
+  } catch (err) {
+    // Storage and registry refusals after signature verification are not authentication errors.
+    if (authenticated) return operationalRefusal(err);
     verdict = { ok: false, code: "PREMIER_E_RPC_AUTH", message: "The RPC request could not be verified" };
   }
   if (typeRefused) return typeRefused;
@@ -200,8 +219,20 @@ function assertSafeArgs(method: string, args: unknown): void {
   }
 }
 
-/** Built-in methods refuse with these before they change anything, so such a failure is not remembered under an idempotency key. */
-const REFUSED_BEFORE_ANY_EFFECT = new Set(["PREMIER_E_RPC_ARGS", "PREMIER_E_RPC_METHOD", "PREMIER_E_UNKNOWN_WORKFLOW", "PREMIER_E_EXECUTION_EXISTS", "PREMIER_E_EXECUTION_NOT_FOUND"]);
+/** Refusals thrown before any side effect occurs, so such a failure is NEVER remembered under an idempotency key. */
+const REFUSED_BEFORE_ANY_EFFECT = new Set([
+  "PREMIER_E_RPC_ARGS",
+  "PREMIER_E_RPC_METHOD",
+  "PREMIER_E_UNKNOWN_WORKFLOW",
+  "PREMIER_E_EXECUTION_EXISTS",
+  "PREMIER_E_EXECUTION_NOT_FOUND",
+  "PREMIER_E_RESTORED_PAUSED",
+  "PREMIER_E_TENANT_SHREDDED",
+  "PREMIER_E_KEY_REGISTRY_UNAVAILABLE",
+  "PREMIER_E_EVENT_CAP_REQUIRED",
+  "PREMIER_E_EVENT_CAP_INVALID",
+  "FENCING_TOKEN_STALE",
+]);
 
 type RpcOutcome = Omit<RpcBatchResult, "id"> & { trusted?: boolean };
 
@@ -436,6 +467,8 @@ export interface PremierCellClassOptions {
   lifecycleEvents?: "failures" | "all";
   /** Dispatcher for co-transactional `_premier_outbox` rows pumped on `alarm()` (ADR-0010 §2.3). */
   outboxDispatcher?: OutboxDispatcher;
+  /** Enable durable usage events in the cell outbox. Storage and billing identity always come from this cell. */
+  metering?: Omit<TenantMeteringEngineOptions, "storage" | "tenantId" | "cellId" | "jurisdiction" | "now">;
   /** Optional factory building an `outboxDispatcher` from the Cloudflare DO `env` bindings. */
   createOutboxDispatcher?: (env: Record<string, unknown>) => OutboxDispatcher | undefined;
   /** Pure forward frame upgrade lenses (`premier.upgrade`, ADR-0008 §2.2). */
@@ -484,6 +517,12 @@ export interface PremierCellClassOptions {
   createDrizzleDb?: (storage: DoStorageAdapter) => DrizzleLikeDb;
   /** Immutable host tenant ID injected into repository contexts (defaults to cell DO id). */
   tenantId?: string | ((cellId: string) => string);
+  /** Regional registry outside the cell's own restore domain. Required on every cold start when configured. */
+  tenantKeyRegistry?: TenantKeyRegistryClient | ((env: Record<string, unknown>, cell: {
+    tenantId: string; cellId: string; jurisdiction: Jurisdiction;
+  }) => TenantKeyRegistryClient);
+  /** Deadline per registry read or restore acknowledgement during cold boot. Defaults to 5000 ms. */
+  registryTimeoutMs?: number;
 }
 
 const FORBIDDEN_PIPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -618,6 +657,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     /** Values scrubbed from error messages sent to callers: the RPC keys and the workflow secrets. */
     readonly #scrub: string[];
     #runtime: PremierCellRuntime | undefined;
+    #boot?: Promise<void>;
     #alarms: SingleAlarmMultiplexer | undefined;
     #channels: PremierChannelHub | undefined;
     #streamHandler: ReturnType<typeof createPremierStreamHandler> | undefined;
@@ -662,10 +702,17 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       // must not be able to make one. One that has a schema is a cold start, and its alarm is synced from storage now.
       if (this.#storage.kv.get(SCHEMA_WATERMARK_KEY) !== undefined) {
         void this.runtime;
-        // The schema and the alarm are set synchronously above; only the platform's alarm write is still pending.
+        // Hold incoming work during verification. A transient registry error leaves the next arrival free to retry.
         void state
-          .blockConcurrencyWhile?.(async () => this.runtime.flushAlarms?.())
-          .catch((err) => console.error("Premier cell constructor alarm flush failed", err));
+          .blockConcurrencyWhile?.(async () => {
+            try {
+              await this.#verifyBoot();
+            } catch {
+              return; // #verifyBoot cleared the failed attempt. The runtime still refuses all work.
+            }
+            await this.runtime.flushAlarms?.();
+          })
+          .catch(() => console.error("Premier cell constructor alarm flush failed"));
       }
 
       // Configure Hibernatable WebSocket auto-response so ping/pong keepalives NEVER wake the DO ($0 CPU, ADR-0019 §1.1)!
@@ -674,6 +721,31 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         const PairCtor = (globalThis as { WebSocketRequestResponsePair?: new (req: string, res: string) => unknown }).WebSocketRequestResponsePair;
         const [reqMsg, resMsg] = opts.channels ? ['{"t":"ping"}', '{"t":"pong"}'] : ["ping", "pong"];
         state.setWebSocketAutoResponse(PairCtor ? new PairCtor(reqMsg, resMsg) : { request: reqMsg, response: resMsg });
+      }
+    }
+
+    // Keep only a successful verification for this instance. Do not retain the registry's key material.
+    async #verifyBoot(): Promise<void> {
+      if (!opts.tenantKeyRegistry) return;
+      if (!this.#boot) {
+        const runtime = this.runtime;
+        this.#boot = runtime.coldBootSync().then(() => {
+          if (runtime.isOperational()) runtime.syncAlarm();
+        }).catch((err: unknown) => {
+          this.#boot = undefined;
+          throw err;
+        });
+      }
+      await this.#boot;
+    }
+
+    async #checkOperational(): Promise<Response | null> {
+      try {
+        await this.#verifyBoot();
+        this.runtime.assertOperational();
+        return null;
+      } catch (err) {
+        return operationalRefusal(err);
       }
     }
 
@@ -700,6 +772,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 
     /** Cloudflare Hibernatable WebSockets `webSocketMessage` wake handler. */
     async webSocketMessage(ws: ChannelWebSocketLike, message: string | ArrayBuffer | Uint8Array): Promise<void> {
+      await this.#verifyBoot();
+      this.runtime.assertOperational();
       await this.channels.handleMessage(ws, message);
     }
 
@@ -776,6 +850,12 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 
         const outboxDispatcher = opts.outboxDispatcher ?? opts.createOutboxDispatcher?.(this.env);
         const tenantId = typeof opts.tenantId === "function" ? opts.tenantId(cellId) : opts.tenantId ?? cellId;
+        const tenantKeyRegistry = typeof opts.tenantKeyRegistry === "function"
+          ? opts.tenantKeyRegistry(this.env, { tenantId, cellId, jurisdiction })
+          : opts.tenantKeyRegistry;
+        if (opts.tenantKeyRegistry && !tenantKeyRegistry) {
+          throw Object.assign(new Error("Missing tenant registry binding"), { code: "PREMIER_E_KEY_REGISTRY_UNAVAILABLE" });
+        }
         // Defense-in-depth (ADR-0017): separate read-only and read-write SQL-sandboxed storage adapters for Drizzle!
         const drizzleDb = opts.createDrizzleDb ? opts.createDrizzleDb(createGuardedDrizzleStorage(this.#storage, "write")) : undefined;
         const drizzleReadDb = opts.createDrizzleDb ? opts.createDrizzleDb(createGuardedDrizzleStorage(this.#storage, "read")) : undefined;
@@ -797,6 +877,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           pitrSafeMode: opts.pitrSafeMode,
           doId: cellId,
           tenantId,
+          tenantKeyRegistry,
+          registryTimeoutMs: opts.registryTimeoutMs,
           jurisdiction,
           memoryLeaseTable: opts.memoryLeaseTable,
           maxExecutionSteps: opts.maxExecutionSteps,
@@ -808,6 +890,14 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           lifecycleEvents: opts.lifecycleEvents,
           retentionMs: opts.retentionMs ?? DEFAULT_RETENTION_MS,
           outboxDispatcher,
+          metering: opts.metering ? new TenantMeteringEngine({
+            ...opts.metering,
+            storage: this.#storage,
+            tenantId,
+            cellId,
+            jurisdiction,
+            now: () => this.#clock.now(),
+          }) : undefined,
           upgradeLenses: opts.upgradeLenses,
           migrations: opts.migrations,
           repositories: opts.repositories,
@@ -820,8 +910,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         if (opts.channels && !this.#channels) {
           void this.channels;
         }
-        // A cold start: the alarm is whatever storage says is pending, including a turn the eviction cut off.
-        this.#runtime.syncAlarm();
+        // A cold start: sync the alarm ONLY when operational (quarantined RESTORED_PAUSED / SHREDDED cells must construct cleanly without arming alarms).
+        if (this.#runtime.isOperational()) this.#runtime.syncAlarm();
       }
       return this.#runtime;
     }
@@ -838,6 +928,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       afterSeq?: number,
       limit = 1000,
     ): void {
+      this.runtime.assertOperational();
       const meta = { ...attachment, channelName };
       const encodedLen = new TextEncoder().encode(JSON.stringify(meta)).byteLength;
       if (encodedLen > MAX_WS_ATTACHMENT_BYTES) {
@@ -865,6 +956,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 
     /** Publish a durable sequenced message to a channel (persisted in SQLite + fanned out to hibernated sockets). */
     publishChannel(channelName: string, payload: unknown): number {
+      this.runtime.assertOperational();
       const now = this.runtime.clock.now();
       const blob = cdeEncode(payload, "STORAGE_LOCAL");
       toJson(payload); // a payload that cannot be fanned out must not be committed: it would break every later replay
@@ -890,6 +982,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     }
 
     async alarm(): Promise<void> {
+      await this.#verifyBoot();
+      this.runtime.assertOperational();
       const now = this.runtime.clock.now();
       if (opts.onTimer) {
         await this.alarms.drainDueAsync(now, (timer) => opts.onTimer!(timer, this.runtime));
@@ -921,6 +1015,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       const url = new URL(request.url);
       // Stateless Tier-2 streaming route: `/__premier/stream` & `/__premier/stream/*` (ADR-0019 §1.2)
       if (opts.streams && (url.pathname === "/__premier/stream" || url.pathname.startsWith("/__premier/stream/"))) {
+        const refused = await this.#checkOperational();
+        if (refused) return refused;
         if (!this.#streamHandler) this.#streamHandler = createPremierStreamHandler(opts.streams);
         return this.#streamHandler.fetch(request);
       }
@@ -942,12 +1038,16 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
             normPath === wellKnownScoped ||
             (normPath === "/.well-known/oauth-protected-resource" && i === 0)
           ) {
+            const refused = await this.#checkOperational();
+            if (refused) return refused;
             return entry.handler.fetch(request);
           }
         }
       }
       // Hibernatable WS channel ticket endpoint: `POST /__premier/ch-ticket` (Zero-JWT-in-URL, ADR-0019 §1.1)
       if (url.pathname.endsWith("/__premier/ch-ticket") && request.method === "POST") {
+        const opErr = await this.#checkOperational();
+        if (opErr) return opErr;
         if (!opts.channels?.authenticate) {
           return refuse(403, "PREMIER_E_CHANNEL_AUTH_REQUIRED", "Channel authentication is not configured");
         }
@@ -977,6 +1077,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       }
       // Dual-Gate immediate session revocation endpoint: `POST /__premier/ch-revoke` (ADR-0019 §1.1)
       if (url.pathname.endsWith("/__premier/ch-revoke") && request.method === "POST") {
+        const opErr = await this.#checkOperational();
+        if (opErr) return opErr;
         if (!opts.channels?.authenticate) {
           return refuse(403, "PREMIER_E_CHANNEL_AUTH_REQUIRED", "Channel authentication is not configured");
         }
@@ -1019,6 +1121,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       // Hibernatable WS channel upgrade: `GET /__premier/ch/<actorKind>/<actorId>?v=2&codec=json|cde`
       const chMatch = /\/__premier\/ch\/([^/]+)\/([^/]+)$/.exec(url.pathname);
       if (chMatch && request.method === "GET") {
+        const opErr = await this.#checkOperational();
+        if (opErr) return opErr;
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
           return new Response("Expected WebSocket upgrade", { status: 426 });
         }
@@ -1081,29 +1185,40 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 
     async #serveRpc(request: Request, traceparent: string): Promise<Response> {
       const cellId = this.state.id?.name ?? this.state.id?.toString();
-      const read = await readRpcBody(
-        request,
-        opts.dangerouslyAllowUnauthenticatedRpc
-          ? null
-          : {
-              keyRing: this.#rpcKeyRing,
-              // The signature must name this Durable Object itself, never a header the caller chose.
-              cellId,
-              nowMs: this.#clock.now(),
-              // Reached only with a valid signature, so this is where an authenticated request first touches storage.
-              checkAndRecordNonce: (nonce, expiresAtMs) => {
-                const storage = this.runtime.storage;
-                return storage.transactionSync(() => {
-                  storage.run(`DELETE FROM _premier_rpc_nonces WHERE expires_at_ms < ?`, [this.#clock.now()]);
-                  if (storage.get(`SELECT 1 AS ok FROM _premier_rpc_nonces WHERE nonce = ?`, [nonce])) return false;
-                  storage.run(`INSERT INTO _premier_rpc_nonces (nonce, expires_at_ms) VALUES (?, ?)`, [nonce, expiresAtMs]);
-                  return true;
-                });
+      let read: Awaited<ReturnType<typeof readRpcBody>>;
+      try {
+        read = await readRpcBody(
+          request,
+          opts.dangerouslyAllowUnauthenticatedRpc
+            ? null
+            : {
+                keyRing: this.#rpcKeyRing,
+                // The signature must name this Durable Object itself, never a header the caller chose.
+                cellId,
+                nowMs: this.#clock.now(),
+                // Reached only with a valid signature, so this is where an authenticated request first touches storage.
+                checkAndRecordNonce: async (nonce, expiresAtMs) => {
+                  await this.#verifyBoot();
+                  this.runtime.assertOperational();
+                  const storage = this.runtime.storage;
+                  return storage.transactionSync(() => {
+                    storage.run(`DELETE FROM _premier_rpc_nonces WHERE expires_at_ms < ?`, [this.#clock.now()]);
+                    if (storage.get(`SELECT 1 AS ok FROM _premier_rpc_nonces WHERE nonce = ?`, [nonce])) return false;
+                    storage.run(`INSERT INTO _premier_rpc_nonces (nonce, expires_at_ms) VALUES (?, ?)`, [nonce, expiresAtMs]);
+                    return true;
+                  });
+                },
               },
-            },
-        opts.maxRpcBodyBytes ?? opts.maxBodyBytes ?? DEFAULT_MAX_RPC_BODY_BYTES,
-      );
+          opts.maxRpcBodyBytes ?? opts.maxBodyBytes ?? DEFAULT_MAX_RPC_BODY_BYTES,
+        );
+      } catch (err) {
+        return operationalRefusal(err);
+      }
       if (read instanceof Response) return read;
+      if (opts.dangerouslyAllowUnauthenticatedRpc && opts.tenantKeyRegistry) {
+        const refused = await this.#checkOperational();
+        if (refused) return refused;
+      }
       const { body: rawBody, kid: keyId } = read;
 
       const isCde = RPC_CONTENT_TYPE.exec(request.headers.get("content-type") ?? "")?.[1]?.toLowerCase() === "premier-cde";
@@ -1260,6 +1375,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
 
     /** Run one call. With an `idempotencyKey` it runs once: a repeat gets the first call's outcome, also while that call is still running. */
     async #callOnce(item: RpcBatchItem, prepareResult: (id: string | number, value: unknown, keyed: boolean) => unknown): Promise<RpcOutcome> {
+      this.runtime.assertOperational();
       const key: unknown = item.idempotencyKey;
       const custom = this.#custom(item.method);
       if (custom) assertSafeArgs(item.method, item.args);
@@ -1333,12 +1449,19 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
     ): Promise<{ outcome: RpcOutcome; record: boolean }> {
       let value: unknown;
       try {
+        this.runtime.assertOperational();
         value = await this.#dispatchRpcMethod(item.method, item.args, claim, resume, TRACE.get(item));
       } catch (err) {
         const outcome = failureOf(err, this.#scrub);
+        const code = String(outcome.error?.code);
         const builtIn = !this.#custom(item.method);
+        const isOpRefusal =
+          code === "PREMIER_E_RESTORED_PAUSED" ||
+          code === "PREMIER_E_TENANT_SHREDDED" ||
+          code === "PREMIER_E_KEY_REGISTRY_UNAVAILABLE";
         // A method that threw may have had its effect first: the failure is the outcome, and a repeat does not run it again.
-        return { outcome, record: !(builtIn && REFUSED_BEFORE_ANY_EFFECT.has(String(outcome.error?.code))) };
+        // Refusals before any effect (including operational quarantine/shred) are NEVER cached in `_premier_idempotency`.
+        return { outcome, record: !(isOpRefusal || (builtIn && REFUSED_BEFORE_ANY_EFFECT.has(code))) };
       }
       // The method ran. Its outcome is recorded even when the result cannot be sent or stored, so a repeat never runs it again.
       try {

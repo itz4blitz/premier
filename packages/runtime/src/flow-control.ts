@@ -19,6 +19,13 @@ const INT_TO_OVERLAP: readonly ScheduleOverlapPolicy[] = ["skip", "bufferOne", "
 const DST_TO_INT: Record<ScheduleDstGapPolicy, number> = { shiftForward: 0, skip: 1 };
 const INT_TO_DST: readonly ScheduleDstGapPolicy[] = ["shiftForward", "skip"];
 
+// A terminal commit can outlive the isolate that was about to start a coalesced run.
+// The partial active_run_id index keeps ordinary schedules out of this recovery scan.
+const BUFFERED_DUE = `SELECT s.active_run_id FROM _premier_schedules s
+  LEFT JOIN _premier_executions e ON e.execution_id = s.active_run_id
+  WHERE s.state = 1 AND s.buffered_fire_ms IS NOT NULL AND s.active_run_id IS NOT NULL
+    AND (e.execution_id IS NULL OR e.status IN ('COMPLETED', 'FAILED', 'CANCELLED'))`;
+
 const LEASE_KIND = { ACTIVE: 0, WAITER: 1, GCRA: 2 } as const;
 const GCRA_LEASE_ID = "__gcra__";
 const FQ_POOL_LEASE_ID = "__fq_pool__";
@@ -126,6 +133,7 @@ export interface ScheduleHost {
   onScheduleError?(scheduleId: string, targetName: string, code: string, message: string): void;
   syncAlarm(): void;
   getScheduledAlarmMs?(): number | null;
+  assertOperational?(): void;
 }
 
 export interface UpsertScheduleOptions {
@@ -230,6 +238,7 @@ export class ScheduleEngine {
   }
 
   upsert(opts: UpsertScheduleOptions): ScheduleInspection {
+    this.#host.assertOperational?.();
     if (!opts.scheduleId || opts.scheduleId.startsWith("deb:") || opts.scheduleId.startsWith("thr:")) {
       throw coded("PREMIER_E_SCHEDULE_INVALID", `Schedule ID "${opts.scheduleId}" cannot be empty or use reserved "deb:"/"thr:" prefixes`);
     }
@@ -340,6 +349,7 @@ export class ScheduleEngine {
   }
 
   pause(scheduleId: string): boolean {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let found = false;
     this.#host.storage.transactionSync(() => {
@@ -353,6 +363,7 @@ export class ScheduleEngine {
   }
 
   resume(scheduleId: string): boolean {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let found = false;
     this.#host.storage.transactionSync(() => {
@@ -383,6 +394,7 @@ export class ScheduleEngine {
   }
 
   delete(scheduleId: string): boolean {
+    this.#host.assertOperational?.();
     let existed = false;
     this.#host.storage.transactionSync(() => {
       const row = this.#host.storage.get(`SELECT schedule_id FROM _premier_schedules WHERE schedule_id = ?`, [scheduleId]);
@@ -423,6 +435,7 @@ export class ScheduleEngine {
   }
 
   async triggerNow(scheduleId: string, payloadOverride?: unknown): Promise<{ executionId: string | null; action: "started" | "skipped" | "buffered" }> {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let execId: string | null = null;
     let action: "started" | "skipped" | "buffered" = "started";
@@ -488,6 +501,7 @@ export class ScheduleEngine {
 
   /** Trailing-edge key-based debounce with optional `maxWait` and custom `merge(prev, next)` (ADR-0023 §2.3). */
   debounce<T>(opts: DebounceOptions<T>): { scheduleId: string; nextFireMs: number; coalescedCount: number } {
+    this.#host.assertOperational?.();
     const periodMs = parseFlowDurationMs(opts.period);
     if (periodMs < 1) throw coded("PREMIER_E_SCHEDULE_INVALID", `debounce period must be >= 1ms (got ${periodMs}ms)`);
     const maxWaitMs = opts.maxWait !== undefined ? parseFlowDurationMs(opts.maxWait) : 0;
@@ -539,6 +553,7 @@ export class ScheduleEngine {
 
   /** Leading + trailing key-based throttle with O(1) zero-index-op burst updates and late-alarm trailing flush (ADR-0023 §2.3). */
   async throttle<T>(opts: ThrottleOptions<T>): Promise<{ scheduleId: string; firedLeading: boolean; coalescedCount: number; windowEndsAtMs: number }> {
+    this.#host.assertOperational?.();
     const periodMs = parseFlowDurationMs(opts.period);
     if (periodMs < 1) throw coded("PREMIER_E_SCHEDULE_INVALID", `throttle period must be >= 1ms (got ${periodMs}ms)`);
     const leading = opts.leading ?? true;
@@ -658,8 +673,9 @@ export class ScheduleEngine {
    * never awaits the new run's turn or throws into the finished run's `driveTurn`). Returns newly created execution IDs.
    */
   onExecutionTerminal(executionId: string): string[] {
+    this.#host.assertOperational?.();
     const rows = this.#host.storage.all(
-      `SELECT schedule_id, name, target_name, payload FROM _premier_schedules WHERE active_run_id = ? AND buffered_fire_ms IS NOT NULL`,
+      `SELECT schedule_id, name, target_name, payload FROM _premier_schedules WHERE state = 1 AND active_run_id = ? AND buffered_fire_ms IS NOT NULL`,
       [executionId],
     );
     const launched: string[] = [];
@@ -671,7 +687,7 @@ export class ScheduleEngine {
       let failed: { code: string; message: string } | null = null;
       this.#host.storage.transactionSync(() => {
         const cur = this.#host.storage.get(
-          `SELECT active_run_id, buffered_fire_ms FROM _premier_schedules WHERE schedule_id = ?`,
+          `SELECT active_run_id, buffered_fire_ms FROM _premier_schedules WHERE schedule_id = ? AND state = 1`,
           [scheduleId],
         );
         if (!cur || String(cur.active_run_id) !== executionId || cur.buffered_fire_ms == null) return;
@@ -699,6 +715,7 @@ export class ScheduleEngine {
   }
 
   nextDueMs(): number | null {
+    if (this.#host.storage.get(`${BUFFERED_DUE} LIMIT 1`)) return this.#host.clock.now();
     const row = this.#host.storage.get(
       `SELECT MIN(next_fire_ms) AS t FROM _premier_schedules WHERE state = 1 AND next_fire_ms IS NOT NULL`,
     );
@@ -710,15 +727,21 @@ export class ScheduleEngine {
    * Creates `READY` root fibers atomically so the alarm's concurrent `driveDue()` loop drives them side-by-side (P1-3, P1-4).
    */
   pumpSchedules(limit = 128): number {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
+    const buffered = this.#host.storage.all(`${BUFFERED_DUE} ORDER BY s.buffered_fire_ms, s.schedule_id LIMIT ?`, [limit]);
+    let firedTotal = 0;
+    for (const row of buffered) {
+      firedTotal += this.onExecutionTerminal(String(row.active_run_id)).length;
+    }
+    if (buffered.length >= limit) return firedTotal;
     const due = this.#host.storage.all(
       `SELECT * FROM _premier_schedules
         WHERE state = 1 AND next_fire_ms IS NOT NULL AND next_fire_ms <= ?
         ORDER BY next_fire_ms ASC, schedule_id ASC
         LIMIT ?`,
-      [now, limit],
+      [now, limit - buffered.length],
     );
-    let firedTotal = 0;
 
     for (const row of due) {
       const scheduleId = String(row.schedule_id);
@@ -913,8 +936,10 @@ export class ScheduleEngine {
 export interface LimiterHost {
   readonly storage: DoStorageAdapter;
   readonly clock: { now(): number };
+  /** Runs inside the lease transaction. A failed local event write must roll back the lease transition. */
   deliverLimiterEvent(executionId: string, eventName: string, payload: unknown): void;
   syncAlarm(): void;
+  assertOperational?(): void;
 }
 
 export interface RateLimitCheckOptions {
@@ -1059,6 +1084,7 @@ export class LimiterEngine {
    * Uses integer microsecond precision internally (P1-6) so rates like 600/s or 2000/s are exact without sub-ms truncation.
    */
   checkRateLimit(opts: RateLimitCheckOptions): RateLimitDecision {
+    this.#host.assertOperational?.();
     let emissionUs: number;
     if (opts.emissionMs !== undefined) {
       if (!Number.isFinite(opts.emissionMs) || opts.emissionMs <= 0) {
@@ -1163,6 +1189,7 @@ export class LimiterEngine {
 
   /** Flush dirty `durability: "soft"` GCRA buckets from RAM to SQLite. */
   flushSoftRateLimits(force = true): number {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     const toFlush: Array<[string, SoftRateEntry]> = [];
     for (const [k, entry] of this.#softRates) {
@@ -1188,6 +1215,7 @@ export class LimiterEngine {
 
   /** Acquire a concurrency semaphore permit, or enqueue with Weighted Virtual Finish Time (ADR-0023 §2.2). */
   acquirePermit(opts: AcquirePermitOptions): AcquirePermitResult {
+    this.#host.assertOperational?.();
     if (!Number.isInteger(opts.maxConcurrent) || opts.maxConcurrent < 1) {
       throw coded("PREMIER_E_LIMITER_INVALID", `maxConcurrent must be an integer >= 1 (got ${String(opts.maxConcurrent)})`);
     }
@@ -1203,6 +1231,8 @@ export class LimiterEngine {
 
     this.#host.storage.transactionSync(() => {
       this.#reapForKeyInTx(opts.key, now, promoted, timedOut);
+      this.#notifyPromotions(promoted);
+      this.#notifyTimeouts(timedOut);
 
       const activeCount = Number(
         this.#host.storage.get(
@@ -1270,14 +1300,13 @@ export class LimiterEngine {
       result = { granted: false, queued: true, leaseId, expiresAtMs, vtime: vFinish };
     });
 
-    this.#notifyPromotions(promoted);
-    this.#notifyTimeouts(timedOut);
     if (result.granted || result.queued || promoted.length > 0 || timedOut.length > 0) this.#host.syncAlarm();
     return result;
   }
 
   /** Renew an active permit's TTL. Returns `false` if the lease was already released or reaped. */
   heartbeatPermit(key: string, leaseId: string, leaseTtl: string | number): boolean {
+    this.#host.assertOperational?.();
     const ttlMs = parseFlowDurationMs(leaseTtl);
     const now = this.#host.clock.now();
     let renewed = false;
@@ -1299,6 +1328,7 @@ export class LimiterEngine {
 
   /** Release an active permit (or cancel a queued waiter) and atomically promote the lowest-vtime fair-queue waiter. */
   releasePermit(key: string, leaseId: string): { released: boolean; promoted: PromotedWaiter | null } {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let released = false;
     let promoted: PromotedWaiter | null = null;
@@ -1315,9 +1345,9 @@ export class LimiterEngine {
       if (wasActive) {
         promoted = this.#promoteNextWaiterInTx(key, now, timedOut);
       }
+      if (promoted) this.#notifyPromotions([promoted]);
+      this.#notifyTimeouts(timedOut);
     });
-    if (promoted) this.#notifyPromotions([promoted]);
-    this.#notifyTimeouts(timedOut);
     if (released || timedOut.length > 0) this.#host.syncAlarm();
     return { released, promoted };
   }
@@ -1370,6 +1400,7 @@ export class LimiterEngine {
 
   /** Alarm Pump P2: reap expired active permits (promoting fair-queue waiters) and expire timed-out waiters. */
   reapExpiredLeases(limit = 256): { reapedPermits: number; expiredWaiters: number; promoted: PromotedWaiter[] } {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let reapedPermits = 0;
     let expiredWaiters = 0;
@@ -1402,15 +1433,16 @@ export class LimiterEngine {
         const p = this.#promoteNextWaiterInTx(key, now, timedOut);
         if (p) promoted.push(p);
       }
+      this.#notifyPromotions(promoted);
+      this.#notifyTimeouts(timedOut);
     });
 
-    this.#notifyPromotions(promoted);
-    this.#notifyTimeouts(timedOut);
     return { reapedPermits, expiredWaiters, promoted };
   }
 
   /** Sweep idle GCRA buckets (`__gcra__`, microsecond TAT) and orphaned fair-queue pool clocks (`__fq_pool__`, ms). */
   sweepIdleRateLimits(idleAgeMs = IDLE_GCRA_SWEEP_AGE_MS): number {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     const cutoffMs = now - idleAgeMs;
     const cutoffUs = cutoffMs * 1000;
@@ -1569,6 +1601,7 @@ export interface OutboxHost {
   encodePayload?(executionId: string, payload: unknown, label: string): Uint8Array;
   syncAlarm(): void;
   onOutboxDeadLetter?(item: OutboxRecord, error: string): void;
+  assertOperational?(): void;
 }
 
 export class OutboxInboxEngine {
@@ -1581,6 +1614,7 @@ export class OutboxInboxEngine {
 
   /** Insert an outbox row inside an existing SQLite transaction (e.g. inside `ctx.mutate`), enforcing secret & size guards. */
   enqueueInTx(executionId: string, item: OutboxEnqueueInput): void {
+    this.#host.assertOperational?.();
     if (!item.idempotencyKey || typeof item.idempotencyKey !== "string") {
       throw coded("PREMIER_E_OUTBOX_INVALID", "Outbox item requires a non-empty string idempotencyKey");
     }
@@ -1599,12 +1633,14 @@ export class OutboxInboxEngine {
 
   /** Insert an outbox row in its own transaction and arm the DO alarm. */
   enqueue(executionId: string, item: OutboxEnqueueInput): void {
+    this.#host.assertOperational?.();
     this.#host.storage.transactionSync(() => this.enqueueInTx(executionId, item));
     this.#host.syncAlarm();
   }
 
   /** Redrive one or all DLQ outbox rows back to `PENDING` (P2). */
   redriveDlq(idempotencyKey?: string): number {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let count = 0;
     this.#host.storage.transactionSync(() => {
@@ -1649,6 +1685,7 @@ export class OutboxInboxEngine {
     dispatcher: OutboxDispatcher,
     limitOrOpts: number | { limit?: number; maxConcurrent?: number; timeoutMs?: number } = 64,
   ): Promise<{ delivered: number; retried: number; deadLettered: number }> {
+    this.#host.assertOperational?.();
     const opts = typeof limitOrOpts === "number" ? { limit: limitOrOpts } : limitOrOpts;
     const limit = opts.limit ?? 64;
     const maxConcurrent = Math.max(1, Math.trunc(opts.maxConcurrent ?? DEFAULT_OUTBOX_CONCURRENCY));
@@ -1789,6 +1826,7 @@ export class OutboxInboxEngine {
    * as the `_premier_inbox` insert so domain mutations and deduplication commit or roll back atomically.
    */
   receiveInbox<T>(opts: { idempotencyKey: string; ttlMs?: number; handler: () => T }): { duplicate: boolean; response: T } {
+    this.#host.assertOperational?.();
     if (!opts.idempotencyKey || typeof opts.idempotencyKey !== "string") {
       throw coded("PREMIER_E_INBOX_INVALID", "receiveInbox requires a non-empty string idempotencyKey");
     }
@@ -1830,6 +1868,7 @@ export class OutboxInboxEngine {
 
   /** Indexed batch prune of expired `_premier_inbox` entries (uses `idx_inbox_expires`, 0 full-table scan). */
   pruneExpiredInbox(limit = 1000): number {
+    this.#host.assertOperational?.();
     const now = this.#host.clock.now();
     let pruned = 0;
     this.#host.storage.transactionSync(() => {

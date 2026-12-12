@@ -2,7 +2,7 @@
 
 Premier is a Rust compiler and a set of TypeScript packages, dual-licensed under `MIT OR Apache-2.0`. There is no CLA.
 
-The project is early. Nothing is published to npm and the API may change. Read the Status section of the [README](README.md) before you start, so you know which parts exist. The documents under `docs/` are design documents; many describe things that are not built.
+The public API may change. Read the [implementation review](docs/IMPLEMENTATION_REVIEW.md) and the [decision index](docs/adr/README.md) to distinguish local behavior from proposals. Validate package changes with the tarballs from this checkout.
 
 ## Repository layout
 
@@ -16,13 +16,13 @@ Seven crates, listed in the root `Cargo.toml`. Edition 2024, Rust 1.88 or newer.
 | `premier_analyzer` | The lints that classify a binding from syntax: a raw `await` in a durable function, and a step that returns a `Secret` or a wire value. |
 | `premier_ir` | The control-flow graph IR: builds it from the Oxc AST, computes liveness and the exception table, and compares two versions of a function for replay compatibility. |
 | `premier_lower` | Emits the compiled module: a `switch ($f.$pc)` state machine per durable function, with its metadata. |
-| `premier_lock` | Checks the integrity hash of a `types.lock` file (RFC 8785 canonical JSON, SHA-256). It does not generate lock files. |
+| `premier_lock` | Generates and verifies canonical contract locks, compares releases, and classifies database, security and frame changes. |
 | `premier_lsp` | The `premier-lsp` binary: a small language server that reports the compiler's diagnostics and offers quick-fixes. |
-| `premier_compiler_cli` | The `premier-compile` binary: `check`, `compile`, `inspect` and `lock-verify`. `@premierdev/cli` runs it. |
+| `premier_compiler_cli` | The native `premier-compile` binary handles analysis, compilation, inspection and lockfile commands. `@premierdev/cli` adds project builds and diagnostics. |
 
 ### TypeScript packages (`packages/`)
 
-All are at version 0.1.0 and unpublished. Each has a README.
+Workspace package versions must agree at release time.
 
 | Package | What it does |
 | --- | --- |
@@ -43,7 +43,7 @@ All are at version 0.1.0 and unpublished. Each has a README.
 | --- | --- |
 | `apps/docs` | The documentation site (Astro and Starlight). `apps/docs/scripts/generate-playground.ts` regenerates the compiler examples shown on the site. |
 | `examples/ai-approval-agent` | A worked example with its compiled output committed. |
-| `tests/e2e` | End-to-end tests: compiler, runtime, Cloudflare layer (including one run inside `workerd`), deploy safety, hardening. |
+| `tests/e2e` | End-to-end tests: compiler, runtime, Cloudflare layer (including real `workerd` tests), deploy safety, hardening. |
 | `spec-simulations` | Executable simulations of design documents. `shipped_*.ts` scripts check shipped code; `sim_*.ts` scripts model a design and run no shipped code. See its README. |
 | `scripts` | The repository checks described below. |
 | `docs` | Design documents: ADRs and specifications. Each opens with a status line that says how much of it is in the code. |
@@ -69,6 +69,10 @@ Local test runs use the `premier-compile` found in cargo's target directory. If 
 
 A `.gitattributes` checks every text file out with LF on every platform, whatever `core.autocrlf` is.
 
+## Runtime schema changes
+
+Append a migration in `packages/runtime/src/schema.ts` and add an upgrade test with existing rows. Run `node scripts/generate-runtime-schema.ts` to regenerate the fresh-cell schema. The schema tests compare the resulting tables, indexes and seed data with the complete migration chain. Preserve the upgrade path for previously initialized cells.
+
 ## Scripts
 
 These are the scripts in the root `package.json`.
@@ -80,6 +84,7 @@ These are the scripts in the root `package.json`.
 | `pnpm test:rust` | `cargo build -p premier_compiler_cli -p premier_lsp`, then `cargo test --workspace`. |
 | `pnpm test:ts` | `node --test` over `tests/e2e/**/*.test.ts` and `packages/*/test/*.test.ts`. |
 | `pnpm test:fuzz` | `scripts/fuzz-differential.ts`: generates random workflows and compares plain execution with compiled execution, with and without cold starts. `--count`, `--seed` and `--print` are documented at the top of the file. |
+| `pnpm test:fuzz:extended` | Runs seeds 1 through 10,000 in groups of 250 with a local batch compiler. Each group writes a separate log. The first program of every batch is also compiled through the ordinary CLI and the emitted code must match byte for byte. Reproduce any seed with `node scripts/fuzz-differential.ts --seed N --count 1`. |
 | `pnpm smoke:pack` | `scripts/pack-smoke.ts`: builds and packs the packages, installs the tarballs in a temporary directory, scaffolds a project with `create-premier`, then compiles and tests it. Needs network access for third-party dependencies. `--keep` leaves the directory in place. `--tarballs <dir>` copies the tested tarballs to `<dir>`; the release workflow publishes those. |
 | `pnpm check:sizes` | `scripts/check-bundle-sizes.ts`: bundles each package with esbuild and fails if the gzipped size is over the limit set in that file, or if a forbidden construct such as `eval` appears. |
 | `pnpm check:invariants` | `scripts/check-invariants.ts`: the repository rules listed below. |
@@ -129,7 +134,9 @@ There is no formal RFC process yet. For a change to a wire format, the checkpoin
 
 ## Releases
 
-Pushing a version tag runs `.github/workflows/release.yml` (prerelease versions containing `-` publish under the `next` npm dist-tag; stable versions publish under `latest`). Before tagging, set `version` in the nine `packages/*/package.json` files to the tag's version and run `node packages/compiler-binaries/generate.ts`, which gives the five compiler packages the same version. The workflow checks that every package is at the tag's version and changes none; a mismatch fails the run after the compiler builds. It builds the compiler for five platforms, runs the pack-and-install smoke test, and publishes the tarballs that test built to npm only if the repository has an `NPM_TOKEN` secret. No release has been published.
+Pushing a version tag runs `.github/workflows/release.yml`. Stable tags publish to npm `latest` and prereleases publish to `next`. Set the workspace version in `Cargo.toml` and the nine package versions in `packages/*/package.json`. Run `node packages/compiler-binaries/generate.ts` to update all six platform manifests. Build the compiler and language server to refresh `Cargo.lock`. Review the lockfile and commit it with the manifests before tagging.
+
+The workflow checks the versions, builds both binaries for six platforms, runs the release checks and installs the packed tarballs in a clean project. A separate job publishes those same tarballs using npm trusted publishing through GitHub Actions OIDC. Verify the registry version and dist-tag for each package before announcing a release.
 
 The workflow has three jobs: `compiler`, `package` and `publish`. Only `publish` can read the npm token or request an OIDC token, and it installs and builds nothing. The Windows compiler binary links the C runtime statically, so it needs no Visual C++ redistributable. The Linux binaries are statically linked against musl, so they need no glibc and run on Alpine. The release workflow has never run, so none of this has been exercised on a real tag.
 

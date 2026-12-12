@@ -1,0 +1,48 @@
+---
+title: Migrate one background job
+description: Move a ticket workflow to Premier, test a lost response, and drain the old queue safely.
+---
+
+Start with a job that has a stable business ID and an observable outcome. In this example a queue consumer opens a support ticket for an order. Another process reports when the ticket closes. The two processes can be days apart.
+
+## Decide who owns each job
+
+Keep a durable routing record for each tenant and order. Assign the record to one engine before dispatch. Give the job a stable execution ID such as `ticket-42` inside that tenant's cell. On redelivery, look up the original execution. A random new ID would also create a new set of step keys.
+
+Leave existing jobs on their original engine. Premier cannot import a running process, a workflow history or a suspended stack from another engine.
+
+## Put the provider call inside a step
+
+Follow the [quickstart](/docs/quickstart/) to create a project. The provider adapter in `src/provider.ts` must export an async `openTicket(orderId: string, key: string): Promise<string>`. Send the key as the provider's idempotency key and return the ticket ID. Keep credentials inside the adapter or resolve a secret handle inside the step.
+
+```ts title="src/ticket.cell.ts"
+import { premier } from "@premierdev/core";
+import { openTicket } from "./provider.ts";
+
+export const TicketJob = premier.durable({ name: "ticket" }, async (ctx, input: { orderId: string }) => {
+  const ticketId = await ctx.step("open", {
+    retry: { maxAttempts: 3 },
+    run: ({ idempotencyKey }) => openTicket(input.orderId, idempotencyKey),
+  });
+  const closed = await ctx.waitEvent<{ resolution: string }>(
+    "wait-for-close", "ticket-closed", { timeout: "7d" },
+  );
+  return { ticketId, resolution: closed.resolution };
+});
+```
+
+Use this file as the cell's `entry` in `premier.config.ts`, run `npx premier build` and register the compiled export in the cell's `workflows`. Route completion callbacks to the owning engine and execution. Verify the sender, tenant, ticket ID and payload at ingress. Keep callbacks until their delivery is acknowledged. Decide how to reconcile a timeout with an open ticket.
+
+## Prove what happens on retry
+
+A provider may create the ticket just before the cell loses power. Premier can then retry the call with the same key. Verify that your provider returns the original ticket for that key throughout the retry window. If it cannot, reconcile by a unique business reference before retrying an ambiguous request. For a shared provider account, scope keys to the tenant and cell.
+
+Use the [test runtime](/docs/testing/) to exercise both sides of the commit.
+
+1. Set a crash hook at `after-run:open`. Start the job and simulate eviction. Expect two calls with the same key and one ticket.
+2. Simulate another eviction while the job waits. Deliver `ticket-closed` with a resolution. Expect the original ticket ID and no additional call.
+3. Test timeout and late callback handling against the actual adapter before cutover. A compensation is another external operation that needs its own idempotency key. It cannot retract an email or undo an ambiguous external outcome automatically.
+
+## Cut over and roll back
+
+Send a small set of new orders to Premier. Compare accepted jobs, unique provider records, outstanding waits and terminal outcomes by business ID. On a discrepancy, return **new** traffic to the old queue. Keep each existing job and its callbacks with the engine that owns it. Retain worker versions and credentials until waits, retries, compensations and outbox deliveries have drained. Check [deploy safety](/docs/deploy/) before changing compiled code with live executions.

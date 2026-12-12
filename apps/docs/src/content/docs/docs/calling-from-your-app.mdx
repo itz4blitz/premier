@@ -105,7 +105,7 @@ The result is `null` for an unknown id, otherwise a snapshot:
 
 `BLOCKED` means the deployed build cannot resume what an earlier build stored. See [Deploy](/docs/deploy).
 
-There is no push channel to the client. To show progress, poll `premier.status` from your server.
+For this HTTP client, poll `premier.status` from your server to show progress. A separate channel or stream needs explicit host configuration.
 
 ## 4. Cancel
 
@@ -136,7 +136,15 @@ A request body over 1 MiB (`maxRpcBodyBytes`) is refused with status 413 and `PR
 
 ## Client details
 
-`createPremierClient(options)` returns an object with one method, `call`.
+`createPremierClient(options)` returns `call` and `pipe`. A call to `pipe` returns a promise with a `.ref(...path)` method. You can pass a reference to an earlier result to a second call queued in the same batch. For example, if your cell defines `getUser` and `getOrders`, the server can look up both in one request.
+
+```ts
+const user = premier.pipe("getUser", [{ email }]);
+const orders = premier.call("getOrders", [{ userId: user.ref("id") }]);
+const [profile, orderList] = await Promise.all([user, orders]);
+```
+
+Leave batching enabled and queue both calls before awaiting either. A reference to a call outside the current batch fails with `PREMIER_E_PIPELINE_REF`. A failed lookup rejects the dependent call with `PREMIER_E_PIPELINE_UPSTREAM`.
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |

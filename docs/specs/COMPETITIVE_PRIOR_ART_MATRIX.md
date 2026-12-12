@@ -1,8 +1,6 @@
 # Competitive Landscape & Prior-Art Engineering Matrix
 
-> **Status: design document, partly implemented.** The Premier column compares the design. Each Premier cell is marked shipped, partial or planned against the code; cells for other products come from their public documentation as read in December 2026 and were not re-checked. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** STIR and the Moore-bisimulation subtype checker; `celld` and `premier serve`.
+> **Historical comparison.** Feature labels reflect the original proposal. The competitor claims have no reproducible comparison run here. Use [ADR-0001](../adr/ADR-0001-vision-positioning-and-prior-art-boundaries.md) for evaluation criteria. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for release limits.
 
 > **Scope:** Technical comparison of the **Premier (`premier.dev`) design** against ten production durable-execution engines, stateful actor platforms, and full-stack TypeScript frameworks (as of December 2026). The Premier column says, per row, how much of the design is in the code. The other columns reflect public architectures, published runtime semantics, and open-source licensing.
 

@@ -4,6 +4,7 @@
 
 import { computeMigrationChainChecksum, REPO_LIMITS, type CompiledAppMigration } from "@premierdev/core";
 import { isReservedInternalName, tokenizeSqlite, type SqlToken } from "./repo.ts";
+import { BOOTSTRAP_SQL, BOOTSTRAP_VERSION } from "./bootstrap-schema.ts";
 
 export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
 export const APP_SCHEMA_WATERMARK_KEY = "_premier:app_schema_watermark";
@@ -414,6 +415,54 @@ ALTER TABLE _premier_executions ADD COLUMN continuation_window_start_ms INTEGER 
 ALTER TABLE _premier_executions ADD COLUMN continuations_in_window INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE _premier_executions ADD COLUMN consecutive_zero_step_continuations INTEGER NOT NULL DEFAULT 0;
 `),
+  // Migration #14: ADR-0026 +0 rowsWritten unindexed billing deltas on `_premier_executions`,
+  // ADR-0013 single-use Event Capability Token SHA-256 hash on `_premier_fibers`, and
+  // ADR-0025 `QUARANTINED_POST_RESTORE` status on `_premier_outbox`.
+  (s) =>
+    s.exec(`
+ALTER TABLE _premier_executions ADD COLUMN bill_turns_delta INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN bill_steps_delta INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_executions ADD COLUMN bill_bytes_delta INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE _premier_fibers ADD COLUMN wait_event_token_hash TEXT;
+ALTER TABLE _premier_events ADD COLUMN target_fiber_id TEXT;
+
+CREATE TABLE _premier_outbox_v14 (
+  idempotency_key TEXT PRIMARY KEY,
+  execution_id    TEXT NOT NULL,
+  target_kind     TEXT NOT NULL,
+  target_ref      TEXT NOT NULL,
+  payload_cde     BLOB NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DLQ', 'QUARANTINED_POST_RESTORE')),
+  available_at_ms INTEGER NOT NULL,
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  max_attempts    INTEGER NOT NULL DEFAULT 8,
+  last_error      TEXT
+) WITHOUT ROWID;
+INSERT INTO _premier_outbox_v14
+  (idempotency_key, execution_id, target_kind, target_ref, payload_cde, status, available_at_ms, attempts, max_attempts, last_error)
+  SELECT idempotency_key, execution_id, target_kind, target_ref, payload_cde, status, available_at_ms, attempts, max_attempts, last_error
+  FROM _premier_outbox;
+DROP TABLE _premier_outbox;
+ALTER TABLE _premier_outbox_v14 RENAME TO _premier_outbox;
+CREATE INDEX IF NOT EXISTS idx_outbox_due
+  ON _premier_outbox (available_at_ms)
+  WHERE status = 'PENDING';
+`),
+  // A mutation's return value must survive the gap between its SQL commit and the R2 PUT.
+  // Reaping or pruning the step also drops unfinished uploads.
+  (s) =>
+    s.exec(`
+CREATE TABLE _premier_mutation_chunks (
+  execution_id TEXT NOT NULL,
+  fiber_id TEXT NOT NULL,
+  step_key TEXT NOT NULL,
+  part INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (execution_id, fiber_id, step_key, part),
+  FOREIGN KEY (execution_id, fiber_id, step_key)
+    REFERENCES _premier_steps (execution_id, fiber_id, step_key) ON DELETE CASCADE
+) WITHOUT ROWID;
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;
@@ -706,7 +755,7 @@ export function ensureAppSchema(
   return { applied, tier: 2 };
 }
 
-/** Bring the database up to `migrations.length`: the missing steps run in order in one transaction. Returns whether any ran. */
+/** Initialize an empty cell or apply the missing migrations in order in one transaction. */
 export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: readonly Migration[] = MIGRATIONS): boolean {
   const current = storage.kv.get(SCHEMA_WATERMARK_KEY) ?? 0;
   if (current === migrations.length) return false;
@@ -721,7 +770,14 @@ export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: reado
     );
   }
   storage.transactionSync(() => {
-    for (let v = current; v < migrations.length; v++) migrations[v](storage);
+    // A missing watermark alone does not prove the database is empty. Never replace a partial or custom schema.
+    let from = current;
+    if (current === 0 && migrations === MIGRATIONS && BOOTSTRAP_VERSION <= migrations.length &&
+        !storage.get("SELECT 1 AS present FROM sqlite_master WHERE name GLOB '_premier_*' LIMIT 1")) {
+      storage.exec(BOOTSTRAP_SQL);
+      from = BOOTSTRAP_VERSION;
+    }
+    for (let v = from; v < migrations.length; v++) migrations[v](storage);
     storage.kv.put(SCHEMA_WATERMARK_KEY, migrations.length);
   });
   return true;

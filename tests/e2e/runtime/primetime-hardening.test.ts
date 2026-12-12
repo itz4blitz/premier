@@ -712,14 +712,16 @@ test("8. OTel low-cardinality metrics, parentContext + extractContext propagatio
   // stepCtx received traceparent matching execution's traceparent
   assert.equal(stepTraceparent, incomingTp);
 
-  // Metrics must NOT contain high-cardinality attributes
+  // Metrics must NOT contain high-cardinality attributes (closed ADR-0026 ALLOWED_METRIC_LABELS allowlist)
   assert.ok(metricAttrsSeen.length >= 2);
   assert.ok(histAttrsSeen.length === 1);
   for (const attrs of [...metricAttrsSeen, ...histAttrsSeen]) {
     assert.equal("premier.execution_id" in attrs, false);
     assert.equal("premier.fiber_id" in attrs, false);
     assert.equal("premier.traceparent" in attrs, false);
-    assert.equal(attrs["premier.workflow"], "otel-prod");
+    assert.equal("premier.workflow" in attrs, false);
+    assert.equal("premier.step.label" in attrs, false);
+    assert.equal(attrs["premier.op.outcome"], "ok");
   }
 
   // Spans DO keep high-cardinality attributes and receive parsed parentContext + extractContext result

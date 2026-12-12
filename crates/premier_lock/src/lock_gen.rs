@@ -12,13 +12,16 @@ use crate::stir::{
 use crate::{LockError, compute_lock_hash, to_pretty_utf16_json};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionBody, BindingPattern, CallExpression, Declaration, Expression, FunctionBody,
-    ObjectPropertyKind, PropertyKey, Statement, TSInterfaceDeclaration, TSType,
+    ArrowFunctionBody, BindingPattern, CallExpression, Declaration, Expression, FormalParameters,
+    FunctionBody, ObjectPropertyKind, PropertyKey, Statement, TSInterfaceDeclaration, TSType,
     TSTypeAliasDeclaration, TSTypeAnnotation, TSTypeName, VariableDeclaration,
 };
+use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use premier_ir::{LabelKind, SuspendKind, build_cfg_module};
+use premier_oxc::{OpCtx, durable_call_name, durable_ctx};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlparser::ast::{ColumnOption, DataType, Statement as SqlStatement, TableConstraint};
@@ -59,7 +62,11 @@ fn normalize_posix_path(p: &str) -> String {
             }
         })
         .collect();
-    if clean.is_empty() { "index.ts".to_owned() } else { clean }
+    if clean.is_empty() {
+        "index.ts".to_owned()
+    } else {
+        clean
+    }
 }
 
 /// Arbitrary-precision normalization of JS BigInt literals (`0x1F`, `0b1010`, `0o77`, `1_000n`,
@@ -73,15 +80,16 @@ fn normalize_bigint_literal(raw: &str) -> Option<String> {
     } else {
         (false, s.as_str())
     };
-    let (radix, digits) = if let Some(h) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-        (16u32, h)
-    } else if let Some(b) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
-        (2u32, b)
-    } else if let Some(o) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
-        (8u32, o)
-    } else {
-        (10u32, body)
-    };
+    let (radix, digits) =
+        if let Some(h) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+            (16u32, h)
+        } else if let Some(b) = body.strip_prefix("0b").or_else(|| body.strip_prefix("0B")) {
+            (2u32, b)
+        } else if let Some(o) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
+            (8u32, o)
+        } else {
+            (10u32, body)
+        };
     if digits.is_empty() {
         return None;
     }
@@ -158,14 +166,13 @@ fn domain_hash(prefix: &str, payload: &str) -> String {
 fn str_lit(expr: &Expression<'_>) -> Option<String> {
     match expr.get_inner_expression() {
         Expression::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-        Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
-            t.quasis[0]
-                .value
-                .cooked
-                .as_ref()
-                .and_then(|c| c.as_str())
-                .map(str::to_owned)
-        }
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => t
+            .quasis[0]
+            .value
+            .cooked
+            .as_ref()
+            .and_then(|c| c.as_str())
+            .map(str::to_owned),
         _ => None,
     }
 }
@@ -204,7 +211,10 @@ fn prop_key_name(key: &PropertyKey<'_>) -> Option<String> {
     }
 }
 
-fn obj_prop<'a>(obj: &'a oxc_ast::ast::ObjectExpression<'a>, name: &str) -> Option<&'a Expression<'a>> {
+fn obj_prop<'a>(
+    obj: &'a oxc_ast::ast::ObjectExpression<'a>,
+    name: &str,
+) -> Option<&'a Expression<'a>> {
     for p in &obj.properties {
         if let ObjectPropertyKind::ObjectProperty(op) = p
             && prop_key_name(&op.key).as_deref() == Some(name)
@@ -266,21 +276,29 @@ impl<'a> TypeLowering<'a> {
             TSType::TSStringKeyword(_) => self.arena.prim(PrimitiveKind::String),
             TSType::TSSymbolKeyword(_) => self.arena.prim(PrimitiveKind::Symbol),
             TSType::TSLiteralType(lit) => match &lit.literal {
-                oxc_ast::ast::TSLiteral::BooleanLiteral(b) => {
-                    self.arena.intern(TypeNode::Literal(LiteralValue::Bool(b.value)))
-                }
+                oxc_ast::ast::TSLiteral::BooleanLiteral(b) => self
+                    .arena
+                    .intern(TypeNode::Literal(LiteralValue::Bool(b.value))),
                 oxc_ast::ast::TSLiteral::StringLiteral(s) => self.arena.intern(TypeNode::Literal(
                     LiteralValue::String(s.value.as_str().unwrap_or("").into()),
                 )),
                 oxc_ast::ast::TSLiteral::NumericLiteral(n) => match CanonicalF64::new(n.value) {
-                    Some(cf) => self.arena.intern(TypeNode::Literal(LiteralValue::Number(cf))),
-                    None => self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+                    Some(cf) => self
+                        .arena
+                        .intern(TypeNode::Literal(LiteralValue::Number(cf))),
+                    None => self
+                        .arena
+                        .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
                 },
                 oxc_ast::ast::TSLiteral::BigIntLiteral(b) => {
                     let raw = b.raw.as_ref().map_or("", |r| r.as_str());
                     match normalize_bigint_literal(raw) {
-                        Some(dec) => self.arena.intern(TypeNode::Literal(LiteralValue::BigInt(dec.into()))),
-                        None => self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+                        Some(dec) => self
+                            .arena
+                            .intern(TypeNode::Literal(LiteralValue::BigInt(dec.into()))),
+                        None => self
+                            .arena
+                            .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
                     }
                 }
                 oxc_ast::ast::TSLiteral::UnaryExpression(u) => {
@@ -290,46 +308,66 @@ impl<'a> TypeLowering<'a> {
                             _ => n.value,
                         };
                         match CanonicalF64::new(v) {
-                            Some(cf) => self.arena.intern(TypeNode::Literal(LiteralValue::Number(cf))),
-                            None => self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+                            Some(cf) => self
+                                .arena
+                                .intern(TypeNode::Literal(LiteralValue::Number(cf))),
+                            None => self
+                                .arena
+                                .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
                         }
                     } else if let Expression::BigIntLiteral(b) = &u.argument {
                         let raw = b.raw.as_ref().map_or("", |r| r.as_str());
                         let norm = match u.operator {
-                            oxc_ast::ast::UnaryOperator::UnaryNegation => normalize_bigint_literal(&format!("-{raw}")),
+                            oxc_ast::ast::UnaryOperator::UnaryNegation => {
+                                normalize_bigint_literal(&format!("-{raw}"))
+                            }
                             _ => normalize_bigint_literal(raw),
                         };
                         match norm {
-                            Some(dec) => self.arena.intern(TypeNode::Literal(LiteralValue::BigInt(dec.into()))),
-                            None => self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+                            Some(dec) => self
+                                .arena
+                                .intern(TypeNode::Literal(LiteralValue::BigInt(dec.into()))),
+                            None => self
+                                .arena
+                                .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
                         }
                     } else {
-                        self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct))
+                        self.arena
+                            .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct))
                     }
                 }
-                oxc_ast::ast::TSLiteral::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => {
+                oxc_ast::ast::TSLiteral::TemplateLiteral(t)
+                    if t.expressions.is_empty() && t.quasis.len() == 1 =>
+                {
                     let s = t.quasis[0]
                         .value
                         .cooked
                         .as_ref()
                         .and_then(|c| c.as_str())
                         .unwrap_or("");
-                    self.arena.intern(TypeNode::Literal(LiteralValue::String(s.into())))
+                    self.arena
+                        .intern(TypeNode::Literal(LiteralValue::String(s.into())))
                 }
-                _ => self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+                _ => self
+                    .arena
+                    .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
             },
             TSType::TSParenthesizedType(p) => self.lower_ts_type(&p.type_annotation),
             TSType::TSArrayType(arr) => {
                 let elem = self.lower_ts_type(&arr.element_type);
-                self.arena.intern(TypeNode::Array { elem, readonly: false })
+                self.arena.intern(TypeNode::Array {
+                    elem,
+                    readonly: false,
+                })
             }
             TSType::TSTypeOperatorType(op) => {
                 if matches!(op.operator, oxc_ast::ast::TSTypeOperatorOperator::Readonly) {
                     let inner = self.lower_ts_type(&op.type_annotation);
                     match self.arena.get(inner).clone() {
-                        TypeNode::Array { elem, .. } => {
-                            self.arena.intern(TypeNode::Array { elem, readonly: true })
-                        }
+                        TypeNode::Array { elem, .. } => self.arena.intern(TypeNode::Array {
+                            elem,
+                            readonly: true,
+                        }),
                         TypeNode::Tuple(mut t) => {
                             t.readonly = true;
                             self.arena.intern(TypeNode::Tuple(t))
@@ -338,7 +376,8 @@ impl<'a> TypeLowering<'a> {
                     }
                 } else {
                     // P1-4: `keyof X` / `unique symbol` MUST fail closed to Poison rather than returning `X`!
-                    self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct))
+                    self.arena
+                        .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct))
                 }
             }
             TSType::TSTupleType(tup) => {
@@ -353,8 +392,16 @@ impl<'a> TypeLowering<'a> {
                         }
                         oxc_ast::ast::TSTupleElement::TSOptionalType(o) => {
                             let ty = self.lower_ts_type(&o.type_annotation);
-                            let item = TupleElem { label: None, ty, optional: true };
-                            if rest.is_some() { suffix.push(item); } else { prefix.push(item); }
+                            let item = TupleElem {
+                                label: None,
+                                ty,
+                                optional: true,
+                            };
+                            if rest.is_some() {
+                                suffix.push(item);
+                            } else {
+                                prefix.push(item);
+                            }
                         }
                         oxc_ast::ast::TSTupleElement::TSNamedTupleMember(nm) => {
                             let ty = self.lower_ts_type(nm.element_type.to_ts_type());
@@ -363,12 +410,24 @@ impl<'a> TypeLowering<'a> {
                                 ty,
                                 optional: nm.optional,
                             };
-                            if rest.is_some() { suffix.push(item); } else { prefix.push(item); }
+                            if rest.is_some() {
+                                suffix.push(item);
+                            } else {
+                                prefix.push(item);
+                            }
                         }
                         other => {
                             let ty = self.lower_ts_type(other.to_ts_type());
-                            let item = TupleElem { label: None, ty, optional: false };
-                            if rest.is_some() { suffix.push(item); } else { prefix.push(item); }
+                            let item = TupleElem {
+                                label: None,
+                                ty,
+                                optional: false,
+                            };
+                            if rest.is_some() {
+                                suffix.push(item);
+                            } else {
+                                prefix.push(item);
+                            }
                         }
                     }
                 }
@@ -413,12 +472,13 @@ impl<'a> TypeLowering<'a> {
                         .unwrap_or_else(|| self.arena.unknown())
                 });
                 let ret = self.lower_ts_type(&ft.return_type.type_annotation);
-                self.arena.intern(TypeNode::Function(crate::stir::FunctionSig {
-                    params: params.into_boxed_slice(),
-                    rest_param,
-                    ret,
-                    is_async: false,
-                }))
+                self.arena
+                    .intern(TypeNode::Function(crate::stir::FunctionSig {
+                        params: params.into_boxed_slice(),
+                        rest_param,
+                        ret,
+                        is_async: false,
+                    }))
             }
             TSType::TSTypeReference(tr) => {
                 let name = match &tr.type_name {
@@ -426,7 +486,9 @@ impl<'a> TypeLowering<'a> {
                     // Fail closed on namespace-qualified names (`L.Dup`) so we never silently
                     // resolve to an unrelated local `Dup` in the current file!
                     _ => {
-                        return self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct));
+                        return self
+                            .arena
+                            .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct));
                     }
                 };
                 let args: Vec<&TSType<'_>> = tr
@@ -438,33 +500,66 @@ impl<'a> TypeLowering<'a> {
                 match name {
                     "Date" => self.arena.intern(TypeNode::Builtin(BuiltinType::Date)),
                     "RegExp" => self.arena.intern(TypeNode::Builtin(BuiltinType::RegExp)),
-                    "Uint8Array" => self.arena.intern(TypeNode::Builtin(BuiltinType::Uint8Array)),
-                    "ArrayBuffer" => self.arena.intern(TypeNode::Builtin(BuiltinType::ArrayBuffer)),
+                    "Uint8Array" => self
+                        .arena
+                        .intern(TypeNode::Builtin(BuiltinType::Uint8Array)),
+                    "ArrayBuffer" => self
+                        .arena
+                        .intern(TypeNode::Builtin(BuiltinType::ArrayBuffer)),
                     "URL" => self.arena.intern(TypeNode::Builtin(BuiltinType::Url)),
                     "Error" => self.arena.intern(TypeNode::Builtin(BuiltinType::Error)),
                     "Map" => {
-                        let key = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        let value = args.get(1).map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Builtin(BuiltinType::Map { key, value }))
+                        let key = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        let value = args
+                            .get(1)
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena
+                            .intern(TypeNode::Builtin(BuiltinType::Map { key, value }))
                     }
                     "Set" => {
-                        let elem = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Builtin(BuiltinType::Set { elem }))
+                        let elem = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena
+                            .intern(TypeNode::Builtin(BuiltinType::Set { elem }))
                     }
                     "Array" => {
-                        let elem = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Array { elem, readonly: false })
+                        let elem = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena.intern(TypeNode::Array {
+                            elem,
+                            readonly: false,
+                        })
                     }
                     "ReadonlyArray" => {
-                        let elem = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Array { elem, readonly: true })
+                        let elem = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena.intern(TypeNode::Array {
+                            elem,
+                            readonly: true,
+                        })
                     }
                     "Promise" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
                         self.arena.intern(TypeNode::Promise(inner))
                     }
                     "Record" => {
-                        let vty = args.get(1).map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
+                        let vty = args
+                            .get(1)
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
                         self.arena.intern(TypeNode::Object(ObjectShape {
                             props: Box::new([]),
                             string_index: Some(vty),
@@ -473,74 +568,108 @@ impl<'a> TypeLowering<'a> {
                         }))
                     }
                     "Secret" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.prim(PrimitiveKind::String));
-                        self.arena.intern(TypeNode::Brand(BrandedType::Secret(inner)))
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.prim(PrimitiveKind::String));
+                        self.arena
+                            .intern(TypeNode::Brand(BrandedType::Secret(inner)))
                     }
                     "SecretRef" => {
                         let key = args
                             .first()
                             .and_then(|t| match t {
                                 TSType::TSLiteralType(l) => match &l.literal {
-                                    oxc_ast::ast::TSLiteral::StringLiteral(s) => s.value.as_str().map(str::to_owned),
+                                    oxc_ast::ast::TSLiteral::StringLiteral(s) => {
+                                        s.value.as_str().map(str::to_owned)
+                                    }
                                     _ => None,
                                 },
                                 _ => None,
                             })
                             .unwrap_or_else(|| "SecretRef".to_owned());
-                        self.arena.intern(TypeNode::Brand(BrandedType::SecretRef(key.into())))
+                        self.arena
+                            .intern(TypeNode::Brand(BrandedType::SecretRef(key.into())))
                     }
                     "Redacted" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.prim(PrimitiveKind::String));
-                        self.arena.intern(TypeNode::Brand(BrandedType::Redacted(inner)))
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.prim(PrimitiveKind::String));
+                        self.arena
+                            .intern(TypeNode::Brand(BrandedType::Redacted(inner)))
                     }
                     "InternalDurableRef" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Brand(BrandedType::InternalDurableRef(inner)))
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena
+                            .intern(TypeNode::Brand(BrandedType::InternalDurableRef(inner)))
                     }
                     "SealedRef" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Brand(BrandedType::SealedRef(inner)))
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena
+                            .intern(TypeNode::Brand(BrandedType::SealedRef(inner)))
                     }
                     "DurableDisposable" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        self.arena.intern(TypeNode::Brand(BrandedType::DurableDisposable(inner)))
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        self.arena
+                            .intern(TypeNode::Brand(BrandedType::DurableDisposable(inner)))
                     }
                     "Brand" => {
-                        let inner = args.first().map(|t| self.lower_ts_type(t)).unwrap_or_else(|| self.arena.unknown());
-                        let tag = args
-                            .get(1)
-                            .and_then(|t| match t {
-                                TSType::TSLiteralType(l) => match &l.literal {
-                                    oxc_ast::ast::TSLiteral::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-                                    _ => None,
-                                },
+                        let inner = args
+                            .first()
+                            .map(|t| self.lower_ts_type(t))
+                            .unwrap_or_else(|| self.arena.unknown());
+                        let tag = args.get(1).and_then(|t| match t {
+                            TSType::TSLiteralType(l) => match &l.literal {
+                                oxc_ast::ast::TSLiteral::StringLiteral(s) => {
+                                    s.value.as_str().map(str::to_owned)
+                                }
                                 _ => None,
-                            });
+                            },
+                            _ => None,
+                        });
                         match tag {
-                            Some(t) if !t.is_empty() => self.arena.intern(TypeNode::Brand(BrandedType::Nominal {
-                                brand_id: t.into(),
-                                inner,
-                            })),
-                            _ => self.arena.intern(TypeNode::Poison(PoisonReason::InvalidTypeArgument)),
+                            Some(t) if !t.is_empty() => {
+                                self.arena.intern(TypeNode::Brand(BrandedType::Nominal {
+                                    brand_id: t.into(),
+                                    inner,
+                                }))
+                            }
+                            _ => self
+                                .arena
+                                .intern(TypeNode::Poison(PoisonReason::InvalidTypeArgument)),
                         }
                     }
                     other => {
                         if let Some(&tid) = self.named.get(other) {
                             if !args.is_empty() {
                                 // Generic instantiation of user type without TypeOracle fails closed to Poison.
-                                self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct))
+                                self.arena
+                                    .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct))
                             } else {
                                 tid
                             }
                         } else {
                             // Fail closed (ADR-0003/0018): unresolved symbols, generics like `Partial<T>`,
                             // cross-file unprovided types MUST become Poison, NEVER `unknown`!
-                            self.arena.intern(TypeNode::Poison(PoisonReason::UnresolvedSymbol))
+                            self.arena
+                                .intern(TypeNode::Poison(PoisonReason::UnresolvedSymbol))
                         }
                     }
                 }
             }
-            _ => self.arena.intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+            _ => self
+                .arena
+                .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
         }
     }
 
@@ -591,6 +720,240 @@ impl<'a> TypeLowering<'a> {
     }
 }
 
+struct EventCollector<'a, 't> {
+    ctx: OpCtx<'a>,
+    types: &'a mut TypeLowering<'t>,
+    events: Vec<(Option<String>, TypeId)>,
+}
+
+impl<'a> Visit<'a> for EventCollector<'_, '_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if durable_call_name(call, self.ctx) == Some("waitEvent") {
+            // waitEvent<T>(checkpointLabel, eventName, options)
+            let name = call
+                .arguments
+                .get(1)
+                .and_then(|a| a.as_expression())
+                .and_then(str_lit);
+            let payload = call
+                .type_arguments
+                .as_ref()
+                .and_then(|t| t.params.first())
+                .map(|ty| self.types.lower_ts_type(ty))
+                .unwrap_or_else(|| self.types.arena.unknown());
+            self.events.push((name, payload));
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+fn rpc_signature<'a>(
+    member: &'a ObjectPropertyKind<'a>,
+) -> Option<(&'a FormalParameters<'a>, Option<&'a TSTypeAnnotation<'a>>)> {
+    match member {
+        ObjectPropertyKind::MethodProperty(m) => {
+            Some((&m.value.params, m.value.return_type.as_deref()))
+        }
+        ObjectPropertyKind::ObjectProperty(p) => match p.value.get_inner_expression() {
+            Expression::ArrowFunctionExpression(f) => Some((&f.params, f.return_type.as_deref())),
+            Expression::FunctionExpression(f) => Some((&f.params, f.return_type.as_deref())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct WireContracts {
+    rpc: Map<String, Value>,
+    events: Map<String, Value>,
+    types: BTreeMap<String, Value>,
+    roots: Vec<String>,
+    diagnostics: Vec<Value>,
+}
+
+impl WireContracts {
+    fn register(&mut self, arena: &TypeArena, ty: TypeId) -> String {
+        let canon = canonicalize_stir(arena, ty);
+        let hash = canon.root_hash.to_prefixed_hex();
+        self.types.extend(canon.registry);
+        self.roots.push(hash.clone());
+        hash
+    }
+
+    fn event(&mut self, module: &str, name: Option<String>, arena: &TypeArena, payload: TypeId) {
+        let Some(name) = name.filter(|s| sanitize_symbol_name(s) == *s) else {
+            self.diagnostics.push(json!({"code":"PREMIER_E104", "message":format!("{module}: types.lock requires a static waitEvent event name valid as a lockfile symbol")}));
+            return;
+        };
+        let hash = self.register(arena, payload);
+        if let Some(previous) = self.events.get(&name) {
+            if previous["payloadTypeHash"] != hash {
+                self.diagnostics.push(json!({"code":"PREMIER_E403", "message":format!("{module}: event `{name}` has conflicting payload contracts")}));
+            }
+            return;
+        }
+        // waitEvent declares an internal delivery contract only. It cannot grant
+        // permission to deliver the event from a principal or webhook.
+        self.events.insert(
+            name,
+            json!({"module":module, "payloadTypeHash":hash, "source":"internal"}),
+        );
+    }
+
+    fn cell(
+        &mut self,
+        module: &str,
+        cell: &str,
+        call: &CallExpression<'_>,
+        types: &mut TypeLowering<'_>,
+    ) {
+        let Some(Expression::ObjectExpression(def)) = call
+            .arguments
+            .get(1)
+            .and_then(|a| a.as_expression())
+            .map(Expression::get_inner_expression)
+        else {
+            return;
+        };
+        let default_auth = call
+            .arguments
+            .first()
+            .and_then(|a| a.as_expression())
+            .and_then(|e| match e.get_inner_expression() {
+                Expression::ObjectExpression(cfg) => obj_prop(cfg, "auth"),
+                _ => None,
+            });
+        // Same object surfaces as ModuleEffectVisitor::check_premier_cell_call.
+        for group in ["rpc", "methods", "public"] {
+            let Some(group_expr) = obj_prop(def, group) else {
+                continue;
+            };
+            let Expression::ObjectExpression(methods) = group_expr.get_inner_expression() else {
+                self.diagnostics.push(json!({"code":"PREMIER_E104", "message":format!("{module}: types.lock requires inline {cell}.{group} declarations")}));
+                continue;
+            };
+            for member in &methods.properties {
+                let (key, desc) = match member {
+                    ObjectPropertyKind::ObjectProperty(m) => (
+                        &m.key,
+                        match m.value.get_inner_expression() {
+                            Expression::ObjectExpression(d) => Some(d),
+                            _ => None,
+                        },
+                    ),
+                    ObjectPropertyKind::MethodProperty(m) => (&m.key, None),
+                    _ => {
+                        self.diagnostics.push(json!({"code":"PREMIER_E104", "message":format!("{module}: cannot lock a spread in {cell}.{group}")}));
+                        continue;
+                    }
+                };
+                let Some(name) = prop_key_name(key)
+                    .map(|n| format!("{cell}.{n}"))
+                    .filter(|n| sanitize_symbol_name(n) == *n)
+                else {
+                    self.diagnostics.push(json!({"code":"PREMIER_E104", "message":format!("{module}: cannot lock a dynamic or invalid RPC name in {cell}.{group}")}));
+                    continue;
+                };
+                let auth = desc
+                    .and_then(|d| obj_prop(d, "auth"))
+                    .or(default_auth)
+                    .and_then(str_lit);
+                let Some(mode) = auth.filter(|s| {
+                    matches!(
+                        s.as_str(),
+                        "public"
+                            | "authenticated"
+                            | "tenant"
+                            | "internal"
+                            | "service"
+                            | "capability"
+                    )
+                }) else {
+                    self.diagnostics.push(json!({"code":"PREMIER_E306", "message":format!("RPC `{name}` requires a static auth mode for types.lock")}));
+                    continue;
+                };
+                let handler = match desc {
+                    Some(d) => d.properties.iter().find(|p| match p {
+                        ObjectPropertyKind::ObjectProperty(p) => {
+                            p.key.is_specific_static_name("handler")
+                        }
+                        ObjectPropertyKind::MethodProperty(m) => {
+                            m.key.is_specific_static_name("handler")
+                        }
+                        _ => false,
+                    }),
+                    None => Some(member),
+                };
+                let Some((params, ret)) = handler.and_then(rpc_signature) else {
+                    self.diagnostics.push(json!({"code":"PREMIER_E104", "message":format!("RPC `{name}` requires an inline handler for types.lock")}));
+                    continue;
+                };
+                let mut lower = |ann: Option<&TSTypeAnnotation<'_>>| {
+                    ann.map(|a| types.lower_ts_type(&a.type_annotation))
+                        .unwrap_or_else(|| {
+                            types
+                                .arena
+                                .intern(TypeNode::Poison(PoisonReason::UnresolvedSymbol))
+                        })
+                };
+                let prefix = params
+                    .items
+                    .iter()
+                    .map(|p| TupleElem {
+                        label: None,
+                        ty: lower(p.type_annotation.as_deref()),
+                        optional: p.optional || p.initializer.is_some(),
+                    })
+                    .collect::<Vec<_>>();
+                let rest_param = params
+                    .rest
+                    .as_ref()
+                    .map(|r| lower(r.type_annotation.as_deref()));
+                let mut result = lower(ret);
+                let rest = rest_param.map(|ty| match types.arena.get(ty) {
+                    TypeNode::Array { elem, .. } => *elem,
+                    _ => types
+                        .arena
+                        .intern(TypeNode::Poison(PoisonReason::UnsupportedConstruct)),
+                });
+                if let TypeNode::Promise(inner) = types.arena.get(result) {
+                    result = *inner;
+                }
+                let tuple = types.arena.intern(TypeNode::Tuple(TupleShape {
+                    prefix: prefix.into_boxed_slice(),
+                    rest,
+                    suffix: Box::new([]),
+                    readonly: false,
+                }));
+                let errors = types.arena.never();
+                let params_hash = self.register(types.arena, tuple);
+                let return_hash = self.register(types.arena, result);
+                let error_hash = self.register(types.arena, errors);
+                let contract = domain_hash(
+                    "rpc1",
+                    &serde_json::to_string(&(
+                        &name,
+                        &mode,
+                        &params_hash,
+                        &return_hash,
+                        &error_hash,
+                    ))
+                    .unwrap(),
+                );
+                let entry = json!({
+                    "module":module,
+                    "authScope":{"mode":mode},
+                    "method":{"contractHash":contract,"paramsHash":params_hash,"returnTypeHash":return_hash,"errorUnionHash":error_hash}
+                });
+                if self.rpc.insert(name.clone(), entry).is_some() {
+                    self.diagnostics.push(json!({"code":"PREMIER_E403", "message":format!("Duplicate RPC contract `{name}`")}));
+                }
+            }
+        }
+    }
+}
+
 /// Extract slot and parameter TypeScript annotations from a durable handler body.
 struct HandlerTypeInfo {
     param_input_type: Option<TypeId>,
@@ -598,16 +961,17 @@ struct HandlerTypeInfo {
     slot_types: HashMap<String, TypeId>,
 }
 
-fn extract_handler_types(
-    handler: &Expression<'_>,
-    tl: &mut TypeLowering<'_>,
-) -> HandlerTypeInfo {
+fn extract_handler_types(handler: &Expression<'_>, tl: &mut TypeLowering<'_>) -> HandlerTypeInfo {
     let mut info = HandlerTypeInfo {
         param_input_type: None,
         return_type: None,
         slot_types: HashMap::new(),
     };
-    let (params, ret_ann, body): (&oxc_ast::ast::FormalParameters<'_>, Option<&TSTypeAnnotation<'_>>, Option<&FunctionBody<'_>>) = match handler.get_inner_expression() {
+    let (params, ret_ann, body): (
+        &oxc_ast::ast::FormalParameters<'_>,
+        Option<&TSTypeAnnotation<'_>>,
+        Option<&FunctionBody<'_>>,
+    ) = match handler.get_inner_expression() {
         Expression::ArrowFunctionExpression(af) => (
             &af.params,
             af.return_type.as_deref(),
@@ -616,16 +980,18 @@ fn extract_handler_types(
                 _ => None,
             },
         ),
-        Expression::FunctionExpression(fe) => (&fe.params, fe.return_type.as_deref(), fe.body.as_deref()),
+        Expression::FunctionExpression(fe) => {
+            (&fe.params, fe.return_type.as_deref(), fe.body.as_deref())
+        }
         _ => return info,
     };
-    if let Some(p1) = params.items.get(1) {
-        if let Some(ann) = &p1.type_annotation {
-            let tid = tl.lower_ts_type(&ann.type_annotation);
-            info.param_input_type = Some(tid);
-            if let BindingPattern::BindingIdentifier(id) = &p1.pattern {
-                info.slot_types.insert(id.name.as_str().to_owned(), tid);
-            }
+    if let Some(p1) = params.items.get(1)
+        && let Some(ann) = &p1.type_annotation
+    {
+        let tid = tl.lower_ts_type(&ann.type_annotation);
+        info.param_input_type = Some(tid);
+        if let BindingPattern::BindingIdentifier(id) = &p1.pattern {
+            info.slot_types.insert(id.name.as_str().to_owned(), tid);
         }
     }
     if let Some(ra) = ret_ann {
@@ -742,7 +1108,11 @@ fn extract_tables_from_sql(
                 .name
                 .0
                 .last()
-                .map(|id| id.to_string().trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']').to_owned())
+                .map(|id| {
+                    id.to_string()
+                        .trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']')
+                        .to_owned()
+                })
                 .unwrap_or_default();
             if table_name.is_empty() || table_name.starts_with("_premier_") {
                 continue;
@@ -796,7 +1166,12 @@ fn extract_tables_from_sql(
             for constraint in &ct.constraints {
                 if let TableConstraint::PrimaryKey(pk) = constraint {
                     for c in &pk.columns {
-                        let name = c.column.expr.to_string().trim_matches(|ch| ch == '"' || ch == '`').to_owned();
+                        let name = c
+                            .column
+                            .expr
+                            .to_string()
+                            .trim_matches(|ch| ch == '"' || ch == '`')
+                            .to_owned();
                         if !primary_key.contains(&name) {
                             primary_key.push(name);
                         }
@@ -843,37 +1218,79 @@ fn collect_sql_strings_in_expr(
         Expression::ArrayExpression(arr) => {
             for el in &arr.elements {
                 if let Some(e) = el.as_expression() {
-                    collect_sql_strings_in_expr(e, module_path, arena, types_reg, roots, tables_out);
+                    collect_sql_strings_in_expr(
+                        e,
+                        module_path,
+                        arena,
+                        types_reg,
+                        roots,
+                        tables_out,
+                    );
                 }
             }
         }
         Expression::ObjectExpression(obj) => {
             for p in &obj.properties {
                 if let ObjectPropertyKind::ObjectProperty(op) = p {
-                    collect_sql_strings_in_expr(&op.value, module_path, arena, types_reg, roots, tables_out);
+                    collect_sql_strings_in_expr(
+                        &op.value,
+                        module_path,
+                        arena,
+                        types_reg,
+                        roots,
+                        tables_out,
+                    );
                 }
             }
         }
         Expression::CallExpression(call) => {
             for a in &call.arguments {
                 if let Some(e) = a.as_expression() {
-                    collect_sql_strings_in_expr(e, module_path, arena, types_reg, roots, tables_out);
+                    collect_sql_strings_in_expr(
+                        e,
+                        module_path,
+                        arena,
+                        types_reg,
+                        roots,
+                        tables_out,
+                    );
                 }
             }
         }
         Expression::ArrowFunctionExpression(af) => match &af.body {
             ArrowFunctionBody::FunctionBody(b) => {
-                collect_sql_strings_in_stmts(&b.statements, module_path, arena, types_reg, roots, tables_out);
+                collect_sql_strings_in_stmts(
+                    &b.statements,
+                    module_path,
+                    arena,
+                    types_reg,
+                    roots,
+                    tables_out,
+                );
             }
             other => {
                 if let Some(e) = other.as_expression() {
-                    collect_sql_strings_in_expr(e, module_path, arena, types_reg, roots, tables_out);
+                    collect_sql_strings_in_expr(
+                        e,
+                        module_path,
+                        arena,
+                        types_reg,
+                        roots,
+                        tables_out,
+                    );
                 }
             }
         },
         Expression::FunctionExpression(fe) => {
             if let Some(b) = &fe.body {
-                collect_sql_strings_in_stmts(&b.statements, module_path, arena, types_reg, roots, tables_out);
+                collect_sql_strings_in_stmts(
+                    &b.statements,
+                    module_path,
+                    arena,
+                    types_reg,
+                    roots,
+                    tables_out,
+                );
             }
         }
         _ => {}
@@ -893,24 +1310,59 @@ fn collect_sql_strings_in_stmts(
             Statement::VariableDeclaration(vd) => {
                 for decl in &vd.declarations {
                     if let Some(init) = &decl.init {
-                        collect_sql_strings_in_expr(init, module_path, arena, types_reg, roots, tables_out);
+                        collect_sql_strings_in_expr(
+                            init,
+                            module_path,
+                            arena,
+                            types_reg,
+                            roots,
+                            tables_out,
+                        );
                     }
                 }
             }
             Statement::ExpressionStatement(es) => {
-                collect_sql_strings_in_expr(&es.expression, module_path, arena, types_reg, roots, tables_out);
+                collect_sql_strings_in_expr(
+                    &es.expression,
+                    module_path,
+                    arena,
+                    types_reg,
+                    roots,
+                    tables_out,
+                );
             }
             Statement::ReturnStatement(rs) => {
                 if let Some(arg) = &rs.argument {
-                    collect_sql_strings_in_expr(arg, module_path, arena, types_reg, roots, tables_out);
+                    collect_sql_strings_in_expr(
+                        arg,
+                        module_path,
+                        arena,
+                        types_reg,
+                        roots,
+                        tables_out,
+                    );
                 }
             }
             Statement::BlockStatement(b) => {
-                collect_sql_strings_in_stmts(&b.body, module_path, arena, types_reg, roots, tables_out);
+                collect_sql_strings_in_stmts(
+                    &b.body,
+                    module_path,
+                    arena,
+                    types_reg,
+                    roots,
+                    tables_out,
+                );
             }
             Statement::FunctionDeclaration(fd) => {
                 if let Some(b) = &fd.body {
-                    collect_sql_strings_in_stmts(&b.statements, module_path, arena, types_reg, roots, tables_out);
+                    collect_sql_strings_in_stmts(
+                        &b.statements,
+                        module_path,
+                        arena,
+                        types_reg,
+                        roots,
+                        tables_out,
+                    );
                 }
             }
             _ => {}
@@ -925,8 +1377,7 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     let mut reachable_roots: Vec<String> = Vec::new();
     let mut workflows_out = Map::new();
     let mut cells_out = Map::new();
-    let rpc_out = Map::new();
-    let events_out = Map::new();
+    let mut contracts = WireContracts::default();
     let mut tables_out = Map::new();
     let mut errors_out = Map::new();
     let mut migrations_out: Vec<Value> = Vec::new();
@@ -969,32 +1420,42 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     // merge same-file interface declarations, and resolve explicit `import { T } from "./..."` links!
     let mut file_named: Vec<HashMap<String, TypeId>> = vec![HashMap::new(); sorted_files.len()];
     let mut file_exports: Vec<HashMap<String, TypeId>> = vec![HashMap::new(); sorted_files.len()];
-    let mut file_interfaces: Vec<Vec<&TSInterfaceDeclaration<'_>>> = vec![Vec::new(); sorted_files.len()];
-    let mut file_aliases: Vec<Vec<&TSTypeAliasDeclaration<'_>>> = vec![Vec::new(); sorted_files.len()];
+    let mut file_interfaces: Vec<Vec<&TSInterfaceDeclaration<'_>>> =
+        vec![Vec::new(); sorted_files.len()];
+    let mut file_aliases: Vec<Vec<&TSTypeAliasDeclaration<'_>>> =
+        vec![Vec::new(); sorted_files.len()];
 
     for (idx, parsed) in parsed_files.iter().enumerate() {
         for stmt in &parsed.program.body {
             match stmt {
                 Statement::TSTypeAliasDeclaration(ta) => {
                     let name = ta.id.name.as_str().to_owned();
-                    file_named[idx].entry(name).or_insert_with(|| arena.alloc_placeholder());
+                    file_named[idx]
+                        .entry(name)
+                        .or_insert_with(|| arena.alloc_placeholder());
                     file_aliases[idx].push(ta.as_ref());
                 }
                 Statement::TSInterfaceDeclaration(iface) => {
                     let name = iface.id.name.as_str().to_owned();
-                    file_named[idx].entry(name).or_insert_with(|| arena.alloc_placeholder());
+                    file_named[idx]
+                        .entry(name)
+                        .or_insert_with(|| arena.alloc_placeholder());
                     file_interfaces[idx].push(iface.as_ref());
                 }
                 Statement::ExportDeclaration(exp) => match &exp.declaration {
                     Declaration::TSTypeAliasDeclaration(ta) => {
                         let name = ta.id.name.as_str().to_owned();
-                        let ph = *file_named[idx].entry(name.clone()).or_insert_with(|| arena.alloc_placeholder());
+                        let ph = *file_named[idx]
+                            .entry(name.clone())
+                            .or_insert_with(|| arena.alloc_placeholder());
                         file_exports[idx].insert(name, ph);
                         file_aliases[idx].push(ta.as_ref());
                     }
                     Declaration::TSInterfaceDeclaration(iface) => {
                         let name = iface.id.name.as_str().to_owned();
-                        let ph = *file_named[idx].entry(name.clone()).or_insert_with(|| arena.alloc_placeholder());
+                        let ph = *file_named[idx]
+                            .entry(name.clone())
+                            .or_insert_with(|| arena.alloc_placeholder());
                         file_exports[idx].insert(name, ph);
                         file_interfaces[idx].push(iface.as_ref());
                     }
@@ -1037,7 +1498,7 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
         ];
         sorted_files
             .iter()
-            .position(|f| candidates.iter().any(|c| f.module_path == *c))
+            .position(|f| candidates.contains(&f.module_path))
     };
 
     for (idx, parsed) in parsed_files.iter().enumerate() {
@@ -1048,7 +1509,8 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                 && let Some(specifiers) = &imp.specifiers
             {
                 for sp in specifiers {
-                    if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named_sp) = sp {
+                    if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named_sp) = sp
+                    {
                         let imported = named_sp.imported.name().as_str();
                         let local = named_sp.local.name.as_str().to_owned();
                         if let Some(&tid) = file_exports[target_idx].get(imported) {
@@ -1063,11 +1525,15 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     // Pass 2a: Lower & merge all same-file interface bodies + track `extends` heritage clauses (P1-2 & P1-3).
     // Own members are lowered first; then `extends` clauses are resolved to fixpoint so `A extends B extends C`
     // works in any declaration order and across imported files!
-    let mut iface_own_shapes: Vec<(usize, String, TypeId, ObjectShape, Vec<Option<TypeId>>)> = Vec::new();
+    type InterfaceShape = (usize, String, TypeId, ObjectShape, Vec<Option<TypeId>>);
+    let mut iface_own_shapes: Vec<InterfaceShape> = Vec::new();
     for idx in 0..sorted_files.len() {
         let mut grouped: BTreeMap<String, Vec<&TSInterfaceDeclaration<'_>>> = BTreeMap::new();
         for &iface in &file_interfaces[idx] {
-            grouped.entry(iface.id.name.as_str().to_owned()).or_default().push(iface);
+            grouped
+                .entry(iface.id.name.as_str().to_owned())
+                .or_default()
+                .push(iface);
         }
         let mut tl = TypeLowering::new(&mut arena);
         tl.named = file_named[idx].clone();
@@ -1100,7 +1566,10 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                 }
             }
             let own_shape = ObjectShape {
-                props: merged_props.into_values().collect::<Vec<_>>().into_boxed_slice(),
+                props: merged_props
+                    .into_values()
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
                 string_index,
                 number_index,
                 exact: false,
@@ -1172,7 +1641,10 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                 arena.patch(
                     *ph,
                     TypeNode::Object(ObjectShape {
-                        props: merged_props.into_values().collect::<Vec<_>>().into_boxed_slice(),
+                        props: merged_props
+                            .into_values()
+                            .collect::<Vec<_>>()
+                            .into_boxed_slice(),
                         string_index,
                         number_index,
                         exact: false,
@@ -1242,16 +1714,8 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     for (file_idx, (file, parsed)) in sorted_files.iter().zip(parsed_files.iter()).enumerate() {
         tl.named = file_named[file_idx].clone();
         let cfg = build_cfg_module(&file.module_path, &file.source);
-        for d in &cfg.diagnostics {
-            // Allow pure type/helper modules in multi-file projects without failing on "No premier.durable"
-            if sorted_files.len() > 1
-                && d.code == "PREMIER_E104"
-                && d.message.contains("No `premier.durable")
-            {
-                continue;
-            }
-            diagnostics.push(serde_json::to_value(d).unwrap());
-        }
+        let mut has_cell = false;
+        let semantic = SemanticBuilder::new().build(&parsed.program);
 
         // Pass 3: Collect premier.* declarations + handler type annotations + SQLite CREATE TABLE DDL.
         let mut durable_handler_types: HashMap<String, HandlerTypeInfo> = HashMap::new();
@@ -1264,14 +1728,28 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                     Declaration::VariableDeclaration(vd) => var_decls.push(vd.as_ref()),
                     Declaration::FunctionDeclaration(fd) => {
                         if let Some(b) = &fd.body {
-                            collect_sql_strings_in_stmts(&b.statements, &file.module_path, tl.arena, &mut types_reg, &mut reachable_roots, &mut tables_out);
+                            collect_sql_strings_in_stmts(
+                                &b.statements,
+                                &file.module_path,
+                                tl.arena,
+                                &mut types_reg,
+                                &mut reachable_roots,
+                                &mut tables_out,
+                            );
                         }
                     }
                     _ => {}
                 },
                 Statement::FunctionDeclaration(fd) => {
                     if let Some(b) = &fd.body {
-                        collect_sql_strings_in_stmts(&b.statements, &file.module_path, tl.arena, &mut types_reg, &mut reachable_roots, &mut tables_out);
+                        collect_sql_strings_in_stmts(
+                            &b.statements,
+                            &file.module_path,
+                            tl.arena,
+                            &mut types_reg,
+                            &mut reachable_roots,
+                            &mut tables_out,
+                        );
                     }
                 }
                 Statement::ExpressionStatement(es) => {
@@ -1322,33 +1800,55 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                                 Expression::ObjectExpression(obj) => {
                                     if let Some(j) = obj_prop(obj, "jurisdiction").and_then(str_lit)
                                         && (j == "eu" || j == "fedramp")
+                                        && let Some(n) = obj_prop(obj, "name").and_then(str_lit)
                                     {
-                                        if let Some(n) = obj_prop(obj, "name").and_then(str_lit) {
-                                            durable_jurisdictions.insert(n, j);
-                                        }
+                                        durable_jurisdictions.insert(n, j);
                                     }
                                     obj_prop(obj, "name").and_then(str_lit)
                                 }
                                 _ => None,
                             })
                             .unwrap_or_else(|| sym_name.clone());
-                        if let Some(handler_expr) = call.arguments.get(1).and_then(|a| a.as_expression()) {
+                        if let Some(handler_expr) =
+                            call.arguments.get(1).and_then(|a| a.as_expression())
+                        {
                             let hinfo = extract_handler_types(handler_expr, &mut tl);
                             durable_handler_types.insert(durable_name, hinfo);
+                            if let Ok(ctx) = durable_ctx(call, Some(semantic.semantic.scoping())) {
+                                let mut collector = EventCollector {
+                                    ctx,
+                                    types: &mut tl,
+                                    events: Vec::new(),
+                                };
+                                collector.visit_expression(handler_expr);
+                                for (name, payload) in collector.events {
+                                    contracts.event(&file.module_path, name, tl.arena, payload);
+                                }
+                            }
                         }
                     }
                     "cell" => {
-                        if let Some(Expression::ObjectExpression(cfg_obj)) =
-                            call.arguments.first().and_then(|a| a.as_expression()).map(Expression::get_inner_expression)
+                        if let Some(Expression::ObjectExpression(cfg_obj)) = call
+                            .arguments
+                            .first()
+                            .and_then(|a| a.as_expression())
+                            .map(Expression::get_inner_expression)
                         {
                             let cell_name = obj_prop(cfg_obj, "name")
                                 .and_then(str_lit)
                                 .unwrap_or_else(|| sym_name.clone());
+                            has_cell = true;
+                            contracts.cell(&file.module_path, &cell_name, call, &mut tl);
                             let jur = obj_prop(cfg_obj, "jurisdiction")
                                 .and_then(str_lit)
                                 .filter(|j| j == "eu" || j == "fedramp");
                             let state_tid = tl.arena.unknown();
-                            let state_hash = register_type(tl.arena, state_tid, &mut types_reg, &mut reachable_roots);
+                            let state_hash = register_type(
+                                tl.arena,
+                                state_tid,
+                                &mut types_reg,
+                                &mut reachable_roots,
+                            );
                             let mut cell_entry = Map::new();
                             cell_entry.insert("module".into(), json!(file.module_path));
                             cell_entry.insert("stateTypeHash".into(), json!(state_hash));
@@ -1360,8 +1860,11 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                         }
                     }
                     "schedule" => {
-                        if let Some(Expression::ObjectExpression(cfg_obj)) =
-                            call.arguments.first().and_then(|a| a.as_expression()).map(Expression::get_inner_expression)
+                        if let Some(Expression::ObjectExpression(cfg_obj)) = call
+                            .arguments
+                            .first()
+                            .and_then(|a| a.as_expression())
+                            .map(Expression::get_inner_expression)
                         {
                             let sched_name = obj_prop(cfg_obj, "name")
                                 .and_then(str_lit)
@@ -1378,7 +1881,12 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                             let cron = obj_prop(cfg_obj, "cron").and_then(str_lit);
                             let timezone = obj_prop(cfg_obj, "timezone").and_then(str_lit);
                             let unk_tid = tl.arena.unknown();
-                            let payload_hash = register_type(tl.arena, unk_tid, &mut types_reg, &mut reachable_roots);
+                            let payload_hash = register_type(
+                                tl.arena,
+                                unk_tid,
+                                &mut types_reg,
+                                &mut reachable_roots,
+                            );
                             let mut entry = Map::new();
                             entry.insert("module".into(), json!(file.module_path));
                             entry.insert("targetWorkflow".into(), json!(target));
@@ -1396,8 +1904,11 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                         }
                     }
                     "limiter" => {
-                        if let Some(Expression::ObjectExpression(cfg_obj)) =
-                            call.arguments.first().and_then(|a| a.as_expression()).map(Expression::get_inner_expression)
+                        if let Some(Expression::ObjectExpression(cfg_obj)) = call
+                            .arguments
+                            .first()
+                            .and_then(|a| a.as_expression())
+                            .map(Expression::get_inner_expression)
                         {
                             let lim_name = obj_prop(cfg_obj, "name")
                                 .and_then(str_lit)
@@ -1408,26 +1919,38 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                             let scope = obj_prop(cfg_obj, "scope")
                                 .and_then(str_lit)
                                 .unwrap_or_else(|| "entity".to_owned());
-                            let shards = obj_prop(cfg_obj, "shards").and_then(num_lit).map(|n| n as i64);
+                            let shards = obj_prop(cfg_obj, "shards")
+                                .and_then(num_lit)
+                                .map(|n| n as i64);
                             let mut entry = Map::new();
                             entry.insert("module".into(), json!(file.module_path));
                             entry.insert("strategy".into(), json!(strategy));
                             entry.insert("scope".into(), json!(scope));
                             if scope == "sharded" {
-                                entry.insert("shards".into(), json!(shards.unwrap_or(8).clamp(2, 1024)));
+                                entry.insert(
+                                    "shards".into(),
+                                    json!(shards.unwrap_or(8).clamp(2, 1024)),
+                                );
                             }
                             entry.insert("authScope".into(), json!({ "mode": "internal" }));
                             limiters_out.insert(lim_name, Value::Object(entry));
                         }
                     }
                     "error" => {
-                        if let Some(tag) = call.arguments.first().and_then(|a| a.as_expression()).and_then(str_lit) {
+                        if let Some(tag) = call
+                            .arguments
+                            .first()
+                            .and_then(|a| a.as_expression())
+                            .and_then(str_lit)
+                        {
                             let retryable = call
                                 .arguments
                                 .get(1)
                                 .and_then(|a| a.as_expression())
                                 .and_then(|e| match e.get_inner_expression() {
-                                    Expression::ObjectExpression(o) => obj_prop(o, "retryable").and_then(bool_lit),
+                                    Expression::ObjectExpression(o) => {
+                                        obj_prop(o, "retryable").and_then(bool_lit)
+                                    }
                                     _ => None,
                                 })
                                 .unwrap_or(false);
@@ -1436,11 +1959,18 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                                 .get(1)
                                 .and_then(|a| a.as_expression())
                                 .and_then(|e| match e.get_inner_expression() {
-                                    Expression::ObjectExpression(o) => obj_prop(o, "httpStatus").and_then(num_lit).map(|n| n as i64),
+                                    Expression::ObjectExpression(o) => obj_prop(o, "httpStatus")
+                                        .and_then(num_lit)
+                                        .map(|n| n as i64),
                                     _ => None,
                                 });
                             let unk_tid = tl.arena.unknown();
-                            let payload_hash = register_type(tl.arena, unk_tid, &mut types_reg, &mut reachable_roots);
+                            let payload_hash = register_type(
+                                tl.arena,
+                                unk_tid,
+                                &mut types_reg,
+                                &mut reachable_roots,
+                            );
                             let mut entry = Map::new();
                             entry.insert("module".into(), json!(file.module_path));
                             entry.insert("payloadTypeHash".into(), json!(payload_hash));
@@ -1454,8 +1984,11 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                         }
                     }
                     "upgrade" => {
-                        if let Some(Expression::ObjectExpression(cfg_obj)) =
-                            call.arguments.first().and_then(|a| a.as_expression()).map(Expression::get_inner_expression)
+                        if let Some(Expression::ObjectExpression(cfg_obj)) = call
+                            .arguments
+                            .first()
+                            .and_then(|a| a.as_expression())
+                            .map(Expression::get_inner_expression)
                         {
                             let from = obj_prop(cfg_obj, "from").and_then(str_lit);
                             let to = obj_prop(cfg_obj, "to").and_then(str_lit);
@@ -1468,7 +2001,15 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                                     .unwrap_or_else(|| "workflows".to_owned());
                                 let registry = if matches!(
                                     raw_registry.as_str(),
-                                    "types" | "workflows" | "cells" | "rpc" | "events" | "tables" | "errors" | "schedules" | "limiters"
+                                    "types"
+                                        | "workflows"
+                                        | "cells"
+                                        | "rpc"
+                                        | "events"
+                                        | "tables"
+                                        | "errors"
+                                        | "schedules"
+                                        | "limiters"
                                 ) {
                                     raw_registry
                                 } else {
@@ -1481,7 +2022,10 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                                 let raw_phase = obj_prop(cfg_obj, "phase")
                                     .and_then(str_lit)
                                     .unwrap_or_else(|| "expand".to_owned());
-                                let phase = if matches!(raw_phase.as_str(), "expand" | "dual" | "contract") {
+                                let phase = if matches!(
+                                    raw_phase.as_str(),
+                                    "expand" | "dual" | "contract"
+                                ) {
                                     raw_phase
                                 } else {
                                     diagnostics.push(json!({
@@ -1496,10 +2040,15 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                                     .and_then(|a| a.as_expression())
                                     .map(|e| {
                                         let sp = oxc_span::GetSpan::span(e);
-                                        file.source.get(sp.start as usize..sp.end as usize).unwrap_or("")
+                                        file.source
+                                            .get(sp.start as usize..sp.end as usize)
+                                            .unwrap_or("")
                                     })
                                     .unwrap_or("");
-                                let mig_hash = domain_hash("mig1", &format!("{target_sym}:{from_h}->{to_h}:{lens_src}"));
+                                let mig_hash = domain_hash(
+                                    "mig1",
+                                    &format!("{target_sym}:{from_h}->{to_h}:{lens_src}"),
+                                );
                                 let norm_from = if is_valid_versioned_contract_hash(&from_h) {
                                     from_h
                                 } else {
@@ -1525,6 +2074,17 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                     _ => {}
                 }
             }
+        }
+
+        for d in &cfg.diagnostics {
+            // A standalone cell can declare RPC contracts without any durable handler.
+            if (sorted_files.len() > 1 || has_cell)
+                && d.code == "PREMIER_E104"
+                && d.message.contains("No `premier.durable")
+            {
+                continue;
+            }
+            diagnostics.push(serde_json::to_value(d).unwrap());
         }
 
         // Pass 4: Emit every compiled workflow's `WorkflowEntry` and semantic suspension fingerprints.
@@ -1553,12 +2113,23 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                     readonly: false,
                 })),
             };
-            let params_hash = register_type(tl.arena, params_tid, &mut types_reg, &mut reachable_roots);
+            let params_hash =
+                register_type(tl.arena, params_tid, &mut types_reg, &mut reachable_roots);
             let ret_hash = match hinfo.and_then(|h| h.return_type) {
                 Some(t) => register_type(tl.arena, t, &mut types_reg, &mut reachable_roots),
                 None => unk_hash.clone(),
             };
             let fn_hash = func.function_hash();
+            // Reuse primitive results inferred at the binding's actual Oxc symbol
+            // when no explicit STIR annotation was available in this module.
+            let slot_type = |slot: &str, arena: &mut TypeArena| {
+                hinfo
+                    .and_then(|h| h.slot_types.get(slot).copied())
+                    .or_else(|| {
+                        let primitive = PrimitiveKind::from_lock_str(func.slot_types.get(slot)?)?;
+                        Some(arena.prim(primitive))
+                    })
+            };
 
             let mut susp_points = Map::new();
             for (idx, cp) in func.checkpoints.iter().enumerate() {
@@ -1582,8 +2153,7 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                 };
                 let mut live_slots_obj = Map::new();
                 for slot in &cp.live_slots {
-                    let st_hash = hinfo
-                        .and_then(|h| h.slot_types.get(slot).copied())
+                    let st_hash = slot_type(slot, tl.arena)
                         .map(|t| register_type(tl.arena, t, &mut types_reg, &mut reachable_roots))
                         .unwrap_or_else(|| unk_hash.clone());
                     live_slots_obj.insert(
@@ -1597,7 +2167,7 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
                 let await_hash = cp
                     .result_slot
                     .as_ref()
-                    .and_then(|rs| hinfo.and_then(|h| h.slot_types.get(rs).copied()))
+                    .and_then(|rs| slot_type(rs, tl.arena))
                     .map(|t| register_type(tl.arena, t, &mut types_reg, &mut reachable_roots))
                     .unwrap_or_else(|| unk_hash.clone());
 
@@ -1687,6 +2257,9 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     });
 
     // Dead-type GC: retain ONLY STIR entries reachable from registries.
+    diagnostics.extend(contracts.diagnostics);
+    types_reg.extend(contracts.types);
+    reachable_roots.extend(contracts.roots);
     let gc_types = gc_stir_registry_multi(&types_reg, &reachable_roots);
     let mut types_map = Map::new();
     for (k, v) in gc_types {
@@ -1698,8 +2271,8 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     root.insert("types".into(), Value::Object(types_map));
     root.insert("workflows".into(), Value::Object(workflows_out));
     root.insert("cells".into(), Value::Object(cells_out));
-    root.insert("rpc".into(), Value::Object(rpc_out));
-    root.insert("events".into(), Value::Object(events_out));
+    root.insert("rpc".into(), Value::Object(contracts.rpc));
+    root.insert("events".into(), Value::Object(contracts.events));
     root.insert("tables".into(), Value::Object(tables_out));
     root.insert("errors".into(), Value::Object(errors_out));
     root.insert("migrations".into(), Value::Array(migrations_out));

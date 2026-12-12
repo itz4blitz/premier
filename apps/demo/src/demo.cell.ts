@@ -43,8 +43,8 @@ export const approvalDemo = premier.durable(
       },
       compensate: (held, { idempotencyKey, secret }) => ({
         action: "release-funds",
-        holdId: held.holdId,
-        amountCents: held.amountCents,
+        holdId: held?.holdId ?? `hold_${input.orderId}_${input.amountCents}`,
+        amountCents: held?.amountCents ?? input.amountCents,
         authVerified: secret(paymentKey).expose("release-hold").length > 0,
         idempotencyKey,
         releasedAtMs: Date.now(),
@@ -67,7 +67,7 @@ export const approvalDemo = premier.durable(
       },
       compensate: (assessment, { idempotencyKey }) => ({
         action: "void-risk-lock",
-        checkId: assessment.checkId,
+        checkId: assessment?.checkId ?? `risk_${input.orderId}`,
         idempotencyKey,
         voidedAtMs: Date.now(),
       }),

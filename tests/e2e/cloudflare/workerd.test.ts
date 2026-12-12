@@ -3,13 +3,13 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
-import { compileFile } from "../../../packages/cli/src/index.ts";
 import { createPremierClient, PremierRpcError } from "../../../packages/client/src/index.ts";
 import {
   generateSigningKeyPair,
@@ -335,16 +335,15 @@ test("workerd: a project create-premier just wrote compiles, bundles and runs wi
   try {
     const app = path.join(tmp, "my-app");
     scaffoldProject(app);
-    const compiled = compileFile(path.join(app, "src", "refund.cell.ts"), path.join(app, "src", "generated", "refund.compiled.ts"));
-    assert.equal(compiled.ok, true, JSON.stringify(compiled.diagnostics));
-
-    const config = fs.readFileSync(path.join(app, "cloudflare.config.ts"), "utf8");
+    const built = spawnSync(process.execPath, [path.join(ROOT, "packages/cli/src/cli.ts"), "build", "--json"], { cwd: app, encoding: "utf8" });
+    assert.equal(built.status, 0, built.stdout + built.stderr);
+    const config = fs.readFileSync(JSON.parse(built.stdout).data.generatedConfig, "utf8");
     const compatibilityDate = /compatibilityDate: "(\d{4}-\d{2}-\d{2})"/.exec(config)?.[1];
     const compatibilityFlags = JSON.parse(/compatibilityFlags: (\[[^\]]*\])/.exec(config)?.[1] ?? "[]") as string[];
     assert.ok(compatibilityDate, config);
     for (const flag of ["nodejs_compat", "webcrypto_modern_algorithms"]) assert.ok(compatibilityFlags.includes(flag), `${flag} is not in ${config}`);
     assert.match(config, /RefundCell: exports\.durableObject\(\{ storage: "sqlite" \}\)/);
-    assert.match(config, /REFUND_CELL: bindings\.durableObject\(\{ worker: name, exportName: "RefundCell" \}\)/);
+    assert.match(config, /REFUND_CELL: bindings\.durableObject\(\{ worker: "my-app", exportName: "RefundCell" \}\)/);
 
     // The project has no node_modules: its @premierdev imports are this workspace's sources.
     const bundle = await build({

@@ -11,7 +11,7 @@ description: Run compiled workflows in Node with a simulated clock, simulated co
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTestRuntime } from "@premierdev/testing";
-import { RefundAgent } from "../src/generated/refund.compiled.ts";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
 
 test("the refund fails when nobody approves within seven days", async () => {
   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });

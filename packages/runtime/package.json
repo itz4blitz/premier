@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/runtime",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Runs compiled Premier workflows on Cloudflare Durable Objects with SQLite storage.",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -22,7 +22,10 @@
     "./stream": "./src/stream.ts",
     "./repo": "./src/repo.ts",
     "./mcp": "./src/mcp.ts",
-    "./replay": "./src/replay.ts"
+    "./replay": "./src/replay.ts",
+    "./dr": "./src/dr.ts",
+    "./security": "./src/security.ts",
+    "./metering": "./src/metering.ts"
   },
   "files": [
     "dist",
@@ -74,6 +77,18 @@
       "./replay": {
         "types": "./dist/replay.d.ts",
         "default": "./dist/replay.js"
+      },
+      "./dr": {
+        "types": "./dist/dr.d.ts",
+        "default": "./dist/dr.js"
+      },
+      "./security": {
+        "types": "./dist/security.d.ts",
+        "default": "./dist/security.js"
+      },
+      "./metering": {
+        "types": "./dist/metering.d.ts",
+        "default": "./dist/metering.js"
       }
     }
   },

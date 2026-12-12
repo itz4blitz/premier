@@ -50,7 +50,7 @@ export interface CheckpointBlobStore {
     bytes: Uint8Array,
     meta?: { sha256?: string; byteLength: number; ifNoneMatch?: boolean },
   ): Promise<void>;
-  get(key: string): Promise<Uint8Array | null>;
+  get(key: string, expectedBytes?: number): Promise<Uint8Array | null>;
   delete(key: string): Promise<void>;
 }
 
@@ -61,7 +61,7 @@ export interface R2BucketLike {
     value: Uint8Array,
     options?: { customMetadata?: Record<string, string>; sha256?: string; onlyIf?: { etagDoesNotMatch?: string } },
   ): Promise<unknown>;
-  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  get(key: string): Promise<{ size?: number; arrayBuffer(): Promise<ArrayBuffer> } | null>;
   delete(key: string): Promise<void>;
 }
 
@@ -197,8 +197,11 @@ export function createR2BlobStore(bucket: R2BucketLike, opts: { prefix?: string;
       }
       await bucket.put(p + key, bytes, Object.keys(putOpts).length ? putOpts : undefined);
     },
-    get: async (key) => {
+    get: async (key, expectedBytes) => {
       const obj = await bucket.get(p + key);
+      if (obj?.size !== undefined && expectedBytes !== undefined && obj.size !== expectedBytes) {
+        throw coded("PREMIER_E_SPILLOVER_INTEGRITY", `R2 object "${key}" has ${obj.size} bytes, expected ${expectedBytes}`);
+      }
       return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
     },
     delete: (key) => bucket.delete(p + key),
@@ -580,14 +583,17 @@ export async function hydrateIfSpilled(
   maxSpilloverBytes: number,
   expectedKeyPrefix?: string,
   encryption?: SpilloverEncryptionContext,
+  /** Reserve at least this many bytes before a fetch or retaining inflated chunks. */
+  reserve?: (bytes: number) => void,
 ): Promise<Uint8Array> {
   const u = asBytes(blob);
   const parsed = refOf(u, expectedKeyPrefix);
   if (!parsed) {
+    reserve?.(u.byteLength);
     // Inline compressed envelope: strict 4 MiB ADR-0007/0021 zip-bomb ceiling (never raised to 16 MiB!).
     if (isDeflatedEnvelope(u)) {
       const inlineCap = Math.min(DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES, maxSpilloverBytes);
-      const inflated = await inflateRawBounded(u.subarray(4), inlineCap);
+      const inflated = await inflateRawBounded(u.subarray(4), inlineCap, reserve && ((n) => reserve(n + 4)));
       const out = new Uint8Array(4 + inflated.byteLength);
       out.set(MAGIC, 0);
       out[3] = u[3] & ~FLAG_DEFLATE;
@@ -619,7 +625,8 @@ export async function hydrateIfSpilled(
       throw coded("PREMIER_E_CDE_SPILLOVER_SCOPE_VIOLATION", `malformed blobId in spillover key "${ref.key}"`);
     }
     // Step 3: Fetch ciphertext and verify exact ciphertext length = compressedBytes + 16 (GCM tag).
-    const ciphertext = await store.get(ref.key);
+    reserve?.(Math.max(ref.rawBytes + 4, ref.compressedBytes + 16));
+    const ciphertext = await store.get(ref.key, ref.compressedBytes + 16);
     if (!ciphertext) throw coded("PREMIER_E_SPILLOVER_MISSING", `spilled checkpoint "${ref.key}" is not in the blob store`);
     if (ciphertext.byteLength !== ref.compressedBytes + 16) {
       throw coded("PREMIER_E_CDE_DECRYPT_FAILED", `ciphertext length ${ciphertext.byteLength} != expected ${ref.compressedBytes + 16}`);
@@ -665,13 +672,14 @@ export async function hydrateIfSpilled(
   // Legacy unencrypted spillover pointer.
   if (!store) throw coded("PREMIER_E_SPILLOVER_STORE_REQUIRED", `checkpoint "${ref.key}" was spilled, and this runtime has no blobStore`);
   if (ref.bytes > maxSpilloverBytes) throw coded("PREMIER_E_SPILLOVER_TOO_LARGE", `checkpoint "${ref.key}" is ${ref.bytes} bytes, over maxSpilloverBytes ${maxSpilloverBytes}`);
-  const bytes = await store.get(ref.key);
+  reserve?.(ref.bytes);
+  const bytes = await store.get(ref.key, ref.bytes);
   if (!bytes) throw coded("PREMIER_E_SPILLOVER_MISSING", `spilled checkpoint "${ref.key}" is not in the blob store`);
   if (bytes.byteLength !== ref.bytes || (await sha256Hex(bytes)) !== ref.sha256) {
     throw coded("PREMIER_E_SPILLOVER_INTEGRITY", `spilled checkpoint "${ref.key}" does not match the SHA-256 its pointer recorded`);
   }
   if (isDeflatedEnvelope(bytes)) {
-    const inflated = await inflateRawBounded(bytes.subarray(4), maxSpilloverBytes);
+    const inflated = await inflateRawBounded(bytes.subarray(4), maxSpilloverBytes, reserve && ((n) => reserve(n + 4)));
     const out = new Uint8Array(4 + inflated.byteLength);
     out.set(MAGIC, 0);
     out[3] = bytes[3] & ~FLAG_DEFLATE;

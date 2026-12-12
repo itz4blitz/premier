@@ -11,7 +11,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub use diff::{DiffOptions, EvolutionClass, LockDiffDiagnostic, LockDiffReport, SymbolDiffEntry, diff_lockfiles};
+pub use diff::{
+    DiffOptions, EvolutionClass, LockDiffDiagnostic, LockDiffReport, SymbolDiffEntry,
+    diff_lockfiles,
+};
 pub use lock_gen::{GeneratedLockfile, LockSourceFile, generate_lockfile};
 pub use stir::{
     BrandedType, BuiltinType, CanonicalF64, CanonicalStirResult, FunctionSig, KindViolation,
@@ -211,6 +214,115 @@ mod tests {
     use serde_json::Map;
     use std::path::PathBuf;
 
+    fn contracts(source: &str) -> GeneratedLockfile {
+        generate_lockfile(&[LockSourceFile {
+            module_path: "src/orders.cell.ts".into(),
+            source: source.into(),
+        }])
+        .unwrap()
+    }
+
+    #[test]
+    fn generated_cell_rpc_contracts_check_signature_variance_and_removal() {
+        let source = r#"
+            interface Request { id: string }
+            export const Orders = premier.cell({ name: "orders" }, {
+                rpc: {
+                    lookup: { auth: "authenticated", handler: async (request: Request): Promise<number> => 1 },
+                    ping: { auth: "internal", handler(): boolean { return true; } },
+                },
+            });"#;
+        let old = contracts(source);
+        assert!(old.diagnostics.is_empty(), "{:?}", old.diagnostics);
+        let entry = &old.document["rpc"]["orders.lookup"];
+        assert_eq!(entry["authScope"]["mode"], "authenticated");
+        assert_eq!(
+            old.document["rpc"]["orders.ping"]["authScope"]["mode"],
+            "internal"
+        );
+        assert!(
+            entry["method"]["contractHash"]
+                .as_str()
+                .unwrap()
+                .starts_with("rpc1:")
+        );
+        for field in ["paramsHash", "returnTypeHash", "errorUnionHash"] {
+            assert!(
+                old.document["types"]
+                    .get(entry["method"][field].as_str().unwrap())
+                    .is_some()
+            );
+        }
+        let options = DiffOptions {
+            check_security: true,
+            check_db: false,
+        };
+        let compatible = contracts(&source.replace("id: string", "id: string; note?: string"));
+        assert!(diff_lockfiles(&old.document, &compatible.document, options).ok);
+        for changed in [
+            source.replace("id: string", "id: number"),
+            source.replace("Promise<number> => 1", "Promise<string> => 'one'"),
+            source.replace("lookup:", "renamed:"),
+        ] {
+            let new = contracts(&changed);
+            assert!(new.diagnostics.is_empty(), "{:?}", new.diagnostics);
+            let diff = diff_lockfiles(&old.document, &new.document, options);
+            assert!(
+                diff.diagnostics.iter().any(|d| d.code == "PREMIER_E403"
+                    && d.registry == "rpc"
+                    && d.symbol == "orders.lookup"),
+                "{:?}",
+                diff.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn event_contracts_use_event_names_and_resolved_workflow_receivers() {
+        let source = r#"
+            type Verdict = { approved: boolean };
+            export const W = premier.durable({ name: "approval" }, async (flow) => {
+                { const flow = { waitEvent: () => 1 }; flow.waitEvent(); }
+                await flow.waitEvent<Verdict>("wait", "orders.reviewed");
+                await flow.waitEvent<Verdict>("again", "orders.reviewed");
+            });"#;
+        let old = contracts(source);
+        assert!(old.diagnostics.is_empty(), "{:?}", old.diagnostics);
+        assert_eq!(old.document["events"].as_object().unwrap().len(), 1);
+        let entry = &old.document["events"]["orders.reviewed"];
+        assert_eq!(entry["source"], "internal");
+        assert!(
+            old.document["types"]
+                .get(entry["payloadTypeHash"].as_str().unwrap())
+                .is_some()
+        );
+        for changed in [
+            source.replace("approved: boolean", "approved: string"),
+            source.replace("orders.reviewed", "orders.accepted"),
+        ] {
+            let new = contracts(&changed);
+            assert!(new.diagnostics.is_empty(), "{:?}", new.diagnostics);
+            let diff = diff_lockfiles(&old.document, &new.document, DiffOptions::default());
+            assert!(
+                diff.diagnostics.iter().any(|d| d.code == "PREMIER_E403"
+                    && d.registry == "events"
+                    && d.symbol == "orders.reviewed"),
+                "{:?}",
+                diff.diagnostics
+            );
+        }
+        let conflicting = contracts(&source.replace(
+            "waitEvent<Verdict>(\"again\"",
+            "waitEvent<string>(\"again\"",
+        ));
+        assert!(
+            conflicting
+                .diagnostics
+                .iter()
+                .any(|d| d["code"] == "PREMIER_E403")
+        );
+    }
+
     #[test]
     fn rfc8785_utf16_surrogate_order() {
         // U+10000 encodes as 0xD800 0xDC00 in UTF-16 (< U+E000 0xE000),
@@ -299,8 +411,18 @@ mod tests {
         let a = arena.alloc_placeholder();
         let a_obj = TypeNode::Object(ObjectShape {
             props: Box::new([
-                PropSpec { name: "next".into(), ty: a, required: false, readonly: false },
-                PropSpec { name: "x".into(), ty: num, required: true, readonly: false },
+                PropSpec {
+                    name: "next".into(),
+                    ty: a,
+                    required: false,
+                    readonly: false,
+                },
+                PropSpec {
+                    name: "x".into(),
+                    ty: num,
+                    required: true,
+                    readonly: false,
+                },
             ]),
             string_index: None,
             number_index: None,
@@ -315,8 +437,18 @@ mod tests {
             b_mid,
             TypeNode::Object(ObjectShape {
                 props: Box::new([
-                    PropSpec { name: "next".into(), ty: b, required: false, readonly: false },
-                    PropSpec { name: "x".into(), ty: num, required: true, readonly: false },
+                    PropSpec {
+                        name: "next".into(),
+                        ty: b,
+                        required: false,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "x".into(),
+                        ty: num,
+                        required: true,
+                        readonly: false,
+                    },
                 ]),
                 string_index: None,
                 number_index: None,
@@ -327,8 +459,18 @@ mod tests {
             b,
             TypeNode::Object(ObjectShape {
                 props: Box::new([
-                    PropSpec { name: "next".into(), ty: b_mid, required: false, readonly: false },
-                    PropSpec { name: "x".into(), ty: num, required: true, readonly: false },
+                    PropSpec {
+                        name: "next".into(),
+                        ty: b_mid,
+                        required: false,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "x".into(),
+                        ty: num,
+                        required: true,
+                        readonly: false,
+                    },
                 ]),
                 string_index: None,
                 number_index: None,
@@ -338,7 +480,10 @@ mod tests {
 
         let ca = canonicalize_stir(&arena, a);
         let cb = canonicalize_stir(&arena, b);
-        assert_eq!(ca.root_hash, cb.root_hash, "Moore bisimulation must collapse unrolled cycles");
+        assert_eq!(
+            ca.root_hash, cb.root_hash,
+            "Moore bisimulation must collapse unrolled cycles"
+        );
         assert!(ca.root_hash.to_prefixed_hex().starts_with("stir1:"));
         // Coinductive mutual subtyping holds in both directions
         assert_eq!(is_subtype(a, b, &arena, SubtypeMode::LockStrict), Ok(true));
@@ -369,9 +514,24 @@ mod tests {
             rec_a,
             TypeNode::Object(ObjectShape {
                 props: Box::new([
-                    PropSpec { name: "next".into(), ty: rec_a, required: false, readonly: false },
-                    PropSpec { name: "tag".into(), ty: lit_a, required: true, readonly: false },
-                    PropSpec { name: "v".into(), ty: num_t, required: true, readonly: false },
+                    PropSpec {
+                        name: "next".into(),
+                        ty: rec_a,
+                        required: false,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "tag".into(),
+                        ty: lit_a,
+                        required: true,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "v".into(),
+                        ty: num_t,
+                        required: true,
+                        readonly: false,
+                    },
                 ]),
                 string_index: None,
                 number_index: None,
@@ -385,9 +545,24 @@ mod tests {
             wrong,
             TypeNode::Object(ObjectShape {
                 props: Box::new([
-                    PropSpec { name: "next".into(), ty: wrong, required: false, readonly: false },
-                    PropSpec { name: "tag".into(), ty: str_t, required: true, readonly: false },
-                    PropSpec { name: "v".into(), ty: bool_t, required: true, readonly: false },
+                    PropSpec {
+                        name: "next".into(),
+                        ty: wrong,
+                        required: false,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "tag".into(),
+                        ty: str_t,
+                        required: true,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "v".into(),
+                        ty: bool_t,
+                        required: true,
+                        readonly: false,
+                    },
                 ]),
                 string_index: None,
                 number_index: None,
@@ -401,9 +576,24 @@ mod tests {
             right,
             TypeNode::Object(ObjectShape {
                 props: Box::new([
-                    PropSpec { name: "next".into(), ty: right, required: false, readonly: false },
-                    PropSpec { name: "tag".into(), ty: str_t, required: true, readonly: false },
-                    PropSpec { name: "v".into(), ty: num_t, required: true, readonly: false },
+                    PropSpec {
+                        name: "next".into(),
+                        ty: right,
+                        required: false,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "tag".into(),
+                        ty: str_t,
+                        required: true,
+                        readonly: false,
+                    },
+                    PropSpec {
+                        name: "v".into(),
+                        ty: num_t,
+                        required: true,
+                        readonly: false,
+                    },
                 ]),
                 string_index: None,
                 number_index: None,
@@ -413,16 +603,31 @@ mod tests {
 
         let union_target = arena.union(vec![wrong, right]);
         // Must backtrack out of `wrong` without poisoning and succeed on `right`!
-        assert_eq!(is_subtype(rec_a, union_target, &arena, SubtypeMode::LockStrict), Ok(true));
+        assert_eq!(
+            is_subtype(rec_a, union_target, &arena, SubtypeMode::LockStrict),
+            Ok(true)
+        );
         // And `rec_a </: wrong` on its own!
-        assert_eq!(is_subtype(rec_a, wrong, &arena, SubtypeMode::LockStrict), Ok(false));
+        assert_eq!(
+            is_subtype(rec_a, wrong, &arena, SubtypeMode::LockStrict),
+            Ok(false)
+        );
 
         // LockStrict refuses Any and Poison even reflexively
         let any_t = arena.any();
         let poison_t = arena.intern(TypeNode::Poison(PoisonReason::UnresolvedSymbol));
-        assert!(matches!(is_subtype(any_t, any_t, &arena, SubtypeMode::LockStrict), Err(SubtypeError::Poisoned(_))));
-        assert!(matches!(is_subtype(poison_t, num_t, &arena, SubtypeMode::LockStrict), Err(SubtypeError::Poisoned(_))));
-        assert_eq!(is_subtype(any_t, num_t, &arena, SubtypeMode::DevLsp), Ok(true));
+        assert!(matches!(
+            is_subtype(any_t, any_t, &arena, SubtypeMode::LockStrict),
+            Err(SubtypeError::Poisoned(_))
+        ));
+        assert!(matches!(
+            is_subtype(poison_t, num_t, &arena, SubtypeMode::LockStrict),
+            Err(SubtypeError::Poisoned(_))
+        ));
+        assert_eq!(
+            is_subtype(any_t, num_t, &arena, SubtypeMode::DevLsp),
+            Ok(true)
+        );
     }
 
     #[test]
@@ -437,12 +642,25 @@ mod tests {
         let prom = arena.intern(TypeNode::Promise(str_t));
 
         let item_obj = arena.object(
-            vec![PropSpec { name: "apiKey".into(), ty: secret, required: true, readonly: false }],
+            vec![PropSpec {
+                name: "apiKey".into(),
+                ty: secret,
+                required: true,
+                readonly: false,
+            }],
             false,
         );
-        let item_arr = arena.intern(TypeNode::Array { elem: item_obj, readonly: false });
+        let item_arr = arena.intern(TypeNode::Array {
+            elem: item_obj,
+            readonly: false,
+        });
         let nested_secret = arena.object(
-            vec![PropSpec { name: "order".into(), ty: item_arr, required: true, readonly: false }],
+            vec![PropSpec {
+                name: "order".into(),
+                ty: item_arr,
+                required: true,
+                readonly: false,
+            }],
             false,
         );
         let err = check_storable(nested_secret, &arena).unwrap_err();
@@ -482,7 +700,10 @@ export const ProcessOrder = premier.durable({ name: "process-order" }, async (ct
         }])
         .unwrap();
         assert!(lock1.diagnostics.is_empty());
-        assert_eq!(verify_lockfile_integrity(&lock1.document).unwrap(), lock1.integrity);
+        assert_eq!(
+            verify_lockfile_integrity(&lock1.document).unwrap(),
+            lock1.integrity
+        );
 
         // Class A: add optional property on input + nullable column in DB
         let v2_class_a = r#"
@@ -505,7 +726,14 @@ export const ProcessOrder = premier.durable({ name: "process-order" }, async (ct
             source: v2_class_a.into(),
         }])
         .unwrap();
-        let rep_a = diff_lockfiles(&lock1.document, &lock2a.document, DiffOptions { check_db: true, check_security: true });
+        let rep_a = diff_lockfiles(
+            &lock1.document,
+            &lock2a.document,
+            DiffOptions {
+                check_db: true,
+                check_security: true,
+            },
+        );
         assert!(rep_a.ok, "Class A must pass: {:?}", rep_a.diagnostics);
         assert_eq!(rep_a.overall_class, EvolutionClass::ClassA);
 
@@ -529,29 +757,61 @@ export const ProcessOrder = premier.durable({ name: "process-order" }, async (ct
         assert_eq!(rep_b.overall_class, EvolutionClass::ClassB);
         assert!(rep_b.diagnostics.iter().any(|d| d.code == "PREMIER_E402"));
 
-        // Resolve Class B with a registered `premier.upgrade` lens pointing from old frameHash -> new frameHash!
+        // The runtime selects lenses by replay plan or function hash. Even if every
+        // checkpoint has a frame lens, a cold execution cannot select one by frame hash.
         let old_fh = lock1.document["workflows"]["process-order"]["suspensionPoints"]["cool-off"]["frameHash"]
             .as_str()
             .unwrap();
-        let new_fh = lock2b.document["workflows"]["process-order"]["suspensionPoints"]["cool-off"]["frameHash"]
+        let new_fh = lock2b.document["workflows"]["process-order"]["suspensionPoints"]["cool-off"]
+            ["frameHash"]
             .as_str()
             .unwrap();
-        let old_calc_fh = lock1.document["workflows"]["process-order"]["suspensionPoints"]["calc"]["frameHash"]
+        let old_calc_fh = lock1.document["workflows"]["process-order"]["suspensionPoints"]["calc"]
+            ["frameHash"]
             .as_str()
             .unwrap();
-        let new_calc_fh = lock2b.document["workflows"]["process-order"]["suspensionPoints"]["calc"]["frameHash"]
+        let new_calc_fh = lock2b.document["workflows"]["process-order"]["suspensionPoints"]["calc"]
+            ["frameHash"]
             .as_str()
             .unwrap();
-        let v2_class_b_resolved = format!(
+        let v2_frame_only = format!(
             "{v2_class_b}\nexport const LensCoolOff = premier.upgrade({{ workflow: \"process-order\", from: \"{old_fh}\", to: \"{new_fh}\" }}, (s: any) => ({{ ...s, total: String(s.total) }}));\nexport const LensCalc = premier.upgrade({{ workflow: \"process-order\", from: \"{old_calc_fh}\", to: \"{new_calc_fh}\" }}, (s: any) => s);\n"
+        );
+        let frame_only = generate_lockfile(&[LockSourceFile {
+            module_path: "src/order.ts".into(),
+            source: v2_frame_only,
+        }])
+        .unwrap();
+        let refused = diff_lockfiles(
+            &lock1.document,
+            &frame_only.document,
+            DiffOptions::default(),
+        );
+        assert!(!refused.ok);
+        assert_eq!(refused.overall_class, EvolutionClass::ClassB);
+        assert!(refused.diagnostics.iter().any(|d| d.code == "PREMIER_E402"));
+
+        let old_fn = &lock1.document["workflows"]["process-order"]["functionHash"];
+        let new_fn = &lock2b.document["workflows"]["process-order"]["functionHash"];
+        let v2_class_b_resolved = format!(
+            r#"{v2_class_b}
+export const UpgradeOrder = premier.upgrade({{ workflow: "process-order", from: {old_fn}, to: {new_fn} }}, (s: any) => ({{ ...s, total: String(s.total) }}));"#
         );
         let lock2b_res = generate_lockfile(&[LockSourceFile {
             module_path: "src/order.ts".into(),
             source: v2_class_b_resolved,
         }])
         .unwrap();
-        let rep_b_res = diff_lockfiles(&lock1.document, &lock2b_res.document, DiffOptions::default());
-        assert!(rep_b_res.ok, "Lens-resolved Class B must pass: {:?}", rep_b_res.diagnostics);
+        let rep_b_res = diff_lockfiles(
+            &lock1.document,
+            &lock2b_res.document,
+            DiffOptions::default(),
+        );
+        assert!(
+            rep_b_res.ok,
+            "Lens-resolved Class B must pass: {:?}",
+            rep_b_res.diagnostics
+        );
         assert_eq!(rep_b_res.overall_class, EvolutionClass::ClassBResolved);
 
         // Class C: jurisdiction change (eu -> fedramp) + dropped column (PREMIER_E404) + missing tenant_id (PREMIER_E306)
@@ -576,13 +836,40 @@ export const ProcessOrder = premier.durable({ name: "process-order" }, async (ct
             source: v2_class_c.into(),
         }])
         .unwrap();
-        let rep_c = diff_lockfiles(&lock1.document, &lock2c.document, DiffOptions { check_db: true, check_security: true });
+        let rep_c = diff_lockfiles(
+            &lock1.document,
+            &lock2c.document,
+            DiffOptions {
+                check_db: true,
+                check_security: true,
+            },
+        );
         assert!(!rep_c.ok);
         assert_eq!(rep_c.overall_class, EvolutionClass::ClassC);
-        assert!(rep_c.diagnostics.iter().any(|d| d.code == "PREMIER_E403" && d.message.contains("jurisdiction")));
-        assert!(rep_c.diagnostics.iter().any(|d| d.code == "PREMIER_E403" && d.message.contains("enclosingHandlers")));
-        assert!(rep_c.diagnostics.iter().any(|d| d.code == "PREMIER_E404" && d.message.contains("amount")));
-        assert!(rep_c.diagnostics.iter().any(|d| d.code == "PREMIER_E306" && d.message.contains("tenant_id")));
+        assert!(
+            rep_c
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E403" && d.message.contains("jurisdiction"))
+        );
+        assert!(
+            rep_c
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E403" && d.message.contains("enclosingHandlers"))
+        );
+        assert!(
+            rep_c
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E404" && d.message.contains("amount"))
+        );
+        assert!(
+            rep_c
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E306" && d.message.contains("tenant_id"))
+        );
     }
 
     #[test]
@@ -613,11 +900,23 @@ export const SchemaWf = premier.durable({ name: "schema-wf" }, async (ctx, req: 
             source: schema_src.into(),
         }])
         .unwrap();
-        assert!(generated.diagnostics.is_empty(), "{:?}", generated.diagnostics);
+        assert!(
+            generated.diagnostics.is_empty(),
+            "{:?}",
+            generated.diagnostics
+        );
         // P1-4: no drive letter or colon in module path
-        let mod_path = generated.document["workflows"]["schema-wf"]["module"].as_str().unwrap();
-        assert!(!mod_path.contains(':'), "module path must not contain drive colon: {mod_path}");
-        assert!(!mod_path.contains('\\'), "module path must use POSIX slashes: {mod_path}");
+        let mod_path = generated.document["workflows"]["schema-wf"]["module"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !mod_path.contains(':'),
+            "module path must not contain drive colon: {mod_path}"
+        );
+        assert!(
+            !mod_path.contains('\\'),
+            "module path must use POSIX slashes: {mod_path}"
+        );
 
         let types_obj = generated.document["types"].as_object().unwrap();
         let mut saw_promise = false;
@@ -630,21 +929,35 @@ export const SchemaWf = premier.durable({ name: "schema-wf" }, async (ctx, req: 
             match node["kind"].as_str().unwrap() {
                 "promise" => {
                     saw_promise = true;
-                    assert!(node.get("value").is_some(), "promise must use `value`: {node}");
+                    assert!(
+                        node.get("value").is_some(),
+                        "promise must use `value`: {node}"
+                    );
                     assert!(node.get("resolved").is_none());
                 }
                 "fn" => {
                     saw_fn = true;
-                    assert!(node.get("returnType").is_some(), "fn must use `returnType`: {node}");
+                    assert!(
+                        node.get("returnType").is_some(),
+                        "fn must use `returnType`: {node}"
+                    );
                     assert!(node.get("async").is_none());
                     for p in node["params"].as_array().unwrap() {
-                        assert!(p.get("name").is_some() && p.get("optional").is_some() && p.get("rest").is_some());
+                        assert!(
+                            p.get("name").is_some()
+                                && p.get("optional").is_some()
+                                && p.get("rest").is_some()
+                        );
                     }
                 }
                 "obj" => {
                     if let Some(ix) = node.get("indexSignature") {
                         saw_idx = true;
-                        assert!(ix.get("keyHash").is_some() && ix.get("valueHash").is_some() && ix.get("readonly").is_some());
+                        assert!(
+                            ix.get("keyHash").is_some()
+                                && ix.get("valueHash").is_some()
+                                && ix.get("readonly").is_some()
+                        );
                         assert!(ix.get("keyType").is_none() && ix.get("valueTypeHash").is_none());
                     }
                 }
@@ -655,10 +968,16 @@ export const SchemaWf = premier.durable({ name: "schema-wf" }, async (ctx, req: 
                 "brand" => match node["brandKind"].as_str().unwrap() {
                     "internalDurableRef" => saw_iref = true,
                     "durableDisposable" => saw_disp = true,
-                    other => assert!(other != "internalRef" && other != "disposable", "bad brandKind: {other}"),
+                    other => assert!(
+                        other != "internalRef" && other != "disposable",
+                        "bad brandKind: {other}"
+                    ),
                 },
                 "union" | "intersection" => {
-                    assert!(node["members"].as_array().unwrap().len() >= 2, "minItems 2 violated: {node}");
+                    assert!(
+                        node["members"].as_array().unwrap().len() >= 2,
+                        "minItems 2 violated: {node}"
+                    );
                 }
                 _ => {}
             }
@@ -682,8 +1001,16 @@ export const Wf = premier.durable({ name: "fwd" }, async (ctx, req: Input) => {
   return req.amount;
 });
 "#;
-        let l1 = generate_lockfile(&[LockSourceFile { module_path: "a.ts".into(), source: fwd_v1.into() }]).unwrap();
-        let l2 = generate_lockfile(&[LockSourceFile { module_path: "a.ts".into(), source: fwd_v2.into() }]).unwrap();
+        let l1 = generate_lockfile(&[LockSourceFile {
+            module_path: "a.ts".into(),
+            source: fwd_v1.into(),
+        }])
+        .unwrap();
+        let l2 = generate_lockfile(&[LockSourceFile {
+            module_path: "a.ts".into(),
+            source: fwd_v2.into(),
+        }])
+        .unwrap();
         let rep = diff_lockfiles(&l1.document, &l2.document, DiffOptions::default());
         assert!(!rep.ok, "forward alias narrowing must NOT pass as Class A");
         assert!(rep.diagnostics.iter().any(|d| d.code == "PREMIER_E402"));
@@ -696,9 +1023,16 @@ export const Wf = premier.durable({ name: "part" }, async (ctx, req: Partial<Ord
   return req;
 });
 "#;
-        let lp = generate_lockfile(&[LockSourceFile { module_path: "p.ts".into(), source: partial_src.into() }]).unwrap();
+        let lp = generate_lockfile(&[LockSourceFile {
+            module_path: "p.ts".into(),
+            source: partial_src.into(),
+        }])
+        .unwrap();
         let rep_p = diff_lockfiles(&lp.document, &lp.document, DiffOptions::default());
-        assert!(!rep_p.ok, "unresolved Partial<Order> must fail closed under LockStrict");
+        assert!(
+            !rep_p.ok,
+            "unresolved Partial<Order> must fail closed under LockStrict"
+        );
         assert!(rep_p.diagnostics.iter().any(|d| d.code == "PREMIER_E403"));
 
         // P1-6: dense K_8 mutually recursive clique completes fast (< 250ms) and stays bounded
@@ -712,8 +1046,16 @@ export const Wf = premier.durable({ name: "part" }, async (ctx, req: Partial<Ord
         }
         k8_src.push_str("export const W = premier.durable({ name: \"k8\" }, async (ctx, x: N0) => { await ctx.sleep(\"s\", \"1s\"); return x; });\n");
         let t0 = std::time::Instant::now();
-        let lk8 = generate_lockfile(&[LockSourceFile { module_path: "k8.ts".into(), source: k8_src }]).unwrap();
-        assert!(t0.elapsed().as_millis() < 2000, "K_8 must not blow up factorially: {:?}", t0.elapsed());
+        let lk8 = generate_lockfile(&[LockSourceFile {
+            module_path: "k8.ts".into(),
+            source: k8_src,
+        }])
+        .unwrap();
+        assert!(
+            t0.elapsed().as_millis() < 2000,
+            "K_8 must not blow up factorially: {:?}",
+            t0.elapsed()
+        );
         assert!(lk8.document["types"].as_object().unwrap().len() < 1500);
 
         // P1-7 & P2-9: subtype soundness for index signatures, closed objects, function rest params, nested any
@@ -728,10 +1070,18 @@ export const Wf = premier.durable({ name: "part" }, async (ctx, req: Partial<Ord
             exact: false,
         }));
         let req_amount = arena.object(
-            vec![PropSpec { name: "amount".into(), ty: num, required: true, readonly: false }],
+            vec![PropSpec {
+                name: "amount".into(),
+                ty: num,
+                required: true,
+                readonly: false,
+            }],
             false,
         );
-        assert_eq!(is_subtype(rec_str_num, req_amount, &arena, SubtypeMode::LockStrict), Ok(false));
+        assert_eq!(
+            is_subtype(rec_str_num, req_amount, &arena, SubtypeMode::LockStrict),
+            Ok(false)
+        );
 
         let num_idx_str = arena.intern(TypeNode::Object(ObjectShape {
             props: Box::new([]),
@@ -745,10 +1095,19 @@ export const Wf = premier.durable({ name: "part" }, async (ctx, req: Partial<Ord
             number_index: Some(num),
             exact: false,
         }));
-        assert_eq!(is_subtype(num_idx_str, num_idx_num, &arena, SubtypeMode::LockStrict), Ok(false));
+        assert_eq!(
+            is_subtype(num_idx_str, num_idx_num, &arena, SubtypeMode::LockStrict),
+            Ok(false)
+        );
 
-        let arr_str = arena.intern(TypeNode::Array { elem: str_t, readonly: false });
-        let arr_num = arena.intern(TypeNode::Array { elem: num, readonly: false });
+        let arr_str = arena.intern(TypeNode::Array {
+            elem: str_t,
+            readonly: false,
+        });
+        let arr_num = arena.intern(TypeNode::Array {
+            elem: num,
+            readonly: false,
+        });
         let fn_rest_str = arena.intern(TypeNode::Function(FunctionSig {
             params: Box::new([]),
             rest_param: Some(arr_str),
@@ -761,13 +1120,24 @@ export const Wf = premier.durable({ name: "part" }, async (ctx, req: Partial<Ord
             ret: num,
             is_async: false,
         }));
-        assert_eq!(is_subtype(fn_rest_str, fn_rest_num, &arena, SubtypeMode::LockStrict), Ok(false));
+        assert_eq!(
+            is_subtype(fn_rest_str, fn_rest_num, &arena, SubtypeMode::LockStrict),
+            Ok(false)
+        );
 
         let nested_any = arena.object(
-            vec![PropSpec { name: "x".into(), ty: any_t, required: true, readonly: false }],
+            vec![PropSpec {
+                name: "x".into(),
+                ty: any_t,
+                required: true,
+                readonly: false,
+            }],
             false,
         );
-        assert!(matches!(is_subtype(nested_any, nested_any, &arena, SubtypeMode::LockStrict), Err(SubtypeError::Poisoned(_))));
+        assert!(matches!(
+            is_subtype(nested_any, nested_any, &arena, SubtypeMode::LockStrict),
+            Err(SubtypeError::Poisoned(_))
+        ));
     }
 
     #[test]
@@ -789,9 +1159,20 @@ export const W = premier.durable({ name: "u" }, async (ctx, req: Out) => {
   return req;
 });
 "#;
-        let lu1 = generate_lockfile(&[LockSourceFile { module_path: "u.ts".into(), source: u1.into() }]).unwrap();
-        let lu2 = generate_lockfile(&[LockSourceFile { module_path: "u.ts".into(), source: u2.into() }]).unwrap();
-        assert_ne!(lu1.document["workflows"]["u"]["paramsHash"], lu2.document["workflows"]["u"]["paramsHash"]);
+        let lu1 = generate_lockfile(&[LockSourceFile {
+            module_path: "u.ts".into(),
+            source: u1.into(),
+        }])
+        .unwrap();
+        let lu2 = generate_lockfile(&[LockSourceFile {
+            module_path: "u.ts".into(),
+            source: u2.into(),
+        }])
+        .unwrap();
+        assert_ne!(
+            lu1.document["workflows"]["u"]["paramsHash"],
+            lu2.document["workflows"]["u"]["paramsHash"]
+        );
         // Narrowing `Later | null` -> `Later` must fail as Class B (`PREMIER_E402`)!
         let rep_u = diff_lockfiles(&lu2.document, &lu1.document, DiffOptions::default());
         assert!(!rep_u.ok && rep_u.diagnostics.iter().any(|d| d.code == "PREMIER_E402"));
@@ -813,8 +1194,16 @@ export const W = premier.durable({ name: "ext" }, async (ctx, req: Out) => {
   return req;
 });
 "#;
-        let le1 = generate_lockfile(&[LockSourceFile { module_path: "e.ts".into(), source: ext1.into() }]).unwrap();
-        let le2 = generate_lockfile(&[LockSourceFile { module_path: "e.ts".into(), source: ext2.into() }]).unwrap();
+        let le1 = generate_lockfile(&[LockSourceFile {
+            module_path: "e.ts".into(),
+            source: ext1.into(),
+        }])
+        .unwrap();
+        let le2 = generate_lockfile(&[LockSourceFile {
+            module_path: "e.ts".into(),
+            source: ext2.into(),
+        }])
+        .unwrap();
         let rep_ext = diff_lockfiles(&le1.document, &le2.document, DiffOptions::default());
         assert!(!rep_ext.ok && rep_ext.diagnostics.iter().any(|d| d.code == "PREMIER_E402"));
 
@@ -835,11 +1224,20 @@ export const WB = premier.durable({ name: "wb" }, async (ctx, req: Dup) => {
 });
 "#;
         let lm = generate_lockfile(&[
-            LockSourceFile { module_path: "a.ts".into(), source: f_a.into() },
-            LockSourceFile { module_path: "b.ts".into(), source: f_b.into() },
+            LockSourceFile {
+                module_path: "a.ts".into(),
+                source: f_a.into(),
+            },
+            LockSourceFile {
+                module_path: "b.ts".into(),
+                source: f_b.into(),
+            },
         ])
         .unwrap();
-        assert_ne!(lm.document["workflows"]["wa"]["paramsHash"], lm.document["workflows"]["wb"]["paramsHash"]);
+        assert_ne!(
+            lm.document["workflows"]["wa"]["paramsHash"],
+            lm.document["workflows"]["wb"]["paramsHash"]
+        );
 
         // P1-4: >u128 BigInt preserves exact decimal digits, quoted/numeric keys kept, `keyof` & float fail closed!
         let big_src = r#"
@@ -850,7 +1248,11 @@ export const WK = premier.durable({ name: "wk" }, async (ctx, req: Keys) => {
   return req;
 });
 "#;
-        let lbig = generate_lockfile(&[LockSourceFile { module_path: "big.ts".into(), source: big_src.into() }]).unwrap();
+        let lbig = generate_lockfile(&[LockSourceFile {
+            module_path: "big.ts".into(),
+            source: big_src.into(),
+        }])
+        .unwrap();
         let big_str = serde_json::to_string(&lbig.document["types"]).unwrap();
         assert!(big_str.contains("99999999999999999999999999999999999999999"));
         assert!(big_str.contains("\"foo-bar\""));
@@ -864,7 +1266,11 @@ export const WKey = premier.durable({ name: "wkey" }, async (ctx, req: K) => {
   return req;
 });
 "#;
-        let lkey = generate_lockfile(&[LockSourceFile { module_path: "k.ts".into(), source: keyof_src.into() }]).unwrap();
+        let lkey = generate_lockfile(&[LockSourceFile {
+            module_path: "k.ts".into(),
+            source: keyof_src.into(),
+        }])
+        .unwrap();
         assert!(!diff_lockfiles(&lkey.document, &lkey.document, DiffOptions::default()).ok);
 
         // P1-5: K_12 dense mutual recursion -> 0 `any` nodes, tiny lock, <100ms, self-diff ClassA, real edit ClassB!
@@ -882,28 +1288,56 @@ export const WKey = premier.durable({ name: "wkey" }, async (ctx, req: K) => {
             src
         };
         let t0 = std::time::Instant::now();
-        let lk12_a = generate_lockfile(&[LockSourceFile { module_path: "k12.ts".into(), source: make_k12("number") }]).unwrap();
-        assert!(t0.elapsed().as_millis() < 500, "K_12 too slow: {:?}", t0.elapsed());
+        let lk12_a = generate_lockfile(&[LockSourceFile {
+            module_path: "k12.ts".into(),
+            source: make_k12("number"),
+        }])
+        .unwrap();
+        assert!(
+            t0.elapsed().as_millis() < 500,
+            "K_12 too slow: {:?}",
+            t0.elapsed()
+        );
         let types_12 = lk12_a.document["types"].as_object().unwrap();
-        assert!(types_12.len() < 50, "K_12 must share SCC nodes, got {} entries", types_12.len());
-        assert!(!types_12.values().any(|v| v["kind"].as_str() == Some("any")), "K_12 must not truncate to any");
+        assert!(
+            types_12.len() < 50,
+            "K_12 must share SCC nodes, got {} entries",
+            types_12.len()
+        );
+        assert!(
+            !types_12.values().any(|v| v["kind"].as_str() == Some("any")),
+            "K_12 must not truncate to any"
+        );
         let self_rep = diff_lockfiles(&lk12_a.document, &lk12_a.document, DiffOptions::default());
-        assert!(self_rep.ok && self_rep.overall_class == EvolutionClass::ClassA, "{:?}", self_rep.diagnostics);
-        let lk12_b = generate_lockfile(&[LockSourceFile { module_path: "k12.ts".into(), source: make_k12("string") }]).unwrap();
+        assert!(
+            self_rep.ok && self_rep.overall_class == EvolutionClass::ClassA,
+            "{:?}",
+            self_rep.diagnostics
+        );
+        let lk12_b = generate_lockfile(&[LockSourceFile {
+            module_path: "k12.ts".into(),
+            source: make_k12("string"),
+        }])
+        .unwrap();
         let mut_rep = diff_lockfiles(&lk12_a.document, &lk12_b.document, DiffOptions::default());
         assert!(!mut_rep.ok && mut_rep.diagnostics.iter().any(|d| d.code == "PREMIER_E402"));
 
         // P2: self-referential `mu` node must not stack overflow import_lock_types_registry!
         let mut bad_reg = Map::new();
         let self_h = "stir1:0000000000000000000000000000000000000000000000000000000000000000";
-        bad_reg.insert(self_h.into(), serde_json::json!({ "kind": "mu", "varId": 0, "body": self_h }));
+        bad_reg.insert(
+            self_h.into(),
+            serde_json::json!({ "kind": "mu", "varId": 0, "body": self_h }),
+        );
         let mut a_tmp = TypeArena::new();
         let _ = import_lock_types_registry(&bad_reg, &mut a_tmp);
 
         // Final-audit P1: namespace-qualified `L.Dup` MUST fail closed (never resolve to local `Dup`)
         // AND pure type-only helper files must work without failing on `No premier.durable`!
-        let lib_v1 = "export interface Dup { amount: number; }\nexport interface Base { id: number; }\n";
-        let lib_v2 = "export interface Dup { amount: string; }\nexport interface Base { id: string; }\n";
+        let lib_v1 =
+            "export interface Dup { amount: number; }\nexport interface Base { id: number; }\n";
+        let lib_v2 =
+            "export interface Dup { amount: string; }\nexport interface Base { id: string; }\n";
         let main_q = r#"
 import * as L from "./types";
 import { Base } from "./types";
@@ -915,23 +1349,45 @@ export const W = premier.durable({ name: "wq" }, async (ctx, req: Out) => {
 });
 "#;
         let lq1 = generate_lockfile(&[
-            LockSourceFile { module_path: "src/types.ts".into(), source: lib_v1.into() },
-            LockSourceFile { module_path: "src/main.ts".into(), source: main_q.into() },
+            LockSourceFile {
+                module_path: "src/types.ts".into(),
+                source: lib_v1.into(),
+            },
+            LockSourceFile {
+                module_path: "src/main.ts".into(),
+                source: main_q.into(),
+            },
         ])
         .unwrap();
-        assert!(lq1.diagnostics.is_empty(), "pure type helper module must not fail: {:?}", lq1.diagnostics);
+        assert!(
+            lq1.diagnostics.is_empty(),
+            "pure type helper module must not fail: {:?}",
+            lq1.diagnostics
+        );
         let lq2 = generate_lockfile(&[
-            LockSourceFile { module_path: "src/types.ts".into(), source: lib_v2.into() },
-            LockSourceFile { module_path: "src/main.ts".into(), source: main_q.into() },
+            LockSourceFile {
+                module_path: "src/types.ts".into(),
+                source: lib_v2.into(),
+            },
+            LockSourceFile {
+                module_path: "src/main.ts".into(),
+                source: main_q.into(),
+            },
         ])
         .unwrap();
         let rep_q = diff_lockfiles(&lq1.document, &lq2.document, DiffOptions::default());
-        assert!(!rep_q.ok, "QualifiedName L.Dup must fail closed, never pass as ClassA");
+        assert!(
+            !rep_q.ok,
+            "QualifiedName L.Dup must fail closed, never pass as ClassA"
+        );
 
         // Final-audit P2: deep diamond DAG inside `mu` must memoize in O(depth), not O(2^depth)!
         let mut dag_reg = Map::new();
         let leaf_h = "stir1:0000000000000000000000000000000000000000000000000000000000000001";
-        dag_reg.insert(leaf_h.into(), serde_json::json!({ "kind": "recVar", "varId": 0 }));
+        dag_reg.insert(
+            leaf_h.into(),
+            serde_json::json!({ "kind": "recVar", "varId": 0 }),
+        );
         let mut prev_h = leaf_h.to_owned();
         for i in 2..=32u32 {
             let h = format!("stir1:{i:064x}");
@@ -948,10 +1404,17 @@ export const W = premier.durable({ name: "wq" }, async (ctx, req: Out) => {
             prev_h = h;
         }
         let mu_h = "stir1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-        dag_reg.insert(mu_h.into(), serde_json::json!({ "kind": "mu", "varId": 0, "body": prev_h }));
+        dag_reg.insert(
+            mu_h.into(),
+            serde_json::json!({ "kind": "mu", "varId": 0, "body": prev_h }),
+        );
         let tdag = std::time::Instant::now();
         let mut a_dag = TypeArena::new();
         let _ = import_lock_types_registry(&dag_reg, &mut a_dag);
-        assert!(tdag.elapsed().as_millis() < 200, "mu DAG import too slow: {:?}", tdag.elapsed());
+        assert!(
+            tdag.elapsed().as_millis() < 200,
+            "mu DAG import too slow: {:?}",
+            tdag.elapsed()
+        );
     }
 }

@@ -29,18 +29,18 @@ import { hasCreatedProject } from "./lib/projects.ts";
 export const onboarding = premier.durable(
   { name: "onboarding" },
   async (ctx: DurableContext, user: { id: string; email: string }) => {
-    await ctx.step("welcome", () => sendEmail(user.email, "welcome"));
+    await ctx.step("welcome", ({ idempotencyKey }) => sendEmail(user.email, "welcome", idempotencyKey));
 
     // The state is saved and an alarm is set. Three days later the function continues here.
     await ctx.sleep("day-3", "3d");
 
     const active = await ctx.step("check", () => hasCreatedProject(user.id));
     if (!active) {
-      await ctx.step("nudge", () => sendEmail(user.email, "setup-nudge"));
+      await ctx.step("nudge", ({ idempotencyKey }) => sendEmail(user.email, "setup-nudge", idempotencyKey));
     }
 
     await ctx.sleep("trial-end", "11d");
-    await ctx.step("upgrade", () => sendEmail(user.email, "trial-ending"));
+    await ctx.step("upgrade", ({ idempotencyKey }) => sendEmail(user.email, "trial-ending", idempotencyKey));
     return { nudged: !active, completed: true };
   },
 );`,
@@ -60,18 +60,23 @@ export const checkout = premier.durable(
     const stripeKey = ctx.secret("STRIPE_KEY");
 
     const hold = await ctx.step("hold-card", {
-      run: ({ secret }) => stripe.hold(secret(stripeKey), order.id, order.cents),
-      compensate: (h, { secret }) => stripe.release(secret(stripeKey), h.id),
+      run: ({ secret, idempotencyKey }) =>
+        stripe.hold(secret(stripeKey), order.id, order.cents, idempotencyKey),
+      compensate: (h, { secret, idempotencyKey }) =>
+        stripe.releaseForOrder(secret(stripeKey), order.id, h?.id, idempotencyKey),
     });
 
     const stock = await ctx.step("reserve-item", {
-      run: () => inventory.reserve(order.sku),
-      compensate: (s) => inventory.release(s.reservationId),
+      run: ({ idempotencyKey }) => inventory.reserve(order.id, order.sku, idempotencyKey),
+      compensate: (s, { idempotencyKey }) =>
+        inventory.releaseForOrder(order.id, s?.reservationId, idempotencyKey),
     });
 
     // If shipping fails, the inventory reservation and then the card hold are released
-    await ctx.step("ship", () => carrier.createLabel(order.id, stock.reservationId));
-    await ctx.step("capture", ({ secret }) => stripe.capture(secret(stripeKey), hold.id));
+    await ctx.step("ship", ({ idempotencyKey }) =>
+      carrier.createLabel(order.id, stock.reservationId, idempotencyKey));
+    await ctx.step("capture", ({ secret, idempotencyKey }) =>
+      stripe.capture(secret(stripeKey), hold.id, idempotencyKey));
   },
 );`,
   },
@@ -667,8 +672,8 @@ test("14-day onboarding survives a cold start", async () => {
           <h1>Async TypeScript that never loses its place.</h1>
           <p class="lead">
             Write multi-day jobs, checkouts, and approval flows as plain async TypeScript.
-            Waits checkpoint live variables to SQLite, restarts resume with zero replay, and
-            failures roll back finished steps automatically.
+            Premier saves live variables to SQLite, resumes at the last checkpoint, and
+            runs your compensations in reverse order if the workflow fails.
           </p>
           <div class="cta-row">
             <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>

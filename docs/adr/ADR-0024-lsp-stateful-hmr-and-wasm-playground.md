@@ -1,8 +1,6 @@
 # ADR-0024: Developer Tooling - `premier lsp`, Stateful `premier dev` HMR & Browser WASM Playground
 
-> **Status: design document, partly implemented.** In the code: `premier-lsp` (diagnostics, and three quick-fixes for `PREMIER_E243`). No inlay hints, HMR or WASM build. The site's compiler examples page is generated ahead of time by `apps/docs/scripts/generate-playground.ts`. Checked against the source on 2026-12-10. The [README](../../README.md) lists what works today.
->
-> **Not in the codebase:** the type oracle (`premier_type_oracle`, `tsrs_api`, `tsgo`); a Rust codec crate (`premier_cde`, the codec is the TypeScript package `@premierdev/cde`); `premier_native` and `napi-rs` bindings; the CLI commands `premier dev`, `deploy`, `build`, `replay` and `doctor` (the CLI has `check`, `compile`, `inspect` and `lock-verify`); checkpoint compression and R2 spillover.
+> **Partial.** The language server reports diagnostics and Vite invalidates compiled cells. The site includes generated examples. State-preserving hot replacement and an in-browser WASM compiler remain open. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Developer Tooling Specification)
 - **Date:** 2026-12-09

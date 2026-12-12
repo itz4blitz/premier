@@ -3,11 +3,15 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { stageBuild } from "./build-output.ts";
 import {
   inspectFile,
   loadPremierConfig,
+  redactDoctorText,
   resolveLspBinary,
   runCompiler,
+  runDoctor,
+  verifyProjectLock,
   writeSynthesizedConfig,
   type CompilerEnvelope,
 } from "./index.ts";
@@ -19,6 +23,7 @@ Commands:
   compile <file...> [-o <out>]    Compile cell files to their durable state machines (TypeScript), written to <out>
                                   (one file only) or printed. --sourcemap also writes <out>.map
   build [--config <path>]         Load premier.config.ts, compile declared cells, and synthesize cf 1.0 / wrangler config
+  doctor [--config <path>]        Run DOC-01..DOC-12 static & optional --live health checks (exit 4>3>2>1>0)
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
                                   executions that were started on <prev>
   lock-gen <file...> [-o <out>]   Generate a canonical types.lock v1 file from one or more source files
@@ -30,8 +35,10 @@ Commands:
 Options:
   --json         Print the result as one JSON object (a JSON array of them for several files)
   --strict       Fail closed on unknown/any types during check or compile
-  --config <p>   Path to premier.config.ts (for build)
+  --config <p>   Path to premier.config.ts (for build / doctor)
   --cwd <dir>    Working directory override
+  --live         Enable read-only live checks DOC-11 & DOC-12 in doctor
+  --probe-write  Enable active __premier_doctor_probe/ write canary in doctor --live
   --db           Enable Expand-and-Contract DB gate on lock-diff (PREMIER_E404 / PREMIER_W302)
   --security     Enable security gate on lock-diff (PREMIER_E301 / PREMIER_E306)
   -h, --help     Show this help
@@ -39,7 +46,7 @@ Options:
 
 Exit codes: 0 ok, 1 diagnostics/runtime, 2 usage/config/I/O, 3 lock/DB gate, 4 security gate.
 `;
-const COMMANDS = ["check", "compile", "build", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify"];
+const COMMANDS = ["check", "compile", "build", "doctor", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify"];
 // The commands that take several files: each is run on its own, and the worst exit code wins.
 const MULTI_FILE = ["check", "compile"];
 
@@ -106,6 +113,107 @@ if (args[0] === "lsp") {
   await new Promise<never>(() => {});
 }
 if (!COMMANDS.includes(args[0])) usage(`Unknown command: ${args[0]}`);
+if (args[0] === "doctor") {
+  const asJson = args.includes("--json");
+  const live = args.includes("--live");
+  const probeWrite = args.includes("--probe-write");
+  let cwd = process.cwd();
+  let configPath: string | undefined;
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--json" || a === "--live" || a === "--probe-write") continue;
+    if (a === "--config" && args[i + 1]) {
+      configPath = args[++i];
+      continue;
+    }
+    if (a === "--cwd" && args[i + 1]) {
+      cwd = path.resolve(args[++i]);
+      continue;
+    }
+    usage(`Unexpected argument for doctor: ${a}`);
+  }
+  try {
+    const loaded = await loadPremierConfig(cwd, configPath);
+    const projectRoot = path.dirname(loaded.path);
+    const liveUrl = process.env.PREMIER_DOCTOR_LIVE_URL?.replace(/\/+$/, "");
+    const liveAuth = process.env.PREMIER_DOCTOR_TOKEN;
+    const liveProbe = live && liveUrl
+      ? {
+          async checkVersionRegistryAndCells() {
+            const r = await fetch(`${liveUrl}/__premier/doctor/version-registry`, {
+              headers: liveAuth ? { authorization: `Bearer ${liveAuth}` } : {},
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status} from version-registry probe`);
+            return (await r.json()) as {
+              drainingStuckCount: number;
+              restoredPausedOver30mCount: number;
+              schemaParityOk: boolean;
+              dlqDepth: number;
+            };
+          },
+          async checkKeyRegistryAndBackupDrill() {
+            const r = await fetch(`${liveUrl}/__premier/doctor/key-registry`, {
+              headers: liveAuth ? { authorization: `Bearer ${liveAuth}` } : {},
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status} from key-registry probe`);
+            return (await r.json()) as {
+              keyRegistryHealthy: boolean;
+              lastBackupVerifyAtMs: number | null;
+              lastBackupVerifyOk: boolean;
+            };
+          },
+          ...(probeWrite
+            ? {
+                async writeCanary(key: string, value: string) {
+                  const r = await fetch(`${liveUrl}/__premier/doctor/probe-write`, {
+                    method: "PUT",
+                    headers: {
+                      "content-type": "application/json",
+                      ...(liveAuth ? { authorization: `Bearer ${liveAuth}` } : {}),
+                    },
+                    body: JSON.stringify({ key, value }),
+                  });
+                  if (!r.ok) throw new Error(`HTTP ${r.status} from probe-write PUT`);
+                  return (await r.json()) as { readBack: string };
+                },
+                async deleteCanary(key: string) {
+                  const r = await fetch(`${liveUrl}/__premier/doctor/probe-write`, {
+                    method: "DELETE",
+                    headers: {
+                      "content-type": "application/json",
+                      ...(liveAuth ? { authorization: `Bearer ${liveAuth}` } : {}),
+                    },
+                    body: JSON.stringify({ key }),
+                  });
+                  if (!r.ok) throw new Error(`HTTP ${r.status} from probe-write DELETE`);
+                },
+              }
+            : {}),
+        }
+      : undefined;
+    const report = await runDoctor({ projectRoot, config: loaded.config, live, probeWrite, liveProbe });
+    if (asJson) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      for (const c of report.checks) {
+        const tag = c.status === "pass" ? "PASS" : c.status === "skip" ? "SKIP" : "FAIL";
+        process.stdout.write(`[${tag}] ${c.check} (${c.binding_name})${c.remediation ? `: ${c.remediation}` : ""}\n`);
+      }
+      process.stdout.write(`[premier doctor] ${report.ok ? "OK" : `FAILED (exit ${report.exitCode})`}\n`);
+    }
+    process.exit(report.exitCode);
+  } catch (err) {
+    const message = redactDoctorText(err instanceof Error ? err.message : String(err));
+    if (asJson) {
+      process.stdout.write(
+        `${JSON.stringify({ schemaVersion: "premier.doctor.v1", ok: false, exitCode: 2, mode: live ? "live" : "static", probeWrite, error: message, checks: [] }, null, 2)}\n`,
+      );
+    } else {
+      process.stderr.write(`${message}\n`);
+    }
+    process.exit(2);
+  }
+}
 if (args[0] === "build") {
   const startMs = Date.now();
   const asJson = args.includes("--json");
@@ -146,13 +254,14 @@ if (args[0] === "build") {
     const loaded = await loadPremierConfig(cwd, configPath);
     const projectRoot = path.dirname(loaded.path);
     const compiledCells: Array<{ className: string; entry: string; outPath: string }> = [];
+    if (loaded.config.typeOracle?.strictLocks) verifyProjectLock(projectRoot, loaded.config);
+    const staged = stageBuild(projectRoot);
     const strictFlag = loaded.config.typeOracle?.strictLocks ? ["--strict"] : [];
     for (const cell of loaded.config.cells ?? []) {
       if (!cell.entry) continue;
       const entryAbs = path.resolve(projectRoot, cell.entry);
       const outAbs = path.resolve(projectRoot, ".premier/generated", `${cell.className}.compiled.ts`);
-      fs.mkdirSync(path.dirname(outAbs), { recursive: true });
-      const res = runCompiler(["compile", entryAbs, "-o", outAbs, "--json", ...strictFlag]);
+      const res = runCompiler(["compile", entryAbs, "-o", staged.reserve(outAbs), "--json", ...strictFlag]);
       if (res.exitCode !== 0) {
         let diags: unknown[] = [];
         try {
@@ -176,7 +285,8 @@ if (args[0] === "build") {
       }
       compiledCells.push({ className: cell.className, entry: cell.entry, outPath: outAbs });
     }
-    const synthesized = writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells });
+    const synthesized = writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells }, staged.write);
+    staged.publish();
     const envelope = {
       schemaVersion: "2.0",
       command: "build",
