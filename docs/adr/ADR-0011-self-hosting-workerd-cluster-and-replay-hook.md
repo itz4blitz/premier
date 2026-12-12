@@ -1,6 +1,6 @@
 # ADR-0011: Zero-Lock-In Self-Hosting (`premier serve` on `workerd`+`celld`) & `premier replay` v1.5 Hook
 
-> **Design.** The storage adapter is reusable and replay helpers exist in the runtime. No supported clustered server, lease handoff, OCI adapter or serve and replay CLI is available. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** `premier build --target self-host` bundles a Worker and SQLite cells. `premier serve` runs that bundle on loopback with state that survives a process restart. [Replay](../../packages/cli/test/replay.test.ts) operates offline. Cluster leases, multi-node handoff and OCI orchestration remain open. [Persistent workerd process](../../packages/cli/test/host.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

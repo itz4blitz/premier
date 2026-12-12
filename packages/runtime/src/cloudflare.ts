@@ -386,6 +386,8 @@ export class SingleAlarmMultiplexer {
 }
 
 export interface PremierCellClassOptions {
+  /** Recreate durable service pumps before the first RPC or alarm in each isolate. */
+  alarmServices?: (runtime: PremierCellRuntime, env: Record<string, unknown>) => readonly import("./index.ts").AlarmService[];
   workflows: readonly CompiledWorkflow[];
   clock?: { now(): number };
   secrets?: Record<string, string>;
@@ -905,6 +907,12 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           drizzleReadDb,
         });
         for (const wf of opts.workflows) this.#runtime.registerVersion(wf);
+        try {
+          for (const service of opts.alarmServices?.(this.#runtime, this.env) ?? []) this.#runtime.registerAlarmService(service);
+        } catch (error) {
+          this.#runtime = undefined;
+          throw error;
+        }
         // P1-7: Eagerly attach PremierChannelHub whenever `opts.channels` is configured so cold-waking DO alarms
         // always write `_premier_channel_log`, fan out `premier.compacted` to hibernated WebSockets, and sweep expiry.
         if (opts.channels && !this.#channels) {

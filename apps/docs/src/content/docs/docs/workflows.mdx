@@ -106,6 +106,8 @@ Relative imports, including dynamic imports with a static template or concatenat
 | `await ctx.mutateBatch(label, ops)` | Commits multiple local writes together. |
 | `await ctx.query(label, fn, ...args)`, `await ctx.queryLive(fn, ...args)` | Read a repository with or without a recorded result. See [local data](#local-data). |
 | `await ctx.sleep(label, duration)` | Waits. Duration is milliseconds or `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
+| `await ctx.sleepUntil(label, deadline)` | Wait until a Date or an epoch timestamp in milliseconds. Use durable input or `await ctx.now()` to calculate the deadline. |
+| `await ctx.waitEvent<T>(name, options?)` | Use the event name as the checkpoint label. Use the explicit label form below when the same event occurs at more than one checkpoint. |
 | `await ctx.waitEvent<T>(label, eventName, { timeout? })` | Waits for an event delivered with `premier.deliverEvent`. Its payload is the result. |
 | `await ctx.now()` | The current time in milliseconds, recorded once. |
 | `ctx.random()`, `ctx.uuid()` | A number in `[0, 1)` and a UUID, from a stored sequence, so a re-run gets the same values. Not awaited. |

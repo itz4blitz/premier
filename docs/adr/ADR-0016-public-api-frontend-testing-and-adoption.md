@@ -1,6 +1,6 @@
 # ADR-0016: Public TypeScript API (`@premierdev/core`), Frontend Integration (`@premierdev/client`), Local Testing (`@premierdev/testing`) & Incremental Adoption
 
-> **Partial.** Core, client, Vite, create-premier and the virtual clock test harness have executable consumer paths. Dedicated frontend adapters and a production Node host remain open. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Typed workflow handles, Fetch actions, SSR snapshots and live subscriptions run against signed RPC. The [testing harness](../../packages/testing/test/scenario.test.ts) supports virtual clocks and crash scenarios. Applications supply framework bindings and consistent snapshot cursors. The self-host runtime uses workerd. [Typed client adapters](../../packages/client/test/adapters.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

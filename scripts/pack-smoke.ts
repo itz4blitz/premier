@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { startHost } from "../packages/cli/src/host.ts";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { resolveCompilerBinary, resolveLspBinary } from "../packages/cli/src/index.ts";
 import { TARGETS, PACKAGE_TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binaries/generate.ts";
@@ -258,6 +259,20 @@ try {
   await worker.dispose();
 }
 
+// Exercise the self-host build independently of the Cloudflare build and the workspace binaries.
+fs.rmSync(path.join(app, ".premier", "generated"), {recursive: true, force: true});
+sh(app, "pnpm exec premier build --target self-host");
+const host = await startHost({cwd: app, port: 0, bindings: {PREMIER_RPC_KEY: key, STRIPE_KEY: "sk_test_scaffold"}});
+try {
+  const { stdout } = await promisify(execFile)(process.execPath, ["refund.mts"], {
+    cwd: server, timeout: 30_000, windowsHide: true,
+    env: { ...env, PREMIER_URL: host.origin, PREMIER_RPC_KEY: key },
+  });
+  assert.match(stdout, /RUNNING WaitEvent\r?\nCOMPLETED refunded/);
+  console.log("Signed refund guide passed against the self-hosted Worker.");
+} finally {
+  await host.close();
+}
 if (tarballsOut) fs.cpSync(tarballs, tarballsOut, { recursive: true });
 if (process.argv.includes("--keep")) console.log(`\nKept ${tmp}: the scaffolded project, installed from the tarballs, is in ${app}`);
 else fs.rmSync(tmp, { recursive: true, force: true });

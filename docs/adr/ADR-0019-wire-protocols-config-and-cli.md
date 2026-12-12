@@ -1,6 +1,6 @@
 # ADR-0019: `channel`/`stream` Wire Protocols, `premier.config.ts`, Wrangler Synthesis & Agent-First CLI Specification
 
-> **Partial.** Channel, stream, project configuration, build and doctor paths have integration tests. Only Cloudflare config is generated. Some declared integration fields still lack emitters, and live probes need host endpoints. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Tests exercise channels, streams, generated configuration and CLI workflows. The CLI also supports [self-host builds](../../packages/cli/test/host.test.ts), [versions](../../packages/cli/test/versions.test.ts) and [replay](../../packages/cli/test/replay.test.ts). Target-specific bindings still need host configuration. Live diagnostics require operator endpoints. [Transport and config checks](../../tests/e2e/cloudflare/adr-0006-0019-wire-channel-stream-config.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Date:** 2026-12-09
 - **Deciders:** Premier Wire, Config & CLI Architecture

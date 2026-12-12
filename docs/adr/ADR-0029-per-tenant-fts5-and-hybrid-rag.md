@@ -1,6 +1,6 @@
 # ADR-0029: Per-Tenant Full-Text Search (`FTS5`), Hybrid Vector Retrieval & Co-Transactional Agent Memory (`premier.search`)
 
-> **Design.** Recovery code tracks search epochs and supports purge callbacks. Tenant FTS, vector indexing, hybrid retrieval and agent memory are absent. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The host search module installs FTS5 triggers and quantized vectors, combines rankings and filters tenants before limiting results. Adapter updates use the outbox and restore epochs. External providers and recovery orchestration are host-supplied. Workflow `ctx.search` and compiler checks remain open. [SQLite hybrid search](../../packages/runtime/test/search.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

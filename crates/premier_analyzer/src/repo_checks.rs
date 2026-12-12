@@ -4941,29 +4941,8 @@ impl<'a> Visit<'a> for RepoFileVisitor<'a> {
         // A durable `ctx` reference is ONLY valid as:
         // (1) Direct receiver of `ctx.<allowedDurableMethod>(...)` (never `ctx.valueOf()`, `ctx.toString()`, etc.!), OR
         // (2) Direct first argument of an imported (never local-function) `durableGenerate(ctx, ...)` or a verified `premier.durable.fn` call.
-        const ALLOWED_DURABLE_CTX_METHODS: &[&str] = &[
-            "step",
-            "query",
-            "queryLive",
-            "mutate",
-            "mutateBatch",
-            "onRollback",
-            "sleep",
-            "waitEvent",
-            "now",
-            "random",
-            "uuid",
-            "secret",
-            "all",
-            "allSettled",
-            "race",
-            "any",
-            "map",
-            "retry",
-            "continueAsNew",
-        ];
         if let Expression::StaticMemberExpression(m) = &call.callee
-            && ALLOWED_DURABLE_CTX_METHODS.contains(&m.property.name.as_str())
+            && premier_oxc::is_context_method(m.property.name.as_str())
             && let Expression::Identifier(id) = &m.object
             && id
                 .reference_id

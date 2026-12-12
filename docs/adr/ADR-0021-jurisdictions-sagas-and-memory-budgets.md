@@ -1,6 +1,6 @@
 # ADR-0021: Jurisdictional Residency (`eu`/`fedramp`), Smart Placement, Saga Compensation & Cold-Start Memory Budgets
 
-> **Partial.** Regional binding checks, ordered compensation, admission before blob reads and bounded hydration are implemented in the runtime. Global routing guarantees need deployed multi-region evidence. Custom stores have their own transport limits. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The runtime budgets memory before blob reads. [Regional spillover](../../tests/e2e/runtime/adr-0007-0015-0021.test.ts) and [compensation tests](../../tests/e2e/runtime/sagas.test.ts) cover scope checks and ordered rollback. Deployed residency and cross-region routing need independent validation. Custom stores enforce transport bounds. [Hydration admission](../../tests/e2e/runtime/hydration-admission.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

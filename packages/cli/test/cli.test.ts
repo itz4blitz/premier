@@ -29,7 +29,8 @@ test("--help lists exactly the commands that exist", () => {
     const res = premier(flag);
     assert.equal(res.status, 0, res.stderr);
     const commands = [...res.stdout.matchAll(/^ {2}([a-z][a-z-]*) /gm)].map((m) => m[1]);
-    assert.deepEqual(commands, ["check", "compile", "build", "doctor", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify", "lsp"]);
+    assert.deepEqual(commands, ["check", "compile", "build", "serve", "versions", "replay", "doctor", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify", "lsp"]);
+    assert.match(res.stdout, /--target self-host/);
     assert.match(res.stdout, /--diff/);
     assert.match(res.stdout, /--json/);
   }
@@ -63,7 +64,7 @@ test("emitCloudflareConfig refuses a cell name or binding that is not an identif
 });
 
 test("anything else is a usage error and never reaches the compiler", () => {
-  for (const args of [[], ["dev"], ["deploy"], ["serve"], ["replay"], ["config", "emit"], ["check"], ["compile", "--json"]]) {
+  for (const args of [[], ["dev"], ["deploy"], ["server"], ["replays"], ["config", "emit"], ["check"], ["compile", "--json"]]) {
     const res = premier(...args);
     assert.equal(res.status, 2, `premier ${args.join(" ")}`);
     assert.match(res.stderr, /Usage: premier/);

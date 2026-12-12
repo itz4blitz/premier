@@ -1,6 +1,6 @@
 # ADR-0004: Two-Color Effect Lattice (`Async`/`Durable`), Value-Kind Typing (`Storable`/`Wire`) & `$premierFrame` Guard
 
-> **Partial.** The compiler rejects unsafe awaits and many nonserializable values. Runtime guards check durable calls. Dynamic callbacks and opaque types still require annotations or strict diagnostics. The subset needs differential coverage. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Static analysis rejects unsafe waits, escaping context values and unsupported captures in the analyzed subset. Runtime frame guards cover additional violations. Opaque types and dynamic callbacks can require annotations or strict mode. [Effect and frame checks](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

@@ -1,37 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Opt-in HTTP batch gateway. The app owns the Cap'n Web dependency and its session policy.
-import type { StandardSchemaV1 } from "./index.ts";
+import { invoke, redact, type CapnWebMethod } from "./capnweb-method.ts";
+export { capnWebMethod, type CapnWebMethod } from "./capnweb-method.ts";
 
 type Transport = Pick<typeof import("capnweb"), "RpcTarget" | "newHttpBatchRpcResponse">;
-const invoke = Symbol("validated HTTP method");
-
-export interface CapnWebMethod {
-  readonly [invoke]: (input: unknown) => Promise<unknown>;
-}
-
-async function parse<T>(schema: StandardSchemaV1<T>, arg: unknown): Promise<T> {
-  // Keep live RPC capabilities out of the durable application and its replies.
-  if (schema?.["~standard"]?.version !== 1) throw new Error("Invalid schema");
-  const result = await schema["~standard"].validate(structuredClone(arg));
-  if (!result || typeof result !== "object" || ("issues" in result && result.issues) || !("value" in result)) {
-    throw new Error("Invalid message");
-  }
-  return result.value;
-}
-
-/** Declare one application operation. Pass only the data the caller can read to the output validator. */
-export function capnWebMethod<I, O>(
-  input: StandardSchemaV1<I>,
-  output: StandardSchemaV1<O>,
-  handler: (input: I) => O | Promise<O>,
-): CapnWebMethod {
-  return {
-    async [invoke](arg) {
-      const result = await handler(await parse(input, arg));
-      return structuredClone(await parse(output, result));
-    },
-  };
-}
 
 export interface CapnWebOptions {
   /** Check app credentials, tenant and origin. Return only this caller's methods, or null to refuse. */
@@ -84,12 +56,8 @@ export function createCapnWebHandler(transport: Transport, options: CapnWebOptio
       }
     }
     return transport.newHttpBatchRpcResponse(batch, new Gateway(), {
-      onSendError() {
-        const error = new Error("Request refused");
-        delete error.stack;
-        return error;
-      },
-      limits: { maxMessageSize: maxBodyBytes },
+      onSendError: redact,
+      limits: { maxMessageSize: maxBodyBytes, maxDepth: 64, maxBigIntDigits: 256 },
     });
   };
 }

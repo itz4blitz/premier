@@ -1,6 +1,6 @@
 # ADR-0007: `Premier-CDE` Deterministic CBOR, Inline Deflate & >512 KiB Multi-Owner R2 Spillover
 
-> **Partial.** CDE, bounded inflate, R2 spillover, key-version deduplication and memory admission have executable tests. The Rust codec and cross-language conformance are pending. Custom blob stores must bound reads. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Both codecs implement the three profiles, shared storage references and bounded DEFLATE. [Storage tests](../../tests/e2e/runtime/adr-0007-0015-0021.test.ts) cover encrypted spillover and key-version deduplication. Rust checks URL and regular expression structure without full JavaScript parsing. Custom blob transports must bound reads. [Rust and TypeScript conformance](../../tests/e2e/runtime/cde-rust.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

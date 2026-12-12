@@ -1,6 +1,6 @@
 # ADR-0015: Production Operations, Billing Optimization, Chunked Alarm Fairness, Sharding & Observability
 
-> **Partial.** Alarms, memory leases, retry limits, step budgets and lifecycle hooks are available. Measured production costs and fleet-wide operational objectives are unverified. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Independent services share a cell alarm and recover on cold starts. [Hydration checks](../../tests/e2e/runtime/hydration-admission.test.ts) gate blob reads by memory budget. Memory estimates and virtual-clock tests do not establish provider charges or fleet-wide service levels. [Shared cell alarms](../../packages/runtime/test/service-alarms.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

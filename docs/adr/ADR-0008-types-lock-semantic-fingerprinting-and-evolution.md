@@ -1,6 +1,6 @@
 # ADR-0008: `types.lock`, Semantic Suspension Fingerprinting, Forward Lenses & Expand-and-Contract DB Gate
 
-> **Partial.** The lock generator records contracts. Typed fingerprints, lock comparisons and explicit forward lenses protect upgrades. Strict builds can check an independent previous release lock. Retaining earlier code and validating lens registration remain host responsibilities. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The CLI [checks deployment baselines](../../packages/cli/test/project-lock.test.ts). A registered forward lens can transform a suspended root without running a business step, and the upgraded frame survives eviction. Hosts must retain prior builds and register the correct lens. Some waits and active branches prevent migration. [Parked execution upgrades](../../tests/e2e/deploy/manual-upgrade.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

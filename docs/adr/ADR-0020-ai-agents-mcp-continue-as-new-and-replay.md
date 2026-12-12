@@ -1,6 +1,6 @@
 # ADR-0020: AI-Agent-Native Primitives, Zero-Boilerplate MCP v2 & Code Mode, `continueAsNew` & `premier replay` Wire Spec
 
-> **Partial.** Agent checkpoints, tool approval, the metered model ledger, MCP handlers, continuation reaping and encrypted replay helpers exist. Replay and live fork are library operations. There is no replay CLI or production isolation guarantee for arbitrary code. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** [Runtime tests](../../tests/e2e/runtime/adr-0020-ai-mcp-continue-as-new-replay.test.ts) cover agent state, MCP, continuations and recorded calls. The CLI authenticates recordings, checks supplied call plans and writes mock forks. The CLI does not execute workflow code or contact providers. Hosts must isolate live execution. [Offline replay and mock forks](../../packages/cli/test/replay.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Date:** 2026-12-09
 - **Deciders:** Premier AI & Agent Platform Architecture

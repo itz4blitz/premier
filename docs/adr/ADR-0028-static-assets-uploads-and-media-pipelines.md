@@ -1,6 +1,6 @@
 # ADR-0028: Edge Static Assets, Full-Stack Routing, Durable File Uploads & Media Pipelines (`premier.upload`)
 
-> **Design.** The documentation site has its own static assets. The framework has no upload authoring API, immutable promotion or media processing service. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The [router](../../packages/runtime/test/router.test.ts) keeps API routes ahead of public assets. Uploads support streaming proxy writes, staged direct grants, immutable promotion, quarantine, signed range reads and cleanup. Hosts supply staging signatures, large-object copy support, scanning and media processing. [Upload lifecycle](../../packages/runtime/test/uploads.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Accepted
 - **Date:** 2026-12-09

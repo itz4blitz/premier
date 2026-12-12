@@ -1073,6 +1073,13 @@ const RECOVERY_BATCH_SIZE = 32;
 const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
 const MAX_EVENT_NAME_LENGTH = 256;
 
+export interface AlarmService {
+  /** Earliest persisted work in epoch milliseconds. The service owns its retry ledger. */
+  nextDueMs(): number | null;
+  /** Process one bounded page and return the number of records advanced. */
+  pump(): Promise<number>;
+}
+
 export class PremierCellRuntime {
   readonly storage: DoStorageAdapter;
   readonly clock: { now(): number };
@@ -1137,6 +1144,8 @@ export class PremierCellRuntime {
   /** Registered upgrade lenses in insertion order (for eviction/restart preservation in test harnesses). */
   readonly upgradeLenses: UpgradeLensDefinition<any, any>[] = [];
   readonly crashHooks = new Map<string, () => void>();
+  /** Tests only. Fail a live attempt inside the step barrier so replay, retries and journaling follow their normal paths. */
+  stepFailureHook?: (label: string, executionId: string) => Error | undefined;
   readonly #activeTurnIds = new Map<string, symbol>();
   #inDurableTick = 0;
   readonly #stepShadows = new WeakMap<
@@ -1176,6 +1185,7 @@ export class PremierCellRuntime {
   readonly #drizzleRead: PremierDrizzleReadDb | undefined;
   readonly #drizzleWrite: PremierDrizzleWriteDb | undefined;
   readonly #outboxDispatcher?: OutboxDispatcher;
+  readonly #alarmServices = new Map<AlarmService, { retry: number; wake: number }>();
   readonly #replayKeyRing?: KeyRing;
   readonly #replayRecorder?: ReplayRecorder;
   /** Per-execution replay buffers so concurrent executions in the same DO never contaminate each other's tapes (ADR-0020 §4.1). */
@@ -2177,6 +2187,7 @@ export class PremierCellRuntime {
     exec: Record<string, unknown>,
     fib: Record<string, unknown>,
     wf: CompiledWorkflow,
+    manualGuard?: () => void,
   ): Promise<"matched" | "upgraded" | "no_lens" | "failed"> {
     const loaded = replayHashOf(wf);
     const stored = exec.replay_plan_hash == null ? loaded : String(exec.replay_plan_hash);
@@ -2380,6 +2391,7 @@ export class PremierCellRuntime {
       // 7. Atomic single-transaction commit with CAS on `replay_plan_hash`.
       let committed = false;
       this.storage.transactionSync(() => {
+        manualGuard?.();
         const curExec = this.storage.get(`SELECT replay_plan_hash, status FROM _premier_executions WHERE execution_id = ?`, [executionId]);
         if (!curExec || String(curExec.replay_plan_hash ?? "") !== stored) return;
         requireNoStoredUndo(); // Undo state may have changed during frame hydration or spill.
@@ -2401,12 +2413,45 @@ export class PremierCellRuntime {
       });
       return "upgraded";
     } catch (err) {
+      if (isCrash(err) || manualGuard) throw err;
       const code = typeof codeOf(err) === "string" ? String(codeOf(err)) : "PREMIER_E_UPGRADE_FAILED";
       const name = err instanceof Error && err.name ? err.name : "UpgradeLensError";
       const message = this.#scrub(err instanceof Error ? err.message : String(err));
       this.#block(executionId, name, code, message);
       return "failed";
     }
+  }
+
+  /** Apply registered lenses without driving the workflow. Keep the original frame intact on refusal. */
+  async upgradeExecution(executionId: string, target: CompiledWorkflow, expectedSource?: string) {
+    return this.#enqueue(executionId, async () => {
+      const guard = () => {
+        this.assertOperational();
+        if (this.#byReplayHash.get(target.name + "\0" + replayHashOf(target)) !== target)
+          throw coded("PREMIER_E_UPGRADE_FAILED", "The exact target build must be registered");
+        const exec = this.storage.get("SELECT * FROM _premier_executions WHERE execution_id=?", [executionId]);
+        const fib = this.storage.get("SELECT * FROM _premier_fibers WHERE execution_id=? AND fiber_id='root'", [executionId]);
+        if (!exec || !fib || exec.durable_name !== target.name || !["RUNNING", "BLOCKED"].includes(String(exec.status)) ||
+            fib.status !== "WAITING" || !["Sleep", "WaitEvent"].includes(String(fib.wait_kind)) ||
+            this.storage.get("SELECT 1 FROM _premier_fibers WHERE execution_id=? AND fiber_id!='root' AND status IN ('READY','WAITING','CANCELLING','COMPENSATING') LIMIT 1", [executionId]) ||
+            [...this.#dispatchingCompensable.keys()].some(k => k.startsWith(executionId + "\0")))
+          throw coded("PREMIER_E_UPGRADE_FAILED", "An upgrade requires a parked root with no active branches");
+        if (expectedSource !== undefined && expectedSource !== exec.bundle_hash)
+          throw coded("PREMIER_E_UPGRADE_FAILED", "The source bundle changed");
+        return { exec, fib };
+      };
+      const { exec, fib } = guard();
+      const outcome = await this.#tryUpgradeFrame(executionId, exec, fib, target, () => {
+        const current = guard();
+        if (current.exec.active_generation !== exec.active_generation || current.fib.pc !== fib.pc)
+          throw coded("PREMIER_E_UPGRADE_FAILED", "Checkpoint changed while upgrading");
+      });
+      if (outcome === "upgraded") {
+        this.syncAlarm();
+        await this.flushAlarms();
+      }
+      return outcome;
+    });
   }
 
   /** The build an execution runs on: the one with the replay hash it stored, else the latest of its name (which may then block it). */
@@ -2834,7 +2879,7 @@ export class PremierCellRuntime {
       const cols = this.storage.all(`PRAGMA table_info(${qName})`);
       for (const c of cols) {
         const cn = String(c.name);
-        if (cn === "secret_kid" || cn === "aead_kid") {
+        if (cn === "secret_kid" || cn === "prev_secret_kid" || cn === "aead_kid") {
           const row = this.storage.get(`SELECT MIN("${cn}") AS mk FROM ${qName} WHERE "${cn}" IS NOT NULL`);
           if (row?.mk != null) {
             const k = Number(row.mk);
@@ -3801,6 +3846,35 @@ export class PremierCellRuntime {
     this.#writeNextAlarm();
   }
 
+  /** Register on every cold start. Call syncAlarm after changing the service's persisted deadlines. */
+  registerAlarmService(service: AlarmService): () => void {
+    if (this.#alarmServices.has(service)) throw new Error("Alarm service already registered");
+    const state = { retry: 0, wake: 0 };
+    this.#alarmServices.set(service, state);
+    if (this.isOperational()) this.syncAlarm();
+    return () => {
+      if (this.#alarmServices.get(service) === state) {
+        this.#alarmServices.delete(service);
+        if (this.isOperational()) this.syncAlarm();
+      }
+    };
+  }
+
+  #serviceDue(service: AlarmService, state: { retry: number; wake: number }, now: number): number | null {
+    if (state.wake) {
+      if (state.wake <= now) state.wake = now + 30_000;
+      return state.wake;
+    }
+    if (state.retry > now) return state.retry;
+    try {
+      const due = service.nextDueMs();
+      if (due === null || (Number.isSafeInteger(due) && due >= 0)) return due;
+    } catch (e) {
+      if (isCrash(e)) throw e;
+    }
+    return state.retry = now + 5_000;
+  }
+
   #writeNextAlarm(): void {
     const next = this.storage.get(`SELECT MIN(t) AS t FROM (${DUE_TIMED_SQL} UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)`, [
       Number.MAX_SAFE_INTEGER,
@@ -3870,6 +3944,10 @@ export class PremierCellRuntime {
       if (outboxDue !== null) at = at === null ? outboxDue : Math.min(at, outboxDue);
     }
     const meterDue = this.#metering?.nextFlushDueMs() ?? null;
+    for (const [service, state] of this.#alarmServices) {
+      const due = this.#serviceDue(service, state, now);
+      if (due !== null) at = at === null ? due : Math.min(at, due);
+    }
     if (meterDue !== null) at = at === null ? meterDue : Math.min(at, meterDue);
     // The READY query excludes live turns. A concurrent turn finishing must not clear their
     // only recovery wake or slide it forward on every recalculation.
@@ -3994,6 +4072,32 @@ export class PremierCellRuntime {
       while (waiting.length && active < max) launch(waiting.shift()!);
       backlog.push(...waiting);
     };
+    // Give each due service one turn. Persist a recovery wake before permitting external I/O.
+    for (const [service, state] of this.#alarmServices) {
+      const due = this.#serviceDue(service, state, alarmStartNow);
+      if (state.wake || due === null || due > alarmStartNow) continue;
+      state.wake = alarmStartNow + 30_000;
+      const turn = Promise.resolve().then(async () => {
+        this.syncAlarm();
+        await this.flushAlarms();
+        this.assertOperational();
+        const count = await service.pump();
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid work count");
+        driven += count;
+        progressed += count;
+        state.retry = 0;
+      }).catch(err => {
+        if (isCrash(err)) crashed ??= err;
+        else {
+          state.retry = this.clock.now() + 5_000;
+          console.error("Premier alarm service failed, retrying in 5s");
+        }
+      }).finally(() => {
+        state.wake = 0;
+        running.delete(turn);
+      });
+      running.add(turn);
+    }
     // Run outbox dispatch INSIDE `running` so while a slow webhook is open, `while (running.size)` keeps driving
     // any workflows, schedules, or lease reaps that become due in the meantime (N2 + P1-4, zero unhandled rejections).
     if (this.#outboxDispatcher) {
@@ -5544,9 +5648,10 @@ export class PremierCellRuntime {
         } catch (error) {
           return { parked: false, threw: true, error };
         }
-        const wakeAt = this.clock.now() + durMs;
+        const now = this.clock.now();
+        const wakeAt = typeof payload.deadline === "number" ? payload.deadline : now + durMs;
         const emptyBlob = encodeSafe(null);
-        const doneNow = durMs === 0;
+        const doneNow = wakeAt <= now;
         this.storage.transactionSync(() => {
           this.storage.run(
             `INSERT OR IGNORE INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
@@ -5572,7 +5677,8 @@ export class PremierCellRuntime {
             durMs = Math.max(0, Math.round(durMs * (1 + (u * 2 - 1) * jitterPct)));
           }
         }
-        wakeAt = this.clock.now() + durMs;
+        wakeAt = typeof payload.deadline === "number" ? payload.deadline : this.clock.now() + durMs;
+        if (payload.deadline !== undefined && wakeAt <= this.clock.now()) return { parked: false, value: undefined };
       } catch (error) {
         return { parked: false, threw: true, error };
       }
@@ -6448,9 +6554,11 @@ export class PremierCellRuntime {
         };
         try {
           const runStepBody = () =>
-            stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () =>
-              (payload.run as (s: unknown) => unknown)({ idempotencyKey, attempt, signal: ac.signal, secret: secretResolver, ...(traceparent ? { traceparent } : {}) }),
-            );
+            stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () => {
+              const failure = this.stepFailureHook?.(label, executionId);
+              if (failure) throw failure;
+              return (payload.run as (s: unknown) => unknown)({ idempotencyKey, attempt, signal: ac.signal, secret: secretResolver, ...(traceparent ? { traceparent } : {}) });
+            });
           if (this.#capabilityInterceptor || this.#replayRecorder) {
             const curStepNum = Number(
               this.storage.get(`SELECT total_steps FROM _premier_executions WHERE execution_id = ?`, [executionId])?.total_steps ?? frame.$pc,
@@ -8019,9 +8127,17 @@ export class PremierCellRuntime {
         assertTick();
         return this.#trackOp(new DurableOp("sleep", { label, duration, ...(opts?.jitterPct !== undefined ? { jitterPct: opts.jitterPct } : {}) }));
       },
-      waitEvent: (label: string, eventName: string, opts: { timeout?: string | number } = {}) => {
+      sleepUntil: (label: string, instant: number | Date) => {
         assertTick();
-        return this.#trackOp(new DurableOp("waitEvent", { label, eventName, timeout: opts.timeout }));
+        const deadline = instant instanceof Date ? Date.prototype.getTime.call(instant) : instant;
+        if (!Number.isSafeInteger(deadline) || Math.abs(deadline) > 8_640_000_000_000_000)
+          throw coded("PREMIER_E_INVALID_DURATION", "sleepUntil requires a valid Date or integer epoch-millisecond deadline");
+        return this.#trackOp(new DurableOp("sleep", { label, duration: 0, deadline }));
+      },
+      waitEvent: (label: string, name?: string | { timeout?: string | number }, opts: { timeout?: string | number } = {}) => {
+        assertTick();
+        const short = name === undefined || (name !== null && typeof name === "object" && !Array.isArray(name));
+        return this.#trackOp(new DurableOp("waitEvent", { label, eventName: short ? label : name, timeout: short ? name?.timeout : opts.timeout }));
       },
       step: (label: string, fnOrOpts: unknown) => {
         assertTick();

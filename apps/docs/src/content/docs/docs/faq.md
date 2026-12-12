@@ -43,7 +43,7 @@ No. Cells are isolated single-writer SQLite databases. For cross-tenant analytic
 
 ## 10. Am I locked into Cloudflare?
 
-The runtime uses `DoStorageAdapter` for SQLite, key-value storage and a single alarm. The supported deployment path targets Cloudflare Durable Objects. The Node adapter is for testing. Another production host needs its own adapter, single-writer routing, wake-ups and recovery testing. See [Where does it run?](/docs/where-it-runs/).
+The runtime uses `DoStorageAdapter` for SQLite, key-value storage and a single alarm. You can deploy to Cloudflare Durable Objects or [run workerd yourself](/docs/hosting/). The Node adapter is for testing. A custom host needs single-writer routing, wake-ups and recovery testing. See [Where does it run?](/docs/where-it-runs/).
 
 ## 11. Can a payment or email happen twice?
 

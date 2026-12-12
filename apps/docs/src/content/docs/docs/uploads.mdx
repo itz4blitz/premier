@@ -1,0 +1,65 @@
+---
+title: File uploads and static assets
+description: Grant a short-lived upload, stream bytes at the edge, and release the object after a durable scan.
+---
+
+Keep file bytes out of workflow frames. An authenticated cell records the owner and expected file size. A Worker streams the request into a regional bucket and sends a receipt to the cell. A workflow can carry the resulting upload ID.
+
+## Declare a policy
+
+```ts
+import { premier } from "@premierdev/core";
+import { UploadService, createR2UploadStore } from "@premierdev/runtime/uploads";
+
+const avatars = premier.upload.policy({
+  name: "avatars",
+  allowedMime: ["image/png", "image/jpeg"],
+  maxBytes: 2 * 1024 * 1024,
+  visibility: "private",
+  quarantine: true,
+});
+```
+
+Construct one service per cell on every cold start. Resolve the tenant and principal from the authenticated request. Select the bucket and key ring on the server. The edge and cell must agree on tenant, cell ID, jurisdiction and keys.
+
+```ts
+const store = createR2UploadStore(env.UPLOADS);
+const uploads = new UploadService({
+  ...scope, runtime, store, policies: [avatars],
+  scan: handle => scanner.isClean(handle.key),
+  onComplete: handle => queueMediaJobOnce(handle.id),
+});
+runtime.registerAlarmService(uploads);
+
+const grant = await uploads.presign("avatars", {
+  filename: "avatar.png", mime: "image/png", bytes: fileSize,
+}, { tenantId, principalId });
+```
+
+Here `scanner` and `queueMediaJobOnce` are application services. Have the scanner return `true` for a clean file, `false` to schedule deletion, or throw on an outage. A thrown error schedules a retry. Deduplicate completion by upload ID. Register the alarm service once, either directly as above or by returning it from the cell's `alarmServices` factory.
+
+## Stream a file
+
+Mount the handler on your Worker. Pass a trusted internal binding to the matching cell for `reserve`, `commit` and `abandon`. Never expose those methods as browser actions.
+
+```ts
+import { createUploadHandler } from "@premierdev/runtime/uploads";
+import { createAppRouter } from "@premierdev/runtime/router";
+
+const handler = createUploadHandler({ ...scope, store, ledger });
+const app = createAppRouter({
+  premier: signedRpcHandler,
+  uploads: handler,
+  routes: { "/webhooks": webhookHandler },
+});
+```
+
+Return the grant to its owner over HTTPS. Send the file as the raw body of `PUT grant.path` within five minutes. A concurrent writer gets 409. A completed retry returns the original ID. Poll `uploads.status(id, actor)` through a protected action. Once the state is `ACTIVE`, `uploads.signDownload(id, actor)` returns a signed path that supports GET, HEAD and a single byte range. Keep bearer URLs out of logs. Public policies permit immutable caching, so deletion cannot recall already cached copies.
+
+Proxy uploads check the byte count and file signature. Keep quarantine enabled when content needs a scanner. Above 100 MiB, and whenever you choose `direct: true`, provide a `presignStaging` callback. It must restrict writes to the supplied staging key, length, expiry and any SHA-256 condition. PUT to `grant.directUrl` and POST to `grant.path + "/complete"`. Promotion checks the staging ETag. For large copies use an `UploadStore` with a conditional server-side copy. Configure bucket lifecycle expiration for abandoned staging keys and incomplete multipart uploads. A direct grant can still write staging until expiry.
+
+## Serve public files
+
+Set `assets: { directory: "dist/client", fallback: "spa", routes: ["/orders"] }` in `premier.config.ts`. Use a dedicated directory with only public files. The generated Cloudflare configuration sends the two Premier prefixes, `/api`, `/webhooks` and your declared routes to the Worker first. Register those application routes on the router too. Prefixes match complete path segments and the longest match wins. A missing API handler returns 404.
+
+For Cloudflare CLI builds, Premier writes a generated `wrangler.config.ts` to point the build driver at the assets. It refuses to replace a hand-written driver. If you maintain one yourself, configure the asset binding and route precedence there and in your Worker configuration.

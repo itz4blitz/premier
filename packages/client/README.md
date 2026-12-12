@@ -50,6 +50,6 @@ try {
 }
 ```
 
-The gateway serves Cap’n Web HTTP batches only. Durable cells keep Premier's signed RPC protocol. A batch is request-scoped, so open a new session for subsequent work.
+Durable cells keep Premier's signed RPC protocol. A batch is request-scoped, so open a new session for subsequent work. For progress callbacks on a long-lived connection use the [WebSocket gateway](https://premier.dev/docs/capnweb/) in `@premierdev/client/capnweb-socket`. The [client adapters](https://premier.dev/docs/adapters/) also support typed calls, query keys and server-side rendering.
 
 Part of [Premier](https://github.com/itz4blitz/premier). Licensed under MIT OR Apache-2.0.

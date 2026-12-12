@@ -91,5 +91,6 @@ A custom host must preserve SQLite semantics, synchronous transactions, durable 
 | Host | Adapter | Storage | Isolation | Timer |
 | :--- | :--- | :--- | :--- | :--- |
 | Cloudflare Durable Objects | Built-in (`createWorkerdStorageAdapter`) | DO SQLite + KV | Durable Object key | DO alarm |
+| [Self-hosted workerd](/docs/hosting/) | Same Worker and cell classes | Local data directory | Durable Object key | Native alarm |
 | Node (tests) | Built-in (`@premierdev/testing`) | In-memory `node:sqlite` | Single process | Simulated clock |
 | Other hosts | You implement `DoStorageAdapter` | SQLite + KV | Per-cell routing | Durable scheduler |

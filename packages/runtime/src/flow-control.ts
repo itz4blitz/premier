@@ -1606,6 +1606,11 @@ export interface OutboxHost {
   assertOperational?(): void;
 }
 
+// The webhook service owns leases, signing, circuit state and retries for this namespace.
+// User-defined "webhook" targets outside it continue to use the application dispatcher.
+export const MANAGED_WEBHOOK_PREFIX = "premier:webhook:v1:";
+const GENERIC_OUTBOX_ROW = `NOT (target_kind = 'webhook' AND target_ref GLOB '${MANAGED_WEBHOOK_PREFIX}*')`;
+
 export class OutboxInboxEngine {
   #host: OutboxHost;
   #inFlight = new Set<string>();
@@ -1617,6 +1622,9 @@ export class OutboxInboxEngine {
   /** Insert an outbox row inside an existing SQLite transaction (e.g. inside `ctx.mutate`), enforcing secret & size guards. */
   enqueueInTx(executionId: string, item: OutboxEnqueueInput): void {
     this.#host.assertOperational?.();
+    if (item.targetKind === "webhook" && item.targetRef.startsWith(MANAGED_WEBHOOK_PREFIX)) {
+      throw coded("PREMIER_E_OUTBOX_INVALID", "Target reserved for managed webhooks");
+    }
     if (!item.idempotencyKey || typeof item.idempotencyKey !== "string") {
       throw coded("PREMIER_E_OUTBOX_INVALID", "Outbox item requires a non-empty string idempotencyKey");
     }
@@ -1648,7 +1656,7 @@ export class OutboxInboxEngine {
     this.#host.storage.transactionSync(() => {
       if (idempotencyKey !== undefined) {
         const row = this.#host.storage.get(
-          `SELECT idempotency_key FROM _premier_outbox WHERE idempotency_key = ? AND status = 'DLQ'`,
+          `SELECT idempotency_key FROM _premier_outbox WHERE idempotency_key = ? AND status = 'DLQ' AND ${GENERIC_OUTBOX_ROW}`,
           [idempotencyKey],
         );
         if (!row) return;
@@ -1658,7 +1666,7 @@ export class OutboxInboxEngine {
           [now, idempotencyKey],
         );
       } else {
-        const rows = this.#host.storage.all(`SELECT idempotency_key FROM _premier_outbox WHERE status = 'DLQ' LIMIT 256`);
+        const rows = this.#host.storage.all(`SELECT idempotency_key FROM _premier_outbox WHERE status = 'DLQ' AND ${GENERIC_OUTBOX_ROW} LIMIT 256`);
         count = rows.length;
         for (const r of rows) {
           this.#host.storage.run(
@@ -1674,7 +1682,7 @@ export class OutboxInboxEngine {
 
   nextDueMs(): number | null {
     const row = this.#host.storage.get(
-      `SELECT MIN(available_at_ms) AS t FROM _premier_outbox WHERE status = 'PENDING'`,
+      `SELECT MIN(available_at_ms) AS t FROM _premier_outbox WHERE status = 'PENDING' AND ${GENERIC_OUTBOX_ROW}`,
     );
     return row?.t != null ? Number(row.t) : null;
   }
@@ -1697,7 +1705,7 @@ export class OutboxInboxEngine {
 
     const now = this.#host.clock.now();
     const rows = this.#host.storage.all(
-      `SELECT * FROM _premier_outbox WHERE status = 'PENDING' AND available_at_ms <= ? ORDER BY available_at_ms ASC LIMIT ?`,
+      `SELECT * FROM _premier_outbox WHERE status = 'PENDING' AND available_at_ms <= ? AND ${GENERIC_OUTBOX_ROW} ORDER BY available_at_ms ASC LIMIT ?`,
       [now, limit],
     );
     interface RawOutboxWork {

@@ -4967,7 +4967,7 @@ impl<'a> BodySpanIndexer<'a> {
                 // `ctx.*` durable methods ONLY when called on the unshadowed durable `ctx` parameter!
                 if self.is_active_ctx(&m.object) {
                     match method {
-                        "sleep" | "continueAsNew" => {
+                        "sleep" | "sleepUntil" | "continueAsNew" => {
                             let u = self.arena.intern(PremierTypeIR::Undefined);
                             return self.arena.intern(PremierTypeIR::StorableBuiltin(
                                 StorableBuiltinKind::DurablePromise(u),

@@ -166,16 +166,22 @@ export interface DurableContext {
   onRollback<A = unknown>(label: string, fn?: (args: A, ctx: CompensationContext) => unknown, args?: A): void;
   /** A durable timer: `duration` is milliseconds or `"<n>ms|s|m|h|d"`, finite and not negative. `jitterPct` (0..1) adds deterministic jitter. */
   sleep(label: string, duration: string | number, opts?: { jitterPct?: number }): DurablePromise<void>;
+  /** Park until a UTC instant, given as a Date or epoch milliseconds. Past deadlines are already due. */
+  sleepUntil(label: string, deadline: number | Date): DurablePromise<void>;
   /**
    * Parks until `eventName` is delivered (an event that came earlier is taken at once). With `timeout` (0 included)
    * it throws PREMIER_E_WAIT_TIMEOUT once that much time has passed. Allowed at root and inside structured combinators.
    */
   waitEvent<T = unknown>(label: string, eventName: string, opts?: { timeout?: string | number }): DurablePromise<T>;
+  /** Use the same name for the checkpoint and event. */
+  waitEvent<T = unknown>(name: string, opts?: { timeout?: string | number }): DurablePromise<T>;
   now(): DurablePromise<number>;
   random(): number;
   uuid(): string;
   secret(keyName: string): SecretRef;
+  all<const T extends readonly unknown[]>(ops: { readonly [K in keyof T]: DurablePromise<T[K]> }): DurablePromise<{ -readonly [K in keyof T]: T[K] }>;
   all<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T[]>;
+  allSettled<const T extends readonly unknown[]>(ops: { readonly [K in keyof T]: DurablePromise<T[K]> }): DurablePromise<{ -readonly [K in keyof T]: PromiseSettledResult<T[K]> }>;
   allSettled<T>(ops: readonly DurablePromise<T>[]): DurablePromise<PromiseSettledResult<T>[]>;
   race<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
   any<T>(ops: readonly DurablePromise<T>[]): DurablePromise<T>;
@@ -545,7 +551,25 @@ export interface McpServerDefinition {
   readonly config: McpServerConfig;
 }
 
+export interface UploadPolicy {
+  readonly name: string;
+  readonly maxBytes: number;
+  readonly allowedMime: readonly string[];
+  readonly visibility?: "private" | "public";
+  readonly quarantine?: boolean;
+}
+
+export function defineUploadPolicy<const T extends UploadPolicy>(config: T): Readonly<T> {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(config.name) || !Number.isSafeInteger(config.maxBytes) ||
+      config.maxBytes < 1 || config.maxBytes > 5 * 1024 ** 3 || !Array.isArray(config.allowedMime) ||
+      !config.allowedMime.length || config.allowedMime.some(m => !["image/png","image/jpeg","image/webp","image/gif","application/pdf","video/mp4"].includes(m))) {
+    throw new TypeError("PREMIER_E315: invalid upload limit, name or unsupported MIME type");
+  }
+  return Object.freeze({ ...config, allowedMime: Object.freeze([...config.allowedMime]) });
+}
+
 export const premier = /* @__PURE__ */ Object.freeze({
+  upload: /* @__PURE__ */ Object.freeze({ policy: defineUploadPolicy }),
   durable,
   cell<T>(config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" }, definition: T) {
     return Object.freeze({ $kind: "premier.cell" as const, config, definition });

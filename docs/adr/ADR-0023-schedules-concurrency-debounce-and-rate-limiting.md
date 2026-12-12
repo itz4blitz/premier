@@ -1,6 +1,6 @@
 # ADR-0023: Durable Schedules (`premier.schedule`), DST-Safe Cron, Concurrency Semaphores (`premier.limiter`), Debounce & Rate Limiting
 
-> **Partial.** Cron and interval schedules, overlap rules, buffered handoff, debounce, throttle and local permit queues have tests. Cross-cell fairness and capacity under production load still need measurements. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Tests cover cron and interval schedules, overlap and catch-up rules, debounce, throttle, rate limiting and permit recovery. [Absolute timers](../../tests/e2e/runtime/scheduling-sugar.test.ts) retain the original deadline. Cross-cell fairness and capacity under production load still require measurement. [Schedules and local limits](../../tests/e2e/runtime/adr-0023-0010-flow-control.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Flow-Control & Scheduling Primitives)
 - **Date:** 2026-12-09

@@ -111,6 +111,7 @@ pub const DURABLE_CTX_OPS: &[&str] = &[
     "mutate",
     "mutateBatch",
     "sleep",
+    "sleepUntil",
     "waitEvent",
     "now",
     "all",
@@ -122,6 +123,11 @@ pub const DURABLE_CTX_OPS: &[&str] = &[
     "continueAsNew",
 ];
 pub const DURABLE_FREE_OPS: &[&str] = &["durableGenerate"];
+
+/// Includes synchronous context helpers that do not lower to a suspension.
+pub fn is_context_method(name: &str) -> bool {
+    DURABLE_CTX_OPS.contains(&name) || matches!(name, "onRollback" | "random" | "uuid" | "secret")
+}
 
 /// The handler's context parameter, recognised by name and, with `scoping`, by symbol: a
 /// callback parameter or block local that shadows it is a different binding and makes no

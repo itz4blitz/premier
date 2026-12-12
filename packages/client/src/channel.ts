@@ -30,6 +30,8 @@ export interface SubscribeOptions<T = unknown> {
   scopeHash?: string;
   params?: unknown;
   sinceCursor?: string;
+  /** Maintain an independent replay cursor on the shared physical socket, including on immediate remount. */
+  independentCursor?: boolean;
   onEvent: (event: ChannelEventItem<T>) => void;
   onGapResync?: (gap: GapResyncEvent) => void;
   onError?: (err: { code: string; message: string; retryable?: boolean }) => void;
@@ -50,7 +52,6 @@ export interface ActorSocketPoolOptions {
 }
 
 interface LogicalSub {
-  key: string;
   subId: string;
   channel: string;
   scopeHash: string;
@@ -69,7 +70,7 @@ interface PooledConnection {
   ws: ClientWebSocketLike | null;
   connecting: boolean;
   hardStopped: boolean;
-  subs: Map<string, LogicalSub>;
+  subs: Map<string | symbol, LogicalSub>;
   pingTimer: ReturnType<typeof setInterval> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
@@ -132,11 +133,10 @@ export class ActorSocketPool {
     }
 
     const scopeHash = subOpts.scopeHash ?? "";
-    const subKey = `${subOpts.channel}\0${scopeHash}`;
+    const subKey = subOpts.independentCursor ? Symbol() : `${subOpts.channel}\0${scopeHash}`;
     let sub = conn.subs.get(subKey);
     if (!sub) {
       sub = {
-        key: subKey,
         subId: `sub_${++this.#subSeq}`,
         channel: subOpts.channel,
         scopeHash,
@@ -166,7 +166,7 @@ export class ActorSocketPool {
       disposed = true;
       sub!.listeners.delete(subOpts);
       if (sub!.listeners.size > 0) return;
-      sub!.unsubTimer = setTimeout(() => {
+      const unsubscribe = () => {
         sub!.unsubTimer = null;
         if (sub!.listeners.size > 0) return;
         conn!.subs.delete(subKey);
@@ -179,7 +179,9 @@ export class ActorSocketPool {
             if (conn!.subs.size === 0) this.#teardown(conn!, 1000, "IdleClose");
           }, this.#opts.idleCloseMs);
         }
-      }, this.#opts.unsubGraceMs);
+      };
+      if (subOpts.independentCursor) unsubscribe();
+      else sub!.unsubTimer = setTimeout(unsubscribe, this.#opts.unsubGraceMs);
     };
   }
 

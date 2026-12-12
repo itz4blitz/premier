@@ -643,6 +643,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "premier_cde"
+version = "0.1.2"
+
+[[package]]
 name = "premier_compiler_cli"
 version = "0.1.2"
 dependencies = [

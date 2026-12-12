@@ -1,0 +1,109 @@
+---
+title: Webhooks
+description: Verify provider deliveries before resolving a cell, then sign and retry outbound events from the cell’s SQLite outbox.
+---
+
+Import `webhook` and `WebhookService` from `@premierdev/runtime/webhooks`. Define routes in the edge Worker and run each tenant's delivery service in its cell. The service shares the runtime's SQLite database and alarm.
+
+## Verify incoming requests
+
+The edge route reads the raw request body once. The default limit is 1 MiB. Invalid signatures and timestamps return 401, invalid JSON or schema failures return 400, oversized bodies return 413 and rate limits return 429. These requests never reach `dispatch`.
+
+```ts
+import { premier, SecretRef } from "@premierdev/core";
+import { webhook, type WebhookBindings } from "@premierdev/runtime/webhooks";
+
+const receipt = premier.schema<{ id: string }>({
+  k: "object", p: [{ n: "id", s: { k: "string" } }],
+});
+
+const route = webhook.inbound({
+  path: "/hooks/payments",
+  provider: "standard",
+  secrets: [new SecretRef("PAYMENTS_CURRENT")],
+  schema: receipt,
+  tenantKey: () => "shop",
+  jurisdiction: "eu",
+  rateLimit: { key: "ip", limit: 120, window: "1m" },
+});
+
+export function receivePayment(request: Request, bindings: WebhookBindings<{ id: string }>) {
+  return route.fetch(request, bindings);
+}
+```
+
+Provide `resolveSecret(ref)` from a restricted set of Worker secrets. Bind `dispatch(message)` to your authenticated internal RPC. Resolve the cell **inside** that callback using `message.tenantId` and `message.jurisdiction`. Reject missing jurisdiction bindings and throw if the RPC fails. An exception returns 500 so the sender can retry. Never expose the cell's receiver directly on a public route.
+
+The built-in rate bucket uses `CF-Connecting-IP` per route and isolate. Missing addresses share a bucket. Override `bindings.allow(path, ip)` for a shared edge limiter or a trusted address source on another platform.
+
+| Provider | Signed input and replay protection |
+| --- | --- |
+| `standard` | Standard Webhooks v1 ID, Unix timestamp and raw body. `whsec_` keys are base64 decoded. |
+| `stripe` | Timestamp and body from the Stripe signature scheme. The event ID comes from the signed JSON. |
+| `slack` | Slack v0 timestamp and raw body. This route accepts JSON events. |
+| `linear` | Raw body including `webhookTimestamp` in milliseconds. |
+| `github` | Raw body with `X-Hub-Signature-256`. Native GitHub deliveries have no signed timestamp. The inbox checks both delivery ID and body digest for 72 hours. A gateway can also sign `x-premier-timestamp` using `x-premier-timestamp-sig`. |
+| `premier-pq` | ML-DSA-65 using `publicKeys` indexed by `x-premier-kid`. Requires WebCrypto support on the host. |
+| `custom` | Supply `verify(headers, raw)`. Return a verified `{ timestampMs, deliveryId }` or `null`. |
+
+The signed timestamp tolerance defaults to 300 seconds and can only be reduced. When a provider omits an ID, the route hashes the timestamp and raw bytes. For inbound rotation, pass both references and set `previousExpiresAtMs`. You can also provision the ciphertext from `service.wrappedSecrets(endpointId)` into an edge configuration and supply `bindings.tenantKeys(tenantId)`. Refresh that configuration after rotation or revocation.
+
+## Register outbound delivery
+
+Use one service instance for each tenant in the cell. Provide the versioned key encryption key from your tenant key registry through `keys.tenantKek(kid)`. Keep it separate from the endpoint's signing secret.
+
+```ts
+import type { PremierCellRuntime } from "@premierdev/runtime";
+import { WebhookService, type WebhookKeys } from "@premierdev/runtime/webhooks";
+
+const payments = webhook.outbound({ events: { "payment.paid": receipt } });
+
+function makeService(runtime: PremierCellRuntime, keys: WebhookKeys, resolveSecret: (ref: SecretRef) => string) {
+  return new WebhookService({
+    definition: payments,
+    storage: runtime.storage,
+    clock: runtime.clock,
+    tenantId: "shop",
+    jurisdiction: "eu",
+    keys,
+    resolveSecret,
+    egress: { runtime: "cloudflare" },
+    syncAlarm: () => runtime.syncAlarm(),
+    assertOperational: () => runtime.assertOperational(),
+    dispatchEpoch: () => runtime.isOperational() ? runtime.bootEpoch : null,
+  });
+}
+```
+
+At every cold start, return the service from `createPremierCellClass`'s `alarmServices(runtime, env)` factory, or call `runtime.registerAlarmService(service)` when hosting the runtime yourself. Keep the same instance for your handlers. Register an endpoint once during provisioning.
+
+```ts
+await service.subscribe({
+  endpointId: "finance",
+  url: "https://billing.example/receipts",
+  events: ["payment.*"],
+  secret: new SecretRef("FINANCE_SIGNING_KEY"),
+});
+
+const deliveryIds = await service.emit("payment.paid", { id: "pay_42" });
+```
+
+To forward an incoming event atomically, use `receive` on the authenticated cell side. The synchronous handler and the inbox receipt commit together. A repeated delivery skips the handler. Use `emitInTx` with synchronous schemas inside the transaction, then recalculate the alarm after commit.
+
+```ts
+service.receive(message, payload => {
+  service.emitInTx("payment.paid", { id: payload.id });
+});
+runtime.syncAlarm();
+```
+
+## Delivery and recovery
+
+- A tenant can register up to 25 endpoints and queue 1,000 pending deliveries per endpoint. Filters accept exact names and trailing wildcards. A quota failure rolls back the fan-out.
+- The outbox stores unsigned JSON in the shape `{ type, data }`. Put only information intended for the subscriber in that payload. The endpoint signing keys are wrapped with AES-GCM and bound to the tenant, endpoint and key slot.
+- Each attempt signs the same `webhook-id` with a fresh timestamp. A crash after the receiver commits can cause a repeated delivery. Deduplicate on the ID. A persisted 15-second lease allows one in-flight delivery per endpoint.
+- Network errors, 429 and 5xx responses use jittered backoff for up to eight attempts. The service bounds `Retry-After` to one hour and stops sending after 72 hours. `service.replay(deliveryId)` starts a new retry budget for a dead letter. Quarantined rows require restore reconciliation.
+- By default ten consecutive failures open the circuit for 15 minutes. One probe tests recovery. Three failed open cycles or HTTP 410 disable the endpoint and cancel pending rows. Use `service.list()` to inspect state, `service.disable(endpointId)` for manual shutdown and `onEvent` for synchronous handling of `premier.webhook.endpoint_disabled`.
+- Use `await service.rotateSecret(endpointId, newRef, graceMs)` for a signing-key change. Both signatures are sent for up to seven days. For tenant key changes use `await service.rekeyLocalAeadTables(kid)`. During restore pass `rekeyLocalAeadTables: await service.prepareRekey(kid)` to `resumeFromRestoredPaused` so the prepared updates commit in the activation transaction.
+
+The Cloudflare transport accepts HTTPS hostnames on port 443, blocks literal IPs and internal names, and relies on the platform's network isolation. Redirects are refused. Responses are capped at 64 KiB and requests time out after at most ten seconds. For self-hosting pass `egress: { runtime: "self-hosted", proxy }`. The required native proxy binding must validate resolved public addresses, pin the selected address for connection, verify TLS for the original hostname, and block redirects. The TypeScript service cannot enforce DNS pinning inside that binding.

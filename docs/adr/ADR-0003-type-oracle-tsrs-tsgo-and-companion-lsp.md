@@ -1,6 +1,6 @@
 # ADR-0003: Read-Only `TypeOracle` (`tsrs_api` / `tsgo` IPC) & Standalone Companion LSP (`premier lsp`)
 
-> **Partial.** The Rust project oracle and language server follow local types and report diagnostics. The optional Corsa bridge has no production caller. Its protocol and semantic parity with TypeScript need integration tests. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The Rust oracle resolves local cross-file types. The language server checks unsaved edits and offers selected fixes. The optional Corsa bridge still lacks a production caller and parity tests against TypeScript. [Project oracle and editor diagnostics](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

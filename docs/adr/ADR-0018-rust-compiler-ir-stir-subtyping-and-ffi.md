@@ -1,6 +1,6 @@
 # ADR-0018: Rust Compiler IR, Equi-Recursive STIR Subtyping, `napi-rs` FFI & `types.lock` v1 Formal Schema
 
-> **Partial.** Rust implements CFG analysis, recursive structural type comparison, fingerprints and canonical lock generation. The native FFI layer and complete cross-package type resolution are pending. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Rust implements control-flow analysis, recursive structural comparison and canonical lock fingerprints. Upgrade tests exercise compatibility checks and state transformations. Native FFI and complete cross-package type resolution remain open. [Lock compatibility](../../tests/e2e/deploy/adr-0008-0018-lockfile-and-upgrades.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Compiler Implementation Specification)
 - **Date:** 2026-12-09

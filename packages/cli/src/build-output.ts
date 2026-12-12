@@ -24,6 +24,9 @@ export function stageBuild(root: string) {
 
   return {
     reserve,
+    stagedFile(destination: string) {
+      return staged.get(path.resolve(destination));
+    },
     write(destination: string, content: string, createOnly = false) {
       if (createOnly) exclusive.add(destination);
       fs.writeFileSync(reserve(destination), content, "utf8");

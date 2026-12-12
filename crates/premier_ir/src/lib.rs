@@ -2576,7 +2576,7 @@ fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
         "queryLive" => SuspendKind::QueryLive,
         "mutate" => SuspendKind::Mutate,
         "mutateBatch" => SuspendKind::MutateBatch,
-        "sleep" => SuspendKind::Sleep,
+        "sleep" | "sleepUntil" => SuspendKind::Sleep,
         "waitEvent" => SuspendKind::WaitEvent,
         "now" => SuspendKind::Now,
         "all" => SuspendKind::All,

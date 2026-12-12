@@ -1,6 +1,6 @@
 # ADR-0025: Disaster Recovery (DO SQLite PITR), Sub-60s GDPR Crypto-Shredding & Self-Hosted `celld` Cluster Operations
 
-> **Partial.** The opt-in tenant registry can pause a restored cell before signed dispatch. Tests cover separate SQLite Durable Objects and persisted quarantine. The host must configure the registry, coordinate restoration and verify reconciliation. No timed erasure, cloud restore or cluster failover is certified. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** An opt-in registry can pause a restored cell before dispatch. [Snapshot tests](../../tests/e2e/runtime/restore-snapshot.test.ts) cover persisted quarantine and restart behavior. Hosts coordinate restore, reconciliation and purge. Local tests cannot certify timed erasure or cluster failover. [Separate restore registry](../../tests/e2e/cloudflare/registry-workerd.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Enterprise Reliability, Compliance & Self-Hosted Ops)
 - **Date:** 2026-12-09

@@ -1,6 +1,6 @@
 # ADR-0009: Tiered Dynamic Worker Multiplexer, Version-Sharded Offload, ML-DSA-65 Manifests & `premier versions` CLI
 
-> **Design.** A host can register multiple workflow versions and block incompatible executions. Dynamic Worker placement, remote artifact retention and the versions drain and prune commands are absent. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The runtime tracks bundle references, fences draining builds and verifies signed archives before bounded Worker loading. The [versions CLI](../../packages/cli/test/versions.test.ts) inspects and manages a local SQLite inventory. Hosts supply regional archives, loaders, overflow executors and cross-cell reconciliation. The CLI checks one inventory. [Version inventory and loader](../../packages/runtime/test/versions.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

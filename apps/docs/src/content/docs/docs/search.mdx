@@ -1,0 +1,93 @@
+---
+title: Tenant search and agent memory
+description: Index text and embeddings in a cell, retrieve ranked documents and resynchronize an external vector provider after a restore.
+---
+
+Use `@premierdev/runtime/search` in the host that owns the cell. A search index lives beside your application table in the same SQLite database. An agent can use the returned documents as context or save them in a step result. Generate embeddings in your application and pass them to the host as `Float32Array` values.
+
+## Set up an index
+
+Add a table in an application migration. Each document needs an explicit `doc_id INTEGER PRIMARY KEY` so its ID survives `VACUUM`. Use a regular rowid table. Keep the ID immutable and use upserts for edits. SQLite's `INSERT OR REPLACE` can skip the delete trigger and leave stale tokens behind.
+
+```sql
+CREATE TABLE memory (
+  doc_id INTEGER PRIMARY KEY,
+  title TEXT,
+  body TEXT NOT NULL
+);
+```
+
+Declare the indexes once. Call `install` after migrations and the runtime's operational check on each cold start. The first install indexes existing text. On later starts Premier checks that the stored schema matches the declarations. Use a new table and backfill before switching models or changing the indexed columns.
+
+```ts
+import { createSearch, search } from "@premierdev/runtime/search";
+import type { PremierCellRuntime } from "@premierdev/runtime";
+
+const text = search.fts("memory", {
+  name: "memory_fts",
+  columns: ["title", "body"],
+});
+const vectors = search.vector("memory", {
+  name: "memory_vec",
+  dimensions: 768,
+  modelId: "notes-v1",
+  quantization: "int8",
+});
+
+export function openMemory(runtime: PremierCellRuntime) {
+  const memory = createSearch(runtime);
+  memory.install(text, vectors);
+  return memory;
+}
+```
+
+You can omit the vector declaration and call `install(text)` for full-text search alone. Each application table supports one declaration pair. Table and column names must use lowercase ASCII letters, digits and underscores, starting with a letter. The indexed columns must be `TEXT`.
+
+## Store and retrieve memories
+
+```ts
+const memory = openMemory(runtime);
+memory.put(text, {
+  docId: 42,
+  document: { title: "Billing", body: "Renewal is in March." },
+  embedding: documentEmbedding,
+  modelId: "notes-v1",
+});
+
+const hits = await memory.hybrid(text, {
+  vectorIndex: vectors,
+  query: "When does billing renew?",
+  embedding: queryEmbedding,
+  modelId: "notes-v1",
+  limit: 5,
+});
+const context = hits.map(hit => hit.document.body);
+```
+
+`put` commits the text, FTS5 postings and embedding together. Updating indexed text invalidates the previous vector. Use `memory.index(vectors, { docId, embedding })` to add an embedding later, including for rows that predate the installation. `memory.remove(text, docId)` deletes the document and both index entries. With a remote adapter, route all changes to indexed content through these methods so the transaction also queues the provider update.
+
+`lexical(text, { query, limit, mode: "all" })` requires every token. The default mode matches any token. Premier quotes up to 32 tokens in a 512-character expression. Punctuation alone skips the lexical query. `semantic` takes the same options as `hybrid` without the text query. Hybrid retrieval combines BM25 and vector ranks using reciprocal rank fusion with `k = 60` by default. Ties favor the lowest document ID. Results include only the indexed columns, document ID and score.
+
+Local search uses int8 cosine scoring or packed binary vectors ranked by Hamming distance. The cell scans 512 rows at a time. Dimensions must be between 384 and 1536, and each tenant's local index must fit within 20 million dimensions in total. Queries require an integer limit between 1 and 100. Premier reports `PREMIER_E518` for invalid indexes or embeddings and `PREMIER_E519` for unsafe scope or limits. These checks run in the host. The module does not add a workflow `ctx.search` method or Rust compiler diagnostics.
+
+## Share a cell
+
+For a shared table, add `tenant_id TEXT NOT NULL` and construct a handle per authenticated tenant.
+
+```ts
+const memory = createSearch(runtime, {
+  isolation: "shared",
+  tenantId: authenticatedTenantId,
+});
+memory.install(text, vectors);
+```
+
+The host is responsible for authenticating that identity. Document IDs are unique across the table. The text query filters on the indexed tenant phrase and checks the exact tenant ID before applying the limit. The vector table uses a composite key on tenant and document ID. Single-tenant handles use the runtime's tenant binding and reject tables containing `tenant_id`.
+
+## Connect an external vector store
+
+For a larger index, declare `tier: "adapter"` and supply a `VectorStoreAdapter` to `createSearch`. The adapter's jurisdiction must match the runtime. The host supplies the provider implementation and routes `premier.search:` events from its runtime `outboxDispatcher` to the matching handle's `dispatch(item, signal)`. For shared cells route each event to its originating tenant. Keep the cell ID stable across restarts.
+
+The adapter must enforce the tenant, cell, index, model and search epoch on each request. Store the document version with each match. Apply only newer versions, including deletion tombstones, so delayed deliveries cannot resurrect deleted documents. Premier retains a quantized SQLite mirror for recovery and checks provider hits against the current local rows and versions before returning them. Normal delivery is asynchronous.
+
+After a restore advances `runtime.searchEpoch`, vector queries return `503 SEARCH_REINDEXING`. Call `memory.backfill(vectors, 100)` in bounded batches until it returns fewer than 100 rows. The cursor survives eviction. Resume queries once the outbox has drained, including any failed deliveries. Retire the old namespace through `await memory.deleteEpoch(vectors, previousEpoch)`. For tenant erasure, pass the jurisdiction-matched adapter to the control plane as its `tier2` purge target. The provider must fence writes before deletion and support counting remaining vectors independently of the cell.

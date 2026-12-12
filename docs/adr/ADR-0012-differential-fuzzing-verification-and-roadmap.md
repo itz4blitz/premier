@@ -1,6 +1,6 @@
 # ADR-0012: 10,000-Program Differential Fuzzing Harness, Workspace Layout & 15-Month Execution Roadmap
 
-> **Partial.** The test suite covers real workerd, SQLite crashes, package installs and a differential fuzzer. The 10,000-seed run covers a generated language subset. Broader fault injection and production cost measurements remain open. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The harness exercises targeted crashes, retries, upgrades, rollback and model usage across eviction. The [differential campaign](../../scripts/fuzz-campaign.ts) covers a generated language subset. Generated programs and injected failures cover selected paths. Live cost and fleet reliability targets need independent evidence. [Deterministic fault scenarios](../../packages/testing/test/scenario.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

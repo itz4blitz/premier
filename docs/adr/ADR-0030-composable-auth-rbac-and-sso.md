@@ -1,6 +1,6 @@
 # ADR-0030: Composable Zero-Trust Authentication, RBAC/ABAC Policies, Scoped API Keys & Enterprise SSO Adapters (`premier.auth`)
 
-> **Building blocks.** JWT, API key and Access resolvers, policy helpers and channel revocation exist. There is no integrated auth product, session service, SSO lifecycle or SCIM provisioning. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The edge provider checks sessions, scoped keys, OIDC and Access credentials. SQLite control cells support authorization, a SCIM Users subset and durable revocation callbacks. Hosts route the control cells and wire cancellation, channel and schedule callbacks. There is no measured revocation deadline. [Identity and revocation](../../packages/runtime/test/auth.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

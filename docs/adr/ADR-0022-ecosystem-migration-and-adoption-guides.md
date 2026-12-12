@@ -1,6 +1,6 @@
 # ADR-0022: Ecosystem Migration & Incremental Adoption Guides (Temporal, Cloudflare Workflows, Vercel WDK, Inngest, Astro, Hono, TanStack Start & Next.js/Vinext)
 
-> **Partial.** The [migration guide](../../apps/docs/src/content/docs/docs/migrating-a-job.mdx) walks through moving one asynchronous job, testing a restart and draining its predecessor. Automated engine-specific migrations and dedicated framework adapters are pending. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The migration guide tests a lost response and a second eviction. [Client adapters](../../packages/client/test/adapters.test.ts) support typed handles, Fetch routes and server-rendered snapshots. Source conversion, provider reconciliation and draining the previous engine remain application work. [Migration example](../../tests/e2e/compiler/migration-guide.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Ecosystem Migration & Interop Specification)
 - **Date:** 2026-12-09

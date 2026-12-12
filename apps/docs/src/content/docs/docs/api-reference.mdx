@@ -5,6 +5,10 @@ description: Exported functions, types, and CLI commands across @premierdev/* pa
 
 Start with the part of Premier you need. The examples target the `0.1.2` packages.
 
+- **Connect an application** with [typed client and SSR adapters](/docs/adapters/) and [session and identity policies](/docs/auth/).
+- **Add a cell service** for [webhook delivery](/docs/webhooks/), [uploads](/docs/uploads/) or [tenant search](/docs/search/). Each guide lists the bindings your host supplies.
+- **Operate a deployment** with [self-hosting](/docs/hosting/), [version inventory](/docs/versions/) and [offline replay](/docs/replay/).
+
 - **Declare a workflow** with [`premier.durable`](#premierdevcore) and [`DurableContext`](#durablecontext). [Workflow guide](/docs/workflows/)
 - **Start a run or deliver an event** with [`createPremierClient`](#premierdevclient) and [cell methods](#cell-methods). [Signed requests](/docs/calling-from-your-app/)
 - **Host a cell** with [`createPremierCellClass`](#cloudflare) or [`PremierCellRuntime`](#the-runtime-itself). [Deploy](/docs/deploy/)
@@ -53,7 +57,8 @@ For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerH
 | `query` | `query(label, queryFn, ...args)` | Records a repository read. |
 | `queryLive` | `queryLive(queryFn, ...args)` | Reads current data without a cached result. |
 | `sleep` | `sleep(label, duration, { jitterPct? }?)` | Milliseconds, or strings such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
-| `waitEvent` | `waitEvent<T>(label, eventName, { timeout? }?)` | Resolves with the payload. A timeout throws `PREMIER_E_WAIT_TIMEOUT`. |
+| `sleepUntil` | `sleepUntil(label, deadline)` | Accepts a Date or epoch milliseconds. |
+| `waitEvent` | `waitEvent<T>(label, eventName, { timeout? }?)` or `waitEvent<T>(eventName, { timeout? }?)` | Resolves with the payload. The short form uses the event name as its label. A timeout throws `PREMIER_E_WAIT_TIMEOUT`. |
 | `now` | `now(): DurablePromise<number>` | Awaited. Recorded once. |
 | `random` | `random(): number` | Not awaited. |
 | `uuid` | `uuid(): string` | Not awaited. |
@@ -131,6 +136,8 @@ The following methods require `enableAdminMethods: true`. Restrict them with `au
 | `premier.retryCompensations` | `{ executionId }` | Resets failed compensations and drives rollback. [Check the failure first](/docs/sagas/#failure-during-a-rollback). |
 
 ### Optional Cap’n Web batches
+
+For a WebSocket session, use the separate [socket gateway](/docs/capnweb/) exported by `@premierdev/client/capnweb-socket`. Both gateways require the optional Cap’n Web peer.
 
 `@premierdev/client/capnweb` exports `createCapnWebHandler` and `capnWebMethod`. Install `capnweb@^0.13.1` in your app and mount the handler on a separate POST route. See the [Worker and browser example](https://github.com/itz4blitz/premier/blob/main/packages/client/README.md#capn-web-http-batches).
 
@@ -306,6 +313,10 @@ Use the CLI installed in your project. For example, run `npx premier inspect src
 premier check <file>                     # report diagnostics
 premier compile <file> -o <out.ts>       # write the compiled module
 premier build [--config <path>]          # compile cells and generate Cloudflare config
+premier build --target self-host         # bundle a Worker for native workerd
+premier serve --bundle dist              # start workerd on loopback
+premier versions ls --db <path>          # inspect a SQLite cell inventory
+premier replay <executionId> [options]   # authenticate and compare local recordings
 premier doctor [--json]                  # run static project checks
 premier inspect <file>                   # print checkpoints and the replay hash
 premier inspect <file> --diff <previous> # exit 1 if <file> cannot resume <previous>

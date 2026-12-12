@@ -43,6 +43,9 @@
       "premier": "./dist/cli.js"
     }
   },
+  "dependencies": {
+    "@premierdev/runtime": "workspace:*"
+  },
   "optionalDependencies": {
     "@premierdev/compiler-win32-x64": "workspace:*",
     "@premierdev/compiler-linux-x64": "workspace:*",

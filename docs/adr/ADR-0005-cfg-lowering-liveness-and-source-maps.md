@@ -1,6 +1,6 @@
 # ADR-0005: AST → ANF-Lite → Small CFG IR → Flat `switch ($f.$pc)` Lowering, Liveness & VLQ `pcMap`
 
-> **Partial.** Control flow, liveness, unwind records and source maps ship in the compiler. Nested durable call stacks and general JavaScript lowering remain outside the supported subset. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The compiler lowers control flow, preserves live slots and restores pending completions through finally blocks. [Operand tests](../../tests/e2e/compiler/early-operand-order.test.ts) check evaluation order. General JavaScript lowering and nested durable call stacks remain incomplete. [Liveness and unwinding](../../tests/e2e/compiler/finally-liveness-frame.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

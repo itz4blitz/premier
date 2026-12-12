@@ -1,6 +1,6 @@
 # ADR-0026: Distributed Observability, Per-Tenant Cost Attribution (`premier.metering`), OTel Conventions & `premier doctor`
 
-> **Partial.** Lifecycle spans, usage aggregation, sink adapters and the doctor command are present. Live checks require operator endpoints. Estimated row costs are not a provider invoice. Export and recovery need production validation. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The runtime persists usage and retries delivery across eviction. [Doctor tests](../../packages/cli/test/doctor.test.ts) distinguish skipped checks from failures. Receivers must deduplicate. Live probes need endpoints and cost estimates need comparison with provider invoices. [Metering settlement](../../tests/e2e/runtime/metering-settlement.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v4 - Observability, FinOps & Production Diagnostics)
 - **Date:** 2026-12-09

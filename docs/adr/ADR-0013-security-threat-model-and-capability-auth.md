@@ -1,6 +1,6 @@
 # ADR-0013: Security Threat Model, Capability Auth, Multi-Tenant Isolation & Cryptography
 
-> **Partial.** Signed RPC, explicit authorization hooks, principal helpers, event capabilities and revocation guards are available. Hosts own identity resolution, method authorization and egress enforcement. Helper exports alone do not apply those policies. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The runtime verifies signed requests. The [edge auth provider](../../packages/runtime/test/auth.test.ts) checks tenant, credentials, roles, scopes and host predicates before application dispatch. Hosts must protect every entry point, bind trusted routing and enforce egress policy. [Signed RPC](../../tests/e2e/cloudflare/rpc-auth.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

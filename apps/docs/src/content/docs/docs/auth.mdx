@@ -1,0 +1,70 @@
+---
+title: Authentication and authorization
+description: Verify requests at the edge, scope permissions to a tenant and revoke sessions, keys and live connections.
+---
+
+Use `@premierdev/runtime/auth` in the host before routing requests to application cells. Each provider serves one tenant in one jurisdiction. Choose that configuration from trusted routing information. A request body or a caller-supplied tenant header cannot establish the binding.
+
+## Protect a route
+
+This example accepts a short-lived JWT from a pinned issuer. `user` is the host's route to a dedicated user control cell, described below. Construct the provider once per tenant and isolate to reuse the issuer cache.
+
+```ts
+import {
+  createAuthProvider, createOidcResolver, type AuthOptions,
+} from "@premierdev/runtime/auth";
+
+export function protectOrders(user: AuthOptions["user"]) {
+  const provider = createAuthProvider({
+    tenantId: "store", jurisdiction: "eu", user,
+    oidc: createOidcResolver({
+      tenantId: "store",
+      issuer: "https://identity.example.com/",
+      audience: "orders",
+      jwksUri: "https://identity.example.com/.well-known/jwks.json",
+      allowedAlgs: ["RS256"],
+    }),
+  });
+
+  return (request: Request) => provider.handle(request, {
+    policy: { scopes: ["orders:read"], roles: ["operator"] },
+    revocationCheck: true,
+  }, async (clean, { auth }) => {
+    // Resolve the application cell here, using the verified tenant.
+    return Response.json({ tenantId: auth!.tenantId, user: auth!.subjectId });
+  });
+}
+```
+
+`handle` strips credentials, Access assertions and Premier headers before invoking the handler. The second argument holds a frozen authentication context. `require(request, rule)` returns that context directly or throws an `AuthError`. Pass only verified identity across your own authenticated host boundary. This API does not automatically install middleware or populate a durable workflow's context.
+
+Missing policies and `"internal"` deny external requests. `"authenticated"` accepts any verified principal in the configured tenant. Role and scope lists require every listed permission. Add `when: auth => auth.subjectId === order.ownerId` for a host-loaded order. Public writes require `policy: "public"` and `allowUnauthenticatedMutation: true`. Mark every state-changing route `mutating: true` so GET and HEAD cannot invoke it.
+
+## Choose credentials
+
+**OIDC and Cloudflare Access.** Configure `EdDSA`, `ES256` or `RS256` for the issuer. Tokens need `sub`, `tid`, `aud`, `iss`, `iat` and `exp`. The maximum lifetime is five minutes. The resolver only fetches the configured HTTPS key set, limits it to 64 KiB and caches it for up to 15 minutes. Unknown key IDs share a refresh with a five-second cooldown. For Cloudflare Access pass a second resolver with `access: true` through the provider's `access` option. Use a dedicated tenant-specific audience because Access tokens may omit `tid`. The provider ignores Access headers unless enabled. The shared-secret helpers in `@premierdev/runtime/security` cannot serve as these external resolvers.
+
+A stateless JWT remains usable until expiration. Set `revocationCheck: true` on sensitive routes to check the user's revocation watermark on each request. For these routes, provision the subject before use.
+
+**Sessions.** After a trusted login, call `provider.createSession(subjectId, ttlMs)` and return its `setCookie` value in the `Set-Cookie` response header. Supply `sessionKeys: { activeKid, keys }` with a separate 32-byte random AES key per key ID. Retain the previous key while old cookies remain valid. The `__Host-premier_sid` cookie is encrypted, host-only, secure, HTTP-only and SameSite Lax. Set `allowedOrigins` to exact HTTPS origins. Cookie-authenticated mutations and WebSocket upgrades require an allowed Origin, and any fetch-site header must report same-origin. Mutations also need `Content-Type: application/json` or `X-Premier-RPC: 1`. `provider.logout(auth)` revokes the session and returns the clearing cookie.
+
+**API keys.** Configure the `keys` route. Call `await provider.issueKey(auth, ["orders:read"], ttlMs)` with a verified session context. Store the returned token securely. The key cell stores only its hash. Send the token as a bearer credential. A key has no roles and can receive only a subset of the caller's scopes. The positive cache holds at most 2,000 full-token hashes for at most one second. An optional fourth argument such as `{ emissionMs: 1000, burst: 3 }` checks the persistent rate limit on every use. `provider.revokeKey(keyAuth)` revokes the current key.
+
+**Internal capabilities.** Supply a separate `capabilityKeys` signing key ring. Use `delegate(sessionAuth, binding, scopes, ttlMs)` and `openCapability(ref, binding)` for internal callbacks. Bind the workflow ID, execution ID, step sequence and purpose. These signed references do not encrypt the payload. Keep secrets out of them.
+
+## Route control cells
+
+Keep control state separate from the application database. Allocate a dedicated `PremierCellRuntime` per user and a separate runtime per API key prefix. Bind each runtime to its tenant and jurisdiction. The host supplies the transport to both routes. Resolve the jurisdiction-specific namespace before looking up a shard and reject unsupported jurisdictions.
+
+* `user(subjectId, scope)` routes by jurisdiction, tenant and subject to `new UserSessionCell(runtime, subjectId, targets)`. Provision the subject with `cell.provision({ roles, scopes })` after trusted identity verification. Reconstruct the service once per cold start. Its alarm service owns that runtime's outbox.
+* `keys(prefix, scope)` routes by jurisdiction, tenant and the eight-character prefix to `new ApiKeyCell(runtime, prefix)`. Both routes may return a local instance or a host-owned proxy exposing the same binding metadata and asynchronous methods. Keep these control methods private.
+
+Provide four idempotent `targets` for revocation. Route `revokeKey(prefix, hash)` to the matching key cell's `revoke(hash)`. Route `cancel(cellId, executionId)` to the workflow runtime's `requestCancel(executionId)`. Route `suspend(scheduleId)` to the schedule owner. For `kick(channelId, userId, sessionId, minEpoch)` call the channel hub's `kick(userId, sessionId, minEpoch)` on an epoch change, or `revokeSession(sessionId)` on individual logout. The hub uses close code 4003 for revoked sessions.
+
+Register a workflow with `userCell.registerExecution(auth, executionId, workflowCellId)` before starting it. Admission rejects a 257th active execution. Unregister terminal executions with `unregisterExecution(executionId, workflowCellId)` through your durable completion path. For delegated schedules, call `registerSchedule(auth, id, scopes, "user")` and resolve `schedule(id)` on each internal alarm. Tenant-owned schedules persist across user deprovisioning. Use `await provider.channel(auth, channelId)` when accepting a socket and again with fresh authentication before its six-minute lease expires. Release the lease on the last disconnect.
+
+## Provision and revoke identities
+
+Mount `createScimHandler({ tenantId, jurisdiction, user, bearerHash })` under a tenant-specific directory route. Supply the lowercase SHA-256 hex digest of an independent random bearer token. The handler implements a subset of SCIM Users operations. `POST /Users` and `PUT /Users/{id}` accept `active: true`, string lists for roles and scopes, and a stable subject ID. `PATCH /Users/{id}` supports a single replace operation setting `active` to false. `DELETE /Users/{id}` also deprovisions the user. For a directory webhook, call `onIdentityRevoked(options, event)` from a verified inbound webhook dispatcher after mapping its payload to `{ subjectId }`.
+
+Deprovisioning advances the local epoch, fences session and key renewal, and queues targeted cancellations, socket kicks, schedule suspensions and key revocations. An alarm delivers up to six concurrently and retries failures. Monitor dead letters. Delivery time depends on the host and provider. No fixed cross-cell revocation deadline is guaranteed.

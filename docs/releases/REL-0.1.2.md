@@ -1,6 +1,15 @@
-# REL-0.1.2 · Premier announcement candidate
+# REL-0.1.2 · Premier 0.1.2
 
-**Unpublished candidate.** The intended first release audience is a TypeScript team moving a background job to SQLite-backed Cloudflare Durable Objects. The [architecture review](../IMPLEMENTATION_REVIEW.md) and [ADR index](../adr/README.md) distinguish this path from the wider roadmap.
+This release targets TypeScript teams moving a background job to SQLite-backed Durable Objects. The [architecture review](../IMPLEMENTATION_REVIEW.md) and [ADR index](../adr/README.md) document the implementation and its limits. Check the release tag and npm provenance for publication status.
+
+## Framework additions
+
+- Wait for an absolute deadline with `ctx.sleepUntil`, use an event name as its checkpoint label, and infer heterogeneous results from parallel waits.
+- Script failure scenarios with [the testing library](../../apps/docs/src/content/docs/docs/testing.mdx). Inspect encrypted capability recordings and compare mock forks using [offline replay](../../apps/docs/src/content/docs/docs/replay.mdx).
+- Use [client adapters](../../apps/docs/src/content/docs/docs/adapters.mdx) or the optional [Cap’n Web gateway](../../apps/docs/src/content/docs/docs/capnweb.mdx) with an authenticated session.
+- Run [self-hosted workerd](../../apps/docs/src/content/docs/docs/hosting.mdx), keep compiled Workers by digest, inspect [version inventories](../../apps/docs/src/content/docs/docs/versions.mdx) and upgrade eligible parked executions through registered lenses.
+- Integrate [webhooks](../../apps/docs/src/content/docs/docs/webhooks.mdx), [file uploads and static assets](../../apps/docs/src/content/docs/docs/uploads.mdx), [tenant search](../../apps/docs/src/content/docs/docs/search.mdx) and [authentication](../../apps/docs/src/content/docs/docs/auth.mdx) through separate runtime imports. The guides identify required host bindings.
+- Verify checkpoint interoperability with [the Rust codec](../../crates/premier_cde/README.md). The TypeScript codec remains the Worker implementation.
 
 ## What an adopter should be able to rely on
 

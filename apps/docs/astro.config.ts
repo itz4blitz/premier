@@ -67,10 +67,24 @@ export default defineConfig({
           ],
         },
         {
+          label: "Connect your application",
+          items: [
+            { label: "Client & SSR adapters", slug: "docs/adapters" },
+            { label: "Cap’n Web sessions", slug: "docs/capnweb" },
+            { label: "Authentication", slug: "docs/auth" },
+            { label: "Webhooks", slug: "docs/webhooks" },
+            { label: "File uploads", slug: "docs/uploads" },
+            { label: "Search & retrieval", slug: "docs/search" },
+          ],
+        },
+        {
           label: "Ship and operate",
           items: [
             { label: "Secrets & Security", slug: "docs/security" },
             { label: "Deploy", slug: "docs/deploy" },
+            { label: "Self-hosting", slug: "docs/hosting" },
+            { label: "Version management", slug: "docs/versions" },
+            { label: "Replay", slug: "docs/replay" },
             { label: "Production Operations", slug: "docs/production-operations" },
           ],
         },

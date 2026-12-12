@@ -1,6 +1,6 @@
 # ADR-0027: Multi-Tenant Webhooks, Outbound Event Delivery (`premier.webhook`) & Edge Verification Gate
 
-> **Building blocks.** Signature verification and a transactional outbox exist as separate building blocks. The webhook authoring API, managed subscriptions and complete outbound delivery service are absent. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Edge verification checks signed bodies and schemas. The cell manages subscriptions, transactional fan-out, key rotation, delivery leases, circuit breakers, retries and dead letters. Hosts supply secrets, trusted egress and dispatch. Receivers must deduplicate delivery IDs. [Managed webhook delivery](../../packages/runtime/test/webhooks.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Accepted
 - **Date:** 2026-12-09

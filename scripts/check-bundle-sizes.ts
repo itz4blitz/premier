@@ -35,6 +35,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 6_500, forbid: NO_EVAL },
   { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 3_100, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/capnweb", dir: "client", entry: "src/capnweb.ts", platform: "browser", maxGzipBytes: 1_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
+  { name: "@premierdev/client/capnweb-socket", dir: "client", entry: "src/capnweb-socket.ts", platform: "browser", maxGzipBytes: 2_750, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/channel", dir: "client", entry: "src/channel.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/stream", dir: "client", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_250, forbid: NO_EVAL },
@@ -58,6 +59,13 @@ const GATES: Gate[] = [
   { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 96_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
+  { name: "@premierdev/client/adapters", dir: "client", entry: "src/adapters.ts", platform: "browser", maxGzipBytes: 3_200, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/router", dir: "runtime", entry: "src/router.ts", platform: "browser", maxGzipBytes: 1_100, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/runtime/auth", dir: "runtime", entry: "src/auth.ts", platform: "browser", maxGzipBytes: 18_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/runtime/search", dir: "runtime", entry: "src/search.ts", platform: "browser", maxGzipBytes: 9_800, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/runtime/versions", dir: "runtime", entry: "src/versions.ts", platform: "browser", maxGzipBytes: 13_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/runtime/webhooks", dir: "runtime", entry: "src/webhooks.ts", platform: "browser", maxGzipBytes: 20_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  { name: "@premierdev/runtime/uploads", dir: "runtime", entry: "src/uploads.ts", platform: "browser", maxGzipBytes: 13_500, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   { name: "create-premier", dir: "create-premier", platform: "node", maxGzipBytes: 3_450, forbid: NO_EVAL },
 ];
 

@@ -1,6 +1,6 @@
 # ADR-0017: Repository Layer, Declarative SQLite Migrations, Drizzle Interop & Static Column Extraction
 
-> **Partial.** Repository methods, migration watermarks, SQL checks and Drizzle adapters are available. Oversized mutation results survive a failed blob upload. Support is limited to checked SQL and adapter shapes. Live provider upgrade and recovery drills are still needed. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Tests cover typed repository methods, guarded Drizzle access, SQL validation and migration watermarks. [Recovery tests](../../tests/e2e/runtime/mutation-spill-recovery.test.ts) cover failed result uploads. Only checked SQL and supported adapter shapes are covered. Live upgrades and recovery drills remain operator work. [Repository and migration checks](../../tests/e2e/runtime/adr-0017-repository-migrations-drizzle.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Date:** 2026-12-09
 - **Deciders:** Premier Data & Compiler Architecture

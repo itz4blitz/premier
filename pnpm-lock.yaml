@@ -248,6 +248,10 @@ importers:
   packages/cde: {}
 
   packages/cli:
+    dependencies:
+      '@premierdev/runtime':
+        specifier: workspace:*
+        version: link:../runtime
     optionalDependencies:
       '@premierdev/compiler-darwin-arm64':
         specifier: workspace:*

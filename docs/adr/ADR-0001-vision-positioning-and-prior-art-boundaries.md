@@ -1,6 +1,6 @@
 # ADR-0001. Premier's purpose and design boundaries
 
-> **Partial.** The compiler and SQLite runtime resume ordinary TypeScript at explicit waits. Complete placement across browser, Worker, cell and container remains a design. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The compiler lowers explicit waits to resumable TypeScript. SQLite persists steps, timers, events and rollback state across eviction. Automatic placement across browser, Worker, cell and container remains open. [Checkpoint recovery](../../tests/e2e/vertical-slice/vs01-to-vs10.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

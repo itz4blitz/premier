@@ -25,6 +25,11 @@
     "./replay": "./src/replay.ts",
     "./dr": "./src/dr.ts",
     "./security": "./src/security.ts",
+    "./uploads": "./src/uploads.ts",
+    "./webhooks": "./src/webhooks.ts",
+    "./search": "./src/search.ts",
+    "./auth": "./src/auth.ts",
+    "./versions": "./src/versions.ts",
     "./metering": "./src/metering.ts"
   },
   "files": [
@@ -85,6 +90,26 @@
       "./security": {
         "types": "./dist/security.d.ts",
         "default": "./dist/security.js"
+      },
+      "./uploads": {
+        "types": "./dist/uploads.d.ts",
+        "default": "./dist/uploads.js"
+      },
+      "./webhooks": {
+        "types": "./dist/webhooks.d.ts",
+        "default": "./dist/webhooks.js"
+      },
+      "./search": {
+        "types": "./dist/search.d.ts",
+        "default": "./dist/search.js"
+      },
+      "./auth": {
+        "types": "./dist/auth.d.ts",
+        "default": "./dist/auth.js"
+      },
+      "./versions": {
+        "types": "./dist/versions.d.ts",
+        "default": "./dist/versions.js"
       },
       "./metering": {
         "types": "./dist/metering.d.ts",

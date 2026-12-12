@@ -1,6 +1,6 @@
 # ADR-0010: Authoritative DO SQLite Schema, Co-Transactional Commits, Outbox/Inbox, Facets & Containers
 
-> **Partial.** Mutations, result journals, outbox and inbox use SQLite transactions. New cells can install the final schema directly. Hosted facets and container orchestration remain open. External consumers must deduplicate deliveries. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** SQLite commits mutation effects and outbox records together. The receiving inbox deduplicates retried deliveries. [Recovery tests](../../tests/e2e/runtime/mutation-spill-recovery.test.ts) cover interrupted result uploads. External receivers must deduplicate. Hosted facets and container orchestration remain open. [Transactional inbox and outbox](../../tests/e2e/runtime/adr-0023-0010-flow-control.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

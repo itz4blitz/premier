@@ -1635,31 +1635,10 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
 
         // Inside `premier.durable` orchestrator: handle `ctx.step` / `ctx.onRollback` / combinators / `ctx` escape
         if self.durable_depth > 0 && self.step_depth == 0 {
-            const VALID_CTX_OPS: &[&str] = &[
-                "step",
-                "query",
-                "queryLive",
-                "mutate",
-                "mutateBatch",
-                "onRollback",
-                "sleep",
-                "waitEvent",
-                "now",
-                "random",
-                "uuid",
-                "secret",
-                "all",
-                "allSettled",
-                "race",
-                "any",
-                "map",
-                "retry",
-                "continueAsNew",
-            ];
             let ctx_op = match call.callee.get_inner_expression() {
                 Expression::StaticMemberExpression(m)
                     if self.ctx.is_ctx_expr(&m.object)
-                        && VALID_CTX_OPS.contains(&m.property.name.as_str()) =>
+                        && premier_oxc::is_context_method(m.property.name.as_str()) =>
                 {
                     Some(m.property.name.as_str())
                 }

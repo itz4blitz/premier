@@ -15,7 +15,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./adapters": "./src/adapters.ts",
     "./capnweb": "./src/capnweb.ts",
+    "./capnweb-socket": "./src/capnweb-socket.ts",
     "./channel": "./src/channel.ts",
     "./stream": "./src/stream.ts"
   },
@@ -47,9 +49,17 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       },
+      "./adapters": {
+        "types": "./dist/adapters.d.ts",
+        "default": "./dist/adapters.js"
+      },
       "./capnweb": {
         "types": "./dist/capnweb.d.ts",
         "default": "./dist/capnweb.js"
+      },
+      "./capnweb-socket": {
+        "types": "./dist/capnweb-socket.d.ts",
+        "default": "./dist/capnweb-socket.js"
       },
       "./channel": {
         "types": "./dist/channel.d.ts",

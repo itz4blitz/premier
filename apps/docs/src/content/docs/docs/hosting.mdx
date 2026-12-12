@@ -1,0 +1,28 @@
+---
+title: Self-hosting
+description: Run the same Worker and SQLite cells on a local workerd process and keep state across restarts.
+---
+
+Use the [refund starter](/docs/quickstart/) to try a signed workflow on a machine you operate. The compiler builds the cell and bundles its Worker. The `serve` command supervises a native `workerd` child process on loopback. SQLite data lives in the directory you choose.
+
+## Build and run
+
+Run these commands in the app directory. Set `PREMIER_RPC_KEY` to a fresh random value shared only with your server. Set `STRIPE_KEY` to a placeholder for the simulated payment service. Supply both through your process environment.
+
+```sh
+npx premier build --target self-host
+npx premier serve --port 8787 --data-dir .premier/state --binding PREMIER_RPC_KEY --binding STRIPE_KEY
+```
+
+Point the [server caller](/docs/calling-from-your-app/) at `http://127.0.0.1:8787` and use the same RPC key. Park a refund for review. Stop the host, start it with the same data directory and keys, then send the approval for the same execution. Keep the Worker name, class names and cell identities stable.
+
+The build uses the project's esbuild and workerd toolchain. The starter supplies these through Wrangler. You can also supply a workerd executable with `--workerd`. Use `runtime: "self-hosted"` in `premier.config.ts` to select this build by default.
+
+## Operate a host
+
+- Deploy `dist/wrangler.json` together with its referenced `dist/bundles/<sha256>.mjs` and any public assets. The host checks the bundle digest. Secure the whole artifact through your delivery system. Someone who can change both files can replace the application.
+- Use the [deployment lock](/docs/deploy/) and retain code for parked executions. Keep secrets out of configuration files and public directories. Only explicitly named environment variables become Worker text bindings.
+- Send public traffic through a TLS terminator with authentication, body limits and rate limits. The wrapper strips caller-supplied proxy and Cloudflare identity headers. Use signed RPC and an explicit identity provider.
+- Keep data on persistent storage, monitor the process and alarms, and rehearse restore on a separate machine. Never run independent writers against the same directory. Configure external storage and egress for the environment. This command does not provision Cloudflare resources or containers.
+
+The experimental workerd cluster options require `--cluster-bucket`, `--cluster-key-file`, `--cluster-addr` and `--cluster-advertise` together. Both addresses must use private IPv4 or loopback and an explicit port. Only use an encrypted private network for peer traffic. The bucket, credentials, key distribution, failover and backup drills belong to the operator. The release tests exercise single-host persistence. They do not establish multi-node availability.

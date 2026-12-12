@@ -118,7 +118,7 @@ The assertion checks that the timestamp still belongs to the original request, t
 Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
 
 - **Local tests** use [`@premierdev/testing`](packages/testing) with Node’s built-in SQLite, a simulated clock and crash injection.
-- **The included adapter** runs cells on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/). Other hosts need a [`DoStorageAdapter`](https://premier.dev/docs/where-it-runs/) and their own routing and wake-up guarantees.
+- **The included adapter** runs cells on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/) and [self-hosted workerd](https://premier.dev/docs/hosting/). Other hosts need a [`DoStorageAdapter`](https://premier.dev/docs/where-it-runs/) and their own routing and wake-up guarantees.
 - **Upgrades** need a compatible checkpoint layout. The 0.1.2 starter’s [deployment lock](https://premier.dev/docs/deploy/#4-run-and-deploy) records the reviewed build. Check changes against that baseline and keep older builds available until waiting executions finish.
 
 ## Explore Premier
@@ -140,7 +140,7 @@ Your application can run anywhere. Its server authenticates the user and [signs 
 | [`@premierdev/core`](packages/core) | Define workflows and durable operations. |
 | [`@premierdev/cli`](packages/cli) | Check, inspect and compile workflows and verify deployment locks. |
 | [`@premierdev/runtime`](packages/runtime) | Run cells, schedule wake-ups and sign requests. |
-| [`@premierdev/client`](packages/client) | Call cells over HTTP, batch requests or add an optional Cap’n Web gateway. |
+| [`@premierdev/client`](packages/client) | Call cells over HTTP, use [query and SSR adapters](https://premier.dev/docs/adapters/) or add [Cap’n Web batches and WebSockets](https://premier.dev/docs/capnweb/). |
 | [`@premierdev/testing`](packages/testing) | Advance time, simulate evictions and inject crashes. |
 | [`@premierdev/ai`](packages/ai) | Record model results and account for per-execution costs. |
 | [`@premierdev/cde`](packages/cde) | Encode checkpoint data with deterministic CBOR. |

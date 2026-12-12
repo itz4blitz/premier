@@ -1,0 +1,88 @@
+---
+title: Drain workflow versions
+description: Find live references in a cell, block new starts on an old build, request a forward migration and verify archived modules.
+---
+
+Use `premier versions` to manage **one existing Premier SQLite cell**. On a hosted Durable Object, use `VersionRegistry` inside its trusted host. A cell can certify only its own references. Keep a shared archive available until all cells and restore points that might need it have cleared their retention gates.
+
+## Check what still uses a build
+
+```sh
+premier versions ls --db cell.sqlite
+premier versions inspect "$OLD_HASH" --db cell.sqlite --json
+```
+
+Both commands open the file read-only. Use the full `sha256:…` bundle hash reported by `premier inspect`. A newly deployed target can be registered before its first execution.
+
+```sh
+premier versions register "$NEW_HASH" --db cell.sqlite
+premier versions drain "$OLD_HASH" --db cell.sqlite
+premier versions migrate "$OLD_HASH" "$NEW_HASH" --lens ordersV2 --db cell.sqlite
+premier versions prune "$OLD_HASH" --db cell.sqlite
+```
+
+1. Deploy the new build and retain both implementations with `runtime.registerVersion`. Registration in the inventory records an identity. The host still supplies the executable code.
+2. Drain the old hash. SQLite refuses new starts on that hash, including after an eviction. Existing executions can finish.
+3. Optionally request a named forward migration. The CLI records the request. A trusted host maps the name to an approved lens and target build, then upgrades eligible parked frames as shown below. Without a migration, let the original build finish its work.
+4. Prune after the later of 60 seconds and twice the sync interval, with no live references. The command exits with code 3 if a gate blocks the transition. Retirement keeps a tombstone to prevent new work from using the hash. It leaves archive files, deployment locks and application schemas intact.
+
+## Register the inventory in a cell
+
+Install the registry after the runtime opens its SQLite database and passes its operational checks.
+
+```ts
+import { VersionRegistry } from "@premierdev/runtime/versions";
+import type { PremierCellRuntime } from "@premierdev/runtime";
+
+function openInventory(runtime: PremierCellRuntime) {
+  return new VersionRegistry({
+    storage: runtime.storage,
+    clock: runtime.clock,
+    assertOperational: () => runtime.assertOperational(),
+    syncIntervalMs: 30_000,
+  });
+}
+```
+
+The inventory follows active and blocked executions, live fibers, pending or retryable compensation, outbox deliveries and active scheduled runs. The counts can overlap. A sleeping execution with one root fiber contributes one execution and one fiber.
+
+Fibers and compensations inherit the execution's bundle hash. The registry pins outbox rows as they are inserted so an undelivered message can outlive its parent. This includes dead letters and deliveries held for post-restore reconciliation. Install before removing old execution records. If the registry finds an older application message whose parent has already been removed, retirement stops. Use `registry.pinOutbox(idempotencyKey, bundleHash)` after confirming the originating bundle.
+
+A schedule's `version` field counts coalesced events. Use `registry.pinSchedule(scheduleId, bundleHash)` in the same transaction that creates a version-dependent debounce or throttle row. Deleting the schedule releases its pin. Recurring schedules normally use the current build. A pin preserves the artifact for the host and does not change how the scheduler resolves a workflow name.
+
+For cross-cell reporting, set a stable `cellId` and configure the runtime outbox dispatcher to accept `registry_sync` records with target `premier:version:presence`. Pass them to `decodeVersionPresence(item)`. The first live reference and last release write a report in the same SQLite transaction. The receiving registry should persist the largest sequence for each cell and bundle, ignore duplicates and reconcile a full inventory after a restore. The local CLI does not contact other cells.
+
+## Apply a forward migration
+
+Use the application’s trusted registry of upgrade functions. Check the requested name against it and register the target build and matching `premier.upgrade` lens on the runtime. Only the owning cell can access and safely transform a checkpoint.
+
+```ts
+const inventory = openInventory(runtime);
+const request = inventory.inspect(oldBuild.bundleHash).migration;
+if (request?.lens === "ordersV2" && request.target === newBuild.bundleHash) {
+  await inventory.applyMigration(runtime, executionId, "ordersV2", newBuild);
+}
+```
+
+The runtime checks the original bundle, the registered target and the suspended root. Active branches, unsupported waits or outstanding compensation can prevent an upgrade. A refusal keeps the old reference. Inspect the counts again before retirement.
+
+## Verify archived code
+
+`VersionPool` accepts a Worker Loader binding and jurisdiction-specific read-only stores implementing `get(key)`. The archive key is the SHA-256 of the **exact module bytes**, which can differ from the compiler’s workflow hash. Record both identifiers when packaging a build.
+
+Store `bundles/<hash>.mjs` and `bundles/<hash>.manifest.json`. Sign the manifest with `signManifest` from `@premierdev/runtime/crypto` using domain `premier:bundle:v1` and payload `{ abiVersion: 1, codeSha256: hash, compatibilityDate }`. Pin the ML-DSA-65 public keys in the host. `loadSignedBundle` verifies the signature, ABI and module hash before loading.
+
+```ts
+import { VersionPool } from "@premierdev/runtime/versions";
+
+const pool = new VersionPool({
+  jurisdiction: "eu",
+  stores: { eu: regionalArchive },
+  publicKeys: { release: releasePublicKey },
+  loader: env.LOADER,
+  hot: [canaryArchiveHash],
+});
+const response = await pool.fetch(archiveHash, sliceRequest);
+```
+
+Use the pool for pure workflow slices. Workers start with empty environment bindings and no ambient network access. The host owns fenced database writes and any allowed effects. Two hot hashes can be reserved. Four additional slots serve legacy hashes and evict the least recently used idle worker. Each hash admits two concurrent calls. If every legacy slot is occupied, only a matching regional `executors` binding may handle overflow. Without one, the caller receives `PREMIER_E_VERSION_BUSY` and can reschedule. The executor must independently verify its archive.

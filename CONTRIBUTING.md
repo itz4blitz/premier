@@ -8,10 +8,11 @@ The public API may change. Read the [implementation review](docs/IMPLEMENTATION_
 
 ### Rust workspace (`crates/`)
 
-Seven crates, listed in the root `Cargo.toml`. Edition 2024. The locked Oxc dependencies require Rust 1.98 or newer. None is published to crates.io.
+Eight crates are listed in the root `Cargo.toml`. They use edition 2024. The locked Oxc dependencies require Rust 1.98 or newer. None is published to crates.io.
 
 | Crate | What it does |
 | --- | --- |
+| `premier_cde` | Encodes and decodes the three checkpoint profiles and checks cross-language conformance with TypeScript. |
 | `premier_oxc` | Parses TypeScript with Oxc, maps byte offsets to lines and columns, and holds most of the syntactic lints, including the SQL string check built on `sqlparser`. |
 | `premier_analyzer` | The lints that classify a binding from syntax: a raw `await` in a durable function, and a step that returns a `Secret` or a wire value. |
 | `premier_ir` | The control-flow graph IR: builds it from the Oxc AST, computes liveness and the exception table, and compares two versions of a function for replay compatibility. |
@@ -109,7 +110,7 @@ pnpm --filter @premierdev/docs build   # if you touched apps/docs
 - a `.mjs`, `.cjs` or `.py` file exists (the repository is Rust and TypeScript only);
 - a `.rs` or `.ts` file outside `docs/` does not start with `// SPDX-License-Identifier: MIT OR Apache-2.0`;
 - a file under `packages/` contains `PRAGMA user_version` (Durable Object SQLite does not allow it);
-- the crates in `crates/` are not exactly the seven Cargo workspace members.
+- the crates in `crates/` differ from the eight Cargo workspace members.
 
 Other things to keep true:
 
@@ -138,7 +139,7 @@ Pushing a version tag runs `.github/workflows/release.yml`. Stable tags publish 
 
 The workflow checks the versions, builds both binaries for six platforms, runs the release checks and installs the packed tarballs in a clean project. A separate job publishes those same tarballs using npm trusted publishing through GitHub Actions OIDC. Verify the registry version and dist-tag for each package before announcing a release.
 
-The workflow has three jobs: `compiler`, `package` and `publish`. Only `publish` can read the npm token or request an OIDC token, and it installs and builds nothing. The Windows compiler binary links the C runtime statically, so it needs no Visual C++ redistributable. The Linux binaries are statically linked against musl, so they need no glibc and run on Alpine. The release workflow has never run, so none of this has been exercised on a real tag.
+Push a `release/REL-*` branch to rehearse the `compiler`, `package` and `install` jobs. Confirm every runner passes on the intended revision before tagging it. Only the tag's `publish` job can request an OIDC token. It publishes the tested tarballs without rebuilding. The Windows binaries link the C runtime statically. The Linux binaries link musl statically. After publishing, download the workflow's `tarballs` artifact and run `node scripts/verify-public-release.ts <tarballs-dir> <version> <commit-sha>` to compare registry bytes, tags and provenance metadata. See the [0.1.1 release record](docs/releases/REL-0.1.1.md).
 
 Every tarball contains `LICENSE-MIT` and `LICENSE-APACHE`. They are copied in when a package is packed and removed afterwards; the repository keeps one copy at the root. Third-party licence notices do not ship with the compiler binaries.
 

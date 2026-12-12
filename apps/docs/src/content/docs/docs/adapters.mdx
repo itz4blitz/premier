@@ -1,0 +1,111 @@
+---
+title: App and frontend adapters
+description: Use typed workflow handles, server-side queries, Fetch actions and cursor-based channel hydration in your existing app.
+---
+
+Import the helpers from `@premierdev/client/adapters`. They use Web APIs and your existing router, query cache or UI framework. No additional framework packages are required by Premier.
+
+## A typed refund handle
+
+Use the [signed server client](/docs/calling-from-your-app/#create-the-signed-client) and [refund starter](/docs/quickstart/). Keep the signer and its credentials on the server. This example uses TypeScript contracts. Supply Standard Schemas as `input`, `result` and `events` in the configuration to validate values at runtime and infer their types.
+
+```ts title="lib/refunds.mts"
+import { createWorkflowClient } from "@premierdev/client/adapters";
+import { premier } from "./premier.mts";
+
+type Refund = { orderId: string; amountCents: number; reason: string };
+type Receipt = { status: "refunded"; holdId: string; riskScore: number };
+type Events = { "manager-approval": { approved: boolean } };
+
+export const refunds = createWorkflowClient<Refund, Receipt, Events>(premier, {
+  name: "refund-agent",
+});
+```
+
+After checking access, get a handle by the durable execution ID. Starting, sending an event and cancelling each return a snapshot after the next turn. Read the current snapshot with `status()`, which returns `null` for an unknown execution.
+
+```ts
+const refund = refunds.get("refund:" + orderId);
+await refund.start({ orderId, amountCents: 2500, reason: "Late" });
+const state = await refund.send("manager-approval", { approved: true }, {
+  idempotencyKey: "decision:" + decisionId,
+});
+if (state.status === "COMPLETED") console.log(state.result.holdId);
+```
+
+The defaults for `start` and `cancel` append `:start` and `:cancel` to the execution ID. Override them with `{ idempotencyKey }`. For `send`, pass a unique persisted key for each logical event and reuse it on retries. The cell checks the key across operations. Keys may contain at most 256 characters. A repeated mutation can return its original receipt even after the workflow advances. Use `status()` for current state.
+
+All four operations accept an optional `signal` in the options object. Aborting a request stops waiting for its answer. To request a rollback, use `await refund.cancel()`.
+
+## SSR and TanStack Query
+
+`premierQueryOptions(handle, scope)` returns `queryKey` and `queryFn`. Use a per-request cache on the server. Include the endpoint, cell and viewer in the non-secret scope so that two viewers never share a result across sessions.
+
+```ts
+import { premierQueryOptions } from "@premierdev/client/adapters";
+
+const query = premierQueryOptions(refunds.get(executionId), JSON.stringify([origin, cellId, viewerId]));
+const state = await queryClient.fetchQuery(query);
+```
+
+The query forwards the cache's abort signal. An Astro loader or Next.js server component can call `query.queryFn({ signal })` directly. For client-side refetches, use a reader backed by an authorized application endpoint. It needs `workflow`, `executionId` and `status({ signal })`. Keep signed RPC on the server.
+
+## Mount a single Fetch action
+
+Expose only the operation your app needs. This example assumes the router already resolved a specific refund and saved the decision ID. Authenticate the request and check access to that refund inside `mayDecide`, including your application's origin or CSRF checks for cookie-based sessions.
+
+```ts
+import { createActionHandler } from "@premierdev/client/adapters";
+import { premier } from "@premierdev/core";
+
+const decide = createActionHandler({
+  schema: premier.schema<boolean>({ k: "boolean" }),
+  authorize: request => mayDecide(request, executionId),
+  async run(approved, request) {
+    const state = await refunds.get(executionId).send("manager-approval", { approved }, {
+      idempotencyKey: "decision:" + decisionId,
+      signal: request.signal,
+    });
+    return { status: state.status };
+  },
+});
+```
+
+Call `decide(request)` from a Fetch route, `decide(c.req.raw)` in Hono or `decide(context.request)` in an Astro endpoint. This action accepts a JSON boolean in a POST body. It validates before authorization and only runs for an explicit `true` decision. Responses use `Cache-Control: no-store`. The body limit is 64 KiB by default and can be changed with `maxBodyBytes`. Invalid input, forbidden access and internal errors return 400, 403 and 500 with generic messages.
+
+## Hydrate a live channel
+
+First configure [channel routing and authentication](/docs/primitives/#websocket-channels-and-streams). Your own loader must return `{ snapshot, cursor }` together from a consistent read. A workflow status response alone has no channel cursor. This example tracks a pending count, with channel events carrying increments or decrements.
+
+```ts
+import { ActorSocketPool } from "@premierdev/client/channel";
+import { createChannelStore, type ChannelSnapshot } from "@premierdev/client/adapters";
+
+const pool = new ActorSocketPool({ fetchTicket });
+const store = createChannelStore<number, number>({
+  pool,
+  target: { origin, actorKind: "cell", actorId: cellId, authPartition: viewerId },
+  channel: "pending-count",
+  initial: serverData,
+  reduce: (count, event) => count + event.payload,
+  async reload(signal): Promise<ChannelSnapshot<number>> {
+    const response = await fetch("/api/pending-count", { signal, cache: "no-store" });
+    if (!response.ok) throw new Error("Could not refresh pending count");
+    return response.json();
+  },
+  onError: error => console.error(error),
+});
+```
+
+Create one stable store per view and reuse the pool across views. Constructing or reading a store opens no socket. The first subscriber requests replay from the server cursor. Stores on the same actor and auth partition share a physical connection but have independent cursors.
+
+For React, call `useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot)` and read `.snapshot`. In plain JavaScript or a component mount hook, subscribe directly.
+
+```ts
+const controller = new AbortController();
+const unsubscribe = store.subscribe(() => render(store.getSnapshot().snapshot), controller.signal);
+render(store.getSnapshot().snapshot);
+// On unmount, either unsubscribe() or controller.abort().
+```
+
+If history has expired, the store detaches, reloads and resubscribes from the new cursor. Changes during the reload replay from that cursor. A failed or stale reload calls `onError`. Retry with `await store.refresh()`. Removing the last subscriber aborts the reload and prevents late responses from replacing the view. Call `pool.closeAll()` when the session ends.

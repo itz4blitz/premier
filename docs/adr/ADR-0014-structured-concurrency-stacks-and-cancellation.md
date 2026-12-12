@@ -1,6 +1,6 @@
 # ADR-0014: Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Cancellation
 
-> **Partial.** Child fibers persist waits and retries for parallel operations. Cancellation unwinds compensations. General nested durable function stacks remain open. A branch cannot call continueAsNew. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Parallel branches persist waits and retries. Cancellation unwinds compensations. [Absolute deadlines](../../tests/e2e/runtime/scheduling-sugar.test.ts) survive branch eviction. General nested durable stacks remain open. A branch cannot call `continueAsNew`. [Structured concurrency](../../tests/e2e/runtime/adr-0014-structured-concurrency.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

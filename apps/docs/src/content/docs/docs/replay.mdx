@@ -1,0 +1,76 @@
+---
+title: Offline replay
+description: Authenticate a Premier recording, replay capability calls, create a mock fork and compare costs without provider traffic.
+---
+
+`premier replay` works on **local encrypted recordings**. Use it to answer three questions.
+
+- Can the recording be opened with this key and execution identity?
+- Would a proposed sequence of capability requests match the saved calls?
+- How would a different set of mocked responses change the recorded calls and model costs?
+
+The CLI reads data files only. It never imports workflow code, signs external requests or calls providers. A successful plan replay verifies the supplied requests. To check the compiled workflow's control flow, run it with the [testing library](/docs/testing/).
+
+## Authenticate a recording
+
+Supply the recording's original key through the `PREMIER_REPLAY_KEY` environment variable using your secret manager. The default key ID is `k1`. Pass `--kid` to select another ID. The CLI accepts a string secret. Keep the secret out of command arguments.
+
+```sh
+premier replay order-7 --tenant acme --bundle sha256:abc --generation 1 --file original.enc
+```
+
+Replace the example identifiers with the exact tenant, execution ID, bundle hash and generation used by the recorder. Generation defaults to zero. If you omit `--file`, the CLI looks under `replays/v1` in the working directory using the runtime's `replayObjectKey` convention. On filesystems that disallow colons, copy the encrypted object to a local filename such as `original.enc` and supply the original bundle hash separately.
+
+The runtime checks the container's identity, integrity and authentication before decompression. The CLI checks record shapes and pairs each capability request with its outcome. A recorded provider failure counts as a replayed failure. An unpaired request makes the recording incomplete. The report includes counts, tokens and integer `costNanos` as a decimal string.
+
+## Replay an ordered call plan
+
+Save a local JSON array of the requests you expect the workflow to make, in call order. For a recorded `ctx.step`, the target is the step label and the argument fingerprint includes the label and attempt. Use the recorded step number, which can differ from the request sequence number.
+
+```json title="calls.json"
+[
+  { "step": 1, "capability": "step", "target": "hold", "args": { "label": "hold", "attempt": 1 } },
+  { "step": 2, "capability": "step", "target": "capture", "args": { "label": "capture", "attempt": 1 } }
+]
+```
+
+```sh
+premier replay order-7 --tenant acme --bundle sha256:abc --generation 1 --file original.enc --calls calls.json --json
+```
+
+`ReplayInterceptor` checks the step, capability, target and canonical argument hash in order. It supplies each recorded success or failure. A changed, extra or missing request stops replay with exit code 42 and the divergent step. Treat plan and mock files as private inputs. Keep them out of version control.
+
+## Mock later calls
+
+Keep every original call through step 1. Supply mock results by target for the rest of the proposed plan.
+
+```json title="mocks.json"
+{
+  "capture": { "status": "captured", "receipt": "local-42" }
+}
+```
+
+```sh
+premier replay order-7 --tenant acme --bundle sha256:abc --generation 1 --file original.enc --calls calls.json --at-step 1 --mock-file mocks.json --out candidate.enc
+```
+
+Every later request must have a mock, including local steps. Repeated targets receive the same response. An empty fork, unused override or missing mock fails the command. The output is a new encrypted file bound to the original identity and key. An existing output path is never overwritten.
+
+The candidate keeps the recorded prefix and adds the proposed capability calls and mock outcomes. It cannot infer later workflow commits, waits, model token counts or provider charges. A missing charge in a mock fork reflects the absence of recorded usage. Use a second measured recording to compare actual costs.
+
+## Compare recordings
+
+```sh
+premier replay diff original.enc candidate.enc --execution order-7 --tenant acme --bundle sha256:abc --generation 1 --json
+```
+
+The command authenticates both recordings using the same identity and key. It ignores wall-clock timestamps on turn boundaries. It reports the first changed record index and step, the number of differences, and the candidate's token and cost deltas relative to the original. It omits arguments, targets, provider messages and returned values.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Verification, replay or mock fork succeeded, or the recordings match |
+| 1 | The authenticated recordings differ |
+| 2 | Invalid arguments, input, key, recording or mock configuration, or an I/O failure |
+| 42 | The proposed capability sequence diverged from the recorded prefix |
+
+The runtime limits decompressed recordings to 64 MiB. The CLI reads up to 65 MiB per encrypted file and 8 MiB per JSON input. Use `--json` for a single report containing `exitCode`, `data` and `diagnostics`.

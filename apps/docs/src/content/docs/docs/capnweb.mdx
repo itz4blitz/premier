@@ -1,0 +1,88 @@
+---
+title: Cap’n Web at the edge
+description: Expose validated application calls and progress callbacks through a stateless Worker while retaining signed RPC to SQLite cells.
+---
+
+Install the optional peer `capnweb@^0.13.1` in your app. The Worker authenticates callers and exposes a small set of named operations. Use a signed Premier client inside these operations to reach a cell. Keep the cell signing key on the Worker.
+
+| Use case | Entry point |
+| --- | --- |
+| A group of related calls in one HTTP request | `@premierdev/client/capnweb` |
+| An active session with repeated calls and progress callbacks | `@premierdev/client/capnweb-socket` |
+| A long-lived subscription that should hibernate between messages | `@premierdev/client/channel` |
+
+For a batch, use `createCapnWebHandler` on a dedicated POST route and `newHttpBatchRpcSession` in the browser. The [batch example](https://github.com/itz4blitz/premier/blob/main/packages/client/README.md#capn-web-http-batches) shows how to authenticate, validate and dispose of a session.
+
+## Open an interactive session
+
+Mount the WebSocket handler on a separate Worker route. Cap’n Web keeps live capabilities in memory. Terminating this connection in the edge Worker lets the cell hibernate when idle.
+
+```ts
+import * as transport from "capnweb";
+import {
+  createCapnWebSocketHandler, capnWebMethod, capnWebProgressMethod,
+} from "@premierdev/client/capnweb-socket";
+
+const text = {
+  "~standard": {
+    version: 1 as const,
+    vendor: "orders",
+    validate: (v: unknown) => typeof v === "string" && v.length < 256
+      ? { value: v } : { issues: [{ message: "Expected short text" }] },
+  },
+};
+
+export const handleSocket = createCapnWebSocketHandler(transport, {
+  allowedOrigins: ["https://app.example"],
+  async open(request) {
+    const session = await authenticate(request);
+    if (!session) return null;
+    const orders = signedClientFor(session.tenantId);
+    return {
+      expiresAtMs: session.expiresAtMs,
+      authorize: () => isSessionActive(session.id),
+      methods: {
+        status: capnWebMethod(text, text, async id => {
+          await requireReadAccess(session, id);
+          return orders.call<string>("status", [id]);
+        }),
+        check: capnWebProgressMethod(text, text, text, async (id, report, signal) => {
+          await requireReadAccess(session, id);
+          await report("Looking up order " + id);
+          signal.throwIfAborted();
+          return orders.call<string>("status", [id]);
+        }),
+      },
+    };
+  },
+});
+```
+
+Supply your app's authentication, authorization and signed client functions. The gateway requires an exact origin match and a valid session. It checks `authorize` before accepting the socket, running each operation, sending progress and returning the final result. Keep resource-specific permission checks inside the method. A revoked session closes with code 4401. Revocation can prevent a result from being delivered after a write commits, so use stable application keys for writes.
+
+## Call from the browser
+
+```ts
+import { newWebSocketRpcSession } from "capnweb";
+
+interface Orders {
+  call(name: "status", id: string): Promise<string>;
+  progress(name: "check", id: string, report: (message: string) => Promise<void>): Promise<string>;
+}
+
+const socket = new WebSocket("wss://api.example/orders");
+const orders = newWebSocketRpcSession<Orders>(socket);
+try {
+  const status = await orders.progress("check", "42", async message => {
+    console.log(message);
+  });
+  console.log(status);
+} finally {
+  orders[Symbol.dispose]();
+  socket.close();
+}
+```
+
+A reporter belongs to a single operation. Await each update before sending the next. Keep inputs, updates and replies to cloneable data validated by Standard Schema. The gateway accepts progress callbacks through `progress` and rejects raw stream pipes. Internal errors reach the caller as `Request refused`.
+
+By default the gateway allows 16 concurrent calls, 1,024 calls per connection and 64 KiB per incoming or outgoing message. Set `maxConcurrentCalls`, `maxCalls`, `maxMessageBytes` and `idleTimeoutMs` to tune these limits. Idle sessions close after 30 seconds and every session ends by its configured expiry or 30 minutes, whichever comes first. Code 4408 indicates an idle timeout and 4409 indicates a size or capability limit.

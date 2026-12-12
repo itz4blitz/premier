@@ -1,6 +1,6 @@
 # ADR-0024: Developer Tooling - `premier lsp`, Stateful `premier dev` HMR & Browser WASM Playground
 
-> **Partial.** The language server reports diagnostics and Vite invalidates compiled cells. The site includes generated examples. State-preserving hot replacement and an in-browser WASM compiler remain open. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The editor service follows unsaved imports and offers selected quick fixes. [Vite](../../packages/vite/test/build.test.ts) tracks compiled cell dependencies. The playground uses generated examples. State-preserving hot replacement and an in-browser WASM compiler remain open. [Language server overlays](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (v3 - Developer Tooling Specification)
 - **Date:** 2026-12-09

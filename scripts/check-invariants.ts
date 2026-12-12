@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Repository rules checked on every file: Rust and TypeScript only (no .mjs, .cjs or .py), an SPDX header on every
 // source file, no PRAGMA user_version in packages/ (Durable Object SQLite forbids it),
-// no URL of the old GitHub organisation, and the seven crates in crates/ are exactly the Cargo workspace members.
+// no URL of the old GitHub organisation, and the crates in crates/ are exactly the Cargo workspace members.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,7 +78,7 @@ for (const f of allFiles) {
   }
 }
 
-const CRATES = ["premier_analyzer", "premier_compiler_cli", "premier_ir", "premier_lock", "premier_lower", "premier_lsp", "premier_oxc"];
+const CRATES = ["premier_analyzer", "premier_cde", "premier_compiler_cli", "premier_ir", "premier_lock", "premier_lower", "premier_lsp", "premier_oxc"];
 const crateDirs = fs.readdirSync(path.join(ROOT, "crates")).sort();
 const members = [...fs.readFileSync(path.join(ROOT, "Cargo.toml"), "utf8").matchAll(/"crates\/([^"]+)"/g)].map((m) => m[1] as string).sort();
 if (crateDirs.join() !== CRATES.join() || members.join() !== CRATES.join()) {

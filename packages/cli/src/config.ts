@@ -46,6 +46,12 @@ export interface PremierBindingsConfig {
 
 export interface PremierConfig {
   appId: string;
+  assets?: {
+    directory: string;
+    fallback?: "spa" | "404" | "none";
+    /** Additional application prefixes which must reach the Worker before static files. */
+    routes?: readonly string[];
+  };
   entrypoint?: string;
   compatibilityDate?: string;
   compatibilityFlags?: readonly string[];
@@ -135,7 +141,7 @@ export function defineConfig(config: PremierConfig): PremierConfig {
 const JS_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export interface SynthesizedArtifact {
-  tool: "cf" | "wrangler";
+  tool: "cf" | "wrangler" | "workerd";
   relativePath: string;
   content: string;
 }
@@ -155,6 +161,17 @@ export function validatePremierConfig(config: PremierConfig): void {
     );
   }
   const baseline = config.typeOracle?.previousLock;
+  if (config.assets) {
+    const { directory, fallback, routes } = config.assets;
+    const parts = typeof directory === "string" ? directory.replace(/^\.\//, "").split("/") : [];
+    if (!parts.length || parts.some(s => !/^[a-z0-9_][a-z0-9_.-]*$/i.test(s) || /^node_modules$/i.test(s)) ||
+        !["none", "404", "spa"].includes(fallback ?? "none") ||
+        (routes !== undefined && (!Array.isArray(routes) || routes.some(r => typeof r !== "string" || !/^(\/[a-z0-9_-]+)+$/i.test(r))))) {
+      throw Object.assign(new Error("PREMIER_E_CONFIG: Invalid public assets directory, fallback or route prefix"), {
+        code: "PREMIER_E_CONFIG", exitCode: 2,
+      });
+    }
+  }
   if (baseline !== undefined && (!config.typeOracle?.strictLocks || typeof baseline !== "string" || !baseline.trim())) {
     throw Object.assign(new Error("typeOracle.previousLock requires a path and strictLocks: true"), {
       code: "PREMIER_E_CONFIG", exitCode: 2,
@@ -359,6 +376,11 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
   const rawEntrypoint = config.entrypoint ?? "./worker.ts";
   const entrypointAbs = path.resolve(projectRoot, rawEntrypoint);
   const entrypoint = toPosixRelativeImport(generatedDir, entrypointAbs);
+  const assets = config.assets;
+  const runWorkerFirst = [...new Set(["/__premier", "/_premier", "/api", "/webhooks", ...assets?.routes ?? []])]
+    .flatMap(prefix => [prefix, prefix + "/*"]);
+  const notFoundHandling = assets?.fallback === "spa" ? "single-page-application"
+    : assets?.fallback === "404" ? "404-page" : "none";
   const compatibilityDate = config.compatibilityDate ?? "2026-12-08";
   const { flags, placement } = effectiveWorkerSettings(config);
   const cells = config.cells ?? [];
@@ -406,6 +428,10 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
       compatibility_date: compatibilityDate,
       compatibility_flags: [...flags],
       placement: { mode: placement },
+      ...(assets ? { assets: {
+        directory: toPosixRelativeImport(generatedDir, path.resolve(projectRoot, assets.directory)),
+        binding: "ASSETS", run_worker_first: runWorkerFirst, not_found_handling: notFoundHandling,
+      } } : {}),
     };
     if (cells.length > 0 || (config.doMigrations && config.doMigrations.length > 0) || (synthOpts.previousDoMigrations && synthOpts.previousDoMigrations.length > 0)) {
       if (cells.length > 0) {
@@ -443,6 +469,7 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
   // Default: Cloudflare `cf` 1.0 GA (`cf/config`)
   const exportLines = cells.map((c) => `      ${c.className}: exports.durableObject({ storage: "sqlite" }),`);
   const envLines: string[] = [];
+  if (assets) envLines.push("      ASSETS: bindings.assets(),");
   for (const c of cells) {
     envLines.push(
       `      ${c.binding}: bindings.durableObject({ worker: ${JSON.stringify(config.appId)}, exportName: ${JSON.stringify(c.className)} }),`,
@@ -482,6 +509,7 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
     `  worker: {`,
     `    name: ${JSON.stringify(config.appId)},`,
     `    entrypoint,`,
+    ...(assets ? [`    assets: ${JSON.stringify({ runWorkerFirst, notFoundHandling })},`] : []),
     `    compatibilityDate: ${JSON.stringify(compatibilityDate)},`,
     `    compatibilityFlags: ${JSON.stringify([...flags])},`,
     `    placement: { mode: ${JSON.stringify(placement)} },`,
@@ -656,6 +684,23 @@ export function writeSynthesizedConfig(
       : [];
   const artifact = synthesizeProjectConfig(config, { ...synthOpts, projectRoot: absRoot, previousDoMigrations });
   const outPath = path.resolve(absRoot, artifact.relativePath);
+  if (config.assets) {
+    const dir = path.resolve(absRoot, config.assets.directory);
+    for (let cursor = dir; cursor !== absRoot; cursor = path.dirname(cursor)) {
+      if (fs.existsSync(cursor) && (fs.lstatSync(cursor).isSymbolicLink() || !fs.statSync(cursor).isDirectory())) {
+        throw new Error("Expected a local directory for assets");
+      }
+    }
+    if (artifact.tool === "cf") {
+      const driver = path.join(absRoot, "wrangler.config.ts");
+      const marker = "// Generated by Premier for static assets\n";
+      if (fs.existsSync(driver) && !fs.readFileSync(driver, "utf8").replaceAll("\r\n", "\n").startsWith(marker)) {
+        throw new Error("Premier cannot replace a hand-written wrangler.config.ts. Configure assets manually or remove assets from premier.config.ts.");
+      }
+      write(driver, marker + 'import { defineWranglerConfig } from "wrangler/experimental-config";\n' +
+        `export default defineWranglerConfig({ assetsDirectory: ${JSON.stringify(config.assets.directory)} });\n`);
+    }
+  }
   let migrationLockPath: string | undefined;
   if (resolvedMigrations.length > 0) {
     write(migLockPath, `${JSON.stringify(resolvedMigrations, null, 2)}\n`);

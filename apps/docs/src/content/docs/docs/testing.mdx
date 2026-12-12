@@ -7,10 +7,56 @@ Test the **compiled** workflow on Node 24 or newer. `@premierdev/testing` runs P
 
 | Question | Test technique |
 | :--- | :--- |
+| Does a retry reach the right wait and roll back on rejection? | [Run a scenario](#run-a-scenario) with one failed attempt |
 | Does a deadline still fire after a restart? | [Evict the runtime and advance the clock](#a-test-with-a-wait-and-a-cold-start) |
 | Could a lost receipt create a duplicate payment? | [Crash after the provider returns](#crash-points) and inspect the keys it received |
 | Do failures change the final outcome? | [Compare crash schedules](#verifycrashsafety) with a baseline |
 | Does the cell accept a signed request? | [Construct the cell in Node](#a-stand-in-for-durable-object-state) |
+
+## Run a scenario
+
+Use `runScenario` to test a complete path with a fresh database. This [refund starter](/docs/quickstart/) test injects a failure before the first provider call. The retry succeeds, the process crashes after storing the receipt, and the manager declines. The test checks that Premier releases the hold once.
+
+```ts title="test/decline.test.ts"
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runScenario } from "@premierdev/testing";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
+import { stripe } from "../src/lib.ts";
+
+test("a declined refund releases the hold after retry and restart", async (t) => {
+  const release = t.mock.method(stripe, "release");
+  const report = await runScenario({
+    workflow: RefundAgent,
+    input: { orderId: "ord_7", amountCents: 2500, reason: "Late" },
+    runtime: { secrets: { STRIPE_KEY: "test" } },
+    arrange({ faults }) {
+      faults.failStepOnce("hold-funds", new Error("Unavailable"));
+      faults.crashOnce("after-step:hold-funds");
+    },
+    async act(run) {
+      run.expectWaiting("WaitEvent", "await-mgr");
+      await run.advance("2d");
+      await run.send("manager-approval", { approved: false });
+    },
+    expect: {
+      failure: { message: "Manager declined" },
+      steps: ["hold-funds", "hold-funds"],
+      compensations: ["compensate:hold-funds"],
+    },
+  });
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(report.crashes.length, 1);
+});
+```
+
+Run `npm run build` and then `node --test test/decline.test.ts`. The same helper works in Vitest. Use your runner's own spies to check external calls.
+
+- `arrange(rt)` runs before the workflow starts. The driver recovers each armed crash automatically and fails on unused faults.
+- `act(run)` starts after the first turn. Use `run.evict()`, `run.nextAlarm()`, `run.advance("30d")` or `run.cancel()` to move forward. A single `advance` stops with an error after 1,000 alarms.
+- `run.waits()` lists pending waits, including child branches. `run.send(name, value)` requires a matching active wait. Pass a map of Standard Schemas as `events` alongside `workflow` to infer event names and payloads and validate before delivery. For early events use `run.rt.deliverEvent(run.handle, name, value)`.
+- Choose one outcome in `expect` using `result` (deep equality), `failure` (code, message or both), or `cancelled: true`. Optional `steps` and `compensations` check the exact order of attempt starts, including retries. Concurrent branches can start in different orders if their adapters use real I/O.
+- The report contains the hydrated `snapshot`, the `crashes` that fired and a lifecycle `trace` with virtual timestamps, labels and attempt numbers. It omits payloads and wall-clock durations. The database closes even when an assertion throws.
 
 ## A test with a wait and a cold start
 
@@ -60,11 +106,12 @@ Call `createTestRuntime()` for the defaults, or pass an options object.
 | `secrets` | Values for `ctx.secret(name)`, by name |
 | `mockAi` | Outputs for `durableGenerate`, by label. A value, or a function that returns one |
 | `handlers` | Compensation handlers by name, for hand-written workflow objects. Compiled workflows carry their own |
-| `clockStartMs` | Where the simulated clock starts |
+| `clockStartMs`, `startTime` | Start at epoch milliseconds or an ISO timestamp with a time zone, such as `"2026-06-01T09:00:00Z"`. Supply one. |
 | `maxBudgetNanos`, `maxGenBudgetNanos` | AI budget per execution or per generation |
 | `migrations`, `repositories`, `tenantId` | Exercise the same [local schema and queries](/docs/workflows/#local-data) as the cell |
 | `blobStore`, `spilloverThresholdBytes`, `maxSpilloverBytes` | Exercise checkpoint spillover with an [in-memory blob store](/docs/api-reference/#premierdevruntimespillover) |
 | `onLifecycleEvent`, `lifecycleEvents` | Observe failures or all lifecycle events |
+| `onCheckpoint` | Receive each crash point as a string, including repeated visits |
 | `upgradeLenses` | Register the same state transformations as a deployment |
 
 The returned test runtime exposes these methods and properties.
@@ -73,6 +120,11 @@ The returned test runtime exposes these methods and properties.
 | :--- | :--- |
 | `start(workflow, input, { executionId? })` | Starts an execution, runs its first turn, returns a handle |
 | `clock.now()`, `clock.advance(duration)` | Reads the clock; moves it forward and fires every alarm that comes due |
+| `clock.next()` | Fires one scheduled alarm and returns the new time in milliseconds. Rejects if no alarm is scheduled. |
+| `faults.failStepOnce(label, error, executionId?)` | Fails the next matching live attempt before the provider call. Matching failures queue in order and survive eviction. |
+| `faults.crashOnce(point, occurrence?)` | Crashes at a [named point](#crash-points) on its first or specified one-based visit after arming |
+| `faults.assertConsumed()`, `faults.crashes` | Fails if a fault never fired. The crash list records the point and occurrence. |
+| `testUpgrade(handle, next, lens?)` | Checks a [cold frame upgrade](#test-a-frame-upgrade) on a parked execution |
 | `deliverEvent(handle, eventName, payload, schema?)` | Validates the payload if a Standard Schema is supplied. Resolves to `true` when it woke the execution and drove a turn. An event queued before its wait can return `false`. |
 | `cancel(handle)` | Requests cancellation and runs the rollback |
 | `simulateEviction(handle?)` | Replaces the runtime on the same storage. Resumes **all** runnable executions in the cell. In-flight branches on the old runtime can no longer commit. |
@@ -87,7 +139,9 @@ Advance by milliseconds or a duration such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`
 
 ## Crash points
 
-`setCrashHook` takes a point and a label, joined by a colon:
+For a single crash, use `rt.faults.crashOnce("after-run:hold-funds")`. Pass `2` as a second argument to crash on the second visit. Call `rt.faults.assertConsumed()` after the test path to catch misspelled or unreachable labels. In a low-level test, recover with `await rt.simulateEviction()`. If an alarm hits the crash point, the clock call rejects with code `INJECTED_CRASH` before recovery.
+
+Both `crashOnce` and `setCrashHook` use these point names.
 
 | Point | When it fires |
 | :--- | :--- |
@@ -100,7 +154,7 @@ Advance by milliseconds or a duration such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`
 | `after-comp:onRollback:<label>` | After a `ctx.onRollback` compensation ran |
 | `after-wake:<label>` | After a sleep, a retry wait or a `waitEvent` resumed |
 
-`after-comp:<label>` on its own never fires. A hook on a point that is never reached does nothing, and the test passes without a crash, so check in the test that the hook ran.
+`after-comp:<label>` on its own never fires. When you use `setCrashHook` directly, check in the test that the hook ran.
 
 The hook must throw an error whose `code` is `"INJECTED_CRASH"`. The harness treats that as the process dying; any other error is treated as a real failure. Between the hook firing and `simulateEviction`, the runtime that crashed is still the live one.
 
@@ -136,7 +190,7 @@ The adapter received **two calls with one key**. Only the payment service can en
 
 ## `verifyCrashSafety`
 
-`verifyCrashSafety` runs a workflow once without crashes to capture a golden baseline, then once per crash point (`before-step`, `after-run`, and `after-step`) for each step label. Each run crashes there, cold-starts via `simulateEviction`, and continues. It throws if any crash schedule ends with a different status or a different result than the baseline.
+`verifyCrashSafety` runs a workflow once without crashes to capture a baseline, then once per visit to each selected crash point. The default phases are `before-step`, `after-run` and `after-step`. Each run crashes at its selected visit, cold-starts via `simulateEviction`, and continues. A different final status, result or observed side effect fails the check.
 
 Use the starter's approved path to cover both `hold-funds` and `capture`. Save this file and run `node --test test/crash.test.ts` after the build.
 
@@ -163,15 +217,30 @@ test("approval survives each step's crash points", async () => {
 });
 ```
 
-How it works and its limits:
+### How the sweep works
 
-- **Select crash phases.** `crashPhases` replaces the default list. To include local commits and rollback, use `["before-step", "after-run", "after-step", "after-mutate", "after-comp"]`. Mutation and compensation points come from the baseline. Test a declined refund to reach its undo handler.
-- **Automatic label discovery.** When `stepLabels` is omitted, the harness discovers static step labels in the compiled workflow, including those inside groups. It skips labels on untaken branches. With the default phases, an explicit label that never runs fails the check. List computed labels explicitly.
+- **Select crash phases.** `crashPhases` replaces the default list. Include `after-mutate`, `after-comp`, `after-wake` or `after-generate` for local commits, undo handlers, wakeups or model receipts.
+- **Automatic label discovery.** The baseline records visits to static and computed labels, including those inside groups and loops. `stepLabels` limits step phases to the listed labels. An explicitly selected step that never runs fails the check.
 - **Sleeping and waiting workflows.** Pass `onParked(rt, executionId)` to deliver expected events when the execution parks, and/or `autoAdvanceTimers: true` to advance the simulated clock to the next due alarm. A workflow that remains parked after both hooks have run is refused with an error.
 - **Structural result comparison.** Final results (and recorded errors on `FAILED` baselines) are compared structurally with Node's `isDeepStrictEqual`, so `BigInt`, `Map`, `Set`, and `Date` values compare accurately by value.
-- **Side effects and schedule count.** `schedulesTested` counts only schedules whose crash was actually injected (a step that throws has no `after-run` point, so that schedule is not counted). `verifyCrashSafety` does not count external side effects: a step whose function ran twice still passes if the returned result matches. Assert call counts yourself with a fake reset in `onResetSideEffects`.
+- **External side effects.** Use `onResetSideEffects` to clear a test ledger before each run and `observe: () => ledger` to compare a structured clone with the baseline. Without `observe`, a duplicate provider write can go unnoticed if the workflow returns the same result.
+- **Coverage.** `schedules` lists each point and its one-based occurrence. `schedulesTested` counts those visits. A thrown step never reaches `after-run`. Empty sweeps and sweeps beyond `maxSchedules` (default 1,000) fail before replay.
 
-Other options: `mockAi` and `handlers`, as for `createTestRuntime`.
+Pass `runtime` for any `createTestRuntime` option. Top-level `secrets`, `mockAi` and `handlers` take precedence.
+
+## Test a frame upgrade
+
+Start a compiled V1 build and park it at a wait. Pass the compiled V2 build with the same workflow name and a different replay plan. The runtime replaces the active build in this cell, drops the old isolate, drives the stored execution and checks that SQLite now holds V2's replay hash.
+
+```ts
+const old = await rt.start(OrderV1, { amount: 25 });
+const upgraded = await rt.testUpgrade(old, OrderV2, upgradeOrder);
+assert.equal(upgraded.waitKind, "Sleep");
+await rt.clock.next();
+assert.deepEqual(await old.result(), { cents: 2500 });
+```
+
+Here `upgradeOrder` is a `premier.upgrade` lens that converts the stored amount to cents. For a chain, register the lenses in `upgradeLenses` and omit the third argument. A missing or unsafe lens leaves the execution blocked and the helper throws. Use a fresh test cell for each deployment path.
 
 ## A stand-in for Durable Object state
 

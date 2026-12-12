@@ -1,6 +1,19 @@
 # Premier implementation review
 
-The [0.1.2 candidate review](releases/REL-0.1.2.md) records the follow-up audit, regression coverage, and upgrade requirements for schema 16. The original findings below describe the 0.1.1 baseline.
+The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage and upgrade requirements for schema 16. The [ADR index](adr/README.md) separates current capabilities from proposed contracts.
+
+## Framework review for 0.1.2
+
+Keep durable decisions in the cell, stream bytes through the Worker, and give external effects stable identities. Preserve this separation in every adapter. These tests exercise the interfaces that cross those boundaries.
+
+| Area | Executable evidence | Boundary to verify in your app |
+| --- | --- | --- |
+| Authoring and testing | [Absolute deadlines and events](../tests/e2e/runtime/scheduling-sugar.test.ts), [failure scenarios](../packages/testing/test/scenario.test.ts), [offline replay](../packages/cli/test/replay.test.ts) | Named checkpoints must survive refactors. Replaying recorded requests cannot certify arbitrary provider code. |
+| Wire and storage | [Client adapters](../packages/client/test/adapters.test.ts), [Cap’n Web gateway tests](../packages/client/test/), [Rust checkpoint codec](../crates/premier_cde/) | The application selects the public capability surface. Rust handles the wire representation and requires a JavaScript host for full language-specific validation. |
+| Long-running versions | [Parked execution upgrades](../tests/e2e/deploy/manual-upgrade.test.ts), [signed versions](../packages/runtime/test/versions.test.ts), [inventory](../packages/cli/test/versions.test.ts) | The operator must retain executable artifacts and reconcile the inventory for all cells before removing a version. |
+| Delivery and file handling | [Durable alarms](../packages/runtime/test/service-alarms.test.ts), [webhooks](../packages/runtime/test/webhooks.test.ts), [R2 upload races](../packages/runtime/test/uploads.test.ts), [routing](../packages/runtime/test/router.test.ts) | Supply external idempotency, signing keys, scoped storage, scanning, lifecycle rules and protected egress. Register each alarm service again on cold start. |
+| Retrieval and identity | [Tenant search](../packages/runtime/test/search.test.ts), [authorization and session lifecycle](../packages/runtime/test/auth.test.ts) | Configure the identity and embedding providers, tenant routing, and revocation delivery. SCIM coverage is limited to the documented Users operations. |
+| Native host | [Clean build, state and process restart](../packages/cli/test/host.test.ts), [signed package smoke](../scripts/pack-smoke.ts) | The single-host path exercises native workerd. Cluster failover and recovery under load require a separate deployment drill. |
 
 ## Initial milestone review
 
@@ -20,7 +33,7 @@ Reviewed locally on 2026-12-11. The baseline covers eight commits from `20466bb`
 
 ## Verdict
 
-**Premier has a working durable TypeScript compiler and SQLite runtime. The full platform remains incomplete.** The [30-decision index](adr/README.md) records 24 decisions with partial implementations, two with related building blocks and four whose main capability remains a design. The categories describe feature coverage. They do not measure percentage complete, effort or readiness.
+**Premier has a working durable TypeScript compiler and SQLite runtime. The full platform remains incomplete.** At the 0.1.1 baseline, four proposed capabilities lacked a product API. Use the [current decision index](adr/README.md) for the follow-up review. A feature with a working implementation may still have open deployment, portability or performance requirements.
 
 The most useful promise to keep is simple. A developer can write a long-running business process as ordinary TypeScript, point to the places where it might repeat work, and safely resume it after an eviction or a deployment. The [vision](adr/ADR-0001-vision-positioning-and-prior-art-boundaries.md) now gives that promise measurable acceptance criteria. The old competitive rankings had no reproducible dataset.
 
@@ -50,7 +63,7 @@ The order below prioritizes irreversible business effects and lost or misinterpr
 | A dependency-only edit could leave Vite serving stale code. A project could pass local checks while missing a usable deploy configuration. | [Vite](../packages/vite/test/build.test.ts) tracks dependencies resolved by the native compiler. [Doctor](../packages/cli/test/doctor.test.ts) distinguishes skipped checks from failed checks. [Package smoke tests](../scripts/pack-smoke.ts) install tarballs and exercise the CLI and generated application. |
 | The fuzzer's global trace hook triggered a compiler diagnostic before differential execution. | The [fuzzer](../scripts/fuzz-differential.ts) now compares module-local compensation traces as well as results, errors and step order. The [migration example](../apps/docs/src/content/docs/docs/migrating-a-job.mdx) has a [test](../tests/e2e/compiler/migration-guide.test.ts) that compiles the published snippet and injects a lost response and a second eviction. |
 
-## Local verification on Windows x64
+## Historical 0.1.1 verification on Windows x64
 
 - The full workspace run passed 102 Rust tests, 575 Node tests and three demo tests. The clean install packed nine packages plus the native compiler and language server, then compiled and tested a new project. The final focused run passed 20 checks, including a further regression for tenant IDs containing separators in billing keys.
 - The extended differential campaign covered every seed from 1 through 10,000. Native and compiled execution agreed both normally and after cold starts. Of those programs, 7,882 returned and 2,118 threw. A total of 1,368 exercised compensation. The native reference executed 54,920 steps. Throwing programs count as successful checks only when errors, steps and rollback traces agree.
@@ -65,10 +78,10 @@ In a separate local drill, the compiled refund module and its provider adapters 
 
 ## Release decisions still open
 
-1. **Prove upgrades with real release artifacts.** Run previous-binary fixtures through the new runtime and compiler. Account for frames that predate type metadata. Some opaque calls and SQL expressions remain unknown to type projection. The optional Corsa bridge has no production caller. A matching lock cannot prove a deployed lens is correct. See [deploy checks](../apps/docs/src/content/docs/docs/deploy.mdx).
+1. **Keep exercising old releases.** The upgrade suite resumes real 0.1.0 and 0.1.1 SQLite and Worker executions. Add each supported release and account for frames that predate type metadata. Some opaque calls and SQL expressions remain unknown to type projection. The optional Corsa bridge has no production caller. A matching lock cannot prove a deployed lens is correct. See [deploy checks](../apps/docs/src/content/docs/docs/deploy.mdx).
 2. **Exercise the host boundary.** Test snapshot restoration, fencing, reconciliation and outbox redrive using a deployed, separately administered registry. Audit key storage, application tables, checkpoints, backups and logs together. Registry tombstones and encrypted spill objects alone cannot establish tenant-wide cryptographic erasure. Set operator deadlines only after timed drills.
 3. **Measure and limit resources.** Vary live bytes, joins, event queues, tenant count and provider latency. Measure cold and warm runs and actual billed work. Include custom stores, regional placement and dependency outages. The test budget for one local workflow cannot establish a service objective.
-4. **Finish the support surface before broadening it.** Gate a release on signed RPC, a clean package install for each target platform, a documented migration path and previous-version recovery. The remote version multiplexer and clustered host need their own persistence and failover tests. Webhooks, assets, search and integrated identity each need a supported authoring API, host wiring and failure tests before being advertised as complete.
+4. **Exercise deployed integrations.** The remote version multiplexer and clustered host need fleet-level persistence and failover tests. Exercise the configured webhook proxy, bucket lifecycle, embedding provider and identity provider in each target jurisdiction.
 
 ## How to reproduce the checks
 

@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { createRequire } from "node:module";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once, type EventEmitter } from "node:events";
+import { createInterface } from "node:readline";
+import type { stageBuild } from "./build-output.ts";
+import { writeSynthesizedConfig, type PremierConfig } from "./config.ts";
+
+function resolveTool(cwd: string, name: "workerd" | "esbuild") {
+  const project = createRequire(path.join(cwd, "package.json"));
+  for (const parent of ["", "wrangler", "miniflare"]) {
+    try {
+      const from = parent ? createRequire(project.resolve(parent)) : project;
+      return from.resolve(name);
+    } catch { /* Try the next project dependency. */ }
+  }
+  throw new Error(`Install ${name} in the application or use a Premier starter with Wrangler.`);
+}
+const digest = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
+
+function assetDirectory(root: string, directory: string) {
+  // path.relative observes Windows' case-insensitive path comparisons.
+  const bundles = path.relative(directory, path.join(root, "bundles"));
+  if (bundles !== ".." && !bundles.startsWith(".." + path.sep) && !path.isAbsolute(bundles)) {
+    throw new Error("Use a separate public directory for assets, such as dist/client");
+  }
+  return directory;
+}
+
+export async function bundleHost(
+  cwd: string, config: PremierConfig, compiledCells: Array<{ className: string; entry: string; outPath: string }>,
+  staged: ReturnType<typeof stageBuild>,
+) {
+  if (config.cloudflare?.transform || config.containers?.length) {
+    throw new Error("Self-host builds require explicit portable bindings instead of a Cloudflare transform or container provisioner");
+  }
+  // Use the same append-only migration lock and barrel as Cloudflare builds.
+  const generated = writeSynthesizedConfig(cwd, { ...config, runtime: "cloudflare", deploy: { tool: "wrangler" } },
+    { compiledCells }, (file, contents) => {
+      if (!file.endsWith("wrangler.jsonc")) staged.write(file, contents);
+    });
+  const wrangler = JSON.parse(generated.artifact.content.replace(/^\/\/[^\n]*\n/, ""));
+  const esbuild = createRequire(import.meta.url)(resolveTool(cwd, "esbuild")) as typeof import("esbuild");
+  const entry = JSON.stringify(path.resolve(cwd, config.entrypoint ?? "worker.ts").replaceAll("\\", "/"));
+  const bundle = await esbuild.build({
+    stdin: {
+      resolveDir: cwd, sourcefile: "premier-origin.js",
+      contents: `import app from ${entry};
+        export * from ${entry};
+        export default { ...app, fetch(request, env, ctx) {
+          const headers = new Headers(request.headers);
+          for (const name of [...headers.keys()]) {
+            if (/^(?:cf-|x-forwarded-|x-real-ip$|forwarded$|true-client-ip$)/i.test(name)) headers.delete(name);
+          }
+          return app.fetch(new Request(request, { headers }), env, ctx);
+        }};`,
+    },
+    absWorkingDir: cwd, bundle: true, write: false, format: "esm", target: "esnext",
+    platform: "neutral", mainFields: ["module","main"], conditions: ["workerd","worker","browser"],
+    external: ["node:*","cloudflare:*"], logLevel:"silent", plugins: [{
+      name: "premier-staged-cells",
+      setup(build) {
+        // On a clean build the generated modules don't exist at their final paths yet.
+        // Resolve them before esbuild checks the filesystem, keeping imports relative
+        // to the eventual module location.
+        build.onResolve({filter:/\.ts$/}, ({path: file, resolveDir}) => {
+          if (!file.startsWith(".") && !path.isAbsolute(file)) return;
+          const destination = path.resolve(resolveDir, file);
+          return staged.stagedFile(destination) ? { path: destination } : undefined;
+        });
+        build.onLoad({filter:/\.ts$/}, ({path: file}) => {
+          const source = staged.stagedFile(file);
+          return source ? { contents: fs.readFileSync(source,"utf8"), loader: "ts", resolveDir: path.dirname(file) } : undefined;
+        });
+      },
+    }],
+  });
+  const code = bundle.outputFiles[0].text;
+  const main = "./bundles/" + digest(code) + ".mjs";
+  const relativePath = "dist/wrangler.json";
+  const outPath = path.join(cwd, relativePath);
+  if (config.assets) {
+    const dir = assetDirectory(path.dirname(outPath), path.resolve(cwd, config.assets.directory));
+    wrangler.assets.directory = path.relative(path.dirname(outPath), dir).replaceAll("\\", "/");
+  }
+  delete wrangler.placement;
+  delete wrangler.$schema;
+  const content = JSON.stringify({ ...wrangler, main, no_bundle: true }, null, 2)+"\n";
+  staged.write(path.resolve(path.dirname(outPath),main),code);
+  staged.write(outPath,content);
+  return { ...generated, outPath, artifact: { tool: "workerd" as const, relativePath, content } };
+}
+
+export interface HostOptions {
+  cwd: string;
+  bundle?: string;
+  dataDir?: string;
+  port?: number;
+  bindings?: Record<string,string>;
+  clusterBucket?: string;
+  clusterKeyFile?: string;
+  clusterAddr?: string;
+  clusterAdvertise?: string;
+  s3Endpoint?: string;
+  binary?: string;
+}
+
+function clusterOptions(opts: HostOptions) {
+  const {clusterAddr,clusterAdvertise,clusterBucket,clusterKeyFile,s3Endpoint}=opts;
+  if (![clusterAddr,clusterAdvertise,clusterBucket,clusterKeyFile,s3Endpoint].some(v=>v!==undefined)) return;
+  // workerd's peer transport is unencrypted, so do not expose its listener on public interfaces.
+  const privateIp=/^(?:127|10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./;
+  const privateAddress=(addr?:string)=> {
+    const [ip,port,...rest]=addr?.split(":") ?? [];
+    return ip && privateIp.test(ip) && ip.split(".").length===4 && ip.split(".").every(s=>/^(0|[1-9]\d{0,2})$/.test(s) && Number(s)<256)
+      && /^\d+$/.test(port) && Number(port)>0 && Number(port)<65536 && !rest.length;
+  };
+  if (!clusterKeyFile || !clusterBucket || !/^(s3|gs):\/\/[a-z0-9.-]+(?:\/[\w./-]+)?$/.test(clusterBucket)
+    || !privateAddress(clusterAddr) || !privateAddress(clusterAdvertise)) throw new Error("Cluster needs a bucket, a private key file and private IPv4:port addresses for both peer options");
+  if (s3Endpoint !== undefined && (!clusterBucket.startsWith("s3://") || !s3Endpoint.startsWith("https://") || new URL(s3Endpoint).origin!==s3Endpoint))
+    throw new Error("--s3-endpoint requires an S3 bucket and a bare HTTPS origin");
+  const file=path.resolve(opts.cwd,clusterKeyFile);
+  if (!fs.statSync(file).isFile()) throw new Error("Expected a cluster key file");
+  return {file, bucket:clusterBucket, addr:clusterAddr!, advertise:clusterAdvertise!, endpoint:s3Endpoint};
+}
+
+// The server needs platform settings and credentials for the selected backend only.
+// In particular, a parent shell must never choose the cluster or redirect S3 traffic.
+export function hostEnvironment(cluster: ReturnType<typeof clusterOptions>, source = process.env) {
+  const env: NodeJS.ProcessEnv = Object.create(null);
+  for (const [key, value] of Object.entries(source)) {
+    if (/^(?:PATH|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|TZ|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(key)) {
+      env[key] = value;
+    } else if (cluster?.bucket.startsWith("s3://") &&
+      /^AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|REGION|DEFAULT_REGION|CREDENTIALS_FILE)$/i.test(key)) {
+      env[key.toUpperCase()] = value;
+    } else if (cluster?.bucket.startsWith("gs://") && key.toUpperCase() === "GOOGLE_APPLICATION_CREDENTIALS") {
+      env.GOOGLE_APPLICATION_CREDENTIALS = value;
+    }
+  }
+  if (cluster) {
+    env.WORKERD_CLUSTER_BUCKET = cluster.bucket;
+    env.WORKERD_CLUSTER_KEY_FILE = cluster.file;
+    if (cluster.endpoint) env.AWS_ENDPOINT_URL = cluster.endpoint;
+  }
+  return env;
+}
+
+export async function startHost(opts: HostOptions) {
+  const cluster=clusterOptions(opts);
+  const port=opts.port ?? 8787;
+  if (!Number.isInteger(port) || port<0 || port>65535) throw new Error("Invalid --port");
+  const dir=path.resolve(opts.cwd,opts.bundle ?? "dist");
+  const config=JSON.parse(fs.readFileSync(path.join(dir,"wrangler.json"),"utf8"));
+  if (config.assets) {
+    config.assets.directory = assetDirectory(dir, path.resolve(dir, config.assets.directory)).replaceAll("\\", "/");
+  }
+  const hash=/^\.\/bundles\/([0-9a-f]{64})\.mjs$/.exec(config.main)?.[1];
+  if (!config.no_bundle || !hash || config.cluster || digest(fs.readFileSync(path.resolve(dir,config.main)))!==hash)
+    throw new Error("Unrecognized self-host bundle or digest mismatch");
+  const binary:string=opts.binary ?? createRequire(import.meta.url)(resolveTool(opts.cwd,"workerd")).default;
+  const dataDir=path.resolve(opts.cwd,opts.dataDir ?? ".premier/state");
+  fs.mkdirSync(dataDir,{recursive:true,mode:0o700});
+  const env=hostEnvironment(cluster);
+  const args=["serve","--experimental","--socket-addr","http=127.0.0.1:"+port,"--control-fd=1","--data-dir",dataDir];
+  if (cluster) {
+    args.push("--cluster-addr",cluster.addr,"--cluster-advertise",cluster.advertise);
+  }
+  // Runtime secrets are never included in the built artifact or in process arguments.
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"premier-host-"));
+  const cleanup=()=>fs.rmSync(temp,{recursive:true,force:true});
+  try {
+    const file=path.join(temp,"wrangler.json");
+    fs.copyFileSync(path.resolve(dir,config.main),path.join(temp,"worker.mjs"));
+    if (digest(fs.readFileSync(path.join(temp,"worker.mjs")))!==hash) throw new Error("Bundle digest mismatch");
+    fs.writeFileSync(file,JSON.stringify({...config,main:"./worker.mjs",vars:{...config.vars,...opts.bindings}}),{mode:0o600});
+    const child=spawn(binary,[...args,file],{stdio:["ignore","pipe","pipe"],env,cwd:opts.cwd,windowsHide:true});
+    const closed=once(child,"close").then(([code,signal]): {code:number|null; signal:NodeJS.Signals|null} => ({code,signal}));
+    void closed.catch(()=>{});
+    // A startup diagnostic may include the original config with runtime secrets.
+    child.stderr.resume();
+    const close=async()=>{
+      if (child.exitCode===null && !child.signalCode) child.kill("SIGTERM");
+      await closed.catch(()=>{});
+    };
+    try {
+      const origin=await new Promise<string>((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(new Error("workerd start timeout")),15_000);
+        closed.then(({code})=>reject(new Error("workerd exited before listening (code "+code+")")),reject).finally(()=>clearTimeout(timer));
+        const control=createInterface({input:child.stdout});
+        control.on("line",line=>{
+          try {
+            const msg=JSON.parse(line);
+            if (msg.event==="listen" && Number.isInteger(msg.port)) {
+              clearTimeout(timer);
+              resolve("http://127.0.0.1:"+msg.port);
+            }
+          } catch { /* only control protocol events indicate readiness */ }
+        });
+      });
+      return { origin, close, closed };
+    } catch(e) {
+      await close();
+      throw e;
+    }
+  } finally { cleanup(); }
+}
+
+export async function serveCommand(args:string[]) {
+  const {values:v}=parseArgs({args,strict:true,options:{
+    cwd:{type:"string"},bundle:{type:"string"},port:{type:"string"},"data-dir":{type:"string"},
+    "cluster-addr":{type:"string"},"cluster-advertise":{type:"string"},"cluster-key-file":{type:"string"},
+    "cluster-bucket":{type:"string"},"s3-endpoint":{type:"string"},binding:{type:"string",multiple:true},
+    workerd:{type:"string"},
+  }});
+  const bindings: Record<string,string> = Object.create(null);
+  for (const key of v.binding ?? []) {
+    if (!/^[A-Z][A-Z0-9_]*$/.test(key) || !process.env[key]) throw new Error("Missing or invalid --binding environment variable");
+    bindings[key]=process.env[key]!;
+  }
+  const host=await startHost({
+    cwd:path.resolve(v.cwd ?? "."),bundle:v.bundle,port:v.port===undefined ? undefined : Number(v.port),
+    dataDir:v["data-dir"],bindings,binary:v.workerd,clusterAddr:v["cluster-addr"],clusterAdvertise:v["cluster-advertise"],
+    clusterKeyFile:v["cluster-key-file"],clusterBucket:v["cluster-bucket"],s3Endpoint:v["s3-endpoint"],
+  });
+  process.stdout.write("Premier listening on "+host.origin+"\n");
+  await superviseHost(host);
+}
+
+export async function superviseHost(
+  host: Pick<Awaited<ReturnType<typeof startHost>>, "close" | "closed">,
+  signals: EventEmitter = process,
+) {
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    void host.close();
+  };
+  signals.once("SIGINT", stop);
+  signals.once("SIGTERM", stop);
+  try {
+    const {code, signal} = await host.closed;
+    if (signal && !(stopping && signal === "SIGTERM")) throw new Error("workerd exited with signal " + signal);
+    if (code) throw new Error("workerd exited with code " + code);
+  } finally {
+    signals.off("SIGINT", stop);
+    signals.off("SIGTERM", stop);
+  }
+}

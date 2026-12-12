@@ -23,7 +23,11 @@ Commands:
   check <file...>                 Report every diagnostic the compiler has for one or more cell files
   compile <file...> [-o <out>]    Compile cell files to their durable state machines (TypeScript), written to <out>
                                   (one file only) or printed. --sourcemap also writes <out>.map
-  build [--config <path>]         Load premier.config.ts, compile declared cells, and synthesize cf 1.0 / wrangler config
+  build [--config <path>]         Compile cells and emit cf or Wrangler config. Add --target self-host
+                                  to bundle the Worker and SQLite cells for native workerd
+  serve [--bundle dist]           Serve a self-host build on loopback with persistent state
+  versions <command> --db <file>  Inspect and manage workflow versions in a SQLite inventory
+  replay <executionId>            Verify a recorded execution or compare two authenticated tapes
   doctor [--config <path>]        Run DOC-01..DOC-12 static & optional --live health checks (exit 4>3>2>1>0)
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
                                   executions that were started on <prev>
@@ -46,7 +50,7 @@ Options:
   -h, --help     Show this help
   -v, --version  Print the version of @premierdev/cli
 
-Exit codes: 0 ok, 1 diagnostics/runtime, 2 usage/config/I/O, 3 lock/DB gate, 4 security gate.
+Exit codes: 0 ok, 1 diagnostics/runtime, 2 usage/config/I/O, 3 lock/DB gate, 4 security gate, 42 replay divergence.
 `;
 const COMMANDS = ["check", "compile", "build", "doctor", "inspect", "lock-gen", "lock-diff", "lock-fix", "lock-verify"];
 // The commands that take several files: each is run on its own, and the worst exit code wins.
@@ -113,6 +117,31 @@ if (args[0] === "lsp") {
   });
   // Keep running asynchronously until the child language server exits.
   await new Promise<never>(() => {});
+}
+if (args[0] === "replay") {
+  try {
+    process.exit(await (await import("./replay.ts")).replayCommand(args.slice(1)));
+  } catch (err) {
+    process.stderr.write(redactDoctorText((err as Error).message) + "\n");
+    process.exit(2);
+  }
+}
+if (args[0] === "versions") {
+  try {
+    process.exit(await (await import("./versions.ts")).versionsCommand(args.slice(1)));
+  } catch (err) {
+    process.stderr.write(redactDoctorText((err as Error).message) + "\n");
+    process.exit(2);
+  }
+}
+if (args[0] === "serve") {
+  try {
+    await (await import("./host.ts")).serveCommand(args.slice(1));
+    process.exit(0);
+  } catch (err) {
+    process.stderr.write(redactDoctorText((err as Error).message) + "\n");
+    process.exit(2);
+  }
 }
 if (!COMMANDS.includes(args[0])) usage(`Unknown command: ${args[0]}`);
 if (args[0] === "doctor") {
@@ -258,13 +287,14 @@ if (args[0] === "build") {
     }
     emitBuildError(2, "PREMIER_E_CLI_USAGE", `Unexpected argument for build: ${a}`);
   }
-  if (target !== "cloudflare") {
-    emitBuildError(2, "PREMIER_E_UNSUPPORTED_TARGET", `Unsupported build target "${target}". Supported target: "cloudflare".`);
+  if (target !== "cloudflare" && target !== "self-host") {
+    emitBuildError(2, "PREMIER_E_UNSUPPORTED_TARGET", `Unsupported build target "${target}". Supported targets: "cloudflare", "self-host".`);
   }
   try {
     const loaded = await loadPremierConfig(cwd, configPath);
     const projectRoot = path.dirname(loaded.path);
     const compiledCells: Array<{ className: string; entry: string; outPath: string }> = [];
+    if (loaded.config.runtime === "self-hosted" && !args.includes("--target")) target = "self-host";
     if (loaded.config.typeOracle?.strictLocks) verifyProjectLock(projectRoot, loaded.config);
     const deployment = lockMode && deploymentLock(projectRoot, loaded.config, lockMode);
     const staged = stageBuild(projectRoot);
@@ -298,7 +328,9 @@ if (args[0] === "build") {
       deployment?.record(cell, JSON.parse(res.stdout).data);
       compiledCells.push({ className: cell.className, entry: cell.entry, outPath: outAbs });
     }
-    const synthesized = writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells }, staged.write);
+    const synthesized = target === "self-host"
+      ? await (await import("./host.ts")).bundleHost(projectRoot, loaded.config, compiledCells, staged)
+      : writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells }, staged.write);
     deployment?.finish(staged, synthesized.artifact);
     staged.publish();
     const envelope = {
