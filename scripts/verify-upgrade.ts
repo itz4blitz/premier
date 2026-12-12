@@ -38,6 +38,15 @@ export const Order = premier.durable({ name: "upgrade-order" }, async (ctx, inpu
 });
 `;
 
+const terminalWorkflow = `
+import { premier } from "@premierdev/core";
+export const Add = premier.durable({ name: "upgrade-terminal" }, async (ctx, req: { amount: number }) => {
+  const event = await ctx.waitEvent<{ amount: number }>("gate", "go");
+  const result = await ctx.step("finish", () => ({ value: event.amount + req.amount }));
+  return result;
+});
+`;
+
 // A new runtime sharing the original adapter does not exercise a Worker replacement.
 // Put the published runtime behind a real signed request, then replace the isolate
 // while keeping only the Durable Object's SQLite data and the retained workflow.
@@ -97,7 +106,7 @@ async function verifyWorkerUpgrade(dir: string, version: string) {
   }
 }
 
-const previousReleases = ["0.1.0", "0.1.1", "0.1.2"];
+const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3"];
 const versions = process.argv.length > 2 ? process.argv.slice(2) : previousReleases;
 const packages = ["cli", "core", "runtime", "testing"];
 for (const version of versions) {
@@ -129,6 +138,34 @@ for (const version of versions) {
     const { calls, keys } = await load("provider.ts") as { calls: string[]; keys: string[] };
     const testing = createRequire(file("package.json")).resolve("@premierdev/testing");
     const { createTestRuntime } = await import(pathToFileURL(testing).href) as { createTestRuntime: typeof createCurrentTestRuntime };
+
+    if (version === "0.1.3") {
+      // Both compilers see the same source. The new continuation must be able to
+      // finish an old checkpoint without registering the original workflow.
+      writeFileSync(file("terminal.ts"), terminalWorkflow);
+      execFileSync(process.execPath, ["node_modules/@premierdev/cli/dist/cli.js", "compile", "terminal.ts", "-o", "terminal-old.ts"], { cwd: dir, env, stdio: "inherit" });
+      const compiled = compileFile(file("terminal.ts"), file("terminal-new.ts"));
+      assert.ok(compiled.ok, JSON.stringify(compiled.diagnostics));
+      const { Add: oldAdd } = await load("terminal-old.ts");
+      const { Add: newAdd } = await load("terminal-new.ts");
+      assert.equal(oldAdd.terminalSteps, undefined);
+      assert.ok(newAdd.terminalSteps);
+      assert.equal(newAdd.replayPlanHash, oldAdd.replayPlanHash);
+      const legacy = await createTestRuntime();
+      try {
+        const h = await legacy.start(oldAdd, { amount: 40 });
+        assert.equal(h.status()?.waitKind, "WaitEvent");
+        const current = new PremierCellRuntime({ storage: legacy.storage, clock: legacy.clock });
+        current.registerVersion(newAdd);
+        const { completed } = current.dispatchEvent(h.executionId, "go", { amount: 2 });
+        assert.equal(completed?.status, "COMPLETED");
+        assert.deepEqual(completed?.result, { value: 42 });
+        assert.deepEqual(current.getExecutionState(h.executionId), completed);
+        console.log(version, "terminal upgrade resumed the old checkpoint with the new continuation");
+      } finally {
+        legacy.close();
+      }
+    }
 
     for (const scenario of ["approve", "decline", "missing", "interrupted"]) {
       calls.length = keys.length = 0;
@@ -164,7 +201,7 @@ for (const version of versions) {
           assert.deepEqual(done.result, { order: id, receipt: "receipt" });
           assert.deepEqual(calls, scenario === "interrupted" ? ["hold", "hold", "capture"] : ["hold", "capture"]);
         }
-        if (version === "0.1.2") {
+        if (version !== "0.1.0" && version !== "0.1.1") {
           for (const [i, key] of keys.entries()) {
             assert.match(key, calls[i] === "release" ? /^comp:v2:[a-f0-9]{64}$/ : /^idem:v2:[a-f0-9]{64}$/);
           }

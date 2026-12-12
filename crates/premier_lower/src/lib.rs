@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::path::{Component, Path};
 
+mod terminal;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoweredModule {
     pub filename: String,
@@ -660,6 +662,9 @@ fn emit_function(f: &CfgFunction, helpers: &str, out: &mut String, marks: &mut V
         }
     );
     let _ = writeln!(out, "  exTable: {ex_json},");
+    if helpers.is_empty() {
+        terminal::emit(f, out);
+    }
     if !f.compensations.is_empty() {
         let _ = writeln!(out, "  compensations: {{");
         for (i, (id, js, _)) in f.compensations.iter().enumerate() {
@@ -1080,6 +1085,108 @@ const d = import("../shared/" + x);
         let lowered = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", src), None);
         assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
         lowered
+    }
+
+    #[test]
+    fn terminal_step_specializes_the_wait_continuation_only() {
+        let module = lower(
+            r#"export const W = premier.durable({ name: "w" }, async (ctx, req: { steps: number }) => {
+                let acc = 0;
+                for (let i = 0; i < req.steps; i++) {
+                    const value = await ctx.step("work", () => i);
+                    acc += value;
+                }
+                const gate = await ctx.waitEvent<{ bonus: number }>("gate", "go");
+                const result = await ctx.step("add", () => ({
+                    count: req.steps, total: (acc + gate.bonus) >>> 0
+                }));
+                return result;
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert_eq!(cp.len(), 3);
+        assert!(js.contains("terminalSteps: Object.freeze("), "{js}");
+        assert!(js.contains(&format!(
+            "{}: Object.freeze({{ label: \"add\", pc: {}, resultSlot: \"result\"",
+            cp[1].resume_pc, cp[2].resume_pc
+        )));
+        assert!(js.contains("Object.getOwnPropertyDescriptor("));
+        assert!(js.contains("switch ($f.$pc)"));
+    }
+
+    #[test]
+    fn terminal_step_rejects_effects_and_nontrivial_control_flow() {
+        for tail in [
+            r#"return await ctx.step("x", () => notify(event.id));"#,
+            r#"return await ctx.step("x", () => { notify(); return event.id; });"#,
+            r#"return await ctx.step("x", () => ({ [notify()]: event.id }));"#,
+            r#"return await ctx.step("x", () => event.send());"#,
+            r#"return await ctx.step("x", () => globalValue + event.id);"#,
+            r#"return await ctx.step("x", (s = notify()) => event.id);"#,
+            r#"return await ctx.step("x", () => event[event.id]);"#,
+            r#"return await ctx.step("x", () => ({ ...event }));"#,
+            r#"return await ctx.step("x", () => ({ __proto__: event.id }));"#,
+            r#"return await ctx.step("x", async () => event.id);"#,
+            r#"return await ctx.step("x", { run: () => event.id });"#,
+            r#"const value = await ctx.step("x", () => event.id); return value + 1;"#,
+            r#"const id = event.id; return await ctx.step("x", () => id);"#,
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (ctx, req) => {{
+                    const event = await ctx.waitEvent("gate", "go");
+                    {tail}
+                }});"#
+            );
+            let compiled = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", &src), None);
+            assert!(
+                compiled.diagnostics.is_empty(),
+                "{tail}: {:?}",
+                compiled.diagnostics
+            );
+            assert!(!compiled.js_code.contains("terminalSteps:"), "{tail}");
+        }
+    }
+
+    #[test]
+    fn terminal_step_never_lowers_an_accessor_as_data() {
+        let src = r#"export const W = premier.durable({ name: "w" }, async (ctx, req) => {
+            const event = await ctx.waitEvent("gate", "go");
+            return await ctx.step("x", () => ({ get id() { return notify(); } }));
+        });"#;
+        let compiled = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", src), None);
+        assert!(
+            compiled
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "PREMIER_E301")
+        );
+        assert!(!compiled.js_code.contains("terminalSteps:"));
+    }
+
+    #[test]
+    fn terminal_step_requires_the_same_intermediate_and_final_frames() {
+        let src = r#"export const W = premier.durable({ name: "w" }, async (c, input) => {
+            const event = await c.waitEvent("gate", "go");
+            return await c.step("final", () => event.total * 2);
+        });"#;
+        assert!(lower(src).js_code.contains("terminalSteps:"));
+        let mut cfg = premier_ir::build_cfg_module("w.ts", src);
+        let step = cfg.functions[0].checkpoints[0].resume_pc;
+        let ret = cfg.functions[0].checkpoints[1].resume_pc;
+        cfg.functions[0].blocks[step].dead_in.push("old".into());
+        assert!(
+            !lower_cfg_module(&cfg, None)
+                .js_code
+                .contains("terminalSteps:")
+        );
+        cfg.functions[0].blocks[step].dead_in.clear();
+        cfg.functions[0].blocks[ret].dead_out.clear();
+        assert!(
+            !lower_cfg_module(&cfg, None)
+                .js_code
+                .contains("terminalSteps:")
+        );
     }
 
     #[test]

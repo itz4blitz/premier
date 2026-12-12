@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/compiler-linux-arm64",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "The Premier compiler, language server and Node-API addon for linux arm64. Installed by @premierdev/cli.",
   "license": "MIT OR Apache-2.0",
   "repository": {

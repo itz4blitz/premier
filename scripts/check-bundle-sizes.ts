@@ -40,9 +40,8 @@ const GATES: Gate[] = [
   { name: "@premierdev/client/stream", dir: "client", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_250, forbid: NO_EVAL },
   { name: "@premierdev/ai/agent", dir: "ai", entry: "src/agent.ts", platform: "browser", maxGzipBytes: 2_800, forbid: NO_EVAL },
-  // Measured 2026-12-11 after Slice 9 (ADR-0025 DR/PITR + ADR-0013 security kernel + ADR-0026 metering/doctor):
-  // runtime ~126 kB, testing ~86 kB.
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 138_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
+  // 0.1.4 adds atomic terminal event delivery and the SQLite statement cache (~139.7 kB).
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 140_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
   // Measured 2026-12-10/11: crypto 8370, spillover 9234, otel 1560, channel 10766, stream 3853, mcp, replay.
   { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_900, forbid: NO_EVAL },
@@ -56,8 +55,8 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/dr", dir: "runtime", entry: "src/dr.ts", platform: "browser", maxGzipBytes: 16_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   { name: "@premierdev/runtime/security", dir: "runtime", entry: "src/security.ts", platform: "browser", maxGzipBytes: 14_000, forbid: NO_EVAL },
   { name: "@premierdev/runtime/metering", dir: "runtime", entry: "src/metering.ts", platform: "browser", maxGzipBytes: 10_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
-  // 0.1.3 includes the stack interpreter, branch cleanup and per-branch step accounting (96,074 B).
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 97_000, forbid: ["PRAGMA user_version"] },
+  // Testing includes the runtime, SQLite adapter and fault-aware dispatch (~98.0 kB).
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 98_500, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "@premierdev/vite/app", dir: "vite", entry: "src/app.ts", platform: "node", maxGzipBytes: 8_000, forbid: NO_EVAL },

@@ -35,6 +35,8 @@ const PRIM: readonly unknown[] = [false, true, null, undefined];
 const WIRE_SYM = Symbol.for("premier.wire");
 // ignoreBOM: a leading U+FEFF is data and must survive the round trip
 const TE = new TextEncoder(), TD = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt) as (s: string, i: number) => number;
+const fromCharCode = String.fromCharCode;
 const F9 = new Uint8Array(9), DV9 = new DataView(F9.buffer);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
 const isPlain = (v: unknown): v is Record<string, unknown> => isObj(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -185,7 +187,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
   // writes these, and never runs a getter, iterator or instanceof check on the live value again.
   const snap = new Map<object, { k: "arr" | "set" | "map" | "obj"; es: unknown[] } | { k: "u8"; b: Uint8Array }>();
-  let buf = new Uint8Array(256), pos = 4;
+  let buf = new Uint8Array(64), pos = 4;
 
   function entries(v: Record<string, unknown>): unknown[] {
     if (!isPlain(v) || Object.getOwnPropertySymbols(v).length) fail("UNSUPPORTED_TYPE", Object.prototype.toString.call(v));
@@ -299,6 +301,23 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     }
     if (typeof v === "string") {
       if (v.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", v.length);
+      // Short ASCII keys fit a one-byte CBOR header. Leave pos untouched on a
+      // non-ASCII code unit so the full UTF-8 writer overwrites the prefix.
+      if (v.length < 24) {
+        room(v.length + 1);
+        let i = 0;
+        for (; i < v.length; i++) {
+          const c = charCodeAt(v, i);
+          if (c > 127) break;
+          buf[pos + 1 + i] = c;
+        }
+        if (i === v.length) {
+          buf[pos] = 0x60 | i;
+          pos += 1 + i;
+          if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
+          return;
+        }
+      }
       if (!v.isWellFormed()) fail("INVALID_UTF8");
       const b = TE.encode(v);
       head(3, b.length); put(b); return;
@@ -324,7 +343,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       w(e[0], d + 1);
       const ke = pos;
       if (!set) w(e[1], d + 1);
-      offs.push([s - start, ke - start, pos - start]);
+      if (lim.sorted) offs.push([s - start, ke - start, pos - start]);
     }
     if (!lim.sorted) return;
     // Wire: each entry was encoded once above; put the entries in canonical key order.
@@ -385,9 +404,13 @@ export function decode(
     if (n * (kv ? 2 : 1) > body.length - pos) fail("UNEXPECTED_EOF", n);
     let prev: Uint8Array | null = null;
     for (let i = 0; i < n; i++) {
-      const ks = pos, k = it(d), kb = body.subarray(ks, pos);
-      if (lim.sorted && prev) { const c = compareCdeKeyBytes(prev, kb); if (c >= 0) fail(c ? "NON_CANONICAL_MAP_ORDER" : "DUPLICATE_KEY", ks); }
-      prev = kb; fn(k, kv ? it(d) : 0);
+      const ks = pos, k = it(d);
+      if (lim.sorted) {
+        const kb = body.subarray(ks, pos);
+        if (prev) { const c = compareCdeKeyBytes(prev, kb); if (c >= 0) fail(c ? "NON_CANONICAL_MAP_ORDER" : "DUPLICATE_KEY", ks); }
+        prev = kb;
+      }
+      fn(k, kv ? it(d) : 0);
     }
   }
 
@@ -398,6 +421,15 @@ export function decode(
     if (mt < 2) { const n = rArg(ai), v = mt ? -1 - n : n; return Number.isSafeInteger(v) ? v : fail("UNSAFE_INTEGER", st); }
     if (mt < 4) {
       const n = rArg(ai); need(n);
+      if (mt === 3 && n < 24) {
+        let text = "";
+        for (let i = 0; i < n; i++) {
+          const c = body[pos + i];
+          if (c > 127) break;
+          text += fromCharCode(c);
+        }
+        if (text.length === n) { pos += n; return text; }
+      }
       const s = body.subarray(pos, pos += n);
       if (mt === 2) return s.slice();
       try { return TD.decode(s); } catch { return fail("INVALID_UTF8", st); }

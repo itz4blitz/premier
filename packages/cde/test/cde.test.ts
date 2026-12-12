@@ -53,6 +53,23 @@ test("decodes all 12 normative TV-01..TV-12 vectors and re-encodes them byte-for
   assert.equal(count, 12);
 });
 
+test("small checkpoint records preserve canonical lengths, flags, limits and storage key order", () => {
+  const record = { req: { steps: 10 }, acc: 0x01020304 };
+  const expected = hexToBytes("50430100 a2 63 726571 a1 65 7374657073 0a 63 616363 1a 01020304");
+  assert.deepEqual(encode(record, "STORAGE_LOCAL"), expected);
+  assert.deepEqual(decode(expected, "STORAGE_LOCAL"), record);
+  for (const key of ["", "\0A\x7f", "a".repeat(23), "a".repeat(24), "Aé", "x\uFEFF", "abc🌻"]) {
+    const utf8 = new TextEncoder().encode(key);
+    const size = utf8.length < 24 ? [0x60 + utf8.length] : [0x78, utf8.length];
+    const bytes = new Uint8Array([0x50, 0x43, 1, 0, 0xa1, ...size, ...utf8, 0x20]);
+    for (const profile of ["STORAGE_LOCAL", "WIRE_EXTERNAL", "WIRE_SANDBOX"] as const) {
+      assert.deepEqual(encode({ [key]: -1 }, profile), bytes);
+      assert.deepEqual(decode(bytes, profile), { [key]: -1 });
+    }
+    assert.throws(() => encode({ [key]: -1 }, "STORAGE_LOCAL", { maxBytes: bytes.length - 2 }), { code: "PREMIER_E_CDE_MAX_BYTES_EXCEEDED" });
+  }
+});
+
 test("rejects prototype keys, internal tags on WIRE_EXTERNAL, and non-canonical map order", () => {
   const protoBytes = hexToBytes("50430100a1695f5f70726f746f5f5f01");
   assert.throws(() => decode(protoBytes, "STORAGE_LOCAL"), (e: unknown) => e instanceof CdeError && e.code === "PREMIER_E_CDE_FORBIDDEN_KEY");

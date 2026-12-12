@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premierdev/testing - Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
 
-import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { inspect, isDeepStrictEqual } from "node:util";
 import {
   PremierCellRuntime,
+  SqliteStatements,
   parseDurationMs,
   type CompiledWorkflow,
   type DoStorageAdapter,
@@ -17,24 +18,13 @@ import { createFaults, isCrash, type CrashPhase, type CrashPoint, type CrashSche
 export type { CrashPhase, CrashPoint, CrashSchedule } from "./faults.ts";
 export { runScenario, type ScenarioDriver, type ScenarioEvent, type ScenarioExpectation, type ScenarioOptions, type ScenarioReport, type WorkflowWait } from "./scenario.ts";
 
-const testReflectApply = Reflect.apply;
-
-class InMemoryDoStorage implements DoStorageAdapter {
-  readonly db = new DatabaseSync(":memory:");
+class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
   kvMap = new Map<string, unknown>();
   readonly sqlLog: string[] = [];
   alarmAtMs: number | null = null;
   txDepth = 0;
-  #stmts = new Map<string, StatementSync>();
-
-  #prepare(sql: string): StatementSync {
-    let stmt = this.#stmts.get(sql);
-    if (!stmt) {
-      if (this.#stmts.size >= 256) this.#stmts.clear();
-      stmt = this.db.prepare(sql);
-      this.#stmts.set(sql, stmt);
-    }
-    return stmt;
+  constructor() {
+    super(new DatabaseSync(":memory:"), sql => this.sqlLog.push(sql));
   }
 
   // Values are copied in and out, as real storage serializes them: a caller that mutates what it put or got changes nothing stored.
@@ -49,30 +39,6 @@ class InMemoryDoStorage implements DoStorageAdapter {
     delete: (k: string) => { this.kvMap.delete(k); },
     snapshot: () => structuredClone(Object.fromEntries(this.kvMap.entries())),
   };
-
-  exec(sql: string): void {
-    this.sqlLog.push(sql);
-    this.#stmts.clear();
-    this.db.exec(sql);
-  }
-
-  run(sql: string, params: unknown[] = []): unknown {
-    this.sqlLog.push(sql);
-    const stmt = this.#prepare(sql);
-    return testReflectApply(stmt.run, stmt, params as SQLInputValue[]);
-  }
-
-  get(sql: string, params: unknown[] = []): Record<string, unknown> | undefined {
-    this.sqlLog.push(sql);
-    const stmt = this.#prepare(sql);
-    return testReflectApply(stmt.get, stmt, params as SQLInputValue[]) as Record<string, unknown> | undefined;
-  }
-
-  all(sql: string, params: unknown[] = []): Record<string, unknown>[] {
-    this.sqlLog.push(sql);
-    const stmt = this.#prepare(sql);
-    return testReflectApply(stmt.all, stmt, params as SQLInputValue[]) as Record<string, unknown>[];
-  }
 
   // One slot, as on a Durable Object: the last call wins.
   setAlarm(tsMs: number): void {
@@ -101,11 +67,6 @@ class InMemoryDoStorage implements DoStorageAdapter {
       this.txDepth--;
     }
   }
-
-  close(): void {
-    this.#stmts.clear();
-    this.db.close();
-  }
 }
 
 /**
@@ -127,6 +88,7 @@ function isolateView(storage: InMemoryDoStorage) {
       delete: (k) => (alive(), storage.kv.delete(k)),
     },
     exec: (sql) => (alive(), storage.exec(sql)),
+    prepare: (sql) => (alive(), storage.prepare(sql)),
     run: (sql, params) => (alive(), storage.run(sql, params)),
     get: (sql, params) => (alive(), storage.get(sql, params)),
     all: (sql, params) => (alive(), storage.all(sql, params)),
@@ -201,6 +163,28 @@ export interface TestRuntimeOptions extends PassThroughOptions {
   onCheckpoint?: (point: CrashPoint) => void;
 }
 
+class TestCellRuntime extends PremierCellRuntime {
+  private readonly injections: ReturnType<typeof createFaults>;
+  private readonly checkpoint?: (point: CrashPoint) => void;
+
+  constructor(options: PremierCellRuntimeOptions, injections: ReturnType<typeof createFaults>, checkpoint?: (point: CrashPoint) => void) {
+    super(options);
+    this.injections = injections;
+    this.checkpoint = checkpoint;
+    this.stepFailureHook = injections.onStep;
+  }
+
+  protected override hasStepHooks(): boolean {
+    return !!this.checkpoint || this.injections.hasPending() || this.stepFailureHook !== this.injections.onStep || this.crashHooks.size > 0;
+  }
+
+  override maybeCrash(point: CrashPoint): void {
+    this.checkpoint?.(point);
+    this.injections.onPoint(point);
+    super.maybeCrash(point);
+  }
+}
+
 export async function createTestRuntime({
   secrets = {},
   mockAi = {},
@@ -219,7 +203,8 @@ export async function createTestRuntime({
   const storage = new InMemoryDoStorage();
   let execCounter = 0;
   let intermediateAlarmPolls = 0;
-  const { faults, onPoint, onStep } = createFaults();
+  const injections = createFaults();
+  const { faults } = injections;
 
   // The platform clears its single alarm slot before invoking alarm(). Redeliver a failed alarm.
   async function nextAlarm(): Promise<number> {
@@ -257,17 +242,8 @@ export async function createTestRuntime({
   };
 
   let isolate = isolateView(storage);
-  class TestCellRuntime extends PremierCellRuntime {
-    override maybeCrash(point: CrashPoint): void {
-      onCheckpoint?.(point);
-      onPoint(point);
-      super.maybeCrash(point);
-    }
-  }
   function boot(): PremierCellRuntime {
-    const runtime = new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos });
-    runtime.stepFailureHook = onStep;
-    return runtime;
+    return new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos }, injections, onCheckpoint);
   }
   let cellRuntime: PremierCellRuntime;
   try {
@@ -337,6 +313,7 @@ export async function createTestRuntime({
       // A crash point the test armed and that has not fired yet belongs to the test, so the next process can die there too.
       for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
 
+      if (!cellRuntime.hasRunnableFibers()) return;
       const runnable = storage.all(
         `SELECT DISTINCT f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
           WHERE e.status = 'RUNNING' AND f.status IN ('READY', 'CANCELLING', 'COMPENSATING') ORDER BY id`,
@@ -374,8 +351,8 @@ export async function createTestRuntime({
     },
     async deliverEvent(handle: Pick<WorkflowHandle, "executionId">, eventName: string, payload: unknown, schema: StandardSchemaV1 | null = null): Promise<boolean> {
       const valid = schema ? await validateStandardSchema(schema, payload) : payload;
-      const woke = cellRuntime.deliverEvent(handle.executionId, eventName, valid);
-      if (woke) {
+      const { woke, completed } = cellRuntime.dispatchEvent(handle.executionId, eventName, valid);
+      if (woke && !completed) {
         try {
           await cellRuntime.driveTurn(handle.executionId);
         } catch (err) {

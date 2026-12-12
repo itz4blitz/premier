@@ -16,6 +16,7 @@ export function createFaults() {
   const pending = new Map<CrashPoint, { occurrence: number; visits: number }>();
   const crashes: CrashSchedule[] = [];
   return {
+    hasPending: () => pending.size !== 0 || failures.length !== 0,
     onStep(label: string, executionId: string) {
       const index = failures.findIndex(f => f.label === label && (f.executionId === undefined || f.executionId === executionId));
       return index === -1 ? undefined : failures.splice(index, 1)[0].error;

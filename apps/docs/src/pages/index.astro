@@ -69,8 +69,8 @@ const guides = [
     <div>
       <p class="eyebrow">After a worker restart</p>
       <h2>How long does it take to resume?</h2>
-      <p>Premier loads a checkpoint and checks that it’s safe to continue. That takes time even for a short workflow. The local replay script does less setup, then reads a result for every completed step.</p>
-      <p>After {first.steps} steps, Premier took {first.premier.p50Ms.toFixed(2)} ms to resume and replay took {first.replayBaseline.p50Ms.toFixed(2)} ms. After {last.steps} steps, Premier took {last.premier.p50Ms.toFixed(2)} ms and replay took {last.replayBaseline.p50Ms.toFixed(2)} ms.</p>
+      <p>Premier loads a checkpoint. The local replay script reads a result for every completed step. This test keeps the SQLite connection open across a runtime restart, so Premier can reuse prepared statements and finish a simple calculation in one transaction.</p>
+      <p>After {first.steps} steps, Premier took {first.premier.p50Ms.toFixed(3)} ms to resume and replay took {first.replayBaseline.p50Ms.toFixed(3)} ms. After {last.steps} steps, Premier took {last.premier.p50Ms.toFixed(3)} ms and replay took {last.replayBaseline.p50Ms.toFixed(3)} ms.</p>
       <a class="more" href="/docs/benchmarks/">See the data and methodology <span aria-hidden="true">→</span></a>
     </div>
     <ResumeChart />

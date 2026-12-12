@@ -28,16 +28,21 @@ const y = (ms: number) => 208 - ms / ymax * 186;
     ))}
     {points.map(row => <text x={x(row.steps)} y="235" text-anchor="middle">{row.steps}</text>)}
     {series.map(s => (
-      <g>
-        <polyline points={points.map(row => [x(row.steps),y(row[s.key].p50Ms)].join(",")).join(" ")}
-          fill="none" stroke={s.color} stroke-width="2.75" stroke-dasharray={s.key === "premier" ? undefined : "6 5"} />
-        {points.map(row => (
-          <circle cx={x(row.steps)} cy={y(row[s.key].p50Ms)} r="5" fill={s.color} stroke="#12121a" stroke-width="2">
+      <polyline points={points.map(row => [x(row.steps),y(row[s.key].p50Ms)].join(",")).join(" ")}
+        fill="none" stroke={s.color} stroke-width="2.75" stroke-dasharray={s.key === "premier" ? undefined : "6 5"} />
+    ))}
+    {points.map(row => {
+      const overlap = Math.abs(y(row.premier.p50Ms) - y(row.replayBaseline.p50Ms)) < 10;
+      return series.map(s => {
+        const ring = overlap && s.key === "replayBaseline";
+        return (
+          <circle cx={x(row.steps)} cy={y(row[s.key].p50Ms)} r={ring ? 6.5 : 5}
+            fill={ring ? "none" : s.color} stroke={ring ? s.color : "#12121a"} stroke-width="2">
             <title>{s.name} · {row.steps} steps · {row[s.key].p50Ms.toFixed(3)} ms</title>
           </circle>
-        ))}
-      </g>
-    ))}
+        );
+      });
+    })}
   </svg>
   <p><strong>Steps completed in one workflow</strong>
     Local SQLite · {sample.measuredTrials} trials per point</p>

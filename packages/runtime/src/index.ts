@@ -5,6 +5,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import util from "node:util";
 import { inflateRawSync } from "node:zlib";
+export { SqliteStatements } from "./sqlite-statements.ts";
 
 // Module-load primordials immune to prototype/iterator tampering in strict ADR-0017 execution paths.
 const rtIdxFnCall = Function.prototype.call;
@@ -263,6 +264,15 @@ export interface CompiledFrame {
 }
 
 export interface CompiledWorkflow {
+  /** Compiler-proven pure step followed immediately by a return, keyed by the parked PC. */
+  readonly terminalSteps?: Readonly<Record<number, {
+    readonly label: string;
+    readonly pc: number;
+    readonly resultSlot: string;
+    readonly eventSlot: string;
+    readonly cleared: readonly string[];
+    readonly run: (slots: Record<string, unknown>) => unknown;
+  }>>;
   readonly functions?: readonly (CompiledWorkflow & { readonly argumentSlots: readonly string[] })[];
   readonly $kind: "premier.compiled";
   readonly name: string;
@@ -1130,6 +1140,40 @@ const RECOVERY_BATCH_SIZE = 32;
 const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
 const MAX_EVENT_NAME_LENGTH = 256;
 
+// Only an isolated, untimed root wait may complete in the admission transaction.
+// Leave queued events, timers, detached work and buffered schedules to the ordinary driver.
+const TERMINAL_WAIT = `SELECT e.durable_name, e.replay_plan_hash, e.active_generation, e.effect_scope, e.wake_count,
+    f.pc, f.res_slot, f.loop_iter, f.slots_cde
+  FROM _premier_executions e JOIN _premier_fibers f ON f.execution_id=e.execution_id AND f.fiber_id='root'
+  WHERE e.execution_id=? AND e.status='RUNNING' AND e.retry_at_ms IS NULL AND e.error_cde IS NULL
+    AND e.jurisdiction=? AND e.total_steps < ? AND e.last_step_label LIKE 'waitEvent:%'
+    AND f.status='WAITING' AND f.wait_kind='WaitEvent' AND f.wait_event=? AND f.wake_at_ms IS NULL
+    AND f.wait_event_token_hash IS NULL AND f.pending_comp IS NULL AND f.unwind_cde IS NULL
+    AND NOT EXISTS (SELECT 1 FROM _premier_events WHERE execution_id=e.execution_id AND consumed=0)
+    AND NOT EXISTS (SELECT 1 FROM _premier_fibers WHERE execution_id=e.execution_id AND fiber_id!='root')
+    AND NOT EXISTS (SELECT 1 FROM _premier_compensations WHERE execution_id=e.execution_id AND status='LOSER')
+    AND NOT EXISTS (SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL)`;
+const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
+const TERMINAL_RECEIPT = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,result_cde,generation)
+  VALUES (?,'root',?,?,'COMPLETED',1,1,?,?)`;
+const COMPLETE_EXECUTION = `UPDATE _premier_executions SET status='COMPLETED', result_cde=?, updated_at_ms=?,
+  wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1,
+  last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
+const COMPLETE_ROOT = `UPDATE _premier_fibers SET status='COMPLETED', pc=?, res_slot=NULL, wait_kind=NULL,
+  wait_label=NULL, wait_event=NULL, slots_cde=? WHERE execution_id=? AND fiber_id='root'`;
+const EMPTY_SLOTS = encodeSafe({});
+
+// Only small data records can be joined without re-encoding an intermediate
+// checkpoint. Disallow tags, shared graphs and deeply nested values.
+function smallRecord(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== "object") return !Object.is(value, -0);
+  if (depth >= 8 || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  for (const key of Object.keys(value)) {
+    if (!smallRecord((value as Record<string, unknown>)[key], depth + 1)) return false;
+  }
+  return true;
+}
+
 export interface AlarmService {
   /** Earliest persisted work in epoch milliseconds. The service owns its retry ledger. */
   nextDueMs(): number | null;
@@ -1137,7 +1181,63 @@ export interface AlarmService {
   pump(): Promise<number>;
 }
 
+// Only a full drive needs the per-turn journals, compensation and spill tracking.
+class TurnState {
+  /** Spilled keys written, per execution, that the next garbage collection decides on. */
+  readonly spilled = new Map<string, Set<string>>();
+  /** Refcount of spilled keys held by in-flight operations (e.g. detached ctx.race losers or active turns) that `#collect` must not delete yet. */
+  readonly pinnedBlobs = new Map<string, number>();
+  /** Per-execution blob keys pinned during the active turn (released right before `#collect` so concurrent turns cannot reclaim claimed dedup blobs). */
+  readonly turnPinnedBlobs = new Map<string, string[]>();
+  /** `ctx.onRollback` registrations whose checkpoints must spill (an async write) before they commit, per execution, in call order. */
+  readonly deferredRollbacks = new Map<string, { fiber: string; key: string; name: string; handler: string; captures: Uint8Array | null; args: Uint8Array; generation: number }[]>();
+  readonly pendingDeletes = new Set<Promise<void>>();
+  readonly deleteQueue: string[] = [];
+  readonly deletingKeys = new Set<string>();
+  readonly activeTurnIds = new Map<string, symbol>();
+  readonly stepShadows = new WeakMap<
+    CompiledFrame,
+    { orig: Record<string, unknown>; snap: Record<string, unknown>; beforeBytes: Uint8Array; depth: number; detached: boolean }
+  >();
+  /** The running turn's abort controller per execution: a cancellation aborts the step or model call in flight. */
+  readonly turnAborts = new Map<string, AbortController>();
+  /** Cached per-turn metadata (workflow name, traceparent, active generation) so `#emit` and `ctx.step` avoid per-event SQL queries. */
+  readonly turnMeta = new Map<string, { workflow: string; traceparent?: string; generation: number; effectScope?: string }>();
+  /** All secret values resolved during an execution's active turn, checked against checkpointed frames, rollbacks, and returns. */
+  readonly turnSecrets = new Map<string, Set<string>>();
+  /** Executions whose last turn stopped at `maxStepsPerTurn` with work left, for `alarm()` to leave to the next alarm. */
+  readonly yielded = new Set<string>();
+  /** Compensations running now, by execution and key: a nested race's settle and its outer race's never run one twice. */
+  readonly activeComps = new Map<string, Promise<void>>();
+  readonly dispatchingCompensable = new Map<string, number>();
+  /** Per-execution replay buffers so concurrent executions in the same DO never contaminate each other's tapes (ADR-0020 §4.1). */
+  readonly execReplayRecorders = new Map<string, ReplayRecorder>();
+  /** Executions currently inside a `continueAsNew` (`t: 5`) `finally` unwind — forbids new compensation registrations (ADR-0020 §2.1). */
+  readonly continueAsNewUnwind = new Set<string>();
+  readonly turnRecoveryAt = new Map<string, number>();
+}
+
 export class PremierCellRuntime {
+  #driver?: TurnState;
+  get #activeComps() { return this.#turnState.activeComps; }
+  get #activeTurnIds() { return this.#turnState.activeTurnIds; }
+  get #continueAsNewUnwind() { return this.#turnState.continueAsNewUnwind; }
+  get #deferredRollbacks() { return this.#turnState.deferredRollbacks; }
+  get #deleteQueue() { return this.#turnState.deleteQueue; }
+  get #deletingKeys() { return this.#turnState.deletingKeys; }
+  get #dispatchingCompensable() { return this.#turnState.dispatchingCompensable; }
+  get #execReplayRecorders() { return this.#turnState.execReplayRecorders; }
+  get #pendingDeletes() { return this.#turnState.pendingDeletes; }
+  get #pinnedBlobs() { return this.#turnState.pinnedBlobs; }
+  get #spilled() { return this.#turnState.spilled; }
+  get #stepShadows() { return this.#turnState.stepShadows; }
+  get #turnAborts() { return this.#turnState.turnAborts; }
+  get #turnMeta() { return this.#turnState.turnMeta; }
+  get #turnPinnedBlobs() { return this.#turnState.turnPinnedBlobs; }
+  get #turnRecoveryAt() { return this.#turnState.turnRecoveryAt; }
+  get #turnSecrets() { return this.#turnState.turnSecrets; }
+  get #yielded() { return this.#turnState.yielded; }
+  get #turnState(): TurnState { return this.#driver ??= new TurnState(); }
   readonly storage: DoStorageAdapter;
   readonly clock: { now(): number };
   readonly secrets: Record<string, string>;
@@ -1172,30 +1272,23 @@ export class PremierCellRuntime {
   readonly #zeroProgressAlarmTimes: number[] = [];
   #alarmCooldownUntilMs = 0;
   #alarmSpinStreak = 0;
-  /** Spilled keys written, per execution, that the next garbage collection decides on. */
-  readonly #spilled = new Map<string, Set<string>>();
-  /** Refcount of spilled keys held by in-flight operations (e.g. detached ctx.race losers or active turns) that `#collect` must not delete yet. */
-  readonly #pinnedBlobs = new Map<string, number>();
-  /** Per-execution blob keys pinned during the active turn (released right before `#collect` so concurrent turns cannot reclaim claimed dedup blobs). */
-  readonly #turnPinnedBlobs = new Map<string, string[]>();
   /** Decoded-heap bytes currently leased by each execution's active turn (distinguishes self-overflow from multi-DO contention). */
   readonly #execLeaseBytes = new Map<string, number>();
   /** Keep replayed values charged until the frame using them parks, checkpoints or fails. */
-  readonly #frameReads = new AsyncLocalStorage<{
+  #reads?: AsyncLocalStorage<{
     executionId: string;
     closed: boolean;
     releases: Array<() => void>;
     pending: Set<Promise<unknown>>;
-  }>();
-  /** `ctx.onRollback` registrations whose checkpoints must spill (an async write) before they commit, per execution, in call order. */
-  readonly #deferredRollbacks = new Map<string, { fiber: string; key: string; name: string; handler: string; captures: Uint8Array | null; args: Uint8Array; generation: number }[]>();
-  readonly #pendingDeletes = new Set<Promise<void>>();
-  readonly #deleteQueue: string[] = [];
-  readonly #deletingKeys = new Set<string>();
+  }>;
+  get #frameReads() {
+    return this.#reads ??= new AsyncLocalStorage();
+  }
   /** The latest registered build of each workflow, by name: what a new execution starts on. */
   readonly workflows = new Map<string, CompiledWorkflow>();
   /** Every registered build by `name\0replayHash`, so executions started on an older build drain on it beside the newer one. */
   readonly #byReplayHash = new Map<string, CompiledWorkflow>();
+  #hasTerminalSteps = false;
   /** Registered forward frame upgrade lenses keyed by `workflow\0fromHash` -> list of outgoing lens edges (ADR-0008 §2.2). */
   readonly #upgradeLenses = new Map<string, UpgradeLensDefinition<any, any>[]>();
   /** Registered upgrade lenses in insertion order (for eviction/restart preservation in test harnesses). */
@@ -1203,25 +1296,9 @@ export class PremierCellRuntime {
   readonly crashHooks = new Map<string, () => void>();
   /** Tests only. Fail a live attempt inside the step barrier so replay, retries and journaling follow their normal paths. */
   stepFailureHook?: (label: string, executionId: string) => Error | undefined;
-  readonly #activeTurnIds = new Map<string, symbol>();
   #inDurableTick = 0;
-  readonly #stepShadows = new WeakMap<
-    CompiledFrame,
-    { orig: Record<string, unknown>; snap: Record<string, unknown>; beforeBytes: Uint8Array; depth: number; detached: boolean }
-  >();
   readonly #turnQueues = new Map<string, Promise<unknown>>();
-  /** The running turn's abort controller per execution: a cancellation aborts the step or model call in flight. */
-  readonly #turnAborts = new Map<string, AbortController>();
-  /** Cached per-turn metadata (workflow name, traceparent, active generation) so `#emit` and `ctx.step` avoid per-event SQL queries. */
-  readonly #turnMeta = new Map<string, { workflow: string; traceparent?: string; generation: number; effectScope?: string }>();
   readonly #providerNamespace: string;
-  /** All secret values resolved during an execution's active turn, checked against checkpointed frames, rollbacks, and returns. */
-  readonly #turnSecrets = new Map<string, Set<string>>();
-  /** Executions whose last turn stopped at `maxStepsPerTurn` with work left, for `alarm()` to leave to the next alarm. */
-  readonly #yielded = new Set<string>();
-  /** Compensations running now, by execution and key: a nested race's settle and its outer race's never run one twice. */
-  readonly #activeComps = new Map<string, Promise<void>>();
-  readonly #dispatchingCompensable = new Map<string, number>();
   #registeredScrubber: ((s: string) => string) | null = null;
   #registeredSecretSet: Set<string> | null = null;
   #scrubberKey = "";
@@ -1232,9 +1309,9 @@ export class PremierCellRuntime {
   // Unlike blocked plans, new loser rows can appear behind a saved cursor
   // between evictions. Scan those independently from the start on every boot.
   #loserAfter = "";
-  readonly schedules: ScheduleEngine;
-  readonly limiters: LimiterEngine;
-  readonly outbox: OutboxInboxEngine;
+  #schedules?: ScheduleEngine;
+  #limiters?: LimiterEngine;
+  #outbox?: OutboxInboxEngine;
   readonly repositories = new RepositoryRegistry();
   readonly #workflowSearch?: import("./search.ts").WorkflowSearch;
   readonly tenantId: string;
@@ -1246,8 +1323,6 @@ export class PremierCellRuntime {
   readonly #alarmServices = new Map<AlarmService, { retry: number; wake: number }>();
   readonly #replayKeyRing?: KeyRing;
   readonly #replayRecorder?: ReplayRecorder;
-  /** Per-execution replay buffers so concurrent executions in the same DO never contaminate each other's tapes (ADR-0020 §4.1). */
-  readonly #execReplayRecorders = new Map<string, ReplayRecorder>();
   readonly #capabilityInterceptor?: CapabilityInterceptor;
   #channelHub?: PremierChannelHub;
   readonly #tenantKeyRegistry?: TenantKeyRegistryClient;
@@ -1258,12 +1333,9 @@ export class PremierCellRuntime {
   readonly maxContinuationsPerMinute: number;
   readonly maxConsecutiveZeroStepContinuations: number;
   readonly maxGenBudgetNanos?: bigint;
-  /** Executions currently inside a `continueAsNew` (`t: 5`) `finally` unwind — forbids new compensation registrations (ADR-0020 §2.1). */
-  readonly #continueAsNewUnwind = new Set<string>();
   #lastFlowSweepMs = 0;
   #lastAlarmAtMs: number | null = null;
   #alarmWriteFailed = false;
-  readonly #turnRecoveryAt = new Map<string, number>();
 
   constructor({
     storage,
@@ -1436,7 +1508,14 @@ export class PremierCellRuntime {
       this.appSchemaReady = true;
       this.lastAppSchemaTier = 0;
     }
-    this.schedules = new ScheduleEngine({
+    if (upgradeLenses) {
+      for (const lens of upgradeLenses) this.registerUpgradeLens(lens);
+    }
+  }
+
+  // A restarted cell can service a single event without constructing all three engines.
+  get schedules(): ScheduleEngine {
+    return this.#schedules ??= new ScheduleEngine({
       storage: this.storage,
       clock: this.clock,
       isExecutionRunning: (id) => {
@@ -1478,7 +1557,10 @@ export class PremierCellRuntime {
       getScheduledAlarmMs: () => this.#lastAlarmAtMs,
       assertOperational: () => this.assertOperational(),
     });
-    this.limiters = new LimiterEngine({
+  }
+
+  get limiters(): LimiterEngine {
+    return this.#limiters ??= new LimiterEngine({
       storage: this.storage,
       clock: this.clock,
       deliverLimiterEvent: (executionId, eventName, payload) => {
@@ -1493,10 +1575,13 @@ export class PremierCellRuntime {
       syncAlarm: () => this.syncAlarm(),
       assertOperational: () => this.assertOperational(),
     });
-    this.outbox = new OutboxInboxEngine({
+  }
+
+  get outbox(): OutboxInboxEngine {
+    return this.#outbox ??= new OutboxInboxEngine({
       storage: this.storage,
       clock: this.clock,
-      ...(tenantKeyRegistry && { dispatchEpoch: () => this.isOperational() ? this.bootEpoch : null }),
+      ...(this.#tenantKeyRegistry && { dispatchEpoch: () => this.isOperational() ? this.bootEpoch : null }),
       // P1-10 + N1: enforce secret-leakage guard AND standard inline STORAGE_LOCAL cap (never spillover cap) so every enqueued outbox row decodes cleanly.
       encodePayload: (execId, payload, label) => {
         const blob = encodeSafe(payload);
@@ -1514,9 +1599,6 @@ export class PremierCellRuntime {
         });
       },
     });
-    if (upgradeLenses) {
-      for (const lens of upgradeLenses) this.registerUpgradeLens(lens);
-    }
   }
 
   /** Attach (or replace) the Hibernatable WebSocket channel hub used for `premier.compacted` fan-out (ADR-0020 §2.4). */
@@ -2140,6 +2222,7 @@ export class PremierCellRuntime {
       }
     }
     this.workflows.set(compiledWorkflow.name, compiledWorkflow);
+    if (compiledWorkflow.terminalSteps) this.#hasTerminalSteps = true;
     this.#byReplayHash.set(`${compiledWorkflow.name}\0${replayHashOf(compiledWorkflow)}`, compiledWorkflow);
     return compiledWorkflow;
   }
@@ -3416,18 +3499,92 @@ export class PremierCellRuntime {
   }
 
   deliverEvent(executionId: string, eventName: string, payload: unknown): boolean {
+    return this.#admitEvent(executionId, eventName, payload, false).woke;
+  }
+
+  /** For hosts that drive immediately after admission. Skip driveTurn only when the receipt and result committed here. */
+  dispatchEvent(executionId: string, eventName: string, payload: unknown): { woke: boolean; completed?: ExecutionSnapshot } {
+    return this.#admitEvent(executionId, eventName, payload, true);
+  }
+
+  protected hasStepHooks(): boolean {
+    return this.crashHooks.size > 0 || !!this.stepFailureHook;
+  }
+
+  #admitEvent(executionId: string, eventName: string, payload: unknown, drive: boolean): { woke: boolean; completed?: ExecutionSnapshot } {
     this.#assertResumeId(executionId);
     this.assertOperational();
     if (typeof eventName !== "string" || eventName.length === 0 || eventName.length > MAX_EVENT_NAME_LENGTH) {
       throw coded("PREMIER_E_INVALID_EVENT", `eventName must be a non-empty string of at most ${MAX_EVENT_NAME_LENGTH} characters`);
     }
     const blob = encodeSafe(payload);
-    let woke = false;
-    this.storage.transactionSync(() => {
-      woke = this.#deliverEventInTx(executionId, eventName, blob);
+    const eligible = drive && this.#hasTerminalSteps && !this.#turnQueues.has(executionId) && !this.hasStepHooks()
+      && !stepBarrierALS.getStore()?.inAtomicStep
+      && !this.blobStore && !this.compressCheckpoints && !this.#metering && !this.#capabilityInterceptor && !this.#replayRecorder
+      && !this.onLifecycleEvent && this.maxStepsPerTurn >= 2 && !Number.isFinite(this.maxExecutionDurationMs);
+    const { woke, completed } = this.storage.transactionSync(() => {
+      const completed = eligible ? this.#completeTerminalWait(executionId, eventName, blob) : undefined;
+      return { completed, woke: !!completed || this.#deliverEventInTx(executionId, eventName, blob) };
     });
+    if (completed) {
+      // An untimed wait had no deadline to remove. Preserve the cell's existing alarm unless this
+      // completion creates a retention deadline or a service needs to recalculate its own work.
+      if (this.retentionMs || this.#alarmWriteFailed || this.#alarmServices.size) this.syncAlarm();
+      return { woke, completed };
+    }
     if (woke && !this.#turnQueues.has(executionId)) this.syncAlarm();
-    return woke;
+    return { woke };
+  }
+
+  #completeTerminalWait(id: string, event: string, payload: Uint8Array): ExecutionSnapshot | undefined {
+    const row = this.storage.get(TERMINAL_WAIT, [id, this.jurisdiction, Math.min(this.maxExecutionSteps, Number.MAX_SAFE_INTEGER), event]);
+    if (!row) return;
+    const wf = this.#workflowFor(row);
+    if (!wf || row.replay_plan_hash !== replayHashOf(wf)) return;
+    const tail = wf.terminalSteps?.[Number(row.pc)];
+    if (!tail || !tail.label || tail.eventSlot !== row.res_slot) return;
+    const generation = Number(row.active_generation);
+    const key = deterministicStepKey(id, generation, "root", tail.pc, Number(row.loop_iter), tail.label);
+    if (this.storage.get(
+      `SELECT status, attempts, runs, result_cde, error_cde, idempotency_key FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+      [id, "root", key],
+    )) return;
+    const raw = row.slots_cde instanceof Uint8Array ? row.slots_cde : new Uint8Array(row.slots_cde as ArrayBuffer);
+    const slot = tail.eventSlot;
+    if (raw[3] !== 0 || payload[3] !== 0 || raw.length + payload.length > 4096 ||
+        slot.length > 128 || tail.resultSlot.length > 128 || !slot || slot in Object.prototype || tail.resultSlot in Object.prototype) return;
+    let encoded: Uint8Array;
+    let result: unknown;
+    // The decoded records are disjoint. Combining <=4 KiB of inputs, <=4 KiB
+    // of result and two <=128-character keys needs <10 KiB, at most 9
+    // levels and <10k nodes. Reserve that upper bound for the entire operation.
+    // If the host cannot grant it, the driver leases the exact sizes as usual.
+    try {
+      const release = this.#acquireMemoryLease(id, 10 * 1024);
+      try {
+        const slots = cdeDecode(raw, "STORAGE_LOCAL") as Record<string, unknown>;
+        slots[slot] = cdeDecode(payload, "STORAGE_LOCAL");
+        if (!smallRecord(slots) || Object.keys(slots).some(k => k !== tail.resultSlot && !tail.cleared.includes(k))) return;
+        result = tail.run(slots);
+        if (!smallRecord(result)) return;
+        encoded = encodeSafe(result);
+        if (encoded.length > 4096 || encoded[3] !== 0) return;
+      } finally {
+        release();
+      }
+    } catch (error) {
+      if (isFatalTurnAbort(error)) throw error;
+      return;
+    }
+    const providerKey = this.#scopedKey("idem", row.effect_scope, "root", key);
+    this.storage.run(CONSUMED_EVENT, [id, event, generation, payload]);
+    this.storage.run(TERMINAL_RECEIPT, [id, key, providerKey, encoded, generation]);
+    this.storage.run(COMPLETE_EXECUTION, [encoded, this.clock.now(), "step:" + tail.label, id]);
+    this.storage.run(COMPLETE_ROOT, [tail.pc, EMPTY_SLOTS, id]);
+    return {
+      executionId: id, durableName: wf.name, status: "COMPLETED", activeGeneration: generation,
+      wakeCount: Number(row.wake_count) + 1, result, error: undefined, pc: tail.pc, waitKind: null, wakeAtMs: null,
+    };
   }
 
   requestCancel(executionId: string, opts?: { force?: boolean }): void {
@@ -3954,6 +4111,15 @@ export class PremierCellRuntime {
     return oldest == null ? null : Number(oldest) + this.retentionMs + 1;
   }
 
+  /** Use the fiber status index before joining the execution table on idle cells. */
+  hasRunnableFibers(): boolean {
+    return !!this.storage.get(
+      `SELECT 1 AS found FROM _premier_fibers WHERE status = 'READY'
+       UNION ALL SELECT 1 FROM _premier_fibers WHERE status = 'CANCELLING'
+       UNION ALL SELECT 1 FROM _premier_fibers WHERE status = 'COMPENSATING' LIMIT 1`,
+    );
+  }
+
   #writeNextAlarm(): void {
     const now = this.clock.now();
     // Scalar subqueries keep this within workerd's compound SELECT limit.
@@ -3967,7 +4133,7 @@ export class PremierCellRuntime {
       now,
     ]);
     const next = snapshot?.timed;
-    const hasReady = this.storage
+    const hasReady = this.hasRunnableFibers() && this.storage
       .all(
         `SELECT f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
           WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL
@@ -6139,6 +6305,18 @@ export class PremierCellRuntime {
       }
       const compEncoded = await this.#encodePendingComp(executionId, frame.$comp);
       const slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
+      // On a connection that supports preparing SQL, compile the known continuation
+      // when parking. A reopened connection simply prepares the same SQL on demand.
+      if (this.storage.prepare && wakeAt === null && wf.terminalSteps?.[frame.$pc]) {
+        try {
+          for (const sql of [TERMINAL_WAIT, CONSUMED_EVENT, TERMINAL_RECEIPT, COMPLETE_EXECUTION, COMPLETE_ROOT]) {
+            this.storage.prepare(sql);
+          }
+        } catch (error) {
+          if (isFatalTurnAbort(error)) throw error;
+          // Cache pressure or an unsupported hint cannot prevent the wait from committing.
+        }
+      }
       let racedCancel = false;
       this.storage.transactionSync(() => {
         if (this.#isCancelling(executionId)) {
@@ -8004,6 +8182,10 @@ export class PremierCellRuntime {
     const meta = this.#turnMeta.get(executionId);
     const scope = meta ? meta.effectScope
       : this.storage.get("SELECT effect_scope FROM _premier_executions WHERE execution_id = ?", [executionId])?.effect_scope;
+    return this.#scopedKey(kind, scope, fiberId, key);
+  }
+
+  #scopedKey(kind: string, scope: unknown, fiberId: string, key: string): string {
     if (scope == null) return `${kind}:${key}`;
     return `${kind}:v2:${sha256HexSync(JSON.stringify([scope, fiberId, key]))}`;
   }
