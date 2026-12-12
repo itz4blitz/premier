@@ -155,6 +155,30 @@ test("F14: retry.backoffMs inside ctx.all parks durably via child fiber and succ
   rt.close();
 });
 
+test("recovery reuses the first provider key even when configuration changed while the process was down", async (t) => {
+  const calls: string[] = [];
+  let prefix = "before";
+  const { Pay } = await load(
+    `export const Pay = premier.durable({ name: "persist-key" }, async (ctx, req) => {
+      return await ctx.step("charge", {
+        idempotencyKey: providerPrefix() + req.id,
+        run: ({ idempotencyKey }) => charge(idempotencyKey),
+      });
+    });`,
+    { providerPrefix: () => prefix, charge: (key: string) => { calls.push(key); return key; } },
+  );
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  rt.setCrashHook("after-run:charge", crash);
+  const h = await rt.start(Pay, { id: 42 });
+  assert.equal(stepRows(rt)[0].idempotency_key, "before42");
+  prefix = "after";
+  await rt.simulateEviction(h);
+  assert.deepEqual(calls, ["before42", "before42"]);
+  assert.equal(h.status()?.result, "before42");
+  assert.equal(stepRows(rt)[0].idempotency_key, "before42");
+});
+
 test("F14: a custom idempotencyKey is the key the step body gets and the one stored", async () => {
   const mod = await load(
     `export const Keys = premier.durable({ name: "rt-idem" }, async (ctx, req) => {

@@ -5,6 +5,7 @@ This release focuses on recovering work after a crash or a deployment. The [impl
 ## What changes
 
 - Large SQL mutation results are journaled in SQLite before blob upload. Restarting can recover the receipt without repeating the domain write.
+- A retried step reuses its recorded provider key even if application configuration changes between attempts.
 - Buffered schedules, permit notifications, compensation and confirmed model usage survive additional failure windows. Tenant registry checks can quarantine a restored cell until reconciliation.
 - The compiler tracks live slot types, RPC contracts and events. Project builds stage generated files, and strict builds can compare the current lock with a previous release.
 - The starter includes project configuration, a provider lookup key for missing receipts and an eviction test. The Vite plugin follows resolved dependencies.
@@ -17,6 +18,10 @@ This release focuses on recovering work after a crash or a deployment. The [impl
 3. Treat a compensation receipt as `T | undefined`. Keep the original request key available for provider lookup. The compensation key identifies the undo request.
 4. Back up storage before rollout. The runtime upgrades its internal schema to version 15. A legacy completed mutation missing its receipt stops for reconciliation. Avoid reapplying its SQL.
 5. Drain existing IDs containing `/`, `\` or `..` on inline storage before configuring a blob store. New starts reject these IDs, empty strings and NUL characters. Finish any empty or NUL-containing IDs on the original runtime before upgrading.
+
+## Limits to consider before rollout
+
+Keep effectful calls in their own statements. Earlier expressions in a method call or spread can be evaluated out of order when an argument suspends. Use an explicit, unique provider key for each external operation. If a provider times out, reconcile its state before cancelling a retry. Test interrupted first turns on your host and monitor for stalled work. For dependent signed calls with asynchronous input validation, await the first response before issuing the next call.
 
 ## Release checks
 

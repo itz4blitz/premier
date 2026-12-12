@@ -6034,7 +6034,6 @@ export class PremierCellRuntime {
     if (kind === "step") {
       const label = String(payload.label);
       const stepKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, label);
-      const idempotencyKey = typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : `idem:${stepKey}`;
       const retry = payload.retry as { maxAttempts?: number; backoffMs?: number } | undefined;
       const maxAttempts = retry?.maxAttempts ?? 1;
       const backoffMs = retry?.backoffMs ?? 0;
@@ -6056,9 +6055,14 @@ export class PremierCellRuntime {
       }
 
       const existing = this.storage.get(
-        `SELECT status, attempts, runs, result_cde, error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
+        `SELECT status, attempts, runs, result_cde, error_cde, idempotency_key FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
         where,
       );
+      // A provider may have accepted the first attempt even if its receipt never arrived.
+      // Preserve that attempt's persisted key across retries, cold starts and config changes.
+      const idempotencyKey = existing
+        ? String(existing.idempotency_key)
+        : typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : `idem:${stepKey}`;
       if (existing?.status === "COMPLETED") {
         if (comp && branchComps) rtIdxPush(branchComps, stepKey); // its row was committed with the result
         return { parked: false, value: await this.#load(executionId, existing.result_cde as ArrayLike<number>) };
