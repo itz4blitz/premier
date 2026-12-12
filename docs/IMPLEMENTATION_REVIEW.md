@@ -2,6 +2,17 @@
 
 The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage and upgrade requirements for schema 16. The [ADR index](adr/README.md) separates current capabilities from proposed contracts.
 
+## Framework review for 0.1.6
+
+The [0.1.6 upgrade notes](releases/REL-0.1.6.md) cover shared queue limits, restore epoch reservations and iterator behavior. The [hosted drill](../benchmarks/hosted.md) measures scheduled arrival delay, two HTTP requests per approval, a separate receipt lookup and per-cell latency on disposable SQLite Durable Objects.
+
+| Question | Evidence | Boundary |
+| --- | --- | --- |
+| Can one tenant fill a shared queue? | [Waiting caps and weighted grants](../tests/e2e/runtime/tenant-fairness.test.ts) | Enforce trusted identities and consistent limits per key. There is no fleet-wide scheduler. |
+| Can a parked approval survive the loss of its cell? | [Independent backup](../apps/demo/test/drill-worker.ts) and [restore journal failures](../tests/e2e/runtime/restore-snapshot.test.ts) | The hosted fixture uses a synthetic hold receipt. Rehearse native provider rewind, real keys, blobs and routing with the [operator runbook](RESTORE_DRILL.md). |
+| Do compiled iterators follow JavaScript? | [Nested defaults, generator close and early exits](../tests/e2e/compiler/await-positions.test.ts) | Use plain arrays when control flow requires a saved cursor. |
+| What latency can an application expect? | [Hosted results](../benchmarks/hosted.md) | Measure your own traffic mix, region, external calls and peak heap before setting objectives. |
+
 ## Framework review for 0.1.5
 
 [GH-10](https://github.com/itz4blitz/premier/issues/10) follows the [0.1.4 terminal event optimization](releases/REL-0.1.4.md) through the ordinary driver, compiler, storage adapters and deployment tooling. See the [upgrade notes](releases/REL-0.1.5.md) before changing a deployment lock.

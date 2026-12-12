@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/compiler-win32-x64",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "The Premier compiler, language server and Node-API addon for win32 x64 and arm64. Installed by @premierdev/cli.",
   "license": "MIT OR Apache-2.0",
   "repository": {

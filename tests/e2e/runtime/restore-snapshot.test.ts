@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { backup, DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { PremierCellRuntime, type DoStorageAdapter } from "../../../packages/runtime/src/index.ts";
-import { TenantKeyRegistry, type TenantKeyRegistryClient } from "../../../packages/runtime/src/dr.ts";
+import { RestoreCoordinator, TenantKeyRegistry, type RestoreProvider, type TenantKeyRegistryClient } from "../../../packages/runtime/src/dr.ts";
 import { compileSource } from "../compiler/harness.ts";
 
 // Use separate on-disk SQLite files for the cell and registry. Include the schema
@@ -64,7 +64,7 @@ function fixture(t: TestContext) {
     },
   });
   return {
-    registry, runtime,
+    registry, runtime, control: control.storage,
     arm: (restoreId: string, preRestoreBootEpoch = 0) => registry.armRestoreIntent({
       cellId: "orders", tenantId: "shop", restoreId, preRestoreBootEpoch, targetTs: now - 100, bookmark: restoreId, nowMs: ++now,
     }),
@@ -82,6 +82,60 @@ function fixture(t: TestContext) {
 
 const resume = { verifyBundlePresent: () => true };
 const paused = { code: "PREMIER_E_RESTORED_PAUSED" };
+
+test("the independent coordinator recovers a lost provider reply and a failed journal commit after activation", async t => {
+  const f = fixture(t);
+  const coordinator = () => new RestoreCoordinator(f.control);
+  const before = f.runtime();
+  await before.coldBootSync();
+  before.outbox.enqueue("order", { idempotencyKey: "invoice", targetKind: "webhook", targetRef: "send", payload: {} });
+  await f.backup();
+  const deliveries: string[] = [];
+  const send = async ({ idempotencyKey }: { idempotencyKey: string }) => { deliveries.push(idempotencyKey); };
+  await before.outbox.pumpOutbox(send);
+  assert.deepEqual(deliveries, ["invoice"]);
+  const request = {
+    tenantId: "shop", cellId: "orders", restoreId: "disk", preRestoreBootEpoch: 0,
+    targetTs: 1_800_000_000_000, bookmark: "backup.sqlite",
+  };
+  let arms = 0;
+  let restored = false;
+  const provider: RestoreProvider = {
+    async status() { return restored ? "restored" : arms ? "armed" : "unarmed"; },
+    async arm() { arms++; throw new Error("arm reply lost"); },
+  };
+  await assert.rejects(coordinator().arm(request, provider), /arm reply lost/);
+  await coordinator().arm(request, provider);
+  assert.equal(arms, 1);
+  f.reopen();
+  await f.runtime().coldBootSync(); // Acknowledgement before the actual rewind.
+  await assert.rejects(coordinator().recover(f.runtime(), "disk", provider, resume), /confirmed the rewind/);
+  f.reopen(true);
+  restored = true;
+  const rt = f.runtime();
+  const review = await coordinator().recover(rt, "disk", provider, resume);
+  assert.deepEqual(review.pending.map(item => item.id), ["invoice"]);
+  await assert.rejects(rt.outbox.pumpOutbox(send), paused);
+  f.control.exec(`CREATE TRIGGER fail_receipt BEFORE UPDATE ON _premier_tkr_recovery
+    WHEN NEW.phase='resumed' BEGIN SELECT RAISE(ABORT, 'journal unavailable'); END`);
+  let snapshots = 0;
+  await assert.rejects(coordinator().recover(rt, "disk", provider, {
+    ...resume, resume: true, emitVersionPresenceSnapshot() { snapshots++; },
+    async resolveOutbox(item) { return deliveries.includes(item.id) ? "delivered" : "hold"; },
+  }), /journal unavailable/);
+  assert.equal(rt.opMode, "ACTIVE");
+  f.control.exec("DROP TRIGGER fail_receipt");
+  f.reopen();
+  const cold = f.runtime();
+  const result = await coordinator().recover(cold, "disk", provider, {
+    ...resume, resume: true, emitVersionPresenceSnapshot() { snapshots++; },
+  });
+  assert.equal(result.phase, "resumed");
+  assert.equal(snapshots, 1);
+  assert.equal(cold.restoreAudit().filter(row => row.action === "resumed").length, 1);
+  await cold.outbox.pumpOutbox(send);
+  assert.deepEqual(deliveries, ["invoice"]);
+});
 
 test("a real rewind keeps delivery quarantined across a lost acknowledgement, snapshot and key attestation", async t => {
   const f = fixture(t);
@@ -169,6 +223,8 @@ test("a real rewind keeps delivery quarantined across a lost acknowledgement, sn
   assert.ok(rt.restoreAudit().every(row => row.restoreId === "rewind-1"));
   assert.ok(!JSON.stringify(rt.restoreAudit()).includes("unsent"));
   // Rewinding the very same image must not recreate a previously valid token.
+  assert.throws(() => f.arm("rewind-2", 0), { code: "FENCING_TOKEN_STALE" });
+  assert.equal(f.registry.coldBootCheck("shop", "orders").pendingRestore, null);
   f.arm("rewind-2", 1);
   f.reopen(true);
   rt = f.runtime();
@@ -214,6 +270,33 @@ test("an old snapshot completion cannot resume a newer restore", async t => {
   }));
   assert.equal(rt.bootEpoch, 2);
   assert.equal(rt.opMode, "RESTORED_PAUSED");
+});
+
+test("a restore armed during the alarm flush keeps the old cell fenced across restart", async t => {
+  const f = fixture(t);
+  const initial = f.runtime();
+  await initial.coldBootSync();
+  initial.outbox.enqueue("order", { idempotencyKey: "charge", targetKind: "webhook", targetRef: "invoice", payload: {} });
+  await f.backup();
+  f.arm("first");
+  f.reopen(true);
+  const rt = f.runtime();
+  await rt.coldBootSync();
+  rt.reconcileRestoredOutbox("first", "charge", "retry");
+  rt.storage.flushAlarms = async () => { f.arm("second", 1); };
+  await assert.rejects(rt.resumeFromRestoredPaused(resume), { code: "FENCING_TOKEN_STALE" });
+  assert.equal(rt.opMode, "RESTORED_PAUSED");
+  assert.equal(rt.bootEpoch, 2);
+  assert.equal(f.status("charge"), "QUARANTINED_POST_RESTORE");
+  assert.ok(!rt.restoreAudit(1).some(row => row.action === "resumed"));
+  f.reopen();
+  const cold = f.runtime();
+  await cold.coldBootSync();
+  await assert.rejects(cold.alarm(), paused);
+  cold.reconcileRestoredOutbox("second", "charge", "confirmed");
+  await cold.resumeFromRestoredPaused(resume);
+  assert.equal(cold.opMode, "ACTIVE");
+  assert.equal(f.status("charge"), undefined);
 });
 
 test("a lost key attestation never activates and a newer intent survives a stale acknowledgement", async t => {

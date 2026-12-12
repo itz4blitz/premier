@@ -3162,8 +3162,6 @@ export class PremierCellRuntime {
           httpStatus: 503, retryable: true,
         });
       }
-      // Another restore may have been armed after attestation and before its reply.
-      await this.coldBootSync();
     }
 
     // Re-arm the restored schedules and retries while delivery is still paused.
@@ -3172,6 +3170,9 @@ export class PremierCellRuntime {
     this.#lastAlarmAtMs = null;
     this.#writeNextAlarm();
     await this.#flushAlarmWrites();
+    // A new restore or key rotation can race either attestation or the alarm write.
+    // Consult the independent registry after both, immediately before activation.
+    if (this.#tenantKeyRegistry) await this.coldBootSync();
     this.storage.transactionSync(() => {
       assertStillRestoredPaused();
       this.storage.run(
@@ -4277,6 +4278,7 @@ export class PremierCellRuntime {
     const running = new Set<Promise<void>>();
     /** Yielded during this alarm: due again at once, but left to the next alarm so this one ends. */
     const deferred = new Set<string>();
+    const failed = new Set<string>();
     const page = this.#interrupted(RECOVERY_BATCH_SIZE);
     const backlog = page.map(row => row.id);
     const recoveryPlans = page.length === RECOVERY_BATCH_SIZE ? this.#recoveryPlans() : null;
@@ -4288,9 +4290,10 @@ export class PremierCellRuntime {
     let crashed: unknown;
     const max = this.maxConcurrentAlarmTurns;
     const candidate = (id: string): boolean => !this.#turnQueues.has(id) && !deferred.has(id);
-    // Only as many rows as could be driven, plus the ones that will be skipped: never the whole due set.
+    // Limit executions, not fibers. A busy or deferred fan-out can otherwise
+    // fill every slot with its timers and hide unrelated due executions.
     const dueRows = (bound: number, limit: number) =>
-      this.storage.all(`SELECT t, id FROM (${DUE_SQL}) ORDER BY t, id LIMIT ?`, [bound, bound, limit + this.#turnQueues.size + deferred.size]);
+      this.storage.all(`SELECT MIN(t) AS t, id FROM (${DUE_SQL}) GROUP BY id ORDER BY t, id LIMIT ?`, [bound, bound, limit + this.#turnQueues.size + deferred.size]);
     const launch = (id: string): void => {
       driven++;
       active++;
@@ -4307,6 +4310,10 @@ export class PremierCellRuntime {
               // Defer ONLY this contended execution so smaller due executions can still run in this alarm tick.
               deferred.add(id);
             } else {
+              // Exhausting the retry budget schedules rollback immediately. Allow
+              // that turn, but bound failures even if retry bookkeeping itself broke.
+              if (failed.has(id)) deferred.add(id);
+              failed.add(id);
               console.error(`Premier alarm: execution "${id}" could not be driven`, err);
             }
           },

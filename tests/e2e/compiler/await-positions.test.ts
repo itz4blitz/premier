@@ -47,6 +47,75 @@ test("array bindings stop at the last requested element and densify sparse rest 
   `), { n: 1 });
 });
 
+test("nested array bindings and defaults advance iterators in binding order after resume", async () => {
+  await assertSameAsNative(durable(`
+    await ctx.step("start", () => 1);
+    const it = new Set([undefined, 2, 3, 4]).values();
+    const [first = it.next().value, second = first] = it;
+    const pairs = new Set([[1, 2], [3, 4]]).values();
+    const [[a, b]] = pairs;
+    return [first, second, it.next().value, a, b, pairs.next().value];
+  `), { n: 1 });
+});
+
+test("a synchronous for-of stops advancing its iterator on break after resume", async () => {
+  await assertSameAsNative(durable(`
+    await ctx.step("start", () => 1);
+    const it = new Set([1, 2, 3]).values();
+    for (const item of it) {
+      trace.push(String(item));
+      if (item === input.n) break;
+    }
+    return [trace, it.next().value];
+  `), { n: 2 });
+});
+
+test("synchronous for-of closes on early return, unwinds finally and preserves loop scope", async () => {
+  const source = `
+    function* values(trace: string[]) {
+      try { yield 1; trace.push("advanced"); yield 2; }
+      finally { trace.push("closed"); }
+    }
+  ` + durable(`
+    await ctx.step("start", () => 1);
+    const item = "outer";
+    try {
+      for (const item of values(trace)) {
+        if (item !== input.n) continue;
+        trace.push(String(item));
+        return trace;
+      }
+    } finally {
+      trace.push(item);
+    }
+    await ctx.step("done", () => 2);
+    return trace;
+  `);
+  for (const n of [1, 3]) await assertSameAsNative(source, { n });
+});
+
+test("nested defaults use lexical bindings, rest and outer slots across waits", async () => {
+  await assertSameAsNative(durable(`
+    await ctx.step("start", () => 1);
+    const [a = input.n, { value: b = a + 1, ...other }, ...tail] =
+      [undefined, { value: undefined, extra: 3 }, , 5] as any;
+    await ctx.step("done", () => 2);
+    return [a, b, other, 0 in tail, tail[1]];
+  `), { n: 10 });
+});
+
+test("an awaited default never exhausts the unused tail of an iterator", async () => {
+  await assertSameAsNative(`
+    function* source(trace: string[]) {
+      try { yield undefined; trace.push("unused"); yield 2; }
+      finally { trace.push("closed"); }
+    }
+  ` + durable(`
+    const [first = await ctx.step("default", () => 1)] = source(trace);
+    return [first, trace];
+  `), { n: 1 });
+});
+
 test("await: call arguments keep left-to-right order and run once", async () => {
   const native = await assertSameAsNative(
     durable(`

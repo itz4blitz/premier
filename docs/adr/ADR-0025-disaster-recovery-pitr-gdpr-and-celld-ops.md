@@ -22,6 +22,8 @@ Regulated enterprise adoption (**EU GDPR**, **FinTech**, **HealthTech/HIPAA**, *
 
 ### 2.1 PITR-Safe Disaster Recovery Protocol (`premier backup` / `premier restore`)
 
+Use the [restore drill](../RESTORE_DRILL.md) to exercise the runtime API locally and collect evidence on a disposable hosted cell.
+
 Premier wraps Cloudflare DO SQLite's native **30-day Point-in-Time Recovery bookmarks** (`ctx.storage.getBookmarkForTime(ts)` / `ctx.storage.onNextSessionRestoreBookmark(bookmark)`) - and S3 versioned WAL bookmarks on self-hosted `celld`: in a mandatory **3-Part PITR Safety Protocol**:
 
 1. **R2 Soft-Delete Retention Floor (`>= 31 Days`):**

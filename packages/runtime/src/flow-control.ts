@@ -976,6 +976,8 @@ export interface AcquirePermitOptions {
   cost?: number;
   queue?: {
     maxDepth: number;
+    /** Maximum waiting (not active) leases per tenant sharing this key. Apply the same policy to all callers. */
+    maxDepthPerTenant?: number;
     waitTimeout: string | number;
     callbackExecutionId?: string;
     callbackEventName?: string;
@@ -1120,17 +1122,13 @@ export class LimiterEngine {
           const oldestKey = this.#softRates.keys().next().value;
           if (oldestKey !== undefined) {
             const evicted = this.#softRates.get(oldestKey)!;
-            if (evicted.dirty) this.#flushSingleSoft(oldestKey, evicted);
+            if (evicted.dirty) this.#flushRates([[oldestKey, evicted]], now);
             this.#softRates.delete(oldestKey);
           }
         }
-        const row = this.#host.storage.get(
-          `SELECT expires_at_ms FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`,
-          [opts.key, GCRA_LEASE_ID],
-        );
         entry = {
           tenantId: opts.tenantId,
-          tatUs: row ? Number(row.expires_at_ms) : 0,
+          tatUs: this.#readTat(opts.key),
           dirty: false,
           lastFlushedMs: now,
         };
@@ -1158,11 +1156,7 @@ export class LimiterEngine {
     // durability === "exact": pure read on reject (0 writes); single PK upsert on allow (0 secondary index writes).
     let decision!: RateLimitDecision;
     this.#host.storage.transactionSync(() => {
-      const row = this.#host.storage.get(
-        `SELECT expires_at_ms FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`,
-        [opts.key, GCRA_LEASE_ID],
-      );
-      const curTatUs = row ? Number(row.expires_at_ms) : 0;
+      const curTatUs = this.#readTat(opts.key);
       const dec = evaluateGcra({ tatMs: curTatUs, nowMs: nowUs, emissionMs: emissionUs, burst, cost });
       decision = {
         allowed: dec.allowed,
@@ -1180,17 +1174,11 @@ export class LimiterEngine {
     return decision;
   }
 
-  #flushSingleSoft(key: string, entry: SoftRateEntry): void {
-    this.#host.storage.transactionSync(() => {
-      this.#host.storage.run(
-        `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)
-         VALUES (?, ?, ?, ?, 1, ?, NULL, NULL)
-         ON CONFLICT (limiter_key, lease_id) DO UPDATE SET expires_at_ms = MAX(_premier_leases.expires_at_ms, excluded.expires_at_ms)`,
-        [key, GCRA_LEASE_ID, entry.tenantId, LEASE_KIND.GCRA, entry.tatUs],
-      );
-    });
-    entry.dirty = false;
-    entry.lastFlushedMs = this.#host.clock.now();
+  #readTat(key: string): number {
+    return Number(this.#host.storage.get(
+      "SELECT expires_at_ms FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?",
+      [key, GCRA_LEASE_ID],
+    )?.expires_at_ms ?? 0);
   }
 
   /** Flush dirty `durability: "soft"` GCRA buckets from RAM to SQLite. */
@@ -1203,6 +1191,10 @@ export class LimiterEngine {
         toFlush.push([k, entry]);
       }
     }
+    return this.#flushRates(toFlush, now);
+  }
+
+  #flushRates(toFlush: [string, SoftRateEntry][], now: number): number {
     if (toFlush.length === 0) return 0;
     this.#host.storage.transactionSync(() => {
       for (const [k, entry] of toFlush) {
@@ -1212,10 +1204,13 @@ export class LimiterEngine {
            ON CONFLICT (limiter_key, lease_id) DO UPDATE SET expires_at_ms = MAX(_premier_leases.expires_at_ms, excluded.expires_at_ms)`,
           [k, GCRA_LEASE_ID, entry.tenantId, LEASE_KIND.GCRA, entry.tatUs],
         );
-        entry.dirty = false;
-        entry.lastFlushedMs = now;
       }
     });
+    // A failed write or commit rolls back every tenant in the batch.
+    for (const [, entry] of toFlush) {
+      entry.dirty = false;
+      entry.lastFlushedMs = now;
+    }
     return toFlush.length;
   }
 
@@ -1229,29 +1224,35 @@ export class LimiterEngine {
     if (leaseTtlMs < 1) throw coded("PREMIER_E_LIMITER_INVALID", `leaseTtl must be >= 1ms (got ${leaseTtlMs}ms)`);
     const weight = Math.max(1, Math.trunc(opts.weight ?? 1));
     const cost = Math.max(1, Math.trunc(opts.cost ?? 1));
+    if (!Number.isFinite(opts.weight ?? 1) || !Number.isFinite(opts.cost ?? 1) ||
+        !Number.isSafeInteger(weight) || !Number.isSafeInteger(cost)) {
+      throw coded("PREMIER_E_LIMITER_INVALID", "Permit weight and cost must fit in safe integers");
+    }
+    const tenantLimit = opts.queue?.maxDepthPerTenant;
+    if (tenantLimit !== undefined && (!Number.isSafeInteger(tenantLimit) || tenantLimit < 1)) {
+      throw coded("PREMIER_E_LIMITER_INVALID", "queue.maxDepthPerTenant must be a positive safe integer");
+    }
     const now = this.#host.clock.now();
 
     let result!: AcquirePermitResult;
-    const promoted: PromotedWaiter[] = [];
-    const timedOut: TimedOutWaiterCb[] = [];
-
+    let changed = false;
     this.#host.storage.transactionSync(() => {
-      this.#reapForKeyInTx(opts.key, now, promoted, timedOut);
-      this.#notifyPromotions(promoted);
-      this.#notifyTimeouts(timedOut);
+      const { reapedPermits, expiredWaiters } = this.#reapInTx(now, 0, opts.key);
+      changed = reapedPermits + expiredWaiters > 0;
 
-      const activeCount = Number(
-        this.#host.storage.get(
-          `SELECT COUNT(*) AS n FROM _premier_leases WHERE limiter_key = ? AND kind = ?`,
-          [opts.key, LEASE_KIND.ACTIVE],
-        )?.n ?? 0,
-      );
-      const queuedCount = Number(
-        this.#host.storage.get(
-          `SELECT COUNT(*) AS n FROM _premier_leases WHERE limiter_key = ? AND kind = ?`,
-          [opts.key, LEASE_KIND.WAITER],
-        )?.n ?? 0,
-      );
+      // Count after reaping and promoting, in the same transaction as insertion.
+      const pool = this.#host.storage.get(
+        `SELECT COUNT(CASE WHEN kind = 0 THEN 1 END) AS active,
+                COUNT(CASE WHEN kind = 1 THEN 1 END) AS queued,
+                COUNT(CASE WHEN kind = 1 AND tenant_id = ? THEN 1 END) AS tenant_queued,
+                MAX(CASE WHEN kind = 1 THEN lease_id END) AS last_waiter,
+                MAX(CASE WHEN kind IN (0, 1) AND tenant_id = ? THEN vtime END) AS tenant_clock,
+                MAX(CASE WHEN lease_id = ? THEN vtime END) AS pool_clock
+           FROM _premier_leases WHERE limiter_key = ?`,
+        [opts.tenantId, opts.tenantId, FQ_POOL_LEASE_ID, opts.key],
+      )!;
+      const activeCount = Number(pool.active);
+      const queuedCount = Number(pool.queued);
 
       if (activeCount < opts.maxConcurrent && queuedCount === 0) {
         const leaseId = makeSafeId("lease", opts.key, now, ++this.#seq);
@@ -1270,7 +1271,7 @@ export class LimiterEngine {
         return;
       }
 
-      if (queuedCount >= opts.queue.maxDepth) {
+      if (queuedCount >= opts.queue.maxDepth || (tenantLimit !== undefined && Number(pool.tenant_queued) >= tenantLimit)) {
         result = { granted: false, queued: false, reason: "queue_full" };
         return;
       }
@@ -1278,19 +1279,18 @@ export class LimiterEngine {
       const waitTimeoutMs = parseFlowDurationMs(opts.queue.waitTimeout);
       if (waitTimeoutMs < 1) throw coded("PREMIER_E_LIMITER_INVALID", `queue.waitTimeout must be >= 1ms`);
 
-      const poolRow = this.#host.storage.get(
-        `SELECT vtime FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`,
-        [opts.key, FQ_POOL_LEASE_ID],
-      );
-      const vPool = poolRow?.vtime != null ? Number(poolRow.vtime) : 0;
-      const tenantLastRow = this.#host.storage.get(
-        `SELECT MAX(vtime) AS v FROM _premier_leases WHERE limiter_key = ? AND tenant_id = ? AND kind IN (0, 1) AND vtime IS NOT NULL`,
-        [opts.key, opts.tenantId],
-      );
-      const vLast = tenantLastRow?.v != null ? Number(tenantLastRow.v) : 0;
-      const vFinish = Math.max(vPool, vLast) + cost / weight;
+      const vStart = Math.max(Number(pool.pool_clock ?? 0), Number(pool.tenant_clock ?? 0));
+      const vFinish = vStart + cost / weight;
+      if (!Number.isFinite(vFinish) || vFinish <= vStart) {
+        throw coded("PREMIER_E_LIMITER_INVALID", "Permit cost and weight cannot advance the queue clock");
+      }
 
-      const leaseId = makeSafeId("wait", opts.key, now, ++this.#seq);
+      // Equal finish times use lease_id order. A cold isolate resets #seq, so
+      // recover the last waiter's timestamp and sequence even if the clock rolled back.
+      const last = String(pool.last_waiter).split("_");
+      const lastMs = parseInt(last[1], 36) || 0;
+      if (last[2] && lastMs >= now) this.#seq = Math.max(this.#seq, parseInt(last[2], 36));
+      const leaseId = makeSafeId("wait", opts.key, Math.max(now, lastMs), ++this.#seq);
       const expiresAtMs = now + waitTimeoutMs;
       const cbRef = JSON.stringify({
         leaseTtlMs,
@@ -1306,7 +1306,7 @@ export class LimiterEngine {
       result = { granted: false, queued: true, leaseId, expiresAtMs, vtime: vFinish };
     });
 
-    if (result.granted || result.queued || promoted.length > 0 || timedOut.length > 0) this.#host.syncAlarm();
+    if (result.granted || result.queued || changed) this.#host.syncAlarm();
     return result;
   }
 
@@ -1315,19 +1315,11 @@ export class LimiterEngine {
     this.#host.assertOperational?.();
     const ttlMs = parseFlowDurationMs(leaseTtl);
     const now = this.#host.clock.now();
-    let renewed = false;
-    this.#host.storage.transactionSync(() => {
-      const row = this.#host.storage.get(
-        `SELECT expires_at_ms FROM _premier_leases WHERE limiter_key = ? AND lease_id = ? AND kind = ?`,
-        [key, leaseId, LEASE_KIND.ACTIVE],
-      );
-      if (!row || Number(row.expires_at_ms) <= now) return;
-      renewed = true;
-      this.#host.storage.run(
-        `UPDATE _premier_leases SET expires_at_ms = ? WHERE limiter_key = ? AND lease_id = ? AND kind = ?`,
-        [now + ttlMs, key, leaseId, LEASE_KIND.ACTIVE],
-      );
-    });
+    const renewed = !!this.#host.storage.get(
+      `UPDATE _premier_leases SET expires_at_ms = ?
+       WHERE limiter_key = ? AND lease_id = ? AND kind = ? AND expires_at_ms > ? RETURNING lease_id`,
+      [now + ttlMs, key, leaseId, LEASE_KIND.ACTIVE, now],
+    );
     if (renewed) this.#host.syncAlarm();
     return renewed;
   }
@@ -1341,14 +1333,12 @@ export class LimiterEngine {
     const timedOut: TimedOutWaiterCb[] = [];
     this.#host.storage.transactionSync(() => {
       const row = this.#host.storage.get(
-        `SELECT kind FROM _premier_leases WHERE limiter_key = ? AND lease_id = ? AND kind IN (0, 1)`,
+        `DELETE FROM _premier_leases WHERE limiter_key = ? AND lease_id = ? AND kind IN (0, 1) RETURNING kind`,
         [key, leaseId],
       );
       if (!row) return;
       released = true;
-      const wasActive = Number(row.kind) === LEASE_KIND.ACTIVE;
-      this.#host.storage.run(`DELETE FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`, [key, leaseId]);
-      if (wasActive) {
+      if (Number(row.kind) === LEASE_KIND.ACTIVE) {
         promoted = this.#promoteNextWaiterInTx(key, now, timedOut);
       }
       if (promoted) this.#notifyPromotions([promoted]);
@@ -1410,42 +1400,45 @@ export class LimiterEngine {
   /** Alarm Pump P2: reap expired active permits (promoting fair-queue waiters) and expire timed-out waiters. */
   reapExpiredLeases(limit = 256): { reapedPermits: number; expiredWaiters: number; promoted: PromotedWaiter[] } {
     this.#host.assertOperational?.();
-    const now = this.#host.clock.now();
+    return this.#host.storage.transactionSync(() => this.#reapInTx(this.#host.clock.now(), limit));
+  }
+
+  #reapInTx(now: number, limit: number, key?: string): { reapedPermits: number; expiredWaiters: number; promoted: PromotedWaiter[] } {
     let reapedPermits = 0;
     let expiredWaiters = 0;
     const promoted: PromotedWaiter[] = [];
     const timedOut: TimedOutWaiterCb[] = [];
 
-    this.#host.storage.transactionSync(() => {
-      const expired = this.#host.storage.all(
-        `SELECT limiter_key, lease_id, kind, callback_ref FROM _premier_leases
-          WHERE kind IN (0, 1) AND expires_at_ms <= ?
-          ORDER BY expires_at_ms ASC, limiter_key ASC, lease_id ASC
-          LIMIT ?`,
-        [now, limit],
-      );
-      const keysToPromote: string[] = [];
-      for (const row of expired) {
-        const key = String(row.limiter_key);
-        const leaseId = String(row.lease_id);
-        const kind = Number(row.kind);
-        this.#host.storage.run(`DELETE FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`, [key, leaseId]);
-        if (kind === LEASE_KIND.ACTIVE) {
-          reapedPermits++;
-          keysToPromote.push(key);
-        } else {
-          expiredWaiters++;
-          this.#collectTimeoutCallback(row.callback_ref, leaseId, timedOut);
-        }
+    const expired = key !== undefined ? this.#host.storage.all(
+      `SELECT limiter_key, lease_id, kind, callback_ref FROM _premier_leases WHERE limiter_key = ? AND kind IN (0, 1) AND expires_at_ms <= ?`,
+      [key, now],
+    ) : this.#host.storage.all(
+      `SELECT limiter_key, lease_id, kind, callback_ref FROM _premier_leases
+        WHERE kind IN (0, 1) AND expires_at_ms <= ?
+        ORDER BY expires_at_ms ASC, limiter_key ASC, lease_id ASC
+        LIMIT ?`,
+      [now, limit],
+    );
+    const keysToPromote: string[] = [];
+    for (const row of expired) {
+      const key = String(row.limiter_key);
+      const leaseId = String(row.lease_id);
+      const kind = Number(row.kind);
+      this.#host.storage.run(`DELETE FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`, [key, leaseId]);
+      if (kind === LEASE_KIND.ACTIVE) {
+        reapedPermits++;
+        keysToPromote.push(key);
+      } else {
+        expiredWaiters++;
+        this.#collectTimeoutCallback(row.callback_ref, leaseId, timedOut);
       }
-      for (const key of keysToPromote) {
-        const p = this.#promoteNextWaiterInTx(key, now, timedOut);
-        if (p) promoted.push(p);
-      }
-      this.#notifyPromotions(promoted);
-      this.#notifyTimeouts(timedOut);
-    });
-
+    }
+    for (const key of keysToPromote) {
+      const p = this.#promoteNextWaiterInTx(key, now, timedOut);
+      if (p) promoted.push(p);
+    }
+    this.#notifyPromotions(promoted);
+    this.#notifyTimeouts(timedOut);
     return { reapedPermits, expiredWaiters, promoted };
   }
 
@@ -1492,25 +1485,6 @@ export class LimiterEngine {
       if (cb.executionId && cb.eventName) out.push({ executionId: cb.executionId, eventName: cb.eventName, leaseId });
     } catch {
       // ignore malformed callback_ref
-    }
-  }
-
-  #reapForKeyInTx(key: string, now: number, promoted: PromotedWaiter[], timedOut: TimedOutWaiterCb[]): void {
-    const expired = this.#host.storage.all(
-      `SELECT lease_id, kind, callback_ref FROM _premier_leases WHERE limiter_key = ? AND kind IN (0, 1) AND expires_at_ms <= ?`,
-      [key, now],
-    );
-    let freed = 0;
-    for (const r of expired) {
-      const leaseId = String(r.lease_id);
-      this.#host.storage.run(`DELETE FROM _premier_leases WHERE limiter_key = ? AND lease_id = ?`, [key, leaseId]);
-      if (Number(r.kind) === LEASE_KIND.ACTIVE) freed++;
-      else this.#collectTimeoutCallback(r.callback_ref, leaseId, timedOut);
-    }
-    for (let i = 0; i < freed; i++) {
-      const p = this.#promoteNextWaiterInTx(key, now, timedOut);
-      if (!p) break;
-      promoted.push(p);
     }
   }
 
