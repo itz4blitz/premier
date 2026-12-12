@@ -11,6 +11,7 @@ export default defineConfig({
     name,
     entrypoint,
     domains: ["demo.premier.dev"],
+    assets: { htmlHandling: "none", notFoundHandling: "none" },
     compatibilityDate: "2026-12-08",
     compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
     exports: {

@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SuspendKind {
+    Call,
     Step,
     Query,
     QueryLive,
@@ -193,6 +194,9 @@ pub struct CfgBlock {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CfgFunction {
+    /// Present for a durable function, including a helper without arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_slots: Option<Vec<String>>,
     pub export_name: String,
     /// Whether the source declaration carried `export`.
     pub exported: bool,
@@ -634,6 +638,7 @@ pub fn build_cfg_module_with_oracle(
     // Calls that were lowered, or refused with their own diagnostic.
     let mut handled: Vec<Span> = Vec::new();
     let mut seen_durable_names: FxHashSet<String> = FxHashSet::default();
+    let helpers = premier_oxc::durable_helpers(&ret.program, scoping);
     let mut lowered_schema_count = 0usize;
     for stmt in &ret.program.body {
         let (vd_opt, exported) = match stmt {
@@ -682,6 +687,7 @@ pub fn build_cfg_module_with_oracle(
             continue;
         }
         let cx = DeclCx {
+            helpers: &helpers,
             file_path,
             oracle,
             strict_unknown: opts.strict_unknown,
@@ -712,6 +718,32 @@ pub fn build_cfg_module_with_oracle(
         }
     }
 
+    // A stored stack must be readable as a unit. Bind the root to its lexical
+    // helper table, independent of declaration order and recursion depth.
+    if !helpers.is_empty() {
+        let mut plans = module
+            .functions
+            .iter()
+            .filter_map(|f| {
+                f.argument_slots
+                    .as_ref()
+                    .map(|args| (&f.export_name, &f.durable_name, args, &f.replay_plan_hash))
+            })
+            .collect::<Vec<_>>();
+        plans.sort_unstable();
+        let plans = serde_json::to_vec(&plans).unwrap();
+        for f in module
+            .functions
+            .iter_mut()
+            .filter(|f| f.argument_slots.is_none())
+        {
+            let digest = Sha256::new()
+                .chain_update(&f.replay_plan_hash)
+                .chain_update(&plans)
+                .finalize();
+            f.replay_plan_hash = format!("rplan:{}", hex::encode(&digest[..16]));
+        }
+    }
     let mut finder = UnloweredDurableFinder {
         scoping,
         handled: &handled,
@@ -850,6 +882,7 @@ fn lower_premier_schema_calls_in_expr(
 }
 
 struct DeclCx<'s> {
+    helpers: &'s [SymbolId],
     file_path: &'s std::path::Path,
     oracle: &'s premier_analyzer::ProjectTypeOracle,
     strict_unknown: bool,
@@ -878,13 +911,8 @@ fn lower_durable_decl(
     let BindingPattern::BindingIdentifier(export_id) = &decl.id else {
         return refuse(decl.id.span(), "it must be bound to a plain identifier");
     };
-    if !matches!(&call.callee, Expression::StaticMemberExpression(m) if m.property.name == "durable")
-    {
-        return refuse(
-            call.callee.span(),
-            "`premier.durable.fn` is not supported yet",
-        );
-    }
+    let helper =
+        matches!(&call.callee, Expression::StaticMemberExpression(m) if m.property.name == "fn");
     let handler = call.arguments.iter().find_map(|arg| match arg {
         Argument::ArrowFunctionExpression(arrow) => Some((
             &arrow.params,
@@ -912,15 +940,34 @@ fn lower_durable_decl(
             "the handler must be an inline arrow function or (non-generator) function expression",
         );
     };
-    if params.rest.is_some() || params.items.len() > 2 {
+    if params.rest.is_some() || (!helper && params.items.len() > 2) {
         return refuse(params.span, "the handler takes exactly `(ctx, input)`");
     }
-    let Ok(op_ctx) = durable_ctx(call, Some(cx.scoping)) else {
+    let Ok(mut op_ctx) = durable_ctx(call, Some(cx.scoping)) else {
         return Err(Vec::new()); // destructured context parameter: Tier 1 already reported E107
     };
 
     let mut config_schema_diags = Vec::new();
-    let (durable_name, config_fields) = match extract_config(cx, call, &mut config_schema_diags) {
+    op_ctx.helpers = cx.helpers;
+    let config = if helper {
+        match call.arguments.as_slice() {
+            [
+                Argument::StringLiteral(name),
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_),
+            ] if name.value.as_str().is_some_and(|s| !s.is_empty()) => {
+                Ok((name.value.as_str().unwrap().to_owned(), vec![]))
+            }
+            _ => {
+                return refuse(
+                    call.span,
+                    "use premier.durable.fn with a literal name and an inline handler",
+                );
+            }
+        }
+    } else {
+        extract_config(cx, call, &mut config_schema_diags)
+    };
+    let (durable_name, config_fields) = match config {
         Ok(config) => config,
         Err(None) => {
             return refuse(
@@ -931,6 +978,7 @@ fn lower_durable_decl(
         Err(Some((span, why))) => return refuse(span, &why),
     };
     let mut builder = CfgBuilder::new(cx, export_id.name.as_str().to_owned(), durable_name, op_ctx);
+    builder.helper = helper;
     builder.diagnostics.extend(config_schema_diags);
     builder.non_storable = premier_analyzer::non_storable_bindings_with_oracle(
         Some(cx.file_path),
@@ -944,8 +992,13 @@ fn lower_durable_decl(
         cx.strict_unknown,
     );
     builder.check_names_and_operations(params, &body);
-    if let Some(param) = params.items.get(1) {
+    let mut arguments = Vec::new();
+    for param in params.items.iter().skip(1) {
         builder.lower_input_param(param);
+        arguments.push(builder.param_input.clone().unwrap());
+        if helper {
+            continue;
+        }
         if let BindingPattern::BindingIdentifier(id) = &param.pattern
             && let Some(symbol) = id.symbol_id.get()
         {
@@ -1000,6 +1053,10 @@ fn lower_durable_decl(
         });
     let (mut cfg, diagnostics) = builder.finish();
     cfg.exported = cx.exported;
+    if helper {
+        cfg.param_input = None;
+        cfg.argument_slots = Some(arguments);
+    }
     cfg.config_fields = config_fields;
     cfg.io_types = io_types;
     if !diagnostics.is_empty() {
@@ -1313,7 +1370,7 @@ fn durable_call_name_loose<'b>(call: &'b CallExpression<'_>, ctx: OpCtx<'_>) -> 
             };
             DURABLE_CTX_OPS.contains(&name).then_some(name)
         }
-        Expression::Identifier(id) => ctx.is_free_op(id).then_some(id.name.as_str()),
+        Expression::Identifier(_) => durable_call_name(call, ctx),
         _ => None,
     }
 }
@@ -2571,6 +2628,7 @@ fn chain_head<'e, 'x>(chain: &'e ChainExpression<'x>) -> &'e Expression<'x> {
 /// `SuspendKind` for a name from `premier_oxc::DURABLE_CTX_OPS` / `DURABLE_FREE_OPS`.
 fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
     Some(match op_name {
+        "call" => SuspendKind::Call,
         "step" | "search" => SuspendKind::Step,
         "query" => SuspendKind::Query,
         "queryLive" => SuspendKind::QueryLive,
@@ -2758,6 +2816,7 @@ fn slot_type_fingerprint(
 }
 
 struct CfgBuilder<'a> {
+    helper: bool,
     file_path: &'a std::path::Path,
     oracle: &'a premier_analyzer::ProjectTypeOracle,
     source: &'a str,
@@ -2768,6 +2827,7 @@ struct CfgBuilder<'a> {
     param_ctx: String,
     op_ctx: OpCtx<'a>,
     param_input: Option<String>,
+    input_slots: Vec<String>,
     /// The entry input and unnamed await results have no corresponding live symbol.
     stored_values: BTreeMap<String, Span>,
     input_fields: Option<FxHashSet<String>>,
@@ -2901,8 +2961,10 @@ impl<'a> CfgBuilder<'a> {
             export_name,
             durable_name,
             param_ctx: op_ctx.name.to_owned(),
+            helper: false,
             op_ctx,
             param_input: None,
+            input_slots: Vec::new(),
             stored_values: BTreeMap::new(),
             input_fields: None,
             rollback_types: BTreeMap::new(),
@@ -2963,6 +3025,7 @@ impl<'a> CfgBuilder<'a> {
             }
         };
         self.param_input = Some(slot.clone());
+        self.input_slots.push(slot.clone());
         // startExecution durably accepts the initial frame before the first turn runs.
         self.stored_values
             .insert(slot.clone(), param.pattern.span());
@@ -3349,7 +3412,14 @@ impl<'a> CfgBuilder<'a> {
                             );
                         }
                     }
-                    let base = format!("{}:{}", site.kind, site.label);
+                    let mut base = format!("{}:{}", site.kind, site.label);
+                    if self.helper {
+                        base = format!(
+                            "fn:{}:{}:{base}",
+                            self.durable_name.len(),
+                            self.durable_name
+                        );
+                    }
                     let mut id = base.clone();
                     let mut n = 1;
                     while self.compensations.iter().any(|(taken, ..)| *taken == id) {
@@ -3478,6 +3548,11 @@ impl<'a> CfgBuilder<'a> {
         let Expression::CallExpression(call) = expr.get_inner_expression() else {
             return None;
         };
+        if kind == SuspendKind::Call
+            && let Expression::Identifier(id) = &call.callee
+        {
+            return Some((kind, format!("call:{}:{}", id.name, self.current_pc)));
+        }
         let (label_arg, fallback) = if kind == SuspendKind::DurableGenerate {
             (Some(1), "ai")
         } else if kind == SuspendKind::QueryLive {
@@ -4182,10 +4257,6 @@ impl<'a> CfgBuilder<'a> {
             let replaced = self.lower_operands(&ops);
             return self.rewrite(expr, replaced);
         }
-        // `&&=`, `||=` and `??=` evaluate the right side conditionally.
-        let Some(binop) = assign.operator.to_binary_operator() else {
-            return self.refuse_await(assign.span);
-        };
         // `a op= b` reads `a` before evaluating `b`, so capture the old value ahead of any
         // suspend in `b` and write `a = old op b` afterwards.
         let rhs_effects = self.scan(&assign.right).1;
@@ -4219,6 +4290,42 @@ impl<'a> CfgBuilder<'a> {
                 expr_js: target_js.clone(),
                 used_slots: used.clone(),
             });
+        // Logical assignment also skips the write on its short-circuit path.
+        // The captured value doubles as the expression result at the join.
+        let Some(binop) = assign.operator.to_binary_operator() else {
+            let cond_js = match assign.operator.as_str() {
+                "&&=" => format!("$f.s.{old}"),
+                "||=" => format!("!$f.s.{old}"),
+                "??=" => format!("($f.s.{old} === null || $f.s.{old} === undefined)"),
+                _ => return self.refuse_await(assign.span),
+            };
+            let rhs = self.new_block();
+            let join = self.new_block();
+            self.blocks[self.current_pc].term = CfgTerminator::Branch {
+                cond_js,
+                used_slots: vec![old.clone()],
+                then_pc: rhs,
+                else_pc: join,
+            };
+            self.current_pc = rhs;
+            self.current_terminated = false;
+            let (value, reads) = self.lower_expr_to_js(&assign.right);
+            used.extend(reads);
+            self.blocks[self.current_pc]
+                .instrs
+                .push(CfgInstr::BindSlot {
+                    slot: old.clone(),
+                    expr_js: format!("({target_js} = ({value}))"),
+                    used_slots: used,
+                });
+            self.blocks[self.current_pc].term = CfgTerminator::Jump {
+                target_pc: join,
+                bump_loop: false,
+            };
+            self.current_pc = join;
+            self.current_terminated = false;
+            return (format!("$f.s.{old}"), vec![old]);
+        };
         let (rhs_js, rhs_used) = self.lower_expr_to_js(&assign.right);
         used.push(old.clone());
         used.extend(rhs_used);
@@ -5618,7 +5725,7 @@ impl<'a> CfgBuilder<'a> {
         let mut pinned_in: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
         // What can be in the frame when a block starts: only that ever needs deleting.
         let mut present_in: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); n];
-        present_in[0].extend(self.param_input.as_ref().and_then(|s| slot_to_idx.get(s)));
+        present_in[0].extend(self.input_slots.iter().filter_map(|s| slot_to_idx.get(s)));
         // A block first deletes what is in the frame and neither read again nor pinned. (The
         // entry block keeps the input; a resume block keeps the result it was resumed with.)
         let stays = |pc: usize, slot: usize, pinned: &FxHashSet<usize>| {
@@ -6013,6 +6120,7 @@ impl<'a> CfgBuilder<'a> {
             .collect();
 
         let func = CfgFunction {
+            argument_slots: None,
             export_name: self.export_name,
             exported: false,
             durable_name: self.durable_name,

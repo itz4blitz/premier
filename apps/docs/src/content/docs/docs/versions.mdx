@@ -1,9 +1,9 @@
 ---
 title: Drain workflow versions
-description: Find live references in a cell, block new starts on an old build, request a forward migration and verify archived modules.
+description: Reconcile SQLite cells, block new starts on an old build, request a forward migration and verify archived modules.
 ---
 
-Use `premier versions` to manage **one existing Premier SQLite cell**. On a hosted Durable Object, use `VersionRegistry` inside its trusted host. A cell can certify only its own references. Keep a shared archive available until all cells and restore points that might need it have cleared their retention gates.
+Use `premier versions` to manage one or more existing Premier SQLite cells. Repeat `--db` for each database available to the operator. On a hosted Durable Object, use `VersionRegistry` inside its trusted host. Keep a shared archive available until all cells and restore points that might need it have cleared their retention gates.
 
 ## Check what still uses a build
 
@@ -25,6 +25,26 @@ premier versions prune "$OLD_HASH" --db cell.sqlite
 2. Drain the old hash. SQLite refuses new starts on that hash, including after an eviction. Existing executions can finish.
 3. Optionally request a named forward migration. The CLI records the request. A trusted host maps the name to an approved lens and target build, then upgrades eligible parked frames as shown below. Without a migration, let the original build finish its work.
 4. Prune after the later of 60 seconds and twice the sync interval, with no live references. Raising the cell's sync interval also extends any shorter drain deadlines already in progress. The command exits with code 3 if a gate blocks the transition. Retirement keeps a tombstone to prevent new work from using the hash. It leaves archive files, deployment locks and application schemas intact.
+
+## Reconcile several cells
+
+Use the **same complete list of cells** for each command. The CLI only checks the files you name. It cannot discover other hosts or certify the state of an omitted database.
+
+```sh
+premier versions ls --db west.sqlite --db east.sqlite --json
+premier versions reconcile --db west.sqlite --db east.sqlite --timeout-ms 5000
+premier versions drain "$OLD_HASH" --db west.sqlite --db east.sqlite
+premier versions inspect "$OLD_HASH" --db west.sqlite --db east.sqlite --json
+premier versions prune "$OLD_HASH" --db west.sqlite --db east.sqlite
+```
+
+The JSON report lists each cell and totals the references to each bundle. A status of `incomplete` means a cell has no entry for that bundle. A status of `mixed` means the cells disagree about its lifecycle state. Check individual cells before continuing.
+
+Unlike `ls`, `reconcile` writes to SQLite. It installs missing inventory tracking, repairs stale presence flags and queues corrected reports for cells with reporting enabled. The host dispatches these reports through its outbox. Repeating reconciliation without a change leaves the sequence unchanged.
+
+A drain blocks new starts even on selected cells that have never run that version. Wait for the latest retirement deadline and check every cell for remaining references. Each update locks all selected databases and checks every gate before committing. Missing files, duplicate cell IDs, paused cells and lock timeouts stop the update. Set `--timeout-ms` to a whole number from 1 through 60000 for the lock wait budget.
+
+SQLite files have independent journals. If a commit fails after another cell committed, the CLI reports which files changed. Run `reconcile` and `inspect` on the complete set, then repeat the interrupted command.
 
 ## Register the inventory in a cell
 
@@ -52,7 +72,7 @@ Fibers and compensations inherit the execution's bundle hash. The registry pins 
 
 A schedule's `version` field counts coalesced events. Use `registry.pinSchedule(scheduleId, bundleHash)` in the same transaction that creates a version-dependent debounce or throttle row. Deleting the schedule releases its pin. Recurring schedules normally use the current build. A pin preserves the artifact for the host and does not change how the scheduler resolves a workflow name.
 
-For cross-cell reporting, set a stable `cellId` and configure the runtime outbox dispatcher to accept `registry_sync` records with target `premier:version:presence`. Pass them to `decodeVersionPresence(item)`. The first live reference and last release write a report in the same SQLite transaction. The receiving registry should persist the largest sequence for each cell and bundle, ignore duplicates and reconcile a full inventory after a restore. The local CLI does not contact other cells.
+For cross-cell reporting, set a stable `cellId` and configure the runtime outbox dispatcher to accept `registry_sync` records with target `premier:version:presence`. Pass them to `decodeVersionPresence(item)`. The first live reference and last release write a report in the same SQLite transaction. The receiving registry should persist the largest sequence for each cell and bundle, ignore duplicates and reconcile a full inventory after a restore.
 
 ## Apply a forward migration
 

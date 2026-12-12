@@ -1,6 +1,6 @@
 # ADR-0005: AST → ANF-Lite → Small CFG IR → Flat `switch ($f.$pc)` Lowering, Liveness & VLQ `pcMap`
 
-> **Partial.** The compiler lowers control flow, preserves live slots and restores pending completions through finally blocks. [Operand tests](../../tests/e2e/compiler/early-operand-order.test.ts) check evaluation order. General JavaScript lowering and nested durable call stacks remain incomplete. [Liveness and unwinding](../../tests/e2e/compiler/finally-liveness-frame.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implemented for the supported language subset.** The compiler lowers control flow, preserves live slots and restores pending completions through finally blocks. It emits [same-module durable calls](../../tests/e2e/runtime/durable-functions.test.ts) and [short-circuit assignments](../../tests/e2e/compiler/await-positions.test.ts). Optional calls with suspending arguments, suspending tagged templates and updates through an awaited key still receive a diagnostic. [Liveness and unwinding](../../tests/e2e/compiler/finally-liveness-frame.test.ts)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

@@ -1,6 +1,6 @@
 # ADR-0012: 10,000-Program Differential Fuzzing Harness, Workspace Layout & 15-Month Execution Roadmap
 
-> **Partial.** The harness exercises targeted crashes, retries, upgrades, rollback and model usage across eviction. The [differential campaign](../../scripts/fuzz-campaign.ts) covers a generated language subset. Generated programs and injected failures cover selected paths. Live cost and fleet reliability targets need independent evidence. [Deterministic fault scenarios](../../packages/testing/test/scenario.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Verification scope.** Run `pnpm test:fuzz:extended` for [10,000 generated programs](../../scripts/fuzz-differential.ts) and [2,000 negative checks](../../scripts/fuzz-negative.ts). Every group of 20 seeds includes five exception, four loop, four expression, four nested call and three liveness programs. Each runs in native JavaScript and twice in the compiled runtime, including eviction after step commits and at parked waits. Wire cases check the stored graph against initialized live bindings. [Fault scenarios](../../packages/testing/test/scenario.test.ts) inject additional failures separately. Production service levels and the full Cartesian product of faults at every instruction remain unverified.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

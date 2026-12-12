@@ -1,6 +1,6 @@
 # ADR-0014: Structured Concurrency, Durable Fiber Tree, Multi-Frame Stacks & Cancellation
 
-> **Partial.** Parallel branches persist waits and retries. Cancellation unwinds compensations. [Absolute deadlines](../../tests/e2e/runtime/scheduling-sugar.test.ts) survive branch eviction. General nested durable stacks remain open. A branch cannot call `continueAsNew`. [Structured concurrency](../../tests/e2e/runtime/adr-0014-structured-concurrency.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implementation.** [Durable functions](../../tests/e2e/runtime/durable-functions.test.ts) use a bounded caller stack inside the existing CDE slot graph. This lets a root push, return or enter a handler with one checkpoint write and preserves shared references across eviction. [Parallel branches](../../tests/e2e/runtime/adr-0014-structured-concurrency.test.ts) own separate fiber rows and independent argument snapshots. Helpers are lexical to the compiled module. An active stack stays on its pinned plan. Independent per-frame migration is still open. Only the root may call `continueAsNew`.
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

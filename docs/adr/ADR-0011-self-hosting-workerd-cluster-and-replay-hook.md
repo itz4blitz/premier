@@ -1,6 +1,6 @@
 # ADR-0011: Zero-Lock-In Self-Hosting (`premier serve` on `workerd`+`celld`) & `premier replay` v1.5 Hook
 
-> **Partial.** `premier build --target self-host` bundles a Worker and SQLite cells. `premier serve` runs that bundle on loopback with state that survives a process restart. [Replay](../../packages/cli/test/replay.test.ts) operates offline. Cluster leases, multi-node handoff and OCI orchestration remain open. [Persistent workerd process](../../packages/cli/test/host.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** `premier serve` supervises native workerd and verifies cluster readiness. workerd coordinates per-object leases through conditional writes. Generated SQLite cells advance the boot epoch and live fiber tokens when ownership moves. [Two native processes](../../packages/cli/test/host-cluster.test.ts) exercise forwarding and takeover using separate directories and a local S3-compatible test store. [Stale writer tests](../../packages/cli/test/host-fence.test.ts) cover a return to the original node. [Replay](../../packages/cli/test/replay.test.ts) operates offline. Public-cloud failover, OCI provisioning and automated remote bundle publication remain outside this evidence. [Hosting guide](../../packages/cli/HOSTING.md) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09
@@ -53,7 +53,7 @@ premier serve \
   --bundle ./dist \
   --cluster-bucket s3://premier-prod-state/acme-billing \
   --cluster-key-file /run/secrets/cluster-key \
-  --cluster-addr 0.0.0.0:7000 \
+  --cluster-addr 10.0.4.12:7000 \
   --cluster-advertise 10.0.4.12:7000 \
   --s3-endpoint https://minio.internal:9000 \
   --port 8787

@@ -1,6 +1,6 @@
 # ADR-0002: Compiler Frontend - Oxc, Custom CFG IR, Vite 8 Environment API & `napi-rs` Hook Filters
 
-> **Partial.** The Vite plugin runs the Oxc-based compiler through the CLI, tracks resolved dependencies and tests browser source maps alongside Worker and cell builds. Native Rolldown integration and automatic placement are incomplete. [Three-environment Vite build](../../packages/vite/test/build.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** [`@premierdev/vite/app`](../../packages/vite/README.md) uses Vite 8 environments and Rolldown hook filters. One native compiler session or CLI fallback handles the declared workflows. Static imports, role crossings and project locks are checked before emitting cell, optional container, Worker and browser bundles. Tests execute signed RPC through the output, check source maps for leaked cell code and resume parked work after an incompatible dev edit. Arbitrary computed imports, automatic RPC policy generation and whole-program inference for unmarked modules remain outside this plugin. [Application builds and HMR](../../packages/vite/test/app.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

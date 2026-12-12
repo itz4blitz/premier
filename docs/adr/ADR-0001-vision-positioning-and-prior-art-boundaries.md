@@ -1,6 +1,6 @@
 # ADR-0001. Premier's purpose and design boundaries
 
-> **Partial.** The compiler lowers explicit waits to resumable TypeScript. SQLite persists steps, timers, events and rollback state across eviction. Automatic placement across browser, Worker, cell and container remains open. [Checkpoint recovery](../../tests/e2e/vertical-slice/vs01-to-vs10.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The compiler lowers explicit waits to resumable TypeScript. SQLite persists steps, timers, events and rollback state across eviction. The Vite 8 application plugin checks explicit browser, Worker, cell and optional container entrypoints. It projects cell imports to workflow references outside the cell. Developers still own endpoint policies, transport selection and placement of shared helpers. [Signed request through built entries](../../packages/vite/test/app.test.ts) · [Checkpoint recovery](../../tests/e2e/vertical-slice/vs01-to-vs10.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09
@@ -37,7 +37,7 @@ Compare implementations on the same workload and failure schedule. Record the bu
 
 - Keep valid, erasable TypeScript. Reject unsupported suspension points with a source diagnostic. Never depend on serializing an arbitrary third-party stack or a DOM closure.
 - Keep database evolution explicit. A lens transforms private frame state. Shared SQLite tables need compatible migrations while two builds are live.
-- Keep the UI framework, ORM, JavaScript engine and identity provider replaceable. Add placement or hosting targets only with a tested lifecycle and failure model. Clustered self-hosting is proposed in [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md).
+- Keep the UI framework, ORM, JavaScript engine and identity provider replaceable. Add placement or hosting targets only with a tested lifecycle and failure model. See [ADR-0011](ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md) for the experimental workerd cluster target.
 
 ## 5. Consequences
 

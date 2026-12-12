@@ -154,9 +154,22 @@ test("await: a durable op as an argument of another durable op, and a returned u
   assert.deepEqual(native, { ok: true, value: 43, steps: ["inner", "outer", "tail"] });
 });
 
+test("logical assignments evaluate the reference once and suspend only on the taken branch", async () => {
+  const out = await assertSameAsNative(durable(`
+    let x = null;
+    const values = [0, 2, null];
+    let i = 0;
+    const n = x ??= await ctx.step("initial", () => 3);
+    x ||= await ctx.step("skipped", () => 4);
+    const a = values[i++] &&= await ctx.step("no", () => 5);
+    const b = values[i++] &&= await ctx.step("yes", () => 6);
+    values[i++] ||= await ctx.step("last", () => 7);
+    return [x, n, a, b, i, values];`), {n: 0}, {evict: true});
+  assert.deepEqual(out, {ok: true, value: [3,3,0,6,3,[0,6,7]], steps: ["initial","yes","last"]});
+});
+
 test("await: positions with no lowering rule are refused, never emitted", async () => {
   const refusedBodies = {
-    "logical assignment": `let v: number | null = null; v ??= await ctx.step("a", () => 1); return v;`,
     "behind an optional chain": `const o = input.n ? { f: (x: number) => x } : null; return o?.f(await ctx.step("a", () => 1));`,
     "update of an awaited key": `const c: Record<string, number> = { a: 1 }; c[await ctx.step("a", () => "a")]++; return c;`,
     "tagged template": `return String.raw\`\${await ctx.step("a", () => 1)}\`;`,

@@ -18,7 +18,14 @@ export interface UploadHandle {
   readonly bytes: number;
   readonly key: string;
 }
-type Ticket = UploadHandle & { direct: boolean; expires: number };
+type Ticket = UploadHandle & {
+  direct: boolean; expires: number; sha256?: string;
+  multipart?: { uploadId: string; count: number };
+};
+export interface StagingPut {
+  url: string;
+  headers: Record<string,string>;
+}
 type Download = UploadHandle & { etag: string; public: boolean; expires: number };
 type Actor = { tenantId: string; principalId: string };
 type Clock = { now(): number };
@@ -29,18 +36,20 @@ export interface UploadStore {
   create(key: string, stream: ReadableStream<Uint8Array>, size: number): Promise<string | null>;
   read(key: string, range?: ByteRange, etag?: string): Promise<ObjectData | null>;
   /** Conditional copy. A changed source or existing destination must not overwrite the destination. */
-  promote(from: string, to: string, etag: string): Promise<string | null>;
+  promote(from: string, to: string, etag: string, bytes?: number): Promise<string | null>;
+  completeStaging?(key: string, uploadId: string, etags: string[]): Promise<void>;
+  abortStaging?(key: string, uploadId: string): Promise<void>;
   delete(key: string): Promise<void>;
 }
 
-interface Bucket {
+export interface R2UploadBucket {
   put(key: string, body: ReadableStream<Uint8Array>, options: { onlyIf: { etagDoesNotMatch: string } }): Promise<{etag:string} | null>;
   get(key: string, options?: { range?: ByteRange; onlyIf?: { etagMatches: string } }): Promise<{ body?: ReadableStream<Uint8Array>; etag: string; size: number } | null>;
   delete(key: string): Promise<void>;
 }
 
-/** Wrap a jurisdiction-specific R2 binding. For large direct uploads, supply a server-side conditional copier. */
-export function createR2UploadStore(bucket: Bucket): UploadStore {
+/** Wrap a jurisdiction-specific R2 binding. Use createR2DirectUploads for multipart promotion. */
+export function createR2UploadStore(bucket: R2UploadBucket): UploadStore {
   const create: UploadStore["create"] = async (key, body, length) => {
     // R2 requires a known byte length for transformed streams. The input validator checks the actual length too.
     const Fixed = (globalThis as { FixedLengthStream?: new(size:number) => TransformStream<Uint8Array,Uint8Array> }).FixedLengthStream;
@@ -60,7 +69,11 @@ export function createR2UploadStore(bucket: Bucket): UploadStore {
   };
   const read: UploadStore["read"] = async (key, range, etag) => {
     const file = await bucket.get(key, { ...(range ? {range} : {}), ...(etag ? {onlyIf: {etagMatches:etag}} : {}) });
-    if (!file?.body || (etag && file.etag !== etag)) return null;
+    if (!file?.body) return null;
+    if (etag && file.etag !== etag) {
+      await file.body.cancel();
+      return null;
+    }
     return { body:file.body, etag:file.etag, size:file.size };
   };
   return {
@@ -76,7 +89,8 @@ export interface UploadServiceOptions extends UploadScope {
   runtime: PremierCellRuntime;
   policies: readonly UploadPolicy[];
   store: UploadStore;
-  presignStaging?: (grant: { key: string; bytes: number; expiresAtMs: number; sha256?: string }) => Promise<string>;
+  presignStaging?: (grant: { key: string; bytes: number; expiresAtMs: number; sha256?: string }) =>
+    Promise<string | StagingPut | { uploadId: string; parts: StagingPut[] }>;
   /** Return false to reject the object. Throw to retry after an infrastructure error. */
   scan?: (handle: UploadHandle) => Promise<boolean>;
   /** Use handle.id to deduplicate a durable workflow start or media job. */
@@ -119,7 +133,11 @@ export class UploadService {
       policy TEXT NOT NULL, filename TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL,
       state TEXT NOT NULL, etag TEXT, public INTEGER NOT NULL, due INTEGER, tries INTEGER NOT NULL DEFAULT 0,
       claim TEXT, PRIMARY KEY(scope,id)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS _premier_uploads_due ON _premier_uploads(scope,due);`);
+      CREATE INDEX IF NOT EXISTS _premier_uploads_due ON _premier_uploads(scope,due);
+      CREATE TABLE IF NOT EXISTS _premier_upload_staging (
+        scope TEXT NOT NULL, id TEXT NOT NULL, object_key TEXT NOT NULL, multipart_id TEXT,
+        due INTEGER NOT NULL, PRIMARY KEY(scope,id)) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS _premier_upload_staging_due ON _premier_upload_staging(scope,due);`);
   }
 
   #authorize(actor: Actor) {
@@ -151,16 +169,41 @@ export class UploadService {
     const expires=this.#rt.clock.now()+300_000;
     const {filename,mime,bytes}=input;
     const ticket:Ticket={id,key,name,filename,mime,bytes,direct,expires};
+    if (input.sha256) ticket.sha256=input.sha256;
     const {storage}=this.#rt;
     storage.run(`INSERT INTO _premier_uploads(scope,id,owner,object_key,policy,filename,mime,bytes,state,public,due)
       VALUES (?,?,?,?,?,?,?,?,'PENDING',?,?)`,[this.#scope,id,actor.principalId,key,name,filename,mime,bytes,policy.visibility==="public"?1:0,expires]);
     this.#rt.syncAlarm();
     await this.#rt.flushAlarms();
     this.#rt.assertOperational();
+    let directUrl: string | undefined, directHeaders: Record<string,string> | undefined;
+    let directParts: StagingPut[] | undefined;
+    if (direct) {
+      const target=staging(key);
+      const signed=await this.#opts.presignStaging!({key:target,bytes,expiresAtMs:expires,sha256:input.sha256});
+      if (typeof signed==="string") directUrl=signed;
+      else if ("parts" in signed) {
+        if (!this.#opts.store.completeStaging || !this.#opts.store.abortStaging || !signed.uploadId ||
+            signed.parts.length<1 || signed.parts.length>1024 || signed.parts.some(part=>new URL(part.url).protocol!=="https:")) {
+          throw new Error("Invalid multipart staging plan");
+        }
+        ticket.multipart={uploadId:signed.uploadId,count:signed.parts.length};
+        directParts=signed.parts;
+      } else {
+        directUrl=signed.url;
+        directHeaders=signed.headers;
+      }
+      if (!directParts && (!directUrl || new URL(directUrl).protocol!=="https:")) throw new Error("Invalid staging URL");
+      // An unexpired signed PUT can recreate staging after successful promotion.
+      // Reap it even if the active upload has already been removed.
+      this.#rt.assertOperational();
+      storage.run(`INSERT INTO _premier_upload_staging(scope,id,object_key,multipart_id,due)
+        VALUES(?,?,?,?,?)`,[this.#scope,id,target,ticket.multipart?.uploadId ?? null,expires]);
+      this.#rt.syncAlarm();
+      await this.#rt.flushAlarms();
+    }
     const ref=await sealRef(ticket,{keyRing:this.#opts.keyRing,aad:aad(this.#opts,"upload"),expiresAtMs:expires});
-    const directUrl=direct ? await this.#opts.presignStaging!({key:staging(key),bytes,expiresAtMs:expires,sha256:input.sha256}) : undefined;
-    if (direct && (!directUrl || new URL(directUrl).protocol!=="https:")) throw new Error("Invalid staging URL");
-    return {id,expiresAtMs:expires,path:"/__premier/upload/"+ref.token,directUrl};
+    return {id,expiresAtMs:expires,path:"/__premier/upload/"+ref.token,directUrl,directHeaders,directParts};
   }
 
   /** Only the trusted edge may reserve a write. Never forward its lease to a caller. */
@@ -201,6 +244,7 @@ export class UploadService {
     }
     const state=policy.quarantine ? "QUARANTINED":"ACTIVE";
     const due=policy.quarantine || this.#opts.onComplete ? this.#rt.clock.now():null;
+    if (ticket.multipart) this.#rt.storage.run("UPDATE _premier_upload_staging SET multipart_id=NULL WHERE scope=? AND id=?",[this.#scope,ticket.id]);
     this.#rt.storage.run("UPDATE _premier_uploads SET state=?,etag=?,due=?,claim=NULL WHERE scope=? AND id=? AND state='PENDING'",
       [state,etag,due,this.#scope,ticket.id]);
     this.#rt.syncAlarm();
@@ -227,13 +271,36 @@ export class UploadService {
   }
 
   nextDueMs() {
-    const t=this.#rt.storage.get("SELECT MIN(due) AS t FROM _premier_uploads WHERE scope=?",[this.#scope])?.t;
+    const t=this.#rt.storage.get(`SELECT MIN(due) AS t FROM (
+      SELECT MIN(due) AS due FROM _premier_uploads WHERE scope=?
+      UNION ALL SELECT MIN(due) AS due FROM _premier_upload_staging WHERE scope=?
+    )`,[this.#scope,this.#scope])?.t;
     return t==null ? null : Number(t);
   }
   async pump() {
+    const {storage,clock}=this.#rt;
+    const stages=storage.all("SELECT * FROM _premier_upload_staging WHERE scope=? AND due<=? ORDER BY due,id LIMIT 16",[this.#scope,clock.now()]);
+    for (const row of stages) {
+      this.#rt.assertOperational();
+      const params=[this.#scope,row.id];
+      const key=String(row.object_key);
+      storage.run("UPDATE _premier_upload_staging SET due=? WHERE scope=? AND id=?",[clock.now()+60_000,...params]);
+      try {
+        if (row.multipart_id) {
+          if (!this.#opts.store.abortStaging) continue;
+          await this.#opts.store.abortStaging(key,String(row.multipart_id));
+          storage.run("UPDATE _premier_upload_staging SET multipart_id=NULL WHERE scope=? AND id=?",params);
+        }
+        await this.#opts.store.delete(key);
+        storage.run("DELETE FROM _premier_upload_staging WHERE scope=? AND id=?",params);
+      } catch {
+        // Retry at the reserved deadline without dropping the cleanup record.
+      }
+    }
+    if (stages.length && this.#rt.isOperational()) this.#rt.syncAlarm();
     const rows=this.#rt.storage.all("SELECT id FROM _premier_uploads WHERE scope=? AND due<=? ORDER BY due,id LIMIT 16",[this.#scope,this.#rt.clock.now()]);
     for (const {id} of rows) await this.#process(String(id));
-    return rows.length;
+    return rows.length+stages.length;
   }
 
   async #process(id:string) {
@@ -283,6 +350,48 @@ export class UploadService {
 class IngestError extends Error {
   readonly status: number;
   constructor(status:number) { super("Upload rejected"); this.status=status; }
+}
+
+async function partEtags(req: Request, count: number): Promise<string[]> {
+  if (!req.body) throw new IngestError(400);
+  const reader=req.body.getReader();
+  const decoder=new TextDecoder();
+  let json="", size=0;
+  for (;;) {
+    const chunk=await reader.read();
+    if (chunk.done) break;
+    size+=chunk.value.length;
+    if (size>count*280+256) {
+      await reader.cancel();
+      throw new IngestError(413);
+    }
+    json+=decoder.decode(chunk.value,{stream:true});
+  }
+  try {
+    const {etags}=JSON.parse(json+decoder.decode());
+    if (!Array.isArray(etags) || etags.length!==count) throw new IngestError(400);
+    return etags.map((etag:unknown)=>{
+      if (typeof etag!=="string" || !/^(?:"[A-Za-z0-9_+=/-]{1,256}"|[A-Za-z0-9_+=/-]{1,256})$/.test(etag)) throw new IngestError(400);
+      return etag.replaceAll('"',"");
+    });
+  } catch {
+    throw new IngestError(400);
+  }
+}
+
+// Pinned reads also cover multipart staging, where the provider's checksum
+// may describe the part digests rather than SHA-256 of the original bytes.
+async function verifyDigest(store: UploadStore, key: string, etag: string, expected: string) {
+  const DigestStream=(crypto as Crypto & {
+    DigestStream?: new(name:string) => WritableStream<Uint8Array> & { digest:Promise<ArrayBuffer> };
+  }).DigestStream;
+  if (!DigestStream) throw new Error("A Worker DigestStream is required for SHA-256 verification");
+  const file=await store.read(key,undefined,etag);
+  if (!file) throw new IngestError(412);
+  const hash=new DigestStream("SHA-256");
+  const [digest]=await Promise.all([hash.digest,file.body.pipeTo(hash)]);
+  const actual=[...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,"0")).join("");
+  if (actual!==expected) throw new IngestError(412);
 }
 function matches(bytes: Uint8Array, mime:string) {
   const ascii=(n:number,count:number)=>String.fromCharCode(...bytes.subarray(n,n+count));
@@ -399,14 +508,22 @@ export function createUploadHandler(opts: UploadScope & {
       let etag:string|null;
       if (grant.direct) {
         const from=staging(key);
-        const obj=await opts.store.read(from,{offset:0,length:Math.min(grant.bytes,4096)});
+        const range={offset:0,length:Math.min(grant.bytes,4096)};
+        let obj=await opts.store.read(from,range);
+        if (!obj && grant.multipart) {
+          if (!opts.store.completeStaging) return reject(503);
+          const etags=await partEtags(req,grant.multipart.count);
+          await opts.store.completeStaging(from,grant.multipart.uploadId,etags);
+          obj=await opts.store.read(from,range);
+        }
         if (!obj) return reject(404);
         if (obj.size!==grant.bytes) {
           await obj.body.cancel();
           return reject(413);
         }
         await validate(obj.body,grant,true);
-        etag=await opts.store.promote(from,key,obj.etag);
+        if (grant.sha256) await verifyDigest(opts.store,from,obj.etag,grant.sha256);
+        etag=await opts.store.promote(from,key,obj.etag,grant.bytes);
       } else {
         const declared=req.headers.get("content-length");
         if (!req.body || (declared!==null && Number(declared)!==grant.bytes)) return reject(400);
@@ -416,8 +533,13 @@ export function createUploadHandler(opts: UploadScope & {
       const created=!!etag;
       if (!etag) {
         const existing=await opts.store.read(key,{offset:0,length:Math.min(4096,grant.bytes)});
-        if (!existing || existing.size!==grant.bytes) return reject(412);
+        if (!existing) return reject(412);
+        if (existing.size!==grant.bytes) {
+          await existing.body.cancel();
+          return reject(412);
+        }
         await validate(existing.body,grant,true);
+        if (grant.sha256) await verifyDigest(opts.store,key,existing.etag,grant.sha256);
         etag=existing.etag;
       }
       if (grant.expires<=now()) return reject(403);

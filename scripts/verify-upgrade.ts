@@ -97,7 +97,7 @@ async function verifyWorkerUpgrade(dir: string, version: string) {
   }
 }
 
-const previousReleases = ["0.1.0", "0.1.1"];
+const previousReleases = ["0.1.0", "0.1.1", "0.1.2"];
 const versions = process.argv.length > 2 ? process.argv.slice(2) : previousReleases;
 const packages = ["cli", "core", "runtime", "testing"];
 for (const version of versions) {
@@ -164,7 +164,13 @@ for (const version of versions) {
           assert.deepEqual(done.result, { order: id, receipt: "receipt" });
           assert.deepEqual(calls, scenario === "interrupted" ? ["hold", "hold", "capture"] : ["hold", "capture"]);
         }
-        assert.ok(keys.every(key => key.includes(id)), "legacy provider key format must survive the upgrade");
+        if (version === "0.1.2") {
+          for (const [i, key] of keys.entries()) {
+            assert.match(key, calls[i] === "release" ? /^comp:v2:[a-f0-9]{64}$/ : /^idem:v2:[a-f0-9]{64}$/);
+          }
+        } else {
+          assert.ok(keys.every(key => key.includes(id)), "legacy provider key format must survive the upgrade");
+        }
         assert.equal(new Set(keys).size, scenario === "missing" ? 1 : 2);
         console.log(version, scenario, done.status, calls.join(", "));
       } finally {

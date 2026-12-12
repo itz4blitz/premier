@@ -141,6 +141,7 @@ jobs:
           node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
           pnpm --filter @premierdev/demo test
           node scripts/fuzz-differential.ts
+          node scripts/fuzz-negative.ts
           node spec-simulations/run_all.ts
           pnpm --filter @premierdev/docs test
           pnpm --filter @premierdev/docs build
@@ -162,7 +163,7 @@ jobs:
         with:
           pattern: compiler-*
           path: artifacts
-      - name: Stage both tools for each architecture
+      - name: Stage the compiler, language server and Node-API addon for each architecture
         run: |
           for dir in artifacts/compiler-*/; do
             target=$(basename "$dir")
@@ -172,13 +173,14 @@ jobs:
             if [[ "$target" == win32-* ]]; then ext=".exe"; fi
             if [[ "$target" == win32-arm64 ]]; then dest="packages/compiler-binaries/win32-x64/arm64"; fi
             mkdir -p "$dest"
+            install -m 755 "${dir}premier-native.node" "$dest/premier-native.node"
             for name in premier-compile premier-lsp; do
               install -m 755 "$dir$name$ext" "$dest/$name$ext"
             done
           done
       - name: Pack, install from the tarballs, scaffold, compile and test
         run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"
-      - name: Compare all twelve packaged executables byte for byte
+      - name: Compare all twelve packaged executables and six native addons byte for byte
         run: |
           test "$(ls tarballs/*.tgz | wc -l)" -eq 14
           for target in linux-{x64,arm64} darwin-{x64,arm64} win32-{x64,arm64}; do
@@ -187,6 +189,7 @@ jobs:
             ext=""
             if [[ "$target" == win32-* ]]; then ext=".exe"; fi
             if [[ "$target" == win32-arm64 ]]; then file=tarballs/compiler-win32-x64.tgz; prefix=package/arm64; fi
+            tar -xzOf "$file" "$prefix/premier-native.node" | cmp - "artifacts/compiler-$target/premier-native.node"
             for name in premier-compile premier-lsp; do
               tar -xzOf "$file" "$prefix/$name$ext" | cmp - "artifacts/compiler-$target/$name$ext"
             done

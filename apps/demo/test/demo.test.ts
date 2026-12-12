@@ -49,7 +49,7 @@ async function createDemoMiniflare(): Promise<Miniflare> {
 
 // Run the served script with controllable network replies and clocks. A write to
 // appBody.innerHTML discards the focused input, even if the markup is identical.
-async function openDemoPage(html: string, run: Record<string, any>) {
+async function openDemoPage(html: string, run: Record<string, any>, editedSource?: string) {
   class Element extends EventTarget {
     disabled = false;
     value = "";
@@ -58,7 +58,7 @@ async function openDemoPage(html: string, run: Record<string, any>) {
     markup = "";
     style = {};
     textContent = "";
-    classList = { toggle() {} };
+    classList = { toggle() {}, remove() {} };
     set innerHTML(value: string) { this.markup = value; this.writes++; }
   }
   const elements = new Map<string, Element>();
@@ -68,9 +68,11 @@ async function openDemoPage(html: string, run: Record<string, any>) {
   };
   const modes = ["retry", "fanout"].map(mode => Object.assign(new Element(), { dataset: { mode } }));
   const timers = new Set<() => void | Promise<void>>();
+  const timeouts = new Set<() => void>();
+  const compiledSources: string[] = [];
   const network = {
     starts: 0,
-    lastAmount: 0,
+    lastStart: null as Record<string, unknown> | null,
     inspect: Promise.resolve(run),
     start: Promise.resolve(run),
     event: Promise.resolve(run),
@@ -79,6 +81,13 @@ async function openDemoPage(html: string, run: Record<string, any>) {
   runInNewContext(script, {
     location: new URL("https://demo.premier.dev/?s=test&run=" + run.executionId),
     history: { replaceState() {} }, sessionStorage: { setItem() {} }, URLSearchParams, performance,
+    localStorage: { getItem: (key: string) => key === "pm_edit_approval" ? editedSource ?? null : null },
+    TextEncoder,
+    Worker: class {
+      postMessage(request: { source: string }) { compiledSources.push(request.source); }
+    },
+    setTimeout(fn: () => void) { timeouts.add(fn); return fn; },
+    clearTimeout(fn: () => void) { timeouts.delete(fn); },
     document: {
       getElementById: byId, querySelectorAll: (s: string) => s === ".seg-btn" ? modes : [],
       createElement: () => new Element(), head: { appendChild() {} },
@@ -89,14 +98,14 @@ async function openDemoPage(html: string, run: Record<string, any>) {
       const name = url.split("?")[0].slice(5);
       if (name === "start") {
         network.starts++;
-        network.lastAmount = JSON.parse(String(options?.body)).amountCents;
+        network.lastStart = JSON.parse(String(options?.body));
       }
       const result = name === "executions" ? { executions: [] } : await network[name as "start" | "inspect" | "event"];
       return { ok: !result.error, status: result.error ? 404 : 200, json: () => result };
     },
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { body: byId("appBody"), byId, modes, network, timers };
+  return { body: byId("appBody"), byId, modes, network, timers, timeouts, compiledSources };
 }
 
 test("demo controls stay attached during waits and follow the selected execution", async (t) => {
@@ -137,12 +146,18 @@ test("demo controls stay attached during waits and follow the selected execution
     assert.match(page.body.markup, /Refund captured/);
   });
 
-  await t.test("New Run sends the typed amount, including cents", async () => {
-    const page = await openDemoPage(html, approval);
+  await t.test("edited source stays in the compiler Worker and New Run sends only the typed refund and session", async () => {
+    const edit = "const localOnly = 'private edit';";
+    const page = await openDemoPage(html, approval, edit);
+    // Fire the editor debounce, leaving the compiler response outstanding.
+    for (const fn of [...page.timeouts]) fn();
+    assert.deepEqual(page.compiledSources, [edit]);
+    assert.equal(page.network.starts, 0);
     page.byId("amtInput").value = "15.08";
     page.byId("btnNewRun").dispatchEvent(new Event("click"));
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(page.network.lastAmount, 1508);
+    assert.equal(page.network.starts, 1);
+    assert.deepEqual(page.network.lastStart, { kind: "approval", amountCents: 1508, sessionId: "test" });
   });
 
   await t.test("a second click during start cannot relabel a retry as a quote", async () => {

@@ -15,7 +15,9 @@ pub use diff::{
     DiffOptions, EvolutionClass, LockDiffDiagnostic, LockDiffReport, SymbolDiffEntry,
     diff_lockfiles,
 };
-pub use lock_gen::{GeneratedLockfile, LockSourceFile, generate_lockfile};
+pub use lock_gen::{
+    GeneratedLockfile, LockSourceFile, generate_lockfile, generate_lockfile_with_oracle,
+};
 pub use stir::{
     BrandedType, BuiltinType, CanonicalF64, CanonicalStirResult, FunctionSig, KindViolation,
     LiteralValue, ObjectShape, ParamSpec, PoisonReason, PrimitiveKind, PropSpec, StirHash,
@@ -28,6 +30,8 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Error)]
 pub enum LockError {
+    #[error("type resolution failed: {0}")]
+    TypeOracle(String),
     #[error("invalid types.lock JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("missing top-level `integrity` string")]

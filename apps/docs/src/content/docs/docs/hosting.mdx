@@ -25,4 +25,22 @@ The build uses the project's esbuild and workerd toolchain. The starter supplies
 - Send public traffic through a TLS terminator with authentication, body limits and rate limits. The wrapper strips caller-supplied proxy and Cloudflare identity headers. Use signed RPC and an explicit identity provider.
 - Keep data on persistent storage, monitor the process and alarms, and rehearse restore on a separate machine. Never run independent writers against the same directory. Configure external storage and egress for the environment. This command does not provision Cloudflare resources or containers.
 
-The experimental workerd cluster options require `--cluster-bucket`, `--cluster-key-file`, `--cluster-addr` and `--cluster-advertise` together. Both addresses must use private IPv4 or loopback and an explicit port. Only use an encrypted private network for peer traffic. The bucket, credentials, key distribution, failover and backup drills belong to the operator. The release tests exercise single-host persistence. They do not establish multi-node availability.
+## Run a workerd cluster
+
+Cluster support is experimental. Check `workerd serve --help` for `--cluster-addr`, `--cluster-advertise` and `--control-fd`. Use an encrypted private network for peer traffic. Both cluster addresses require private or loopback IPv4 and an explicit port. Keep the peer listener private.
+
+Give each node its own local data directory and address. Share the verified build, a private key file containing at least 32 random bytes and a dedicated bucket prefix that supports conditional writes.
+
+```sh
+npx premier serve --data-dir /var/lib/premier/node-a \
+  --cluster-bucket s3://billing-state/prod \
+  --cluster-key-file /run/secrets/cluster-key \
+  --cluster-addr 10.0.0.4:7000 --cluster-advertise 10.0.0.4:7000 \
+  --binding PREMIER_RPC_KEY --binding STRIPE_KEY
+```
+
+Set the AWS credentials in the host environment. An S3-compatible service can use `--s3-endpoint` with a bare HTTPS origin. A `gs://` bucket uses `GOOGLE_APPLICATION_CREDENTIALS`. The host checks the peer's `GET /ready` response before reporting readiness. workerd coordinates ownership of each cell in the bucket. When the owner changes, Premier advances the persisted boot epoch and invalidates stale fiber callbacks.
+
+Start a replacement node and verify its readiness and an authenticated read before shifting traffic. On Unix, send the old process one SIGTERM and give it time to hand off its cells. Abrupt termination, including Windows process termination, can interrupt requests until the lease expires. Repeat mutations only with their original idempotency keys.
+
+The integration test runs two workerd processes with separate data directories and a local conditional object store. Rehearse recovery against your provider and measure the downtime before relying on this in production.

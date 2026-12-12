@@ -151,6 +151,7 @@ export interface WorkflowHandle {
 /** Runtime options a test passes through unchanged, so the harness runs with the same spillover and lifecycle settings as production. */
 type PassThroughOptions = Pick<
   PremierCellRuntimeOptions,
+  | "strictPurity"
   | "blobStore"
   | "spilloverThresholdBytes"
   | "maxSpilloverBytes"

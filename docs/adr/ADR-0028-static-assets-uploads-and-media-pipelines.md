@@ -1,6 +1,8 @@
 # ADR-0028: Edge Static Assets, Full-Stack Routing, Durable File Uploads & Media Pipelines (`premier.upload`)
 
-> **Partial.** The [router](../../packages/runtime/test/router.test.ts) keeps API routes ahead of public assets. Uploads support streaming proxy writes, staged direct grants, immutable promotion, quarantine, signed range reads and cleanup. Hosts supply staging signatures, large-object copy support, scanning and media processing. [Upload lifecycle](../../packages/runtime/test/uploads.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implementation in 0.1.3.** The [router](../../packages/runtime/test/router.test.ts) keeps API routes ahead of public assets. The [upload service](../../packages/runtime/test/uploads.test.ts) tracks pending writes, quarantine, active files and cleanup. The [R2 adapter](../../packages/runtime/src/uploads-r2.ts) signs five-minute staging PUTs and multipart plans, streams ETag-pinned reads, and publishes immutable objects with a destination precondition. The edge can verify a supplied SHA-256 through Worker DigestStream. A staging cleanup record survives successful promotion and user deletion until the signed URLs expire. Hosts still provision credentials, CORS, lifecycle rules, scanning and media processing.
+>
+> **Provider-specific decision.** [R2's S3 compatibility table](https://developers.cloudflare.com/r2/api/s3/api/) lists source If-Match as unsupported for UploadPartCopy. The adapter therefore reads each range with the verified ETag and sends the stream to the multipart writer. It signs `If-None-Match: *` on the final CompleteMultipartUpload request. [Local tests](../../packages/runtime/test/uploads-r2.test.ts) exercise the R2 binding and check signed requests. A real S3 endpoint and bucket lifecycle rules require deployment-specific verification.
 
 - **Status:** Accepted
 - **Date:** 2026-12-09

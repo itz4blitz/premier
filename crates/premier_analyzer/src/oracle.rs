@@ -1112,6 +1112,7 @@ type GenericInstCache = HashMap<(PathBuf, String, Vec<PremierTypeId>), PremierTy
 
 struct OracleInner {
     mode: OracleMode,
+    semantic: Option<CorsaIpcOracle>,
     overlays: HashMap<PathBuf, String>,
     arena: TypeIrArena,
     modules: HashMap<PathBuf, ParsedModuleInfo>,
@@ -1133,6 +1134,7 @@ impl ProjectTypeOracle {
             snapshot_id: AtomicU64::new(1),
             inner: Mutex::new(OracleInner {
                 mode,
+                semantic: None,
                 overlays: HashMap::new(),
                 arena: TypeIrArena::new(),
                 modules: HashMap::new(),
@@ -1145,6 +1147,42 @@ impl ProjectTypeOracle {
 
     pub fn mode(&self) -> OracleMode {
         self.inner.lock().unwrap().mode
+    }
+
+    /// Disk-backed command-line builds may opt in to the project's native TypeScript checker.
+    /// Editor overlays and WebAssembly deliberately remain independent of child processes.
+    pub fn for_compiler() -> Self {
+        let mut oracle = Self::new(OracleMode::Strict);
+        if std::env::var_os("PREMIER_TSGO_PROJECT").is_some() {
+            oracle.inner.get_mut().unwrap().semantic = Some(CorsaIpcOracle::from_env());
+        }
+        oracle
+    }
+
+    /// Resolve an imported binding through TypeScript aliases and re-export barrels.
+    pub fn semantic_import(
+        &self,
+        file: &Path,
+        span: Span,
+    ) -> Result<Option<SymbolDecl>, OracleError> {
+        let inner = self.inner.lock().unwrap();
+        match inner.semantic.as_ref() {
+            Some(semantic) => semantic.symbol_decl(file, span),
+            None => Ok(None),
+        }
+    }
+
+    /// Surface errors even for queries made by speculative or best-effort analysis passes.
+    pub fn semantic_diagnostics(&self, file: &Path) -> Result<Vec<serde_json::Value>, OracleError> {
+        let inner = self.inner.lock().unwrap();
+        let Some(oracle) = &inner.semantic else {
+            return Ok(Vec::new());
+        };
+        let response = oracle.send_request("diagnostics", serde_json::json!({"file": file}))?;
+        response[3]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| OracleError::IpcError("missing diagnostics".into()))
     }
 
     /// Update or insert an in-memory file buffer (e.g. unsaved LSP editor document or test VFS).
@@ -1415,24 +1453,39 @@ impl TypeOracle for ProjectTypeOracle {
         let mut inner = self.inner.lock().unwrap();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
-        if let Some(m) = inner.modules.get(&key) {
+        let inferred = if let Some(m) = inner.modules.get(&key) {
             if let Some(&tid) = m.span_types.get(&(span.start, span.end)) {
-                return Ok(tid);
+                Some(tid)
+            } else {
+                // Fallback: tightest enclosing span within 4 bytes (handles parenthesized/TS-as wrappers)
+                m.span_types
+                    .iter()
+                    .filter(|((s, e), _)| {
+                        *s <= span.start
+                            && *e >= span.end
+                            && (*e - *s) <= (span.end - span.start) + 4
+                    })
+                    .min_by_key(|((s, e), _)| *e - *s)
+                    .map(|(_, tid)| *tid)
             }
-            // Fallback: tightest enclosing span within 4 bytes (handles parenthesized/TS-as wrappers)
-            if let Some(&tid) = m
-                .span_types
-                .iter()
-                .filter(|((s, e), _)| {
-                    *s <= span.start && *e >= span.end && (*e - *s) <= (span.end - span.start) + 4
-                })
-                .min_by_key(|((s, e), _)| *e - *s)
-                .map(|(_, tid)| tid)
-            {
-                return Ok(tid);
-            }
+        } else {
+            None
+        };
+        if let Some(tid) = inferred
+            && !matches!(
+                inner.arena.get(tid),
+                PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_))
+            )
+        {
+            return Ok(tid);
         }
-        Ok(inner.arena.unknown_wire("unresolved-span"))
+        // Preserve resolved structural graphs and Premier-specific brands. Query TypeScript
+        // for unresolved boundary expressions (including imported overloads and mapped types).
+        if let Some(semantic) = &inner.semantic {
+            let kind = semantic.type_string(file, span)?;
+            return Ok(normalize_tsgo_type_string(&kind, &mut inner.arena));
+        }
+        Ok(inferred.unwrap_or_else(|| inner.arena.unknown_wire("unresolved-span")))
     }
 
     fn symbol_decl(&self, file: &Path, span: Span) -> Result<Option<SymbolDecl>, OracleError> {
@@ -1509,6 +1562,21 @@ fn append_ext(p: &Path, ext: &str) -> PathBuf {
 }
 
 fn resolve_relative_module(inner: &OracleInner, from_file: &Path, spec: &str) -> Option<PathBuf> {
+    if let Some(semantic) = &inner.semantic
+        && !spec.starts_with("@premierdev/")
+    {
+        // TS handles paths, package exports, declaration subpaths and project references.
+        // Preserve explicit Premier brands below instead of traversing the runtime itself.
+        if let Ok(frame) = semantic.send_request(
+            "resolveModule",
+            serde_json::json!({
+                "file": from_file, "specifier": spec
+            }),
+        ) && let Some(target) = frame[3].as_str()
+        {
+            return Some(normalize_path(Path::new(target)));
+        }
+    }
     if !spec.starts_with('.') {
         return None;
     }
@@ -5074,13 +5142,13 @@ struct CorsaSession {
     next_id: u64,
 }
 
-/// Escape-hatch `TypeOracle` backed by an external Microsoft TypeScript 7 (`tsgo --api`) process
-/// over persistent line-framed JSON-RPC / Corsa IPC stdio (`ADR-0003 §2.2`).
-/// Honestly fails with `OracleError::BackendUnavailable` if the binary is missing.
+/// Microsoft TypeScript 7's synchronous Node client handles the native MessagePack protocol.
+/// A persistent adapter returns normalized queries to Rust against one project snapshot.
 pub struct CorsaIpcOracle {
     binary: PathBuf,
     session: Mutex<Option<CorsaSession>>,
     arena: Mutex<TypeIrArena>,
+    failure: Mutex<Option<OracleError>>,
 }
 
 impl CorsaIpcOracle {
@@ -5089,12 +5157,12 @@ impl CorsaIpcOracle {
             binary: binary.into(),
             session: Mutex::new(None),
             arena: Mutex::new(TypeIrArena::new()),
+            failure: Mutex::new(None),
         }
     }
 
     pub fn from_env() -> Self {
-        let bin = std::env::var("PREMIER_TSGO_BIN").unwrap_or_else(|_| "tsgo".to_owned());
-        Self::new(bin)
+        Self::new(std::env::var_os("PREMIER_TSGO_BIN").unwrap_or_default())
     }
 
     fn send_request(
@@ -5102,18 +5170,46 @@ impl CorsaIpcOracle {
         method: &str,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, OracleError> {
+        let mut failure = self.failure.lock().unwrap();
+        if let Some(error) = failure.as_ref() {
+            return Err(error.clone());
+        }
+        let result = self.exchange(method, payload);
+        if let Err(error) = &result {
+            *failure = Some(error.clone());
+        }
+        result
+    }
+
+    fn exchange(
+        &self,
+        method: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, OracleError> {
         let mut guard = self.session.lock().unwrap();
         if guard.is_none() {
-            let mut child = Command::new(&self.binary)
-                .arg("--api")
+            let config = std::env::var_os("PREMIER_TSGO_PROJECT").ok_or_else(|| {
+                OracleError::BackendUnavailable("missing TypeScript project".into())
+            })?;
+            let script = std::env::var_os("PREMIER_TSGO_SCRIPT").ok_or_else(|| {
+                OracleError::BackendUnavailable("missing Premier TypeScript adapter".into())
+            })?;
+            let mut command = Command::new(
+                std::env::var_os("PREMIER_TSGO_NODE").unwrap_or_else(|| "node".into()),
+            );
+            if !self.binary.as_os_str().is_empty() {
+                command.env("PREMIER_TSGO_BIN", &self.binary);
+            }
+            let mut child = command
+                .arg(script)
+                .arg(config)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
                 .map_err(|e| {
                     OracleError::BackendUnavailable(format!(
-                        "failed to spawn `{}` --api: {e}",
-                        self.binary.display()
+                        "failed to spawn the Premier TypeScript adapter: {e}"
                     ))
                 })?;
             let stdin = child
@@ -5134,7 +5230,7 @@ impl CorsaIpcOracle {
         let sess = guard.as_mut().unwrap();
         let req_id = sess.next_id;
         sess.next_id += 1;
-        // Corsa tuple wire framing: [type=0 (request), id, method, payload]
+        // Private adapter frame: [request, id, method, payload].
         let frame = serde_json::json!([0, req_id, method, payload]);
         let mut line =
             serde_json::to_string(&frame).map_err(|e| OracleError::IpcError(e.to_string()))?;
@@ -5207,7 +5303,25 @@ impl CorsaIpcOracle {
                 "tsgo --api error response: {msg}"
             )));
         }
+        if resp_type != Some(1) || val[2].as_str() != Some(method) {
+            return Err(OracleError::IpcError(
+                "unexpected TypeScript adapter response".into(),
+            ));
+        }
         Ok(val)
+    }
+
+    fn type_string(&self, file: &Path, span: Span) -> Result<String, OracleError> {
+        let response = self.send_request(
+            "getTypeAtPosition",
+            serde_json::json!({
+                "file": file, "start": span.start, "end": span.end
+            }),
+        )?;
+        response[3]["typeString"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| OracleError::IpcError("missing typeString".into()))
     }
 }
 
@@ -5215,7 +5329,8 @@ impl Drop for CorsaIpcOracle {
     fn drop(&mut self) {
         let mut guard = self.session.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut sess) = guard.take() {
-            let _ = sess.child.kill();
+            // EOF releases the native snapshot and shuts down tsgo before exiting Node.
+            drop(sess.stdin);
             let _ = sess.child.wait();
         }
     }
@@ -5223,21 +5338,9 @@ impl Drop for CorsaIpcOracle {
 
 impl TypeOracle for CorsaIpcOracle {
     fn type_of_span(&self, file: &Path, span: Span) -> Result<PremierTypeId, OracleError> {
-        let resp = self.send_request(
-            "getTypeAtPosition",
-            serde_json::json!({ "file": file.to_string_lossy(), "start": span.start, "end": span.end }),
-        )?;
-        let Some(kind) = resp
-            .get(3)
-            .and_then(|p| p.get("typeString"))
-            .and_then(serde_json::Value::as_str)
-        else {
-            return Err(OracleError::IpcError(
-                "tsgo --api response missing typeString".into(),
-            ));
-        };
+        let kind = self.type_string(file, span)?;
         let mut arena = self.arena.lock().unwrap();
-        Ok(normalize_tsgo_type_string(kind, &mut arena))
+        Ok(normalize_tsgo_type_string(&kind, &mut arena))
     }
 
     fn symbol_decl(&self, file: &Path, span: Span) -> Result<Option<SymbolDecl>, OracleError> {

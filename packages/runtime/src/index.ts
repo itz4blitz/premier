@@ -116,6 +116,7 @@ import {
 import { createTraceContext, formatTraceparent, parseTraceparent } from "./otel.ts";
 import { sha256Hex } from "./crypto.ts";
 import {
+  FLOW_DEADLINES_SQL,
   LimiterEngine,
   OutboxInboxEngine,
   ScheduleEngine,
@@ -250,6 +251,9 @@ export interface PendingComp {
 }
 
 export interface CompiledFrame {
+  /** Transient metadata for a nested unwind. Only the slot graph is serialized. */
+  $root?: CompiledWorkflow;
+  $unwind?: Unwind | null;
   $pc: number;
   $loop: number;
   $rng: number;
@@ -259,6 +263,7 @@ export interface CompiledFrame {
 }
 
 export interface CompiledWorkflow {
+  readonly functions?: readonly (CompiledWorkflow & { readonly argumentSlots: readonly string[] })[];
   readonly $kind: "premier.compiled";
   readonly name: string;
   readonly bundleHash: string;
@@ -982,6 +987,47 @@ function deterministicUuid(execId: string, seq: number, effectScope?: string): s
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+// Not a JS identifier. Keeping the caller stack in the same graph as the top
+// frame makes push/pop one existing checkpoint write (also for spilled frames)
+// and preserves object identity across arguments and live caller locals.
+const CALLERS = "\u0000premier.callers";
+interface Caller {
+  callee: string;
+  pc: number;
+  result: string | null;
+  slots: Record<string, unknown>;
+  completion: PendingComp | null;
+  unwind: Unwind | null;
+}
+
+function callers(frame: CompiledFrame): Caller[] | undefined {
+  return frame.s[CALLERS] as Caller[] | undefined;
+}
+
+function activeFunction(frame: CompiledFrame): CompiledWorkflow {
+  const root = frame.$root!;
+  const top = callers(frame)?.at(-1);
+  if (!top) return root;
+  const fn = root.functions?.find(f => f.name === top.callee);
+  if (!fn) throw coded("PREMIER_E_FRAME_LAYOUT", "Missing durable function in pinned build");
+  // Configuration, plan affinity, and rollback ownership belong to the root.
+  return { ...root, step: fn.step, exTable: fn.exTable };
+}
+
+function restoreCaller(frame: CompiledFrame): void {
+  const stack = callers(frame)!;
+  const parent = stack.pop()!;
+  frame.s = parent.slots;
+  if (stack.length) frame.s[CALLERS] = stack;
+  frame.$pc = parent.pc;
+  frame.$resSlot = parent.result;
+  frame.$comp = parent.completion;
+  frame.$unwind = parent.unwind;
+  // This is a monotone visit counter, shared across calls just like $rng.
+  // A reused callee PC must never reuse an earlier step or join journal key.
+  frame.$loop++;
+}
+
 function deterministicStepKey(
   execId: string,
   gen: number,
@@ -1142,7 +1188,7 @@ export class PremierCellRuntime {
     pending: Set<Promise<unknown>>;
   }>();
   /** `ctx.onRollback` registrations whose checkpoints must spill (an async write) before they commit, per execution, in call order. */
-  readonly #deferredRollbacks = new Map<string, { key: string; name: string; handler: string; captures: Uint8Array | null; args: Uint8Array; generation: number }[]>();
+  readonly #deferredRollbacks = new Map<string, { fiber: string; key: string; name: string; handler: string; captures: Uint8Array | null; args: Uint8Array; generation: number }[]>();
   readonly #pendingDeletes = new Set<Promise<void>>();
   readonly #deleteQueue: string[] = [];
   readonly #deletingKeys = new Set<string>();
@@ -2363,6 +2409,9 @@ export class PremierCellRuntime {
 
       // 4. Hydrate old frame slots (including >512 KiB / encrypted R2 spillover blobs, ADR-0008 §2.2).
       const loadedSlots = await this.#load(executionId, fib.slots_cde as ArrayLike<number>);
+      if (loadedSlots && typeof loadedSlots === "object" && Object.hasOwn(loadedSlots, CALLERS)) {
+        throw coded("PREMIER_E_UPGRADE_FAILED", "A root slot lens cannot migrate an active durable call stack");
+      }
       if (loadedSlots === null || typeof loadedSlots !== "object" || Array.isArray(loadedSlots)) {
         throw coded("PREMIER_E_UPGRADE_FAILED", `stored frame slots for "${executionId}" are not an object`);
       }
@@ -3103,7 +3152,9 @@ export class PremierCellRuntime {
             purged += cnt;
           }
         }
-        this.storage.run(`DELETE FROM _premier_meta WHERE key NOT IN ('tenant_id', 'op_mode')`);
+        // Keep the active host's fence through the final tombstone write.
+        this.storage.run(`DELETE FROM _premier_meta WHERE key NOT IN ('tenant_id', 'op_mode', 'cluster_owner')
+          AND (key <> 'boot_epoch' OR NOT EXISTS (SELECT 1 FROM _premier_meta WHERE key = 'cluster_owner'))`);
         this.storage.run(
           `INSERT INTO _premier_meta (key, value) VALUES ('op_mode', 'SHREDDED')
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -3303,29 +3354,29 @@ export class PremierCellRuntime {
   }
 
   #deliverEventInTx(executionId: string, eventName: string, blob: Uint8Array, capabilityFiberId?: string): boolean {
-    const exec = this.storage.get(`SELECT status, active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+    // Snapshot the admission checks and target in the same event transaction.
+    const exec = this.storage.get(
+      `SELECT e.status, e.active_generation, f.status AS fiber_status, f.wait_kind, f.wait_event,
+        EXISTS (SELECT 1 FROM _premier_fibers g WHERE g.execution_id = e.execution_id AND g.status = 'WAITING'
+          AND g.wait_kind = 'WaitEvent' AND g.wait_event = ? AND g.wait_event_token_hash IS NOT NULL) AS gated,
+        (SELECT COUNT(*) FROM _premier_events p WHERE p.execution_id = e.execution_id AND p.consumed = 0) AS pending
+       FROM _premier_executions e LEFT JOIN _premier_fibers f ON f.execution_id = e.execution_id AND f.fiber_id = 'root'
+       WHERE e.execution_id = ?`, [eventName, executionId],
+    );
     if (!exec) throw coded("PREMIER_E_EXECUTION_NOT_FOUND", `Execution not found: ${executionId}`);
     if (exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
       return false;
     }
     if (capabilityFiberId === undefined) {
       // ADR-0013 §2.4: plain deliverEvent() MUST NOT bypass a capability-gated waitEvent fiber!
-      const gated = this.storage.get(
-        `SELECT 1 AS found FROM _premier_fibers
-         WHERE execution_id = ? AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? AND wait_event_token_hash IS NOT NULL
-         LIMIT 1`,
-        [executionId, eventName],
-      );
-      if (gated) {
+      if (Number(exec.gated)) {
         throw Object.assign(
           coded("PREMIER_E_EVENT_CAP_REQUIRED", `Event "${eventName}" on "${executionId}" requires a valid evt_cap_ capability token`),
           { httpStatus: 403 },
         );
       }
     }
-    const pending = Number(
-      this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_events WHERE execution_id = ? AND consumed = 0`, [executionId])?.cnt ?? 0,
-    );
+    const pending = Number(exec.pending);
     if (pending >= this.maxPendingEvents) {
       throw coded(
         "PREMIER_E_EVENT_QUEUE_FULL",
@@ -3336,18 +3387,14 @@ export class PremierCellRuntime {
       `INSERT INTO _premier_events (execution_id, event_key, visible_gen, consumed, payload_cde, target_fiber_id) VALUES (?, ?, ?, 0, ?, ?)`,
       [executionId, eventName, exec.active_generation, blob, capabilityFiberId ?? null],
     );
-    const fib = this.storage.get(
-      `SELECT fiber_id, status, wait_kind, wait_event FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`,
-      [executionId],
-    );
-    if (fib && fib.status === "WAITING" && fib.wait_kind === "WaitEvent" && fib.wait_event === eventName) {
+    if (exec.fiber_status === "WAITING" && exec.wait_kind === "WaitEvent" && exec.wait_event === eventName) {
       this.storage.run(
         `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
         [executionId],
       );
       return true;
     }
-    if (fib && fib.status === "WAITING" && fib.wait_kind === "Join") {
+    if (exec.fiber_status === "WAITING" && exec.wait_kind === "Join") {
       const waitingChild = capabilityFiberId
         ? this.storage.get(
             `SELECT 1 AS found FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ? AND status = 'WAITING' AND wait_kind = 'WaitEvent' AND wait_event = ? LIMIT 1`,
@@ -3498,7 +3545,7 @@ export class PremierCellRuntime {
   #cancelInFinally(at: Record<string, unknown>, wf: CompiledWorkflow | undefined, compatible: boolean): boolean {
     if (at.unwind_cde == null) return false;
     try {
-      if (wf && compatible) {
+      if (wf && compatible && !wf.functions?.length) {
         for (let p = this.#pendingUnwind(wf, at.unwind_cde, Number(at.pc)); p; p = this.#pendingUnwind(wf, p.outer, Number(at.pc))) if (p.t === 4) return true;
         return false;
       }
@@ -3908,10 +3955,18 @@ export class PremierCellRuntime {
   }
 
   #writeNextAlarm(): void {
-    const next = this.storage.get(`SELECT MIN(t) AS t FROM (${DUE_TIMED_SQL} UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)`, [
+    const now = this.clock.now();
+    // Scalar subqueries keep this within workerd's compound SELECT limit.
+    const snapshot = this.storage.get(`SELECT
+      (SELECT MIN(t) FROM (${DUE_TIMED_SQL}
+        UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)) AS timed,
+      EXISTS (SELECT 1 FROM _premier_generations WHERE state = 'REAPING') AS reaping,
+      ${FLOW_DEADLINES_SQL}`, [
       Number.MAX_SAFE_INTEGER,
       Number.MAX_SAFE_INTEGER,
-    ])?.t;
+      now,
+    ]);
+    const next = snapshot?.timed;
     const hasReady = this.storage
       .all(
         `SELECT f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
@@ -3920,7 +3975,6 @@ export class PremierCellRuntime {
         [this.#turnQueues.size + 1],
       )
       .some((r) => !this.#turnQueues.has(String(r.id)));
-    const now = this.clock.now();
     // A live turn can already have written a LOSER intent for a provider that is
     // still replying. Its recovery deadline below is authoritative. Check past
     // busy IDs without materializing an unbounded list of cold work.
@@ -3964,14 +4018,9 @@ export class PremierCellRuntime {
         at = at === null ? gcAt : Math.min(at, gcAt);
       }
     }
-    const hasReapingGen = this.storage.get(`SELECT 1 AS found FROM _premier_generations WHERE state = 'REAPING' LIMIT 1`);
-    if (hasReapingGen) {
-      at = at === null ? now : Math.min(at, now);
+    for (const due of [snapshot?.reaping ? now : null, snapshot?.scheduled, snapshot?.lease, this.limiters.nextSoftFlushMs()]) {
+      if (due != null) at = at === null ? Number(due) : Math.min(at, Number(due));
     }
-    const schedDue = this.schedules.nextDueMs();
-    if (schedDue !== null) at = at === null ? schedDue : Math.min(at, schedDue);
-    const leaseDue = this.limiters.nextDueMs();
-    if (leaseDue !== null) at = at === null ? leaseDue : Math.min(at, leaseDue);
     if (this.#outboxDispatcher) {
       const outboxDue = this.outbox.nextDueMs();
       if (outboxDue !== null) at = at === null ? outboxDue : Math.min(at, outboxDue);
@@ -4524,6 +4573,27 @@ export class PremierCellRuntime {
     return this.#store(executionId, frame.s, "checkpoint");
   }
 
+  async #saveCall(executionId: string, frame: CompiledFrame): Promise<void> {
+    const slots = await this.#store(executionId, frame.s, "checkpoint");
+    const pending = await this.#encodePendingComp(executionId, frame.$comp);
+    const unwind = frame.$unwind ? encodeSafe(frame.$unwind) : null;
+    this.storage.transactionSync(() => {
+      if (this.#isCancelling(executionId)) return;
+      this.storage.run(
+        `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL,
+          pending_comp = ?, unwind_cde = ?, slots_cde = ?, wait_kind = NULL, wait_label = NULL
+          WHERE execution_id = ? AND fiber_id = 'root'`,
+        [frame.$pc, frame.$loop, frame.$rng, pending, unwind, slots, executionId],
+      );
+    });
+  }
+
+  async #returnCall(executionId: string, frame: CompiledFrame, value: unknown): Promise<void> {
+    restoreCaller(frame);
+    if (frame.$resSlot) frame.s[frame.$resSlot] = value;
+    await this.#saveCall(executionId, frame);
+  }
+
   /**
    * A turn. State or a return value that no checkpoint can hold would fail every later turn the same way, so it ends
    * the execution instead: whatever the failed write was part of is rolled back with it, and the rollback runs.
@@ -4592,8 +4662,8 @@ export class PremierCellRuntime {
         info.yielded = true;
         return this.getExecutionState(executionId);
       }
-      const wf = this.#workflowFor(exec);
-      if (!wf) {
+      const root = this.#workflowFor(exec);
+      if (!root) {
         // Like a build that cannot read the frame: nothing runs, and a build that has the workflow again carries on.
         this.#block(
           executionId,
@@ -4603,6 +4673,7 @@ export class PremierCellRuntime {
         );
         return this.getExecutionState(executionId);
       }
+      let wf: CompiledWorkflow = root;
       const upgradeStatus = await this.#tryUpgradeFrame(executionId, exec, fib, wf);
       if (upgradeStatus === "upgraded") {
         stepsInTurn--;
@@ -4700,6 +4771,10 @@ export class PremierCellRuntime {
         $comp: pendingCompRaw,
         s: slots,
       };
+      if (root.functions?.length) {
+        frame.$root = root;
+        wf = activeFunction(frame);
+      }
 
       const activeGen = Number(exec.active_generation);
       // Restore durable `t: 5` continueAsNew unwind guard across eviction/park/resume (ADR-0020 §2.1).
@@ -4711,6 +4786,14 @@ export class PremierCellRuntime {
 
       // Every unwind move is written to storage and the loop carries on from there, so an eviction resumes it.
       if (fib.status === "CANCELLING" || fib.pending_comp === "CANCEL") {
+        if (root.functions && fib.wait_kind === "Join") {
+          const cleanup = await this.#drainCalls(executionId, root, activeGen, "root.");
+          if (cleanup) {
+            this.storage.run("UPDATE _premier_fibers SET status='WAITING', wake_at_ms=? WHERE execution_id=? AND fiber_id='root'",
+              [cleanup.wakeAtMs ?? null, executionId]);
+            return this.getExecutionState(executionId);
+          }
+        }
         // ADR-0014: clear any cancelled/parked child fibers before unwinding so timers and spilled waitEvent blobs are released.
         this.storage.transactionSync(() => {
           this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
@@ -4871,7 +4954,7 @@ export class PremierCellRuntime {
           }
           if (outerRegion && outerRegion.finally_pc != null) {
             if (outerRegion.finally_live) {
-              for (const slot of Object.keys(frame.s)) if (!outerRegion.finally_live.includes(slot)) delete frame.s[slot];
+              for (const slot of Object.keys(frame.s)) if (slot !== CALLERS && !outerRegion.finally_live.includes(slot)) delete frame.s[slot];
             }
             frame.$comp = comp;
             frame.$pc = outerRegion.finally_pc;
@@ -4889,6 +4972,10 @@ export class PremierCellRuntime {
         }
 
         if (comp && comp.t === 1) {
+          if (callers(frame)) {
+            await this.#returnCall(executionId, frame, comp.v);
+            continue;
+          }
           // Pending `return v` from inside try/catch completes now after all enclosing finally blocks!
           const resultBlob = await this.#store(executionId, comp.v, "workflow return", true);
           const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
@@ -4963,6 +5050,10 @@ export class PremierCellRuntime {
       };
 
       if (outcome.kind === "RETURN") {
+        if (callers(frame)) {
+          await this.#returnCall(executionId, frame, outcome.value);
+          continue;
+        }
         let resultBlob: Uint8Array;
         let slotsBlob: Uint8Array;
         try {
@@ -4993,6 +5084,10 @@ export class PremierCellRuntime {
       }
 
       if (outcome.kind === "CONTINUE_AS_NEW") {
+        if (callers(frame)) {
+          await this.#unwind(executionId, wf, frame, { t: 2, error: new IllegalStateError("continueAsNew requires the root frame") });
+          continue;
+        }
         let canRes: { ok: true } | { ok: false; error: Error };
         try {
           canRes = await this.#continueAsNew(executionId, wf, frame, activeGen, outcome.input, outcome.opts);
@@ -5014,37 +5109,36 @@ export class PremierCellRuntime {
         // ADR-0015 §2.4: Per-execution total steps & consecutive identical step-label spin-loop circuit breakers.
         // Skip re-counting when re-entering an already-running step on retry backoff or a parked combinator join!
         const isRetryReentry = fib.wait_kind === "Retry" || fib.wait_kind === "Join";
-        if (!isRetryReentry && op.kind !== "now" && op.kind !== "continueAsNew") {
-          const curTotal = Number(exec.total_steps ?? 0) + 1;
-          if (curTotal > this.maxExecutionSteps) {
-            const breakerErr = coded(
-              "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS",
-              `execution "${executionId}" exceeded maxExecutionSteps (${this.maxExecutionSteps})`,
-            );
-            this.#emit("dead_letter", executionId, { reason: "circuit_breaker_max_steps", code: breakerErr.code, error: { name: breakerErr.name, message: breakerErr.message, code: breakerErr.code } });
-            await this.#unwind(executionId, wf, frame, { t: 2, error: breakerErr });
+        if (!isRetryReentry) {
+          const error = this.#chargeStep(executionId, exec, op);
+          if (error) {
+            await this.#unwind(executionId, wf, frame, { t: 2, error });
             continue;
           }
-          const rawLabel = (op.payload as { label?: unknown } | null)?.label;
-          const labelKey = typeof rawLabel === "string" && rawLabel.length > 0 ? `${op.kind}:${rawLabel}` : null;
-          const prevLabel = exec.last_step_label != null ? String(exec.last_step_label) : null;
-          const nextConsecutive = labelKey !== null && labelKey === prevLabel ? Number(exec.consecutive_same_label ?? 0) + 1 : labelKey !== null ? 1 : 0;
-          if (labelKey !== null && nextConsecutive > this.maxConsecutiveSameLabel) {
-            const spinErr = coded(
-              "PREMIER_E_CIRCUIT_BREAKER_SPIN_LOOP",
-              `execution "${executionId}" executed "${rawLabel}" ${nextConsecutive} times consecutively (limit ${this.maxConsecutiveSameLabel})`,
-            );
-            this.#emit("dead_letter", executionId, { reason: "circuit_breaker_spin_loop", code: spinErr.code, error: { name: spinErr.name, message: spinErr.message, code: spinErr.code } });
-            await this.#unwind(executionId, wf, frame, { t: 2, error: spinErr });
-            continue;
-          }
-          this.storage.run(
-            `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ?, bill_steps_delta = bill_steps_delta + 1 WHERE execution_id = ?`,
-            [curTotal, labelKey, nextConsecutive, executionId],
-          );
         }
         let suspendResult: OpResult;
         try {
+          if (op.kind === "call") {
+            const { label, args } = op.payload as { label: string; args: unknown[] };
+            const helper = root.functions?.find(f => f.name === label);
+            const stack = callers(frame) ?? [];
+            if (!helper || stack.length >= 63) {
+              const error = !helper ? new PremierUncompiledFrameError("Unknown durable function")
+                : coded("PREMIER_E_STACK_DEPTH", "Durable call stack exceeds 64 frames");
+              await this.#unwind(executionId, wf, frame, { t: 2, error });
+              continue;
+            }
+            const { [CALLERS]: _old, ...locals } = frame.s;
+            const next = Object.fromEntries(helper.argumentSlots.map((slot, i) => [slot, args[i]]));
+            next[CALLERS] = [...stack, {
+              callee: label, pc: frame.$pc, result: frame.$resSlot, slots: locals,
+              completion: frame.$comp ?? null, unwind: this.#pendingUnwind(wf, fib.unwind_cde, frame.$pc),
+            } satisfies Caller];
+            await this.#saveCall(executionId, {
+              $pc: 0, $loop: frame.$loop + 1, $rng: frame.$rng, $resSlot: null, $comp: null, s: next,
+            });
+            continue;
+          }
           suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal));
         } catch (err) {
           // Promise.all rejects on the first failed admission. Drain already admitted GETs
@@ -5632,6 +5726,204 @@ export class PremierCellRuntime {
     return bytes;
   }
 
+  #chargeStep(executionId: string, exec: Record<string, unknown>, op: DurableOp): Error | undefined {
+    if (op.kind === "now" || op.kind === "continueAsNew") return;
+    const trip = (reason: "circuit_breaker_max_steps" | "circuit_breaker_spin_loop", code: string, message: string) => {
+      const error = coded(code, message);
+      const { name } = error;
+      this.#emit("dead_letter", executionId, { reason, code, error: { name, message, code } });
+      return error;
+    };
+    const curTotal = Number(exec.total_steps ?? 0) + 1;
+    if (curTotal > this.maxExecutionSteps) {
+      return trip(
+        "circuit_breaker_max_steps", "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS",
+        `execution "${executionId}" exceeded maxExecutionSteps (${this.maxExecutionSteps})`,
+      );
+    }
+    const rawLabel = (op.payload as { label?: unknown } | null)?.label;
+    const labelKey = typeof rawLabel === "string" && rawLabel.length > 0 ? `${op.kind}:${rawLabel}` : null;
+    const prevLabel = exec.last_step_label != null ? String(exec.last_step_label) : null;
+    const nextConsecutive = labelKey !== null && labelKey === prevLabel ? Number(exec.consecutive_same_label ?? 0) + 1 : labelKey !== null ? 1 : 0;
+    if (labelKey !== null && nextConsecutive > this.maxConsecutiveSameLabel) {
+      return trip(
+        "circuit_breaker_spin_loop", "PREMIER_E_CIRCUIT_BREAKER_SPIN_LOOP",
+        `execution "${executionId}" executed "${rawLabel}" ${nextConsecutive} times consecutively (limit ${this.maxConsecutiveSameLabel})`,
+      );
+    }
+    this.storage.run(
+      `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ?, bill_steps_delta = bill_steps_delta + 1 WHERE execution_id = ?`,
+      [curTotal, labelKey, nextConsecutive, executionId],
+    );
+  }
+
+  // Cancel leaves before their callers. Cleanup can itself park. A second
+  // cancellation must not restart a finally block that already ran.
+  async #drainCalls(id: string, root: CompiledWorkflow, gen: number, prefix: string): Promise<OpResult | undefined> {
+    const rows = this.storage.all(
+      `SELECT fiber_id, wait_label FROM _premier_fibers WHERE execution_id=? AND fiber_id LIKE ?
+       AND wait_kind IN ('Call','Cleaning') AND status IN ('CANCELLED','READY')
+       ORDER BY length(fiber_id) DESC, fiber_id`, [id, prefix + "%"]);
+    for (const row of rows) {
+      const result = await this.#callBranch(id, root, undefined, gen, String(row.fiber_id),
+        { label: String(row.wait_label), args: [] });
+      if (result.parked) return result;
+    }
+  }
+
+  // A join reconstructs its descriptors on wake. Each callable branch has its
+  // own checkpoint, and each operation beneath it has a stable child ID. Keep
+  // terminal rows until the enclosing join commits so a faster sibling never
+  // has to run again when a slower one resumes.
+  async #callBranch(
+    id: string, root: CompiledWorkflow, parent: CompiledFrame | undefined, gen: number, fiber: string,
+    payload: { label: string; args: unknown[] }, signal?: AbortSignal, keys?: string[],
+  ): Promise<OpResult> {
+    const fn = root.functions?.find(f => f.name === payload.label);
+    if (!fn) throw new PremierUncompiledFrameError("Unknown durable function");
+    if (parent && fiber.split(".call.").length + (callers(parent)?.length ?? 0) >= 64) {
+      return { parked: false, threw: true, error: coded("PREMIER_E_STACK_DEPTH", "Durable call stack exceeds 64 frames") };
+    }
+    const path = parent ? `${fiber}.call.g${gen}-p${parent.$pc}-l${parent.$loop}` : fiber;
+    const row = this.storage.get("SELECT status, slots_cde, wait_kind, pc, loop_iter FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?", [id, path]);
+    const cancelled = { parked: false, threw: true, error: new Error("Cancelled") };
+    // On a failed join the original rejection remains authoritative while a
+    // sibling's cleanup sleeps, even when that sibling has a lower index.
+    if (parent && row?.wait_kind === "Cleaning") return { parked: true };
+    if ((parent && row?.status === "CANCELLED") || signal?.aborted || (!parent && !row)) return cancelled;
+    if (keys && row) {
+      const pending = this.storage.all(
+        "SELECT comp_key FROM _premier_compensations WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' ORDER BY comp_seq",
+        [id, path + "%"],
+      );
+      for (const item of pending) if (item.comp_key != null) rtIdxPush(keys, String(item.comp_key));
+    }
+    const saved = row && await this.#load(id, row.slots_cde as ArrayLike<number>);
+    if (row && (row.status === "FAILED" || row.status === "COMPLETED")) return saved as OpResult;
+    let injectCancel = !parent && row?.wait_kind !== "Cleaning";
+    const frame: CompiledFrame = row ? saved as CompiledFrame : {
+      $pc: 0, $loop: 0, $rng: 0, $resSlot: null, $comp: null,
+      s: this.#dec(this.#encFor(id, Object.fromEntries(fn.argumentSlots.map((arg, i) => [arg, payload.args[i]])), "branch arguments")) as Record<string, unknown>,
+    };
+    const save = async (result?: OpResult) => {
+      const bytes = await this.#store(id, result ?? frame, "branch checkpoint");
+      return this.storage.transactionSync(() => {
+        if (signal?.aborted || !this.#genLive(id, gen)) return false;
+        this.storage.run(
+          `INSERT INTO _premier_fibers (execution_id,fiber_id,parent_id,status,fencing_token,slots_cde,wait_kind,wait_label)
+           VALUES (?,?,'root',?,${NEW_FIBER_FENCE},?,?,?)
+           ON CONFLICT(execution_id,fiber_id) DO UPDATE SET status=excluded.status,slots_cde=excluded.slots_cde,wait_kind=excluded.wait_kind`,
+          [id, path, !result ? "READY" : result.threw ? "FAILED" : "COMPLETED", bytes, parent ? "Call" : "Cleaning", fn.name],
+        );
+        return true;
+      });
+    };
+    if (!row && !await save()) return cancelled;
+    for (let tick = 0; tick < this.maxStepsPerTurn; tick++) {
+      if (signal?.aborted) return cancelled;
+      const ops: DurableOp[] = [];
+      const previous = this.#opTracker;
+      let outcome: ReturnType<CompiledWorkflow["step"]> | undefined;
+      let failed: OpResult | undefined;
+      this.#opTracker = ops;
+      try {
+        const ctx = this.#makeDurableCtx(id, frame, gen, path, keys);
+        outcome = this.#runInTurnToken(id, () => fn.step(frame, ctx, undefined, false));
+        const dropped = this.#findDroppedOp(ops, outcome.op);
+        if (dropped) throw dropped;
+        if (outcome.kind === "CONTINUE_AS_NEW") throw new IllegalStateError("continueAsNew requires the root frame");
+      } catch (error) {
+        failed = { parked: false, threw: true, error };
+      } finally {
+        this.#opTracker = previous;
+      }
+      await this.#flushDeferredRollbacks(id);
+      if (injectCancel) {
+        // The stored branch precedes its wait. Advance the synchronous frame
+        // to that operation but never dispatch it during cancellation.
+        injectCancel = false;
+        failed = cancelled;
+      }
+      if (!failed && outcome?.kind === "SUSPEND") {
+        const at = `${path}.p${frame.$pc}-l${frame.$loop}`;
+        let result: OpResult;
+        try {
+          // The resume PC and monotone loop identify one logical suspension.
+          // Debit it before dispatch, atomically with its reentry marker.
+          const op = outcome.op as DurableOp;
+          const error = tick === 0 && row?.pc === frame.$pc && row.loop_iter === frame.$loop
+            ? undefined : this.storage.transactionSync(() => {
+              const limits = this.storage.get(
+                "SELECT total_steps, last_step_label, consecutive_same_label FROM _premier_executions WHERE execution_id = ?", [id]);
+              if (!limits) return cancelled.error;
+              const error = this.#chargeStep(id, limits, op);
+              if (!error) this.storage.run(
+                "UPDATE _premier_fibers SET pc=?,loop_iter=? WHERE execution_id=? AND fiber_id=?",
+                [frame.$pc, frame.$loop, id, path]);
+              return error;
+            });
+          result = error ? { parked: false, threw: true, error }
+            : await this.#handleSuspendOp(id, root, frame, op, gen, at, signal, keys);
+        } finally {
+          const shadow = this.#stepShadows.get(frame);
+          if (shadow) {
+            shadow.detached = true;
+            frame.s = shadow.orig;
+            this.#stepShadows.delete(frame);
+          }
+        }
+        if (result.parked) return result;
+        if (result.threw) failed = result;
+        else if (frame.$resSlot) frame.s[frame.$resSlot] = result.value;
+        frame.$resSlot = null;
+      } else if (!failed && outcome?.kind === "END_FINALLY") {
+        const due = this.#pendingUnwind(fn, frame.$unwind, frame.$pc);
+        if (due) {
+          failed = { parked: false, threw: true, error: due.error };
+          frame.$unwind = due.outer;
+        } else if (frame.$comp?.t === 1) {
+          outcome = { kind: "RETURN", value: frame.$comp.v };
+        } else {
+          const region = fn.exTable.find(r => r.finally_pc != null && frame.$pc >= r.finally_pc && frame.$pc < r.after_finally_pc);
+          frame.$pc = frame.$comp?.t === 2 ? frame.$comp.target! : region!.after_finally_pc;
+        }
+        frame.$comp = null;
+      }
+      if (failed) {
+        const error = this.#safeSettledReason(id, failed.error);
+        const pc = frame.$pc;
+        frame.$comp = null;
+        let handled = false;
+        for (const [i, r] of fn.exTable.entries()) {
+          const inTry = pc >= r.try_start_pc && pc <= r.try_end_pc;
+          if (!inTry && !(r.catch_pc != null && r.catch_end_pc != null && pc >= r.catch_pc && pc <= r.catch_end_pc)) continue;
+          const caught = !!parent && inTry && r.catch_pc != null;
+          const target = caught ? r.catch_pc : r.finally_pc;
+          if (target == null) continue;
+          const live = caught ? r.catch_live : r.finally_live;
+          if (live) for (const slot of Object.keys(frame.s)) if (!live.includes(slot)) delete frame.s[slot];
+          if (caught && r.catch_slot) frame.s[r.catch_slot] = error;
+          const outer = this.#pendingUnwind(fn, frame.$unwind, target);
+          frame.$unwind = caught ? outer : { t: parent ? 2 : 4, error, region: i, outer };
+          frame.$pc = target;
+          handled = true;
+          break;
+        }
+        if (!handled) {
+          const result = { parked: false, threw: true, error };
+          await save(result);
+          return result;
+        }
+      } else if (outcome?.kind === "RETURN") {
+        const result = { parked: false, value: outcome.value };
+        await save(result);
+        return result;
+      }
+      if (!await save()) return cancelled;
+    }
+    return { parked: true, wakeAtMs: this.clock.now() };
+  }
+
   async #handleSuspendOp(
     executionId: string,
     wf: CompiledWorkflow,
@@ -5645,6 +5937,13 @@ export class PremierCellRuntime {
   ): Promise<OpResult> {
     const kind = op.kind;
     const payload = op.payload as Record<string, unknown>;
+    const finishSiblings = async (prefix: string) => {
+      const pending = await this.#drainCalls(executionId, wf, activeGen, prefix + ".");
+      return pending && fiberId === "root"
+        ? this.#parkRootJoin(executionId, kind, pending.wakeAtMs ?? null, activeGen) : pending;
+    };
+    if (kind === "call") return this.#callBranch(executionId, wf, frame, activeGen, fiberId,
+      payload as { label: string; args: unknown[] }, branchAbortSignal, branchComps);
     if (kind === "now") return { parked: false, value: this.clock.now() };
 
     if (kind === "sleep") {
@@ -6889,6 +7188,8 @@ export class PremierCellRuntime {
       if (!isSettled) {
         const firstFailure = settled.find((r) => r.threw);
         if (firstFailure) {
+          const cleanup = wf.functions && await finishSiblings(joinPrefix);
+          if (cleanup) return cleanup;
           if (fiberId === "root") {
             // P0: release child WaitEvent events and delete child fibers atomically inside #unwind's transaction.
             return { ...firstFailure, releaseChildEventsOnUnwind: true };
@@ -6953,6 +7254,8 @@ export class PremierCellRuntime {
       // A loser that completed anyway did work nobody wants: its compensations run now, not at some later rollback.
       // One that fails is noted on the race's own row, so the race throws for it after a crash as well.
       const settleLosers = async (value: unknown, winnerErr?: unknown): Promise<OpResult> => {
+        const cleanup = wf.functions && await finishSiblings(racePrefix);
+        if (cleanup) return cleanup;
         await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${racePrefix}.%`], new Set(), raceWhere);
         if (winnerErr !== undefined) return { parked: false, threw: true, error: winnerErr };
         const failed = this.storage.get(`SELECT error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, raceWhere)?.error_cde;
@@ -7140,7 +7443,7 @@ export class PremierCellRuntime {
           );
           this.#releaseAndDeleteChildFibers(
             executionId,
-            `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ?`,
+            `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ? AND wait_kind IS NOT 'Call'`,
             [`${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
           );
           this.storage.run(
@@ -7164,7 +7467,7 @@ export class PremierCellRuntime {
             }
           }
           // Delete winning branch's non-WaitEvent rows too (winner is memoized in _premier_steps).
-          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?)`, [
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND wait_kind IS NOT 'Call'`, [
             executionId,
             racePrefix,
             `${racePrefix}.%`,
@@ -7191,7 +7494,7 @@ export class PremierCellRuntime {
         // P1-A: atomically un-consume ALL events consumed by ANY losing branch (same-turn, earlier-turn, or nested) and delete losing rows.
         this.#releaseAndDeleteChildFibers(
           executionId,
-          `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ?`,
+          `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ? AND wait_kind IS NOT 'Call'`,
           [`${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
         );
         // Atomically mark ALL losing-branch compensations as LOSER (including any committed on earlier turns before a Join wake).
@@ -7217,14 +7520,14 @@ export class PremierCellRuntime {
         }
         // For non-root race/any, keep the winning branch's completed WaitEvent rows (with rng_seq > 0) so an enclosing outer race/any can still un-consume them if THIS race/any loses later!
         if (fiberId === "root") {
-          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?)`, [
+          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND wait_kind IS NOT 'Call'`, [
             executionId,
             racePrefix,
             `${racePrefix}.%`,
           ]);
         } else {
           this.storage.run(
-            `DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND NOT (wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0)`,
+            `DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND wait_kind IS NOT 'Call' AND NOT (wait_kind = 'WaitEvent' AND status = 'COMPLETED' AND rng_seq > 0)`,
             [executionId, racePrefix, `${racePrefix}.%`],
           );
         }
@@ -7355,6 +7658,8 @@ export class PremierCellRuntime {
 
       const mapErr = firstErr as OpResult | null;
       if (mapErr) {
+        const cleanup = wf.functions && await finishSiblings(mapPrefix);
+        if (cleanup) return cleanup;
         if (fiberId === "root") {
           return { ...mapErr, releaseChildEventsOnUnwind: true };
         }
@@ -7688,7 +7993,7 @@ export class PremierCellRuntime {
     this.storage.transactionSync(() => {
       for (let ri = 0; ri < rows.length; ri++) {
         const r = rows[ri];
-        this.#registerCompensation(executionId, "root", r.key, r.name, r.handler, r.captures, r.args, false, r.generation);
+        this.#registerCompensation(executionId, r.fiber, r.key, r.name, r.handler, r.captures, r.args, false, r.generation);
       }
     });
   }
@@ -7852,7 +8157,8 @@ export class PremierCellRuntime {
         ...(row.no_result ? { resultUnavailable: true } : {}) };
       const arg = await this.#load(executionId, row.args_cde as ArrayLike<number>);
       if (row.captures_cde != null) {
-        const fn = wf.compensations && Object.hasOwn(wf.compensations, name) ? wf.compensations[name] : undefined;
+        const owner = name.startsWith("fn:") ? wf.functions?.find(f => f.compensations && Object.hasOwn(f.compensations, name)) : wf;
+        const fn = owner?.compensations && Object.hasOwn(owner.compensations, name) ? owner.compensations[name] : undefined;
         if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `workflow "${wf.name}" has no compiled compensation "${name}"`);
         await fn((await this.#load(executionId, row.captures_cde as ArrayLike<number>)) as Record<string, unknown>, arg, cctx);
       } else {
@@ -7942,7 +8248,7 @@ export class PremierCellRuntime {
     const within = (lo: number | null | undefined, hi: number | null | undefined): boolean => lo != null && hi != null && pc >= lo && pc <= hi;
     const enter = async (targetPc: number, unwindBlob: unknown, live?: readonly string[]): Promise<void> => {
       // The block that threw never reached its own clean-up of dead slots; one of them may not be storable.
-      if (live) for (const slot of Object.keys(frame.s)) if (!live.includes(slot)) delete frame.s[slot];
+      if (live) for (const slot of Object.keys(frame.s)) if (slot !== CALLERS && !live.includes(slot)) delete frame.s[slot];
       // Spilled before the transaction: a frame too large for its row still reaches its catch or finally block (bypasses forward-progress spill breaker).
       const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
       // P0-5 + P1-2: Preserve durable `{ t: 5 }` continueAsNew unwind guard ONLY while `targetPc` remains inside a `finally` block;
@@ -8002,7 +8308,8 @@ export class PremierCellRuntime {
     const stillDue = (targetPc: number): Unwind | null =>
       this.#pendingUnwind(
         wf,
-        comp.region != null ? comp.outer : this.storage.get(`SELECT unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId])?.unwind_cde,
+        comp.region != null ? comp.outer : frame.$unwind !== undefined ? frame.$unwind :
+          this.storage.get(`SELECT unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId])?.unwind_cde,
         targetPc,
       );
 
@@ -8051,6 +8358,14 @@ export class PremierCellRuntime {
       return;
     }
 
+    if (callers(frame)) {
+      // Do not checkpoint an intermediate pop. A crash must resume either the
+      // throwing frame or the selected handler with the full enclosing chain.
+      restoreCaller(frame);
+      await this.#unwind(executionId, activeFunction(frame), frame,
+        { t: comp.t, error: sanitizedErr, recorded }, releaseChildEvents, skipFinally);
+      return;
+    }
     // Nothing in the workflow handles it.
     this.storage.transactionSync(() => this.#startRollback(executionId, encodeUnwind(), releaseChildEvents));
   }
@@ -8119,7 +8434,8 @@ export class PremierCellRuntime {
     );
   }
 
-  #makeDurableCtx(executionId: string, frame: CompiledFrame, activeGen: number) {
+  #makeDurableCtx(executionId: string, frame: CompiledFrame, activeGen: number, fiber = "root", keys?: string[]) {
+    const randomScope = fiber === "root" ? executionId : JSON.stringify([executionId, fiber]);
     let rollbacks = 0;
     const assertTick = (): void => {
       const barrier = stepBarrierALS.getStore();
@@ -8141,15 +8457,19 @@ export class PremierCellRuntime {
         assertTick();
         return this.#trackOp(op);
       },
+      $call: (label: string, args: unknown[]) => {
+        assertTick();
+        return this.#trackOp(new DurableOp("call", { label, args }));
+      },
       uuid: () => {
         assertTick();
-        const id = deterministicUuid(executionId, frame.$rng, this.#turnMeta.get(executionId)?.effectScope);
+        const id = deterministicUuid(randomScope, frame.$rng, this.#turnMeta.get(executionId)?.effectScope);
         frame.$rng += 1;
         return id;
       },
       random: () => {
         assertTick();
-        const hex = deterministicUuid(executionId, frame.$rng, this.#turnMeta.get(executionId)?.effectScope).slice(0, 8);
+        const hex = deterministicUuid(randomScope, frame.$rng, this.#turnMeta.get(executionId)?.effectScope).slice(0, 8);
         frame.$rng += 1;
         return parseInt(hex, 16) / 0x100000000;
       },
@@ -8217,7 +8537,7 @@ export class PremierCellRuntime {
         const name = `onRollback:${label}`;
         const ref = compensationRef(handler ?? name, `ctx.onRollback("${label}")`)!;
         // Re-running this block after a crash makes the same calls in the same order, so position plus ordinal names the call.
-        const legacyKey = `${deterministicStepKey(executionId, activeGen, "root", frame.$pc, frame.$loop, name)}#${rollbacks++}`;
+        const legacyKey = `${deterministicStepKey(executionId, activeGen, fiber, frame.$pc, frame.$loop, name)}#${rollbacks++}`;
         // v1 persisted this in the same namespace as ordinary step compensations.
         const key = this.#turnMeta.get(executionId)?.effectScope
           ? `rollback:v2:${sha256HexSync(legacyKey)}` : legacyKey;
@@ -8227,12 +8547,14 @@ export class PremierCellRuntime {
         const queued = this.#deferredRollbacks.get(executionId);
         // Spilling is async and this call is not: the turn stores it once the block returns, and later ones queue behind it to keep their order.
         if (queued || tooBig(captures) || tooBig(argsBlob)) {
-          const entry = { key, name, handler: ref.handler, captures, args: argsBlob, generation: activeGen };
+          const entry = { fiber, key, name, handler: ref.handler, captures, args: argsBlob, generation: activeGen };
+          if (keys) rtIdxPush(keys, key);
           if (queued) queued.push(entry);
           else this.#deferredRollbacks.set(executionId, [entry]);
           return;
         }
-        this.storage.transactionSync(() => this.#registerCompensation(executionId, "root", key, name, ref.handler, captures, argsBlob, false, activeGen));
+        this.storage.transactionSync(() => this.#registerCompensation(executionId, fiber, key, name, ref.handler, captures, argsBlob, false, activeGen));
+        if (keys) rtIdxPush(keys, key);
       },
       all: (ops: readonly DurableOp[]) => {
         assertTick();

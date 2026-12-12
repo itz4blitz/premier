@@ -1,6 +1,6 @@
 # @premierdev/compiler-linux-x64
 
-The Premier compiler and language server binaries for linux x64. Installed by @premierdev/cli.
+The Premier compiler, language server and Node-API addon for linux x64. Installed by @premierdev/cli.
 
 Do not depend on this package directly: install `@premierdev/cli`, which picks the package for your platform.
 

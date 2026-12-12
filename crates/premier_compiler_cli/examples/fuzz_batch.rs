@@ -29,7 +29,9 @@ fn main() {
         let module = lower_cfg_module(&cfg, Some("source.compiled.ts"));
         println!(
             "{}",
-            json!({ "diagnostics": module.diagnostics, "code": module.js_code })
+            json!({ "diagnostics": module.diagnostics, "code": module.js_code, "wireSlots":
+                cfg.functions.iter().flat_map(|f| &f.checkpoints)
+                    .find(|p| p.label == "wire-cut").map(|p| &p.live_slots) })
         );
     }
 }

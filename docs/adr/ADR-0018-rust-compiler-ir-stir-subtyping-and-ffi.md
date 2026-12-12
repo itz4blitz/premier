@@ -1,8 +1,8 @@
 # ADR-0018: Rust Compiler IR, Equi-Recursive STIR Subtyping, `napi-rs` FFI & `types.lock` v1 Formal Schema
 
-> **Partial.** Rust implements control-flow analysis, recursive structural comparison and canonical lock fingerprints. Upgrade tests exercise compatibility checks and state transformations. Native FFI and complete cross-package type resolution remain open. [Lock compatibility](../../tests/e2e/deploy/adr-0008-0018-lockfile-and-upgrades.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implemented with binding amendments.** Rust provides control-flow analysis, recursive structural comparison and canonical lock fingerprints. Vite can share a native compiler session. Opt-in TypeScript 7 resolution follows imported package declarations into the lock. [Lock compatibility](../../tests/e2e/deploy/adr-0008-0018-lockfile-and-upgrades.test.ts) · [Native parity](../../packages/cli/test/native-session.test.ts) · [Cross-package locks](../../tests/e2e/semantic/tsgo.test.ts)
 
-- **Status:** Proposed (v3 - Compiler Implementation Specification)
+- **Status:** Accepted with implementation amendments
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & Verification Architecture
 - **Depends On:** [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md), [ADR-0004](ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0005](ADR-0005-cfg-lowering-liveness-and-source-maps.md), [ADR-0008](ADR-0008-types-lock-semantic-fingerprinting-and-evolution.md), [ADR-0014](ADR-0014-structured-concurrency-stacks-and-cancellation.md), [ADR-0021](ADR-0021-jurisdictions-sagas-and-memory-budgets.md)
@@ -72,6 +72,12 @@ Each durable function lowers to a `DurableFnIr`:
   - `RngCursor`: tracks `$f.$rng` increments for deterministic `ctx.uuid()` / `ctx.random()` across crashes.
 
 ### 2.4 Zero-Copy `napi-rs` FFI (`premier_native` ↔ `@premierdev/vite`)
+
+The shipped [Node-API crate](../../crates/premier_napi/src/lib.rs) is named `premier_napi`. [`createCompilerSession()`](../../packages/cli/src/compiler-session.ts) loads the matching platform package. A per-build session caches up to 256 compiled results keyed by file, BLAKE3 source digest and strictness. A mutex protects lookup only, and a per-entry `OnceLock` prevents duplicate analysis under contention. Invalidation accepts entry or dependency paths. The session exposes generation, compilation and hit counters.
+
+Ordinary Node buffers are borrowed for synchronous calls. Shared memory inputs are copied before parsing. JavaScript owns the output buffers, which are isolated from cached results to prevent mutation across Vite environments. The static CLI is available on systems without a compatible addon. Cross-package resolution with the optional TypeScript 7 checker is a disk-backed CLI feature described in [ADR-0003](ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md).
+
+The original performance and API design follows.
 
 - **Single Shared Session (`sharedDuringBuild: true`):** `@premierdev/vite` instantiates ONE `#[napi] pub struct PremierCompilerSession` shared across all 4 Vite 8 environments (`ViteEnvironmentKind::Client | Worker | Cell | Container`).
 - **Single-Flight `ModuleIr` Cache (`DashMap` Shard-Lock Deadlock Guard, v4):** `DashMap<(Box<str>, [u8; 32]), Arc<OnceCell<Arc<ModuleIr>>>>` keyed by `(posix_module_id, blake3_source_hash)`. Lookup clones the `Arc<OnceCell>` and **drops the `DashMap` shard guard immediately BEFORE entering recursive module analysis**, eliminating same-shard deadlocks on cyclic/deep imports. When all 4 Vite environments invoke `transform_module` concurrently, Oxc parsing + Corsa type query + `CfgIr` lowering + liveness run **EXACTLY ONCE**; each environment executes only its fast target codegen pass.

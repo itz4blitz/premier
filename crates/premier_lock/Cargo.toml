@@ -17,6 +17,7 @@ oxc_ast_visit.workspace = true
 oxc_parser.workspace = true
 oxc_semantic.workspace = true
 oxc_span.workspace = true
+premier_analyzer = { path = "../premier_analyzer" }
 premier_ir = { path = "../premier_ir" }
 premier_oxc = { path = "../premier_oxc" }
 serde.workspace = true

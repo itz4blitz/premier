@@ -31,9 +31,16 @@ jobs:
       - name: Build the compiler, language server and CDE oracle once
         run: |
           cargo build --locked -p premier_compiler_cli -p premier_lsp --bins
+          cargo build --locked -p premier_napi
+          case "$RUNNER_OS" in
+            Windows) library=premier_napi.dll ;;
+            macOS) library=libpremier_napi.dylib ;;
+            Linux) library=libpremier_napi.so ;;
+          esac
+          cp "target/debug/$library" target/debug/premier-native.node
           cargo build --locked -p premier_cde --example conformance
           ext="${{ runner.os == 'Windows' && '.exe' || '' }}"
-          tar -cf native.tar -C target/debug "premier-compile$ext" "premier-lsp$ext" "examples/conformance$ext"
+          tar -cf native.tar -C target/debug "premier-compile$ext" "premier-lsp$ext" "examples/conformance$ext" premier-native.node
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ inputs.os }}
@@ -95,6 +102,13 @@ jobs:
           git diff --exit-code -- apps/demo/src/generated
           pnpm --filter @premierdev/demo typecheck
           pnpm --filter @premierdev/demo test
+      - uses: ./.github/actions/rust
+        if: matrix.suite == 'Distribution' && runner.os == 'Linux'
+      - name: Compile and run demo templates using the WebAssembly compiler
+        if: matrix.suite == 'Distribution' && runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          pnpm --filter @premierdev/demo test:wasm
       - name: Playground, documented workflows, Astro, links and assets
         if: matrix.suite == 'Distribution'
         run: |

@@ -57,6 +57,17 @@ export function openMemory(runtime: PremierCellRuntime) {
 
 You can omit the vector declaration and call `install(text)` for full-text search alone. Each application table supports one declaration pair. Table and column names must use lowercase ASCII letters, digits and underscores, starting with a letter. The indexed columns must be `TEXT`.
 
+## Check a search before deploying
+
+Run `npx premier check src/notes.cell.ts` on a cell file. The compiler follows imported migrations when it can resolve them and checks direct declarations from `@premierdev/runtime/search`.
+
+| Diagnostic | What to check |
+| --- | --- |
+| `PREMIER_E518` | Use `doc_id INTEGER PRIMARY KEY` and unique indexed `TEXT` columns. Use the search API for full-text queries. Match the vector dimensions and model, and supply a finite, nonzero embedding. |
+| `PREMIER_E519` | Supply an integer `limit` from 1 to 100. Keep local `maxChunks × dimensions` at or below 20,000,000. Supply an authenticated tenant ID for shared search. |
+
+The compiler can diagnose `limit: 101` immediately. For `limit: input.limit`, the runtime checks the actual value before running the search. It also inspects the installed database schema, including tables created outside the migration catalog.
+
 ## Store and retrieve memories
 
 ```ts

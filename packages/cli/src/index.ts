@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PremierConfig } from "./config.ts";
+export { createCompilerSession, type CompilerSession } from "./compiler-session.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -136,10 +137,23 @@ function compilerDied(bin: string, how: string, stderr: string): Error {
 }
 
 /** Runs the compiler and hands back what it printed. Throws when it could not run, died, or printed more than 64 MiB. */
-export function runCompiler(args: string[], bin: string = resolveCompilerBinary(), cwd?: string): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
-  // Both streams are captured: an inherited stderr would reach the terminal once here and once from the caller.
-  // toNamespacedPath adds the \\?\ prefix on Windows so binaries at paths of 260+ characters still start (no-op elsewhere).
-  const res = spawnSync(path.toNamespacedPath(bin), args, { cwd, encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
+export function runCompiler(args: string[], bin: string = resolveCompilerBinary(), cwd?: string, tsconfig?: string): { ok: boolean; exitCode: number; stdout: string; stderr: string } {
+  return runCompilerWithEnv(args, bin, cwd, compilerEnvironment(cwd, tsconfig));
+}
+
+function compilerEnvironment(cwd?: string, tsconfig?: string): NodeJS.ProcessEnv | undefined {
+  return tsconfig ? {
+    ...process.env,
+    PREMIER_TSGO_NODE: process.execPath,
+    PREMIER_TSGO_PROJECT: path.resolve(cwd ?? process.cwd(), tsconfig),
+    PREMIER_TSGO_SCRIPT: fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./tsgo-bridge.ts" : "./tsgo-bridge.js", import.meta.url)),
+  } : undefined;
+}
+
+function runCompilerWithEnv(args: string[], bin: string, cwd?: string, env?: NodeJS.ProcessEnv) {
+  // Keep compiler stderr private until the caller chooses how to render it.
+  // Namespaced paths also support long Windows binary locations.
+  const res = spawnSync(path.toNamespacedPath(bin), args, { cwd, env, encoding: "utf8", maxBuffer: MAX_OUTPUT_MIB * 1024 * 1024, windowsHide: true });
   if ((res.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") {
     throw new Error(`The Premier compiler printed more than ${MAX_OUTPUT_MIB} MiB for "${args.join(" ")}", which @premierdev/cli does not read. Split the file into smaller cell files.`);
   }
@@ -157,9 +171,9 @@ export function runCompiler(args: string[], bin: string = resolveCompilerBinary(
   return { ok: res.status === 0, exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
-function envelope(args: string[], cwd?: string): CompilerEnvelope {
+function envelope(args: string[], cwd?: string, env?: NodeJS.ProcessEnv): CompilerEnvelope {
   const bin = resolveCompilerBinary();
-  const res = runCompiler(args, bin, cwd);
+  const res = runCompilerWithEnv(args, bin, cwd, env);
   try {
     return JSON.parse(res.stdout) as CompilerEnvelope;
   } catch {
@@ -249,7 +263,8 @@ export function verifyProjectLock(projectRoot: string, config: PremierConfig, lo
   }
   if (!entries.size) fail("Strict lock verification requires a cell entry in premier.config.ts");
   // lock-gen records paths relative to its working directory, also when invoked via build --cwd.
-  const generated = envelope(["lock-gen", ...entries, "--json"], projectRoot);
+  const tsconfig = config.typeOracle?.mode === "tsgo-ipc" ? config.typeOracle.tsconfig ?? "tsconfig.json" : undefined;
+  const generated = envelope(["lock-gen", ...entries, "--json"], projectRoot, compilerEnvironment(projectRoot, tsconfig));
   if (!generated.ok) fail(generated.diagnostics.map(d => d.message).join(" | ") || "Could not generate the project contract");
   if (generated.data.integrity !== verified.data.integrity) {
     fail("Stale types.lock. Generate a candidate with premier lock-gen, review it with premier lock-diff, then update types.lock.");

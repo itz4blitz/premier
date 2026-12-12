@@ -27,7 +27,8 @@ export function harnessImport(file: string): string {
 }
 
 // Uncompiled, `premier.durable(cfg, handler)` is just the handler.
-(globalThis as Record<string, unknown>).premier ??= { durable: (_cfg: unknown, handler: unknown) => handler };
+const plain = (_cfg: unknown, handler: unknown) => handler;
+(globalThis as Record<string, unknown>).premier ??= { durable: Object.assign(plain, { fn: plain }) };
 
 export interface RunOpts {
   /** Compiled run only: rebuild the runtime from storage after every checkpoint, or after those the function picks. */
@@ -42,6 +43,7 @@ export interface RunOpts {
   onNativeLoad?: (module: Record<string, unknown>) => void;
   /** Import-free differential programs can run without creating two temp directories per seed. */
   standalone?: boolean;
+  onWait?: (label: string, slots: Uint8Array) => void;
 }
 
 export type Outcome = { ok: true; value: unknown; steps: string[] } | { ok: false; error: string; steps: string[] };
@@ -91,7 +93,7 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
     throw Object.assign(new Error("harness eviction"), { code: "INJECTED_CRASH" });
   };
   type Ctx = { step(label: string, fnOrOpts: unknown): unknown };
-  const logged: CompiledWorkflow = {
+  const instrument = (workflow: CompiledWorkflow): CompiledWorkflow => ({
     ...workflow,
     step: (frame, ctx, resumeVal, hasResume) =>
       workflow.step(
@@ -113,7 +115,11 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
         resumeVal,
         hasResume,
       ),
-  };
+  });
+  const logged = instrument(workflow);
+  if (workflow.functions) Object.assign(logged, {
+    functions: workflow.functions.map(fn => ({ ...instrument(fn), argumentSlots: fn.argumentSlots })),
+  });
   try {
     const h = await rt.start(logged, structuredClone(input));
     for (let turn = 0; turn < 10_000 && h.status()?.status === "RUNNING"; turn++) {
@@ -124,6 +130,13 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
       if (fib?.status !== "WAITING") {
         await rt.simulateEviction(h); // resumes a turn cut short by an injected eviction
         continue;
+      }
+      if (opts.onWait) {
+        const parked = rt.storage.get(
+          "SELECT wait_label, slots_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'",
+          [h.executionId],
+        )!;
+        opts.onWait(String(parked.wait_label), parked.slots_cde as Uint8Array);
       }
       if (evictNow()) await rt.simulateEviction(h);
       const name = String(fib.wait_event);
