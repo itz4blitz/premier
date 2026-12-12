@@ -1,0 +1,97 @@
+name: Build Premier native binaries
+description: Build, check and upload the release compiler and language server for one platform.
+inputs:
+  target:
+    description: Premier platform name, such as linux-x64
+    required: true
+  rust:
+    description: Rust target triple
+    required: true
+  cross:
+    description: Skip execution when the runner cannot run the target binaries
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install stable Rust for the target
+      id: toolchain
+      shell: bash
+      env:
+        TRIPLE: ${{ inputs.rust }}
+        EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+      run: |
+        rustup toolchain install stable --profile minimal --target "$TRIPLE"
+        rustup default stable
+        echo "compiler=target/$TRIPLE/release/premier-compile$EXE" >> "$GITHUB_OUTPUT"
+        echo "lsp=target/$TRIPLE/release/premier-lsp$EXE" >> "$GITHUB_OUTPUT"
+
+    # psm and stacker compile assembly through musl's GCC wrapper.
+    - name: Install the C compiler for musl
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends musl-tools
+        echo "TARGET_CC=musl-gcc" >> "$GITHUB_ENV"
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: release-${{ inputs.rust }}
+
+    - name: Build the release binaries
+      shell: bash
+      env:
+        TRIPLE: ${{ inputs.rust }}
+        # Both Windows architectures must work without the Visual C++ redistributable.
+        CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      run: cargo build --release --locked -p premier_compiler_cli -p premier_lsp --target "$TRIPLE"
+
+    - name: Check both binaries and their C runtime linkage
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.target }}
+        BIN: ${{ steps.toolchain.outputs.compiler }}
+        LSP_BIN: ${{ steps.toolchain.outputs.lsp }}
+      run: |
+        for bin in "$BIN" "$LSP_BIN"; do
+          test -s "$bin"
+          case "$PLATFORM" in
+            linux-*)
+              dynamic=$(readelf --dynamic "$bin")
+              if [[ "$dynamic" == *NEEDED* ]]; then
+                echo "$bin must be static, found shared libraries"
+                echo "$dynamic"
+                exit 1
+              fi ;;
+            win32-*)
+              if grep -aEio 'vcruntime[0-9_]*\.dll|api-ms-win-crt[a-z0-9-]*\.dll' "$bin"; then
+                echo "$bin imports the C runtime DLLs above"
+                exit 1
+              else
+                # A read error is a failure. Only exit 1 means no match.
+                test "$?" -eq 1
+              fi ;;
+          esac
+        done
+
+    - name: Check a workflow and start the language server
+      if: inputs.cross != 'true'
+      shell: bash
+      env:
+        BIN: ${{ steps.toolchain.outputs.compiler }}
+        LSP_BIN: ${{ steps.toolchain.outputs.lsp }}
+      run: |
+        "$BIN" check examples/ai-approval-agent/src/refund.cell.ts
+        "$LSP_BIN" < /dev/null
+
+    # macOS uses the linker's ad-hoc signature. This build has no signing credentials.
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: compiler-${{ inputs.target }}
+        path: |
+          ${{ steps.toolchain.outputs.compiler }}
+          ${{ steps.toolchain.outputs.lsp }}
+        compression-level: 1
+        if-no-files-found: error

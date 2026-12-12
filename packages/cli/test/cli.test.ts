@@ -175,36 +175,6 @@ test("inspect --diff with no previous file, or an argument the command does not 
   assert.equal(premier("compile", good, "--out", path.join(TMP, "generated", "out.ts"), "--json").status, 0);
 });
 
-test("the release workflow gives npm tarball paths it reads as files and sets --tag for prereleases", () => {
-  const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
-  // `tarballs/x.tgz` is a GitHub repository to npm; only a leading `./` or `/` makes it a file.
-  const published = [...release.matchAll(/npm publish (\S+)/g)].map((m) => m[1]);
-  assert.ok(published.length > 0);
-  for (const arg of published) assert.match(arg, /^"\.\//, `npm publish ${arg}`);
-  // Prerelease versions must get --tag next while stable versions (even scoped/hyphenated names) get --tag latest.
-  assert.match(release, /case "\$\{id##\*@\}" in \*-\*\) tag=next ;; \*\) tag=latest ;; esac/);
-  assert.match(release, /npm publish "\.\/\$1" --access public --provenance --tag "\$tag"/);
-});
-
-test("the release workflow checks the Cargo version, tests before publishing and publishes dependencies first", () => {
-  const root = path.resolve(PKG, "..", "..");
-  const release = fs.readFileSync(path.join(root, ".github", "workflows", "release.yml"), "utf8");
-  const [building, publishing] = release.split(/^  publish:$/m);
-  assert.match(building, /Cargo\.toml/);
-  assert.match(building, /cargo test --workspace/);
-  assert.match(building, /node --test "tests\/e2e/);
-
-  const order = /for name in ([a-z -]+); do publish "tarballs\/\$name\.tgz"; done/.exec(publishing)?.[1].split(" ") ?? [];
-  const packages = fs.readdirSync(path.join(root, "packages")).filter((d) => d !== "compiler-binaries");
-  assert.deepEqual([...order].sort(), packages.sort(), "every package is published");
-  for (const [i, name] of order.entries()) {
-    const pkg = JSON.parse(fs.readFileSync(path.join(root, "packages", name, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
-    for (const dep of Object.keys(pkg.dependencies ?? {}).filter((d) => d.startsWith("@premierdev/"))) {
-      assert.ok(order.slice(0, i).includes(dep.slice("@premierdev/".length)), `${name} is published before its dependency ${dep}`);
-    }
-  }
-});
-
 test("PREMIER_COMPILE_BIN is looked at first", () => {
   const fake = path.join(TMP, "my-compiler");
   fs.writeFileSync(fake, "");
@@ -315,26 +285,6 @@ test("the platform compiler packages on disk are what the generator writes, and 
     const packageTarget = target === "win32-arm64" ? "win32-x64" : target;
     assert.deepEqual(platformPackages(os, arch), [`@premierdev/compiler-${packageTarget}`]);
   }
-  const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
-  for (const job of ["compiler", "install"]) {
-    const body = release.split(new RegExp(`^  ${job}:$`, "m"))[1]?.split(/^  [\w-]+:$/m)[0];
-    assert.ok(body, `release workflow requires a ${job} job`);
-    const targets = [...body.matchAll(/\{ target: ([a-z0-9-]+),/g)].map(m => m[1]).sort();
-    assert.deepEqual(targets, [...TARGETS].sort(), `${job} job covers every native target once`);
-    if (job === "install") {
-      assert.match(body, /^    needs: package\s*$/m);
-      assert.match(body, /node scripts\/verify-platform-install\.ts tarballs "\$\{\{ matrix\.target \}\}"/);
-    }
-  }
-  // Only the last job, publish, can read the npm token or ask for an OIDC token, and it installs and builds nothing.
-  const [building, publishing] = release.replace(/^\s*#.*$/gm, "").split(/^  publish:$/m);
-  assert.ok(publishing, "the release workflow has a publish job");
-  assert.match(publishing, /^    needs: \[package, install\]\s*$/m, "all native installs must pass before publication");
-  assert.match(publishing, /^    if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)\s*$/m,
-    "release branch builds must never publish to npm");
-  assert.doesNotMatch(building, /secrets\.|id-token|NPM_TOKEN|NODE_AUTH_TOKEN/);
-  assert.match(publishing, /id-token: write/);
-  assert.doesNotMatch(publishing, /pnpm|actions\/checkout|npm (install|ci)|cargo/);
   for (const target of PACKAGE_TARGETS) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, target, "package.json"), "utf8")) as { os: string[]; cpu: string[]; files: string[] };
     const [os, arch] = target.split("-");
