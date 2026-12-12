@@ -8,7 +8,7 @@ The public API may change. Read the [implementation review](docs/IMPLEMENTATION_
 
 ### Rust workspace (`crates/`)
 
-Seven crates, listed in the root `Cargo.toml`. Edition 2024, Rust 1.88 or newer. None is published to crates.io.
+Seven crates, listed in the root `Cargo.toml`. Edition 2024. The locked Oxc dependencies require Rust 1.98 or newer. None is published to crates.io.
 
 | Crate | What it does |
 | --- | --- |
@@ -52,9 +52,9 @@ Workspace package versions must agree at release time.
 
 You need:
 
-- Node.js 24 or newer (`engines` in the root `package.json`). The scripts are TypeScript files run directly by `node`.
-- pnpm 10 or newer. CI uses pnpm 12.
-- A stable Rust toolchain, 1.88 or newer, with `clippy`.
+- Use Node.js 24.22 or later in the 24.x series, or 26.12 or later in the 26.x series. The starter and demo use the Cloudflare CLI, which requires these versions. The scripts run TypeScript directly with `node`.
+- Use pnpm 12.18.0, as pinned in the root `package.json`.
+- Use Rust 1.98 or newer with `clippy` and `rustfmt`. The npm starter uses prebuilt binaries and does not need a Rust toolchain.
 
 ```bash
 git clone https://github.com/itz4blitz/premier.git

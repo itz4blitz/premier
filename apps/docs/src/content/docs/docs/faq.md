@@ -5,7 +5,7 @@ description: Common questions about Premier's compiler, SQLite checkpoints, and 
 
 ## 1. How do I install Premier?
 
-Use Node 24 or newer. Run `npx create-premier my-app`, enter `my-app`, then run `npm install`, `npm run compile` and `npm test`. The [quickstart](/docs/quickstart/) uses simulated providers and needs no cloud credentials.
+Use Node.js 24.22+ (24.x) or 26.12+ (26.x). Run `npx create-premier my-app`, enter `my-app`, then run `npm install`, `npm run compile` and `npm test`. The [quickstart](/docs/quickstart/) uses simulated providers and needs no cloud credentials.
 
 ## 2. Do I need Rust installed?
 

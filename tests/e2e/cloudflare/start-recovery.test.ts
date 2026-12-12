@@ -48,6 +48,77 @@ test("a detached losing charge is recovered while the winning workflow waits ind
   assert.deepEqual(refunds, [true]);
 });
 
+for (const parked of [true, false]) {
+  test(`a detached refund keeps a wake across concurrent turns and eviction with a ${parked ? "waiting" : "completed"} root`,
+    { timeout: 15_000 }, async () => {
+      const state = createWorkerdShapedState();
+      let now = 1_780_000_000_000;
+      const charged = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      const replayed = Promise.withResolvers<void>();
+      const refunds: string[] = [];
+      const { Sale, Other } = await load(`
+        export const Sale = premier.durable({ name: "sale" }, async ctx => {
+          await ctx.race([
+            ctx.step("fast", () => "win"),
+            ctx.step("charge", {
+              run: () => charge(),
+              compensateOnAmbiguousTimeout: true,
+              compensate: (receipt, undo) => refund(receipt, undo.idempotencyKey),
+            }),
+          ]);
+          ${parked ? 'return await ctx.waitEvent("approval", "approval");' : 'return "done";'}
+        });
+        export const Other = premier.durable({ name: "other" }, async ctx => "ok");
+      `, {
+        charge: () => charged.promise,
+        refund: (receipt: string, key: string) => {
+          refunds.push(receipt + ":" + key);
+          started.resolve();
+          if (refunds.length === 2) replayed.resolve();
+          if (refunds.length <= 2) return new Promise(() => {}); // First attempt and first recovery are both interrupted.
+        },
+      });
+      const Cell = createPremierCellClass({
+        workflows: [Sale, Other], clock: { now: () => now }, dangerouslyAllowUnauthenticatedRpc: true, retentionMs: 0,
+      });
+      const first = new Cell(state, {});
+      const start = (workflow: string) => first.fetch(rpc([{
+        id: 1, method: "premier.start", args: { workflow, executionId: workflow }, idempotencyKey: "start-" + workflow,
+      }]));
+      await start("sale");
+      assert.equal(first.runtime.getExecutionState("sale")?.status, parked ? "RUNNING" : "COMPLETED");
+      charged.resolve("paid");
+      await started.promise;
+      await start("other");
+      const deadline = state.alarmAtMs;
+      assert.ok(deadline !== null && deadline > now && deadline <= now + 30_000, "the other turn must not erase the refund wake");
+      now += 500;
+      first.runtime.syncAlarm();
+      await first.runtime.flushAlarms();
+      assert.equal(state.alarmAtMs, deadline, "recalculation cannot postpone the outstanding refund");
+      now = deadline;
+      state.alarmAtMs = null;
+      const second = new Cell(state, {});
+      void second.alarm();
+      await replayed.promise;
+      second.runtime.syncAlarm();
+      await second.runtime.flushAlarms();
+      const retryDeadline = state.alarmAtMs as number | null;
+      assert.ok(retryDeadline !== null && retryDeadline > now && retryDeadline <= now + 30_000, "cold replay also needs a wake");
+      now = retryDeadline;
+      state.alarmAtMs = null;
+      await new Cell(state, {}).alarm();
+      assert.equal(refunds.length, 3);
+      assert.match(refunds[0], /^paid:/);
+      assert.equal(refunds[1], refunds[0], "cold recovery reuses the original refund key and receipt");
+      assert.equal(refunds[2], refunds[0]);
+      assert.equal(state.alarmAtMs, null);
+      await new Cell(state, {}).alarm();
+      assert.equal(refunds.length, 3);
+    });
+}
+
 test("a start arms recovery before provider I/O, survives recalculation and wakes after eviction without another RPC", async () => {
   const state = createWorkerdShapedState();
   let now = 1_780_000_000_000;

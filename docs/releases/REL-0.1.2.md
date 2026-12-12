@@ -44,9 +44,15 @@
 - [Pack smoke](../../scripts/pack-smoke.ts) installed local tarballs, started the language server, built the scaffold, ran its four tests and executed the [signed refund guide](../../apps/docs/src/content/docs/docs/calling-from-your-app.mdx) from a separate production-only caller against workerd. The docs build produced 23 pages. Size limits, repository invariants and all eight shipped-code checks passed. Ten additional design simulations do not establish implementation.
 - The [public package checker](../../scripts/verify-public-release.ts) matched all 14 packages for [0.1.1](REL-0.1.1.md) against that release's build output and provenance metadata.
 
+## Integrated candidate checks
+
+- [Recovery tests](../../tests/e2e/cloudflare/start-recovery.test.ts) interrupt a detached refund twice, once after the original charge and once during recovery. Another execution cannot erase its alarm, even when the winning workflow has finished. The provider sees the same receipt and idempotency key on every attempt.
+- [Pack smoke](../../scripts/pack-smoke.ts) compiles and type-checks the README example in the generated project. It uses the Cloudflare CLI to build the starter, then runs the signed refund guide against that Worker bundle in workerd. The CLI needs a build driver, so the starter includes Wrangler. Use Node.js 24.22+ (24.x) or 26.12+ (26.x) for this path.
+- The compiler's locked Oxc dependencies require Rust 1.98 or newer when building from source. The npm starter uses a prebuilt compiler and language server.
+
 ## Before announcing
 
-1. Run the CI matrix on the candidate commit. Confirm the release artifacts on each advertised target. The build cross-compiles Windows ARM64 and macOS x64. Native installation and execution on those targets require separate verification.
+1. Confirm CI and the release rehearsal on the candidate commit. Check all six native installation jobs, including Windows ARM64 and macOS x64, which use cross-compiled binaries.
 2. Test a deployment with a pending approval, a provider that accepts a write and loses the response, and an isolated restore from backup. Confirm the old execution can finish once and provider lookup can resolve the lost receipt. The starter uses a simulated payment API. The local checks do not certify a provider or a production recovery procedure.
 3. After publishing, download the release workflow's `tarballs` artifact and run `node scripts/verify-public-release.ts <tarballs-dir> 0.1.2 <commit-sha>`. A version listing can appear before its tarball is downloadable. The script checks bytes and provenance metadata. It does not verify Sigstore signatures.
 4. Install the public starter in a fresh directory and run the quickstart and signed example. Verify the live demo can resume a request started before the rollout. Record any skipped remote doctor checks separately.

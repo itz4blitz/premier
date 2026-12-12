@@ -5,6 +5,8 @@ description: Cloudflare Durable Objects configuration, Worker entrypoint, and bu
 
 ## 1. Configure the project
 
+Use Node.js 24.22+ (24.x) or 26.12+ (26.x) with the [starter](/docs/quickstart/). The Cloudflare CLI delegates the local server and Worker build to Wrangler. Keep development dependencies on the build runner (`npm ci --include=dev` with a committed npm lockfile). For an older project missing the build driver, run `npm install --save-dev wrangler@^4.172.1`. With pnpm, allow the native install scripts for `esbuild` and `workerd` as the current starter does.
+
 Edit the `premier.config.ts` file created by `create-premier`. In a new project named `my-app`, it declares one Worker and one SQLite-backed Durable Object.
 
 ```ts title="premier.config.ts"
@@ -95,23 +97,29 @@ Things to know before you rely on a cell:
 
 For local development, put `PREMIER_RPC_KEY` and `STRIPE_KEY` in the project's ignored `.dev.vars` file, one `NAME=value` per line. The scaffold uses a payment stand-in, so a dummy Stripe value works. Use a private random RPC key and share it only with the server that signs requests. The Worker rejects unsigned calls and all calls without a configured RPC key.
 
-For the first deploy, prepare a separate file outside the repository with the same two names and fresh values. The example below uses `../my-app.secrets`. Keep the file out of source control.
+For deployment, prepare `../my-app.secrets.json` outside the repository. Use a JSON object with string values for `PREMIER_RPC_KEY` and `STRIPE_KEY`. Generate fresh values for this environment. JSON preserves literal dollar signs that a dotenv file could expand. Keep the file out of source control.
 
 ## 4. Run and deploy
 
-Run the local server first and test a [signed request](/docs/calling-from-your-app/). For a **new app generated with 0.1.2**, sign in and create its first deployment.
+Build the Worker locally and test a [signed request](/docs/calling-from-your-app/). The first command compiles the workflows. The second bundles the Worker with the generated Cloudflare configuration. Neither uploads your code.
 
 ```bash title="terminal"
+npm run build
+npx cf build
 npm run dev
-# Stop the local server before continuing in this terminal.
+```
+
+Stop the local server. For a **new app generated with 0.1.2**, sign in and create its first deployment.
+
+```bash title="first deployment"
 npx cf auth login
-npm run deploy:first -- --secrets-file ../my-app.secrets
+npm run deploy:first -- --secrets-file ../my-app.secrets.json
 ```
 
 `deploy:first` runs `premier build --deployment-lock init` before calling Cloudflare. It compiles in strict mode and creates `premier.deployment.lock.json` only if absent. Commit the lock and keep a copy with the release artifacts. If Cloudflare rejected the upload after the build succeeded, the lock is already present. Retry with the regular deployment command.
 
 ```bash title="subsequent deployments"
-npm run deploy -- --secrets-file ../my-app.secrets
+npm run deploy -- --secrets-file ../my-app.secrets.json
 ```
 
 The regular script runs `premier build --deployment-lock check`. A missing or changed baseline stops the command before `cf deploy`. Local development, tests and a plain `premier build` leave this baseline alone.

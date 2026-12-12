@@ -51,6 +51,11 @@ test("without a directory, or with one that has files in it, nothing is written"
   assert.match(badName.stderr, /lowercase/);
   assert.equal(fs.existsSync(path.join(TMP, "My App")), false);
   assert.match(badName.stderr, /--name/);
+  const tooLong = run(TMP, BIN, "long-name", "--name", "x".repeat(64));
+  assert.equal(tooLong.status, 1);
+  assert.match(tooLong.stderr, /63/);
+  assert.equal(fs.existsSync(path.join(TMP, "long-name")), false);
+  assert.equal(run(TMP, BIN, "max-name", "--name", "x".repeat(63)).status, 0);
   assert.equal(run(TMP, BIN, "a", "b").status, 1, "one directory only");
   assert.equal(run(TMP, BIN, "x", "--nmae", "y").status, 1, "an unknown option is refused");
 });
@@ -100,11 +105,13 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   assert.deepEqual(listFiles(app), [".gitignore", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "premier.config.ts", "src/lib.ts", "src/refund.cell.ts", "src/worker.ts", "test/refund.test.ts", "tsconfig.json"]);
   const pkg = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")) as {
     name: string;
+    engines: { node: string };
     scripts: Record<string, string>;
     dependencies: Record<string, string>;
     devDependencies: Record<string, string>;
   };
   assert.equal(pkg.name, "my-app");
+  assert.equal(pkg.engines.node, "^24.22.0 || ^26.12.0", "starter must support both Premier and its Cloudflare CLI");
   const tsconfig = JSON.parse(fs.readFileSync(path.join(app, "tsconfig.json"), "utf8")) as { include: string[] };
   assert.deepEqual(tsconfig.include, ["src", "test", "cloudflare.config.ts", "premier.config.ts"]);
   assert.match(fs.readFileSync(path.join(app, ".gitignore"), "utf8"), /^\.premier\/generated\//m);
@@ -138,6 +145,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   assert.equal(pkg.scripts.deploy, "premier build --deployment-lock check && cf deploy");
   for (const script of [pkg.scripts.test, pkg.scripts.typecheck]) assert.ok(script.startsWith(`${pkg.scripts.compile} && `), script);
   assert.ok("typescript" in pkg.devDependencies && "@types/node" in pkg.devDependencies);
+  assert.ok(pkg.devDependencies.wrangler, "cf needs a local build and dev server implementation");
   const cli = path.join(PACKAGES, "cli", "src", "cli.ts");
   const compiled = run(app, cli, ...pkg.scripts.compile.split(" ").slice(1));
   assert.equal(compiled.status, 0, compiled.stderr);

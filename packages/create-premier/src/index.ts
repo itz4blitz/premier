@@ -4,8 +4,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-// Every Premier package is released at one version, so the project asks for the version of this package.
-const { version } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8")) as { version: string };
+// The starter shares the generator's Premier version and Node range, including the cf CLI's requirements.
+const { version, engines } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8")) as {
+  version: string;
+  engines: { node: string };
+};
 
 const CELL = `import { premier } from "@premierdev/core";
 import { durableGenerate } from "@premierdev/ai";
@@ -201,8 +204,8 @@ export function scaffoldProject(
   { projectName = path.basename(path.resolve(targetDir)) }: { projectName?: string } = {},
 ): { targetDir: string; files: string[] } {
   // The name becomes the package name and the Worker name, and both only take this form.
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(projectName)) {
-    throw new Error(`"${projectName}" cannot be a project name: use lowercase letters, digits and dashes, or pass --name <name>`);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectName)) {
+    throw new Error(`"${projectName}" cannot be a project name: use up to 63 lowercase letters, digits and dashes, or pass --name <name>`);
   }
   if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
     throw new Error(`${targetDir} is not empty`);
@@ -214,7 +217,7 @@ export function scaffoldProject(
     private: true,
     version: "0.0.0",
     type: "module",
-    engines: { node: ">=24.0.0" },
+    engines: { node: engines.node },
     scripts: {
       check: "premier check src/refund.cell.ts",
       compile: build,
@@ -238,6 +241,7 @@ export function scaffoldProject(
       "@types/node": "^24.0.0",
       cf: "^1.0.0",
       typescript: "^5.9.3",
+      wrangler: "^4.172.1",
     },
   };
 
@@ -260,8 +264,7 @@ export function scaffoldProject(
   const files: Record<string, string> = {
     "package.json": JSON.stringify(pkg, null, 2) + "\n",
     ".gitignore": "node_modules/\n.dev.vars\n.cloudflare/\n.premier/generated/\n",
-    // Without this, `pnpm install` exits 1: cf brings workerd, whose install script pnpm refuses until it is allowed.
-    "pnpm-workspace.yaml": "# pnpm runs a dependency's install script only when it is allowed here. cf needs workerd's.\nallowBuilds:\n  workerd: true\n",
+    "pnpm-workspace.yaml": "# Allow the native binaries used by Cloudflare's build and dev server.\nallowBuilds:\n  esbuild: true\n  workerd: true\n",
     "premier.config.ts": premierConfig(projectName),
     "cloudflare.config.ts": CLOUDFLARE_CONFIG,
     "tsconfig.json": JSON.stringify(tsconfig, null, 2) + "\n",

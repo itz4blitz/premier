@@ -3638,7 +3638,10 @@ export class PremierCellRuntime {
       const started = performance.now();
       this.#emit("turn_start", executionId);
       const drive = async () => {
-        if (before === "RUNNING" || before === "BLOCKED") {
+        // A completed root can still have a detached refund to replay after eviction.
+        if (before === "RUNNING" || before === "BLOCKED" || (TERMINAL.has(String(before)) && this.storage.get(
+          "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [executionId],
+        ))) {
           this.#turnRecoveryAt.set(executionId, this.#armTurnRecovery());
           // A buffered platform alarm must be durable before a provider sees the first request.
           if (this.storage.flushAlarms) await this.#flushAlarmWrites();
@@ -7480,9 +7483,21 @@ export class PremierCellRuntime {
       if (!isCrash(err)) console.error(`Premier: could not mark the late race loser of execution "${executionId}"`, err);
       return;
     }
-    this.#enqueue(executionId, () =>
-      this.#runCompensations(executionId, wf, `status = 'LOSER' AND (fiber_id = ? OR fiber_id LIKE ?)`, [branchFiber, `${branchFiber}.%`], new Set()),
-    ).catch((err) => {
+    this.#enqueue(executionId, async () => {
+      // The charge's dispatch lease ends when its receipt arrives. This queued
+      // refund bypasses driveTurn, so it must hold its own recovery alarm.
+      this.assertOperational();
+      this.#turnRecoveryAt.set(executionId, this.#armTurnRecovery());
+      try {
+        if (this.storage.flushAlarms) await this.#flushAlarmWrites();
+        this.assertOperational();
+        await this.#runCompensations(executionId, wf, `status = 'LOSER' AND (fiber_id = ? OR fiber_id LIKE ?)`, [branchFiber, `${branchFiber}.%`], new Set());
+      } finally {
+        this.#turnRecoveryAt.delete(executionId);
+      }
+      this.syncAlarm();
+      if (this.storage.flushAlarms) await this.#flushAlarmWrites();
+    }).catch((err) => {
       // A failure is already stored on the compensation row (and reported as a dead letter); this is the crash case.
       if (!isCrash(err)) console.error(`Premier: compensations of a late race loser of execution "${executionId}" did not settle`, err);
     });

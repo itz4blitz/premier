@@ -235,6 +235,9 @@ importers:
       cf:
         specifier: 1.0.0
         version: 1.0.0(@types/node@26.6.11)
+      wrangler:
+        specifier: ^4.172.1
+        version: 4.172.1(@types/node@26.6.11)
 
   packages/ai:
     dependencies:

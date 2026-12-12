@@ -15,8 +15,8 @@ export const RefundAgent = Object.freeze({
   name: "refund-agent",
   $io: undefined as { readonly input: RefundRequest; readonly output: unknown } | undefined,
   bundleHash: "sha256:af3cf8b3a83922cc1c9bc70ee95db15cbf32b4331ad4e74131bd4ea92c133da3",
-  replayPlanHash: "rplan:8c5b0dcf51481c8da5e56770a01f0f5d",
-  functionHash: "fn1:6fc1225781e4b1dec8b7b629c433fa02946179ba17f8839d85a3534d42b08267",
+  replayPlanHash: "rplan:2d49d063a462afcc768c6c7be1351425",
+  functionHash: "fn1:66a159e9cf5f4fb4775a17daeb56702f17fc3b8f791493ccb74b97d3007fd396",
   inputSlot: "req",
   exTable: [],
   compensations: {

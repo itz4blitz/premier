@@ -13,7 +13,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { resolveCompilerBinary, resolveLspBinary } from "../packages/cli/src/index.ts";
 import { TARGETS, PACKAGE_TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binaries/generate.ts";
@@ -198,6 +197,18 @@ const tested = sh(app, "pnpm test");
 assert.match(tested, /pass [1-9]/);
 assert.match(tested, /fail 0/);
 
+// Exercise the README's approval workflow and restart test with only the starter's dependencies.
+const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8").replaceAll("\r\n", "\n");
+const snippets = [...readme.matchAll(/^```ts\n([\s\S]*?)^```$/gm)].map(m => m[1]);
+for (const [file, marker] of [["src/approval.cell.ts", "export const approval ="], ["test/approval.test.ts", "approval survives a restart"]]) {
+  const snippet = snippets.find(code => code.includes(marker));
+  assert.ok(snippet, `README is missing the snippet for ${file}`);
+  fs.writeFileSync(path.join(app, file), snippet);
+}
+sh(app, "pnpm exec premier compile src/approval.cell.ts -o .premier/generated/approval.compiled.ts");
+sh(app, "pnpm exec tsc --noEmit");
+assert.match(sh(app, "node --test test/approval.test.ts"), /pass 1\b/);
+
 // 5. The actual server snippets must run against the Worker from the installed starter.
 // A production-only caller also catches dependencies present only through @premierdev/testing.
 const server = path.join(tmp, "caller");
@@ -219,15 +230,19 @@ for (const file of ["lib/premier.mts", "refund.mts"]) {
   assert.ok(snippet, `missing ${file} in the calling guide`);
   fs.writeFileSync(path.join(server, file), snippet);
 }
-const bundle = await build({
-  entryPoints: [path.join(app, "src", "worker.ts")],
-  bundle: true, format: "esm", target: "esnext", platform: "neutral", external: ["node:*"], write: false,
-});
+// A direct esbuild bundle would bypass the cf build driver and the generated deployment config.
+// Run the actual Cloudflare build locally, then exercise its output without publishing anything.
+sh(app, "pnpm exec cf build");
+const output = path.join(app, ".cloudflare", "output", "v1", "workers", "default");
+const config = readJson(path.join(output, "worker.config.json"));
+assert.equal(config.env.REFUND_CELL.exportName, "RefundCell");
+assert.equal(config.exports.RefundCell.storage, "sqlite");
+const bundle = fs.readFileSync(path.join(output, "bundle", config.manifest.mainModule), "utf8");
 const key = crypto.randomUUID();
 const worker = new Miniflare(convertV4MiniflareOptions({
-  modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
-  compatibilityDate: "2026-12-08",
-  compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms", "nodejs_als"],
+  modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle }],
+  compatibilityDate: config.compatibilityDate,
+  compatibilityFlags: config.compatibilityFlags,
   durableObjects: { REFUND_CELL: { className: "RefundCell", useSQLite: true } },
   bindings: { PREMIER_RPC_KEY: key, STRIPE_KEY: "sk_test_scaffold" },
 }));
