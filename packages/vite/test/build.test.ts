@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { build, createServer, normalizePath, type Rollup } from "vite";
+import { build, createBuilder, createServer, normalizePath, type Rollup } from "vite";
 import { premierVitePlugin } from "../src/index.ts";
 
 const TMP = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "premier-vite-")));
@@ -63,18 +63,82 @@ test("a server build gets the compiled state machine, with the cell file's own i
   assert.doesNotMatch(code, /interface RefundInput|TAG: string/, "the TypeScript the compiler passes through is stripped by Vite");
 });
 
+test("one Vite application build isolates client stubs from the worker and cell state machines", async () => {
+  const names = ["client", "worker", "cell"] as const;
+  const outputs = new Map<string, { code: string; artifacts: string; modules: string[] }>();
+  const environment = (name: typeof names[number]) => {
+    const input = path.join(TMP, `entry-${name}.ts`);
+    fs.writeFileSync(input, `export { Refund } from "./refund.cell.ts"; export const role = "${name}-entry";`);
+    return {
+      consumer: name === "client" ? "client" as const : "server" as const,
+      build: {
+        write: false, minify: false, sourcemap: true,
+        rollupOptions: { input, preserveEntrySignatures: "strict" as const, external: [/^@premierdev\//] },
+      },
+    };
+  };
+  const app = await createBuilder({
+    root: TMP, configFile: false, logLevel: "silent",
+    plugins: [premierVitePlugin(), {
+      name: "collect-premier-test-output",
+      generateBundle(_options, bundle) {
+        const files = Object.values(bundle);
+        const chunks = files.filter(file => file.type === "chunk");
+        const entry = chunks.find(file => file.isEntry);
+        assert.ok(entry, this.environment.name);
+        outputs.set(this.environment.name, {
+          code: entry.code,
+          artifacts: files.map(file => file.type === "chunk"
+            ? file.code + JSON.stringify(file.map)
+            : Buffer.from(file.source).toString("utf8")).join("\n"),
+          modules: chunks.flatMap(file => Object.keys(file.modules)),
+        });
+      },
+    }],
+    environments: { client: environment("client"), worker: environment("worker"), cell: environment("cell") },
+    builder: {
+      sharedPlugins: true,
+      async buildApp(builder) {
+        // All three transforms share a compiler cache. Start with server code so a cached
+        // compilation must still pass through the client stub projection.
+        for (const name of ["worker", "client", "cell"]) await builder.build(builder.environments[name]);
+      },
+    },
+  });
+  await app.buildApp();
+  assert.deepEqual([...outputs.keys()].sort(), [...names].sort());
+  const browser = outputs.get("client")!;
+  assert.doesNotMatch(browser.artifacts, /SERVER_ONLY_MARKER|HELPER_MARKER|STRIPE_KEY|hold-funds|\$pc|@premierdev\/core|server-helper/);
+  assert.ok(!browser.modules.some(id => id.includes("server-helper")));
+  const client = await import("data:text/javascript;base64," + Buffer.from(browser.code).toString("base64"));
+  assert.equal(client.role, "client-entry");
+  assert.deepEqual(client.Refund, { name: "refund-agent" });
+  assert.ok(Object.isFrozen(client.Refund));
+  for (const name of ["worker", "cell"]) {
+    const server = outputs.get(name)!;
+    assert.ok(server.modules.some(id => id.endsWith("server-helper.ts")), name);
+    assert.match(server.code, /switch\s*\(\$f\.\$pc\)/);
+    for (const marker of [`${name}-entry`, "SERVER_ONLY_MARKER", "HELPER_MARKER", "STRIPE_KEY", "hold-funds", "refund-agent"]) {
+      assert.ok(server.code.includes(marker), `${name} lost ${marker}`);
+    }
+  }
+});
+
 test("a cell file the compiler refuses fails the build with its diagnostic, located for the error overlay", async () => {
+  type Diagnostic = { id?: string; loc?: { file?: string; line: number; column: number } };
   const bad = path.join(TMP, "bad.cell.ts");
   fs.writeFileSync(bad, `export const Bad = premier.durable({ name: "bad" }, async (ctx) => {\n  return Math.random();\n});\n`);
   fs.writeFileSync(path.join(TMP, "bad-entry.ts"), `export { Bad } from "./bad.cell.ts";\n`);
   for (const buildOptions of [{ ssr: path.join(TMP, "bad-entry.ts") }, { rollupOptions: { input: path.join(TMP, "bad-entry.ts") } }]) {
     await assert.rejects(
       () => bundle({ build: { write: false, ...buildOptions } }),
-      (err: { message: string; id?: string; loc?: { file?: string; line: number; column: number } }) => {
+      (err: Diagnostic & { message: string; errors?: Diagnostic[] }) => {
         assert.match(err.message, /PREMIER_E243/);
-        assert.equal(fs.realpathSync.native(err.id ?? ""), bad);
-        assert.equal(err.loc?.line, 2, "Rollup counts lines from 1");
-        assert.equal(err.loc?.column, 9, "the column of Math.random");
+        // Rolldown wraps plugin diagnostics in an aggregate error. Rollup throws the diagnostic directly.
+        const diagnostic = err.errors?.[0] ?? err;
+        assert.equal(fs.realpathSync.native(diagnostic.id ?? diagnostic.loc?.file ?? ""), bad);
+        assert.equal(diagnostic.loc?.line, 2, "the bundler counts lines from 1");
+        assert.equal(diagnostic.loc?.column, 9, "the column of Math.random");
         return true;
       },
     );
@@ -82,7 +146,7 @@ test("a cell file the compiler refuses fails the build with its diagnostic, loca
 });
 
 test("a ?raw, ?url or ?worker import of a cell file fails a real build instead of bundling its source", async () => {
-  for (const query of ["raw", "url", "worker"]) {
+  for (const query of ["raw", "url", "worker", "sharedworker", "worker&inline"]) {
     const entry = path.join(TMP, `asset-${query}-entry.ts`);
     fs.writeFileSync(entry, `import src from "./refund.cell.ts?${query}";\ndocument.title = String(src);\n`);
     await assert.rejects(() => bundle({ build: { write: false, rollupOptions: { input: entry } } }), /would put its workflow source in the bundle/, query);

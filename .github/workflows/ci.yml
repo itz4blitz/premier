@@ -68,5 +68,7 @@ jobs:
         run: node scripts/check-invariants.ts
       - name: Shipped-code checks and design simulations
         run: node spec-simulations/run_all.ts
+      - name: Check the playground against the compiler and run the documented workflows
+        run: pnpm --filter @premierdev/docs test
       - name: Build the docs site
         run: pnpm --filter @premierdev/docs build

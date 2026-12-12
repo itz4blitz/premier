@@ -1069,6 +1069,8 @@ const DUE_SQL = `${DUE_TIMED_SQL}
    WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL`;
 
 const MAX_CONCURRENT_BLOB_DELETES = 16;
+const RECOVERY_BATCH_SIZE = 32;
+const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
 const MAX_EVENT_NAME_LENGTH = 256;
 
 export class PremierCellRuntime {
@@ -1159,8 +1161,11 @@ export class PremierCellRuntime {
   #scrubberKey = "";
   /** DurableOps created during the current synchronous step or map callback, to catch operations that were never awaited. */
   #opTracker: DurableOp[] | null = null;
-  /** False from construction (a cold start) until its first alarm has picked up the turns the eviction cut off. */
-  #recovered = false;
+  /** Undefined before the first cold scan, a keyset cursor while paging, null once drained. */
+  #recoveryAfter: string | null | undefined;
+  // Unlike blocked plans, new loser rows can appear behind a saved cursor
+  // between evictions. Scan those independently from the start on every boot.
+  #loserAfter = "";
   readonly schedules: ScheduleEngine;
   readonly limiters: LimiterEngine;
   readonly outbox: OutboxInboxEngine;
@@ -3752,22 +3757,34 @@ export class PremierCellRuntime {
    * off (not parked, not ended, no turn of this isolate running them), and blocked ones, because a cold start is the
    * one moment the loaded build can have changed. One whose turn threw is not here: it waits for its retry time.
    */
-  #interrupted(limit = -1): string[] {
-    // Each half is an index search (idx_exec_blocked, idx_fibers_status): the cost does not grow with finished executions.
+  #recoveryPlans(): string {
+    return sha256HexSync(JSON.stringify([
+      [...this.#byReplayHash].map(([key, workflow]) => [key, workflow.bundleHash]),
+      [...this.#upgradeLenses.keys()],
+    ]));
+  }
+
+  #interrupted(limit: number): { id: string; blocked: boolean }[] {
+    if (this.#recoveryAfter === null) return [];
+    if (this.#recoveryAfter === undefined) {
+      // Cold eviction between pages must not starve IDs behind a blocked
+      // prefix. Revisit that prefix when the available builds change.
+      const saved = this.storage.kv.get(RECOVERY_CURSOR_KEY) as { plans: string; after: string } | undefined;
+      this.#recoveryAfter = typeof saved?.after === "string" && saved.plans === this.#recoveryPlans() ? saved.after : "";
+    }
+    // READY and rolling-back roots are already in DUE_SQL. Only these cold-only
+    // candidates need a cursor, since a missing plan can leave its ID blocked.
     return this.storage
       .all(
-        `SELECT execution_id AS id FROM _premier_executions WHERE status = 'BLOCKED' AND retry_at_ms IS NULL
+        `SELECT execution_id AS id, 1 AS blocked FROM _premier_executions
+          WHERE status = 'BLOCKED' AND execution_id > ? AND retry_at_ms IS NULL
          UNION
-         SELECT f.execution_id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
-          WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL
-         UNION
-         SELECT c.execution_id FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id
-          WHERE c.status = 'LOSER' AND e.status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED') AND e.retry_at_ms IS NULL
+         SELECT c.execution_id, 0 FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id
+          WHERE c.status = 'LOSER' AND c.execution_id > ? AND e.status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED') AND e.retry_at_ms IS NULL
          ORDER BY id LIMIT ?`,
-        [limit < 0 ? -1 : limit + this.#turnQueues.size],
+        [this.#recoveryAfter, this.#loserAfter, limit],
       )
-      .map((r) => String(r.id))
-      .filter((id) => !this.#turnQueues.has(id));
+      .map((r) => ({ id: String(r.id), blocked: r.blocked === 1 }));
   }
 
   /**
@@ -3795,7 +3812,7 @@ export class PremierCellRuntime {
       )
       .some((r) => !this.#turnQueues.has(String(r.id)));
     const now = this.clock.now();
-    let at: number | null = hasReady || (!this.#recovered && this.#interrupted(1).length > 0) ? now : next == null ? null : Number(next);
+    let at: number | null = hasReady || this.#interrupted(1).length > 0 ? now : next == null ? null : Number(next);
     if (next != null && at !== null) at = Math.min(at, Number(next));
     if (this.retentionMs > 0) {
       const oldest = this.storage.get(
@@ -3896,7 +3913,9 @@ export class PremierCellRuntime {
     const running = new Set<Promise<void>>();
     /** Yielded during this alarm: due again at once, but left to the next alarm so this one ends. */
     const deferred = new Set<string>();
-    const backlog: string[] = [];
+    const page = this.#interrupted(RECOVERY_BATCH_SIZE);
+    const backlog = page.map(row => row.id);
+    const recoveryPlans = page.length === RECOVERY_BATCH_SIZE ? this.#recoveryPlans() : null;
     /** Turns this alarm launched (already in `running`) or already waits on: one waiter per busy execution. */
     const mine = new Set<string>();
     let active = 0;
@@ -3953,8 +3972,6 @@ export class PremierCellRuntime {
       }
       for (const r of rows) if (active < max && candidate(String(r.id))) launch(String(r.id));
       // A cold start's cut-off turns, as many as there is room for; the rest wait for a turn to end.
-      if (!this.#recovered) backlog.push(...this.#interrupted());
-      this.#recovered = true;
       const waiting = backlog.splice(0).filter(candidate);
       while (waiting.length && active < max) launch(waiting.shift()!);
       backlog.push(...waiting);
@@ -4009,6 +4026,22 @@ export class PremierCellRuntime {
       }
     }
     if (crashed) throw crashed;
+    // A failed tick retries the same page. Only advance after all its turns
+    // settle. The final syncAlarm will arm another tick if a page remains.
+    if (this.#recoveryAfter !== null) {
+      const savedAfter = this.#recoveryAfter;
+      for (const row of page) {
+        if (row.blocked) this.#recoveryAfter = row.id;
+        else this.#loserAfter = row.id;
+      }
+      // A full final page has no following alarm to clear a leftover cursor.
+      if (recoveryPlans && this.#interrupted(1).length) {
+        if (this.#recoveryAfter) this.storage.kv.put(RECOVERY_CURSOR_KEY, { plans: recoveryPlans, after: this.#recoveryAfter });
+      } else {
+        if (savedAfter) this.storage.kv.delete(RECOVERY_CURSOR_KEY);
+        this.#recoveryAfter = null;
+      }
+    }
     // Persist sweep watermark in _premier_meta so cold-starting DOs still sweep expired inbox & idle GCRA buckets every 5m (P1-8).
     const sweepNow = this.clock.now();
     const metaSweep = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'last_flow_sweep_ms'`);

@@ -34,6 +34,7 @@ const GATES: Gate[] = [
   // Measured 2026-12-10 after inline deflate-raw + streaming zip-bomb inflate (ADR-0007): 5590 B.
   { name: "@premierdev/cde", dir: "cde", platform: "browser", maxGzipBytes: 6_500, forbid: NO_EVAL },
   { name: "@premierdev/client", dir: "client", platform: "browser", maxGzipBytes: 3_100, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
+  { name: "@premierdev/client/capnweb", dir: "client", entry: "src/capnweb.ts", platform: "browser", maxGzipBytes: 1_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/channel", dir: "client", entry: "src/channel.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/client/stream", dir: "client", entry: "src/stream.ts", platform: "browser", maxGzipBytes: 2_600, forbid: NO_EVAL, forbidInputs: ["packages/cde/"] },
   { name: "@premierdev/ai", dir: "ai", platform: "browser", maxGzipBytes: 1_250, forbid: NO_EVAL },

@@ -166,7 +166,9 @@ jobs:
           cargo build --locked -p premier_compiler_cli --example fuzz_batch
           PREMIER_FUZZ_BATCH_BIN="$GITHUB_WORKSPACE/target/debug/examples/fuzz_batch" node scripts/fuzz-campaign.ts
       - name: Build the documentation
-        run: pnpm --filter @premierdev/docs build
+        run: |
+          pnpm --filter @premierdev/docs test
+          pnpm --filter @premierdev/docs build
       # The smoke test builds the packages, packs all of them and installs from those tarballs. --tarballs keeps them.
       - name: Pack, install from the tarballs, scaffold, compile and test
         run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"

@@ -1,6 +1,6 @@
 # ADR-0002: Compiler Frontend - Oxc, Custom CFG IR, Vite 8 Environment API & `napi-rs` Hook Filters
 
-> **Partial.** Oxc parses source and the Vite plugin compiles server modules and produces client stubs. The plugin invokes the CLI. Native Rolldown hooks and the full placement pipeline are outstanding. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** Oxc parses source. [The Vite integration tests](../../packages/vite/test/build.test.ts) build client, Worker and cell environments together, including checks on browser source maps. The plugin invokes the CLI. Native Rolldown hooks and the full placement pipeline are outstanding. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed
 - **Date:** 2026-12-09

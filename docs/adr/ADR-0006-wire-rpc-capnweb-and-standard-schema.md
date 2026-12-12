@@ -1,6 +1,6 @@
 # ADR-0006: Wire RPC (`capnweb`), Hibernation Split, Security Hardening & Dual Standard Schema v1.1 Codegen
 
-> **Partial.** The client batches signed RPC calls and passes references between calls. The compiler emits Standard Schema descriptors. The HTTP protocol is Premier-specific. General Cap’n Web interoperability and automatic disposal need independent clients. [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The compiler emits Standard Schema descriptors. The optional [HTTP batch gateway](../../packages/client/README.md) accepts a Cap’n Web client at the Worker and dispatches validated application methods. The Worker uses Premier's signed protocol for cells. Generated capability targets, automatic lifetime diagnostics and WebSocket interoperability remain open. [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Date:** 2026-12-09
 - **Deciders:** Premier Wire & Ecosystem Interop Architecture

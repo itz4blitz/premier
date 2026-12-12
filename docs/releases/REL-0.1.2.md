@@ -30,7 +30,13 @@
 4. Set `compensateOnAmbiguousTimeout` only when the undo handler can look up the original request. Unknown receipts can be `undefined`. Reconcile effects from previous versions separately. Recovery cannot reconstruct missing historical provider records.
 5. Use identical arguments for a retry. Older RPC records with ambiguous omitted or null arguments can reject a retry as key reuse. Verify the previous result before issuing a different key. Set a client timeout to bound application validators and signing callbacks.
 
-## Evidence from Windows x64 on 2026-12-11
+## Additional compatibility notes
+
+- For builds on 0.1.1, keep browser source maps private and keep cell files out of browser worker imports. The 0.1.2 plugin omits server source from client maps and checks asset queries before worker bundling.
+- The optional [Cap’n Web gateway](../../packages/client/README.md) takes the transport from the host. Existing signed clients continue using the same endpoint. Keep the signing key in the Worker.
+- Cold alarms resume a bounded page of blocked executions at a time. Pending race reversals get an independent scan, so a previous page of blocked orders cannot hide a later refund.
+
+## First candidate pass on Windows x64 on 2026-12-11
 
 - Rust formatting, Clippy with warnings denied, 102 Rust tests, strict TypeScript checks, 626 Node tests and four demo tests passed.
 - The differential campaign compared 10,000 generated programs with native execution, both with and without cold starts. The ordinary CLI run also passed 200 cases. These tests cover the generator's language subset.

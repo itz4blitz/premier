@@ -15,8 +15,18 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./capnweb": "./src/capnweb.ts",
     "./channel": "./src/channel.ts",
     "./stream": "./src/stream.ts"
+  },
+  "peerDependencies": {
+    "capnweb": "^0.13.1"
+  },
+  "peerDependenciesMeta": {
+    "capnweb": { "optional": true }
+  },
+  "devDependencies": {
+    "capnweb": "0.13.1"
   },
   "files": [
     "dist",
@@ -36,6 +46,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./capnweb": {
+        "types": "./dist/capnweb.d.ts",
+        "default": "./dist/capnweb.js"
       },
       "./channel": {
         "types": "./dist/channel.d.ts",

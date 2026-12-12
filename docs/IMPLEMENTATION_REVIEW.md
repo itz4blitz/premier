@@ -2,6 +2,20 @@
 
 The [0.1.2 candidate review](releases/REL-0.1.2.md) records the follow-up audit, regression coverage, and upgrade requirements for schema 16. The original findings below describe the 0.1.1 baseline.
 
+## Initial milestone review
+
+The [initial public milestone](adr/ADR-0012-differential-fuzzing-verification-and-roadmap.md) centers on a durable AI workflow with human approval. The release candidate can take an order through a signed request, model call, payment reservation, cold wait, approval, capture or reversal. The supported production target is a Worker with SQLite Durable Objects. The application owns identity, provider reconciliation and retained deployment artifacts.
+
+| Area | What to run | Limit |
+| --- | --- | --- |
+| Typed TypeScript and durable control flow | [Replay storage](../tests/e2e/compiler/replay-storage.test.ts), [operand evaluation](../tests/e2e/compiler/early-operand-order.test.ts), `pnpm test:fuzz:extended` | The compiler covers a documented subset. Type projections can lose information at opaque boundaries. |
+| Browser, Worker and cell | [Three-environment Vite build](../packages/vite/test/build.test.ts), [independent Cap’n Web HTTP client](../packages/client/test/capnweb.test.ts), [signed pipeline](../tests/e2e/cloudflare/signed-pipeline.test.ts) | Applications expose explicit methods at the edge. The cell protocol is private to Premier. |
+| Eviction and external writes | [HTTP disconnect](../tests/e2e/runtime/provider-disconnect.test.ts), [ambiguous step recovery](../tests/e2e/runtime/ambiguous-step-recovery.test.ts) | Verify idempotency and lookup support with the actual provider before moving funds. |
+| Cold alarms and restore | [Alarm backlog](../tests/e2e/runtime/alarm-recovery-batch.test.ts), [disk restore](../tests/e2e/runtime/restore-snapshot.test.ts), [registry in workerd](../tests/e2e/cloudflare/registry-workerd.test.ts) | Memory admission uses estimates of decoded checkpoint sizes. A hosted restore drill requires the deployment's backups, keys and independent registry. |
+| Adoption and upgrades | [Platform installs](../scripts/verify-platform-install.ts), [previous release upgrades](../scripts/verify-upgrade.ts), [deployment guard](../packages/cli/test/project-lock.test.ts) | The release tests do not measure account setup time, Cloudflare deployment time or idle billing. |
+
+## Historical baseline
+
 Reviewed locally on 2026-12-11. The baseline covers eight commits from `20466bb` to `8f25ce2`, the unfinished recovery, security and metering changes, and the fixes in this working tree. This review describes source behavior. A published package, a live deployment or a production recovery drill requires its own evidence.
 
 ## Verdict
