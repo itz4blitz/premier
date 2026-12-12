@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { createTestRuntime, type TestRuntime, type TestRuntimeOptions } from "../../../packages/testing/src/index.ts";
+import { load } from "./helpers.ts";
+
+const { Add } = await load(`
+  export const Add = premier.durable({ name: "terminal-add" }, async (ctx, req: { amount: number }) => {
+    const event = await ctx.waitEvent<{ amount: number }>("gate", "go");
+    const result = await ctx.step("finish", () => ({ value: event.amount + req.amount }));
+    return result;
+  });
+`);
+
+async function parked(t: TestContext, options: TestRuntimeOptions = {}) {
+  const rt = await createTestRuntime({ doId: "add-cell", ...options });
+  t.after(() => rt.close());
+  const h = await rt.start(Add, { amount: 40 }, { executionId: "add" });
+  assert.equal(h.status()?.waitKind, "WaitEvent");
+  await rt.simulateEviction(h);
+  return { rt, h };
+}
+
+// Each start creates a fresh trace. Compare everything else, including the encoded
+// frame, effect scope, receipt key, attempts, generation and billing counters.
+function persisted({ storage }: TestRuntime) {
+  const { traceparent, ...execution } = storage.get("SELECT * FROM _premier_executions")!;
+  return {
+    execution,
+    fibers: storage.all("SELECT * FROM _premier_fibers"),
+    events: storage.all("SELECT * FROM _premier_events"),
+    steps: storage.all("SELECT * FROM _premier_steps"),
+  };
+}
+
+test("a terminal wake commits the same rows as ordinary delivery and a separate turn", async (t) => {
+  const { rt, h } = await parked(t);
+  const control = await parked(t);
+  assert.ok("terminalSteps" in Add, "the compiler recognized the terminal continuation");
+  assert.equal(control.rt.runtime.deliverEvent(control.h.executionId, "go", { amount: 2 }), true);
+  await control.rt.runtime.driveTurn(control.h.executionId);
+  const tx = t.mock.method(rt.storage, "transactionSync");
+  const start = rt.storage.sqlLog.length;
+  assert.equal(await rt.deliverEvent(h, "go", { amount: 2 }), true);
+  assert.equal(tx.mock.callCount(), 1, "one commit covers admission and the final step");
+  assert.ok(rt.storage.sqlLog.length - start <= 7, "check cell mode, wait and receipt, then four writes");
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.deepEqual(persisted(rt), persisted(control.rt));
+  assert.equal(rt.storage.alarmAtMs, control.rt.storage.alarmAtMs);
+});
+
+test("atomic delivery returns the persisted snapshot and schedules retention", async (t) => {
+  const { rt, h } = await parked(t, { retentionMs: 5000 });
+  const { completed } = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });
+  assert.equal(completed?.status, "COMPLETED");
+  assert.deepEqual(completed, h.status());
+  assert.equal(rt.storage.alarmAtMs, rt.clock.now() + 5001);
+});
+
+test("an existing receipt wins even if fresh input would yield another value", async (t) => {
+  const original = await parked(t);
+  await original.rt.deliverEvent(original.h, "go", { amount: 2 });
+  const [receipt] = persisted(original.rt).steps;
+  const { rt, h } = await parked(t);
+  rt.storage.run(
+    `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, runs, generation)
+     VALUES (?, 'root', ?, ?, 'COMPLETED', 1, ?, 1, ?)`,
+    [h.executionId, receipt.step_key, receipt.idempotency_key, receipt.result_cde, receipt.generation],
+  );
+  assert.equal(await rt.deliverEvent(h, "go", { amount: 99 }), true);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.deepEqual(persisted(rt).steps, [receipt]);
+});
+
+// Fail *inside* the optimized transaction, without arming any checkpoint hooks
+// that would route the workflow through the ordinary step implementation.
+for (const write of ["INSERT ON _premier_events", "INSERT ON _premier_steps", "UPDATE ON _premier_fibers", "UPDATE ON _premier_executions"]) {
+  test(`terminal wake rolls back after ${write} and can be redelivered cold`, async (t) => {
+    const { rt, h } = await parked(t);
+    const before = persisted(rt);
+    rt.storage.exec(`CREATE TEMP TRIGGER interrupt_write AFTER ${write} BEGIN SELECT RAISE(ABORT, 'interrupted write'); END`);
+    await assert.rejects(rt.deliverEvent(h, "go", { amount: 1 }), /interrupted write/);
+    rt.storage.exec("DROP TRIGGER interrupt_write");
+    assert.deepEqual(persisted(rt), before);
+    await rt.simulateEviction(h);
+    assert.deepEqual(persisted(rt), before);
+    assert.equal(await rt.deliverEvent(h, "go", { amount: 2 }), true);
+    assert.deepEqual(await h.result(), { value: 42 });
+    assert.equal(persisted(rt).steps.length, 1);
+    assert.deepEqual(persisted(rt).events.map(e => e.consumed), [1]);
+  });
+}
+
+test("losing the acknowledgment after the terminal commit leaves no work to repeat", async (t) => {
+  const { rt, h } = await parked(t);
+  const tx = rt.storage.transactionSync.bind(rt.storage);
+  rt.storage.transactionSync = <T>(fn: () => T): T => {
+    const result = tx(fn);
+    if (rt.storage.txDepth === 0 && h.status()?.status === "COMPLETED") throw new Error("lost acknowledgment");
+    return result;
+  };
+  await assert.rejects(rt.deliverEvent(h, "go", { amount: 2 }), /lost acknowledgment/);
+  rt.storage.transactionSync = tx;
+  const committed = persisted(rt);
+  await rt.simulateEviction(h);
+  assert.equal(await rt.deliverEvent(h, "go", { amount: 99 }), false);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.deepEqual(persisted(rt), committed);
+});
+
+test("a pending event retains priority and queue admission still applies", async (t) => {
+  const { rt, h } = await parked(t);
+  assert.equal(rt.runtime.deliverEvent(h.executionId, "go", { amount: 2 }), true);
+  assert.equal(await rt.deliverEvent(h, "go", { amount: 99 }), false);
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.deepEqual(rt.storage.all("SELECT consumed FROM _premier_events ORDER BY event_seq").map(e => e.consumed), [1, 0]);
+
+  const full = await parked(t, { maxPendingEvents: 1 });
+  assert.equal(await full.rt.deliverEvent(full.h, "other", {}), false);
+  const before = persisted(full.rt);
+  await assert.rejects(full.rt.deliverEvent(full.h, "go", { amount: 2 }), { code: "PREMIER_E_EVENT_QUEUE_FULL" });
+  assert.deepEqual(persisted(full.rt), before);
+});
+
+test("a pending cancellation wins over a terminal wake", async (t) => {
+  const { rt, h } = await parked(t);
+  rt.runtime.requestCancel(h.executionId);
+  assert.equal(await rt.deliverEvent(h, "go", { amount: 2 }), false);
+  await rt.simulateEviction(h);
+  assert.equal(h.status()?.status, "CANCELLED");
+  assert.equal(persisted(rt).steps.length, 0);
+});
+
+test("a capability-gated wait rejects an unauthenticated terminal event", async (t) => {
+  const { rt, h } = await parked(t);
+  const ring = { activeKid: "one", keys: { one: new Uint8Array(32).fill(7) } };
+  const { token } = await rt.runtime.mintWaitEventCapability(h.executionId, "root", ring);
+  await rt.simulateEviction(h);
+  const before = persisted(rt);
+  await assert.rejects(rt.deliverEvent(h, "go", { amount: 99 }), { code: "PREMIER_E_EVENT_CAP_REQUIRED" });
+  assert.deepEqual(persisted(rt), before);
+  assert.equal(await rt.runtime.deliverCapabilityEvent(h.executionId, "root", token, { amount: 2 }, ring), true);
+  await rt.runtime.driveTurn(h.executionId);
+  assert.deepEqual(await h.result(), { value: 42 });
+});
+
+test("terminal steps honor crash and failure hooks armed after eviction", async (t) => {
+  const { rt, h } = await parked(t);
+  rt.faults.crashOnce("after-step:finish");
+  await rt.deliverEvent(h, "go", { amount: 2 });
+  rt.faults.assertConsumed();
+  assert.equal(h.status()?.status, "RUNNING");
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(persisted(rt).steps[0].runs, 1);
+
+  const failed = await parked(t);
+  failed.rt.faults.failStepOnce("finish", new Error("finish failed"));
+  await failed.rt.deliverEvent(failed.h, "go", { amount: 2 });
+  failed.rt.faults.assertConsumed();
+  await assert.rejects(failed.h.result(), /finish failed/);
+});
+
+test("the final step still counts against maxExecutionSteps", async (t) => {
+  const { rt, h } = await parked(t, { maxExecutionSteps: 1 });
+  await rt.deliverEvent(h, "go", { amount: 2 });
+  await rt.simulateEviction(h);
+  assert.equal(h.status()?.error?.code, "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS");
+  assert.equal(persisted(rt).steps.length, 0);
+});
+
+test("a failed prepare hint and a cold SQL cache do not affect the commit", async (t) => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  let prepared = false;
+  rt.storage.prepare = () => { prepared = true; throw new Error("cache unavailable"); };
+  const h = await rt.start(Add, { amount: 5 });
+  assert.ok(prepared);
+  assert.equal(h.status()?.waitKind, "WaitEvent");
+  rt.storage.exec("SELECT 1"); // invalidate every prepared statement on the connection
+  await rt.simulateEviction(h);
+  const { completed } = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 3 });
+  assert.equal(completed?.status, "COMPLETED");
+  assert.deepEqual(await h.result(), { value: 8 });
+});
+
+test("a different plan or jurisdiction cannot be completed by a terminal evaluator", async (t) => {
+  for (const [column, value, code] of [
+    ["replay_plan_hash", "old-plan", "PREMIER_E_VERSION_MISMATCH"],
+    ["jurisdiction", "eu", "PREMIER_E_JURISDICTION_MISMATCH"],
+  ]) {
+    const { rt, h } = await parked(t);
+    rt.storage.run(`UPDATE _premier_executions SET ${column} = ?`, [value]);
+    await rt.deliverEvent(h, "go", { amount: 2 });
+    assert.equal(h.status()?.error?.code, code);
+    assert.equal(persisted(rt).steps.length, 0);
+  }
+});
+
+test("a timed wait retains ordinary wake and alarm handling", async (t) => {
+  const { rt, h } = await parked(t);
+  rt.storage.run("UPDATE _premier_fibers SET wake_at_ms = ?", [rt.clock.now() + 1000]);
+  rt.runtime.syncAlarm();
+  const admission = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });
+  assert.equal(admission.completed, undefined);
+  assert.ok(admission.woke);
+  await rt.runtime.driveTurn(h.executionId);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(rt.storage.alarmAtMs, null);
+});
+
+test("nonprimitive operands fall back to ordinary step semantics", async (t) => {
+  const { rt, h } = await parked(t);
+  const admission = rt.runtime.dispatchEvent(h.executionId, "go", { amount: [2] });
+  assert.equal(admission.completed, undefined);
+  assert.ok(admission.woke);
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), { value: "240" });
+  assert.equal(persisted(rt).steps[0].runs, 1);
+});
+
+test("a large terminal input is delivered once through ordinary checkpointing", async (t) => {
+  const { rt, h } = await parked(t);
+  const admission = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2, padding: "x".repeat(8192) });
+  assert.equal(admission.completed, undefined);
+  assert.ok(admission.woke);
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(persisted(rt).events.length, 1);
+});

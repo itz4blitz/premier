@@ -10,6 +10,9 @@ export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
 export const APP_SCHEMA_WATERMARK_KEY = "_premier:app_schema_watermark";
 
 export interface DoStorageAdapter {
+  /** Compile parameterized SQL for a known continuation, if the connection caches statements.
+   * No execution state is retained. Correctness must never depend on this hint. */
+  prepare?(sql: string): void;
   kv: {
     get(key: string): unknown;
     put(key: string, value: unknown): void;

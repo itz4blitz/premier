@@ -6,7 +6,7 @@ import { CdeError, decode as cdeDecode, encode, type DecodeProfileName } from "@
 import type { CompiledAppMigration, DrizzleLikeDb, McpServerDefinition, PremierRepository } from "@premierdev/core";
 import { isRegisteredError } from "@premierdev/core";
 import { sha256Hex, verifyRpcRequest, type KeyRing } from "./crypto.ts";
-import { PremierCellRuntime, type CompiledWorkflow, type IsolateMemoryLeaseTable, type OutboxDispatcher, type PremierLifecycleEvent } from "./index.ts";
+import { PremierCellRuntime, type CompiledWorkflow, type ExecutionSnapshot, type IsolateMemoryLeaseTable, type OutboxDispatcher, type PremierLifecycleEvent } from "./index.ts";
 import {
   createPremierMcpHandler,
   type CreatePremierMcpHandlerOptions,
@@ -1522,7 +1522,18 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       if (method === "premier.deliverEvent") {
         const execId = str("executionId");
         const eventName = str("eventName");
-        apply(() => void this.runtime.deliverEvent(execId, eventName, a.payload));
+        // A crash can leave the claim pending after the event and terminal
+        // receipt committed together. A second turn would charge another wake.
+        if (resume) {
+          const saved = await this.runtime.getExecutionStateAsync(execId);
+          // A different execution path may have finished with detached work to recover.
+          if (saved?.status === "COMPLETED" && !this.runtime.storage.get(
+            "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [execId],
+          )) return saved;
+        }
+        let completed: ExecutionSnapshot | undefined;
+        apply(() => { completed = this.runtime.dispatchEvent(execId, eventName, a.payload).completed; });
+        if (completed) return completed;
         return await this.runtime.driveTurn(execId);
       }
       if (method === "premier.cancel") {
