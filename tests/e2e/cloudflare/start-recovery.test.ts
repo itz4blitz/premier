@@ -34,6 +34,9 @@ test("a detached losing charge is recovered while the winning workflow waits ind
   assert.deepEqual(refunds, []);
   const deadline = state.alarmAtMs;
   assert.ok(deadline !== null && deadline > now && deadline <= now + 60_000, "losing charge keeps a recovery wake");
+  first.runtime.syncAlarm();
+  await first.runtime.flushAlarms();
+  assert.equal(state.alarmAtMs, deadline, "recalculating after the root returns preserves the active charge's deadline");
   now = deadline;
   state.alarmAtMs = null;
   const cold = new Cell(state, {});

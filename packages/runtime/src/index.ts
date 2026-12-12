@@ -3812,7 +3812,22 @@ export class PremierCellRuntime {
       )
       .some((r) => !this.#turnQueues.has(String(r.id)));
     const now = this.clock.now();
-    let at: number | null = hasReady || this.#interrupted(1).length > 0 ? now : next == null ? null : Number(next);
+    // A live turn can already have written a LOSER intent for a provider that is
+    // still replying. Its recovery deadline below is authoritative. Check past
+    // busy IDs without materializing an unbounded list of cold work.
+    const probe = Math.min(RECOVERY_BATCH_SIZE, this.#turnQueues.size + this.#dispatchingCompensable.size + 1);
+    const hasInterrupted = !hasReady && this.#interrupted(probe).some(row => {
+      if (this.#turnQueues.has(row.id)) return false;
+      // A losing branch can outlive its root turn. The dispatch entry lasts
+      // until the provider returns, or disappears on the next cold start.
+      if (!row.blocked) {
+        for (const key of this.#dispatchingCompensable.keys()) {
+          if (key.startsWith(row.id + "\0")) return false;
+        }
+      }
+      return true;
+    });
+    let at: number | null = hasReady || hasInterrupted ? now : next == null ? null : Number(next);
     if (next != null && at !== null) at = Math.min(at, Number(next));
     if (this.retentionMs > 0) {
       const oldest = this.storage.get(

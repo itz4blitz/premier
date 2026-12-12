@@ -3,7 +3,7 @@
 // An empty npm cache and --offline make a missing optional binary a hard failure.
 import assert from "node:assert/strict";
 import { execFileSync, execSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PACKAGE_TARGETS } from "../packages/compiler-binaries/generate.ts";
@@ -41,7 +41,11 @@ try {
     process.stdout.write(JSON.stringify([resolveCompilerBinary(), resolveLspBinary()]));
   `);
   const executables: string[] = JSON.parse(run("resolve.mjs", []));
-  assert.deepEqual(executables.map(file => path.dirname(file)), [native, native]);
+  // macOS exposes the same temporary directory through /var and /private/var.
+  // Compare the resolved binaries themselves, including the native Windows ARM subdirectory.
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  assert.deepEqual(executables.map(file => realpathSync(file)),
+    ["premier-compile", "premier-lsp"].map(name => realpathSync(path.join(native, name + suffix))));
   const init = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { processId: null, rootUri: null, capabilities: {} } });
   const reply = run(cli, ["lsp"], root, `Content-Length: ${Buffer.byteLength(init)}\r\n\r\n${init}`);
   assert.match(reply, /"name":"premier-lsp"/);
