@@ -16,7 +16,9 @@ import { SCHEMA_VERSION, type CompiledWorkflow } from "../../../packages/runtime
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 // Premier source imports need a relative path even if Windows TEMP is on another drive.
-const TMP_DIR = fs.mkdtempSync(path.join(import.meta.dirname, ".premier-vs-e2e-"));
+const fixtureRoot = path.join(REPO_ROOT, "target");
+fs.mkdirSync(fixtureRoot, { recursive: true });
+const TMP_DIR = fs.mkdtempSync(path.join(fixtureRoot, "premier-vs-e2e-"));
 
 test.after(() => {
   fs.rmSync(TMP_DIR, { recursive: true, force: true });

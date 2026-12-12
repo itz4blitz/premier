@@ -144,7 +144,9 @@ test("alarm: a turn an eviction cut off is picked up at the next cold start, wit
   const res = await dying.fetch(rpc([{ id: 1, method: "premier.start", args: { executionId: "e", workflow: "cf-charge", input: { id: "o" } } }]));
   assert.equal(((await res.json()) as Array<{ ok: boolean }>)[0].ok, false);
   assert.deepEqual(woke, ["charge:o"]);
-  assert.equal(state.alarmAtMs, null, "the process died: nothing armed an alarm");
+  const recovery = state.alarmAtMs;
+  assert.ok(recovery !== null && recovery <= clock.nowMs + 60_000, "the committed step keeps its recovery alarm");
+  clock.nowMs = recovery;
 
   const cell = new Cell(state, {});
   assert.equal(state.alarmAtMs, clock.nowMs, "the cold start asks for an alarm now");

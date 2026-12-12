@@ -55,6 +55,8 @@ Module-level imports and functions are fine: `payments` and `inventory` above ar
 
 ## When compensations run
 
+If a provider might accept a write before its reply times out, set `compensateOnAmbiguousTimeout: true` on the step. Premier records the undo before dispatch. A later successful retry supplies its receipt. Cancellation during backoff or an eviction before the reply can leave the outcome unknown. Your handler must tolerate `undefined` and use the original request key to check what happened. If the provider reports no effect, there is nothing to reverse. Keep the compensation key separate so repeated undo attempts are safe.
+
 - **The workflow throws and nothing catches it.** All pending compensations run, newest first, and the execution ends `FAILED` with the error.
 - **The workflow is cancelled.** The same, and the execution ends `CANCELLED`.
 - **A `ctx.race` branch loses but completed.** Its compensations run immediately, while the workflow goes on.

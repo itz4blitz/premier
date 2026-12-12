@@ -16,11 +16,12 @@ export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id:
   const holdKey = ctx.uuid();
   const hold = await ctx.step("hold", {
     idempotencyKey: holdKey,
+    compensateOnAmbiguousTimeout: true,
     run: ({ secret, idempotencyKey }) => stripe.hold(secret(key), req.id, req.cents, idempotencyKey),
     compensate: async (receipt, { secret, idempotencyKey }) => {
       const apiKey = secret(key);
       const id = receipt?.holdId ?? await stripe.findHoldId(apiKey, holdKey);
-      await stripe.release(apiKey, id, idempotencyKey);
+      if (id) await stripe.release(apiKey, id, idempotencyKey);
     },
   });
   const decision = await ctx.waitEvent<{ approved: boolean }>("approve", "manager-approval", { timeout: "7d" });

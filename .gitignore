@@ -7,8 +7,6 @@ target/
 
 # Premier & Wrangler local runtime state
 .premier/
-tests/e2e/compiler/.premier-compiler-e2e-*/
-tests/e2e/vertical-slice/.premier-vs-e2e-*/
 .wrangler/
 .cloudflare/
 

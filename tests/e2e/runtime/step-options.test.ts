@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
+import { PremierCellRuntime } from "../../../packages/runtime/src/index.ts";
 import { crash, isCrash, load } from "./helpers.ts";
 
 const stepRows = (rt: Awaited<ReturnType<typeof createTestRuntime>>) =>
@@ -179,6 +180,84 @@ test("recovery reuses the first provider key even when configuration changed whi
   assert.equal(stepRows(rt)[0].idempotency_key, "before42");
 });
 
+test("execution and label boundaries cannot collide in provider or compensation keys", async (t) => {
+  const calls: string[] = [];
+  const { A, B } = await load(
+    `export const A = premier.durable({ name: "order-a" }, async (ctx) => {
+      await ctx.step("ship:g1:root:1:0:bill", {
+        run: ({ idempotencyKey }) => record(idempotencyKey),
+        compensate: (_, { idempotencyKey }) => record(idempotencyKey),
+      });
+      throw new Error("undo");
+    });
+    export const B = premier.durable({ name: "order-b" }, async (ctx) => {
+      await ctx.step("bill", {
+        run: ({ idempotencyKey }) => record(idempotencyKey),
+        compensate: (_, { idempotencyKey }) => record(idempotencyKey),
+      });
+      throw new Error("undo");
+    });`,
+    { record: (key: string) => { calls.push(key); return true; } },
+  );
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  for (const [wf, id] of [[A, "order"], [B, "order:g1:root:1:0:ship"]] as const) {
+    const h = await rt.start(wf, {}, { executionId: id });
+    assert.equal(h.status()?.error?.message, "undo");
+  }
+  assert.equal(calls.length, 4);
+  assert.equal(new Set(calls).size, 4);
+});
+
+test("the key scope is durable across host changes and legacy fast steps keep their pre-upgrade keys", async (t) => {
+  const calls: string[] = [];
+  const { Pay } = await load(
+    `export const Pay = premier.durable({ name: "fast-pay" }, async (ctx) => {
+      return await ctx.step("charge", { idempotent: true, run: ({ idempotencyKey }) => record(idempotencyKey) });
+    });`,
+    { record: (key: string) => { calls.push(key); return key; } },
+  );
+  const keys = new Set<string>();
+  for (const doId of ["west", "east", "legacy"]) {
+    const rt = await createTestRuntime({ doId });
+    t.after(() => rt.close());
+    rt.runtime.startExecution("order", Pay, {});
+    if (doId === "legacy") {
+      // Simulate the row a pre-v16 first turn sees after the schema upgrade.
+      rt.storage.run("UPDATE _premier_executions SET effect_scope = NULL");
+    }
+    rt.setCrashHook("after-run:charge", crash);
+    await assert.rejects(rt.runtime.driveTurn("order"), isCrash);
+    assert.equal(stepRows(rt).length, 0, "the fast path sent the key without recording a step");
+    const first = calls.at(-1);
+    assert.ok(first);
+    if (doId === "legacy") assert.equal(first, "idem:order:g1:root:1:0:charge");
+    else assert.match(first, /^idem:v2:[0-9a-f]{64}$/);
+    keys.add(first);
+    const cold = new PremierCellRuntime({ storage: rt.storage, clock: rt.clock, doId: "restored" });
+    cold.register(Pay);
+    assert.equal((await cold.driveTurn("order"))?.result, first);
+    assert.equal(calls.at(-1), first);
+  }
+  assert.equal(keys.size, 3);
+  assert.equal(calls.length, 6);
+});
+
+test("an explicit rollback cannot be shadowed by a step label", async (t) => {
+  const log: string[] = [];
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "undo" }, async ctx => {
+      await ctx.step("onRollback:other#0", { run: () => 42, compensate: () => record("step") });
+      ctx.onRollback("other", () => record("rollback"));
+      throw new Error("undo");
+    });`, { record: (label: string) => log.push(label) });
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const h = await rt.start(Job, {});
+  assert.equal(h.status()?.error?.message, "undo");
+  assert.deepEqual(log, ["rollback", "step"]);
+});
+
 test("F14: a custom idempotencyKey is the key the step body gets and the one stored", async () => {
   const mod = await load(
     `export const Keys = premier.durable({ name: "rt-idem" }, async (ctx, req) => {
@@ -191,7 +270,7 @@ test("F14: a custom idempotencyKey is the key the step body gets and the one sto
   const h = await rt.start(mod.Keys, { id: 42 });
   const res = h.status()?.result as { custom: string; derived: string };
   assert.equal(res.custom, "order-42");
-  assert.match(res.derived, /^idem:.+:ship$/);
+  assert.match(res.derived, /^idem:v2:[0-9a-f]{64}$/);
   assert.deepEqual(stepRows(rt).map((r) => r.idempotency_key).sort(), [res.derived, "order-42"].sort());
   rt.close();
 });

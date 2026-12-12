@@ -8,10 +8,13 @@
 //   --tarballs <dir>  after everything passed, copies the tarballs to <dir>: the release workflow publishes those
 
 import assert from "node:assert/strict";
-import { execSync } from "node:child_process";
+import { execFile, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import { build } from "esbuild";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { resolveCompilerBinary, resolveLspBinary } from "../packages/cli/src/index.ts";
 import { TARGETS, PACKAGE_TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binaries/generate.ts";
 
@@ -194,6 +197,51 @@ sh(app, "pnpm run typecheck");
 const tested = sh(app, "pnpm test");
 assert.match(tested, /pass [1-9]/);
 assert.match(tested, /fail 0/);
+
+// 5. The actual server snippets must run against the Worker from the installed starter.
+// A production-only caller also catches dependencies present only through @premierdev/testing.
+const server = path.join(tmp, "caller");
+fs.mkdirSync(path.join(server, "lib"), { recursive: true });
+const guide = fs.readFileSync(path.join(ROOT, "apps/docs/src/content/docs/docs/calling-from-your-app.mdx"), "utf8").replaceAll("\r\n", "\n");
+const install = guide.match(/^npm install (.*)$/m);
+assert.ok(install, "server dependencies in the calling guide");
+const dependencies: Record<string, string> = {};
+for (const name of install[1].split(" ")) {
+  const manifest = manifests.find((item) => item.name === name);
+  assert.ok(manifest, `unexpected server dependency ${name}`);
+  dependencies[name] = manifest.version;
+}
+fs.writeFileSync(path.join(server, "package.json"), JSON.stringify({ name: "caller", private: true, dependencies }));
+offlinePremier(server);
+sh(server, "pnpm install --prod");
+for (const file of ["lib/premier.mts", "refund.mts"]) {
+  const snippet = guide.split('```ts title="' + file + '"\n')[1]?.split("\n```")[0];
+  assert.ok(snippet, `missing ${file} in the calling guide`);
+  fs.writeFileSync(path.join(server, file), snippet);
+}
+const bundle = await build({
+  entryPoints: [path.join(app, "src", "worker.ts")],
+  bundle: true, format: "esm", target: "esnext", platform: "neutral", external: ["node:*"], write: false,
+});
+const key = crypto.randomUUID();
+const worker = new Miniflare(convertV4MiniflareOptions({
+  modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
+  compatibilityDate: "2026-12-08",
+  compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms", "nodejs_als"],
+  durableObjects: { REFUND_CELL: { className: "RefundCell", useSQLite: true } },
+  bindings: { PREMIER_RPC_KEY: key, STRIPE_KEY: "sk_test_scaffold" },
+}));
+try {
+  const origin = (await worker.ready).origin;
+  const { stdout } = await promisify(execFile)(process.execPath, ["refund.mts"], {
+    cwd: server, timeout: 30_000, windowsHide: true,
+    env: { ...env, PREMIER_URL: origin, PREMIER_RPC_KEY: key },
+  });
+  assert.match(stdout, /RUNNING WaitEvent\r?\nCOMPLETED refunded/);
+  console.log("Signed refund guide passed against the packed Worker.");
+} finally {
+  await worker.dispose();
+}
 
 if (tarballsOut) fs.cpSync(tarballs, tarballsOut, { recursive: true });
 if (process.argv.includes("--keep")) console.log(`\nKept ${tmp}: the scaffolded project, installed from the tarballs, is in ${app}`);

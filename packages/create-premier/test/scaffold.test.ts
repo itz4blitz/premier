@@ -69,6 +69,20 @@ test("--name names the project when the directory's own name cannot, as in `crea
   assert.match(refused.stderr, /"Bad_Name" cannot be a project name/);
 });
 
+test("the quickstart shows the actual starter workflow and its first eviction test", () => {
+  const created = run(TMP, BIN, "quickstart");
+  assert.equal(created.status, 0, created.stderr);
+  const guide = fs.readFileSync(path.join(PACKAGES, "../apps/docs/src/content/docs/docs/quickstart.mdx"), "utf8").replaceAll("\r\n", "\n");
+  for (const file of ["src/refund.cell.ts", "test/refund.test.ts"]) {
+    const section = guide.split('```ts title="' + file + '"\n')[1];
+    assert.ok(section, file);
+    const example = section.split("\n   ```")[0].replace(/^   /gm, "");
+    const source = fs.readFileSync(path.join(TMP, "quickstart", file), "utf8").replaceAll("\r\n", "\n");
+    const expected = file.startsWith("test/") ? source.slice(0, source.indexOf("\n});") + 4) : source.trimEnd();
+    assert.equal(example, expected, file);
+  }
+});
+
 test("the project it writes compiles, passes its own test, and its Worker entry serves signed RPC in workerd", { timeout: 120_000 }, async () => {
   fs.mkdirSync(path.join(TMP, "my-app")); // an existing empty directory is fine
   const created = run(TMP, BIN, "my-app");

@@ -147,12 +147,19 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
           pnpm typecheck
+          pnpm test:upgrade
           node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
           pnpm --filter @premierdev/demo test
           node scripts/fuzz-differential.ts
           node scripts/check-bundle-sizes.ts
           node scripts/check-invariants.ts
           node spec-simulations/run_all.ts
+      - name: Compare 10,000 programs with native execution and sample the release compiler
+        run: |
+          cargo build --locked -p premier_compiler_cli --example fuzz_batch
+          PREMIER_FUZZ_BATCH_BIN="$GITHUB_WORKSPACE/target/debug/examples/fuzz_batch" node scripts/fuzz-campaign.ts
+      - name: Build the documentation
+        run: pnpm --filter @premierdev/docs build
       # The smoke test builds the packages, packs all of them and installs from those tarballs. --tarballs keeps them.
       - name: Pack, install from the tarballs, scaffold, compile and test
         run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"

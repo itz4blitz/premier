@@ -139,7 +139,10 @@ export interface DurableContext {
       idempotencyKey?: string;
       /** 1-phase fast path for retry-safe/idempotent read steps: skips pre-IO PENDING commit (ADR-0015 §2.1). */
       idempotent?: boolean;
-      /** Run `compensate` even when a step fails or times out ambiguously (ADR-0021 §2.3). */
+      /**
+       * Record a provisional undo before dispatch. Across a crash, cancellation or ambiguous timeout,
+       * the undo may receive no receipt. Look up the original request before reversing its effect.
+       */
       compensateOnAmbiguousTimeout?: boolean;
     },
   ): DurablePromise<T>;

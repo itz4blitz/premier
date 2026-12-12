@@ -28,6 +28,7 @@ export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx,
   const hold = await ctx.step("hold-funds", {
     idempotencyKey: holdKey,
     retry: { maxAttempts: 3 },
+    compensateOnAmbiguousTimeout: true,
     run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
     compensate: async (receipt, { idempotencyKey, resultUnavailable, secret }) => {
       const key = secret(stripeKey);
@@ -154,6 +155,27 @@ test("release after receipt loss and eviction", async (t) => {
   assert.equal(release.mock.callCount(), 1);
   assert.equal(release.mock.calls[0].arguments[1], "h_" + holdKey);
   assert.notEqual(release.mock.calls[0].arguments[2], holdKey);
+});
+
+test("reconcile an ambiguous hold when all three provider responses time out", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const original = stripe.hold;
+  const placed = t.mock.method(stripe, "hold", async (...args: Parameters<typeof original>) => {
+    await original(...args);
+    throw Object.assign(new Error("reply lost"), { code: "ETIMEDOUT" });
+  });
+  const lookup = t.mock.method(stripe, "findHoldId");
+  const release = t.mock.method(stripe, "release");
+  const refund = await rt.start(RefundAgent, { orderId: "ord_4", amountCents: 900, reason: "Delayed" });
+  await assert.rejects(() => refund.result(), /reply lost/);
+  assert.equal(placed.mock.callCount(), 3);
+  const key = placed.mock.calls[0].arguments[3];
+  assert.ok(placed.mock.calls.every(call => call.arguments[3] === key));
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(lookup.mock.calls[0].arguments[1], key);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(release.mock.calls[0].arguments[1], "h_" + key);
 });
 `;
 

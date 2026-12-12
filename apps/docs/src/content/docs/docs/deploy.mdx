@@ -88,7 +88,7 @@ Things to know before you rely on a cell:
 
 - **One alarm drives every due execution side by side**, and starts the ones that come due while it is open. A step that never returns keeps the alarm handler open: give every `fetch` a timeout.
 - **Automatic retention pruning (30-day default).** Unless you set `retentionMs: 0`, the cell's scheduled GC alarm automatically deletes terminal executions (`COMPLETED`, `FAILED`, `CANCELLED`) older than `retentionMs` along with their spilled R2 blobs (and orphaned `_premier_blobs` records), channel logs, fired timers, expired RPC nonces, and expired idempotency records — even when no executions are currently active. You can also prune on demand via `premier.prune` or `runtime.pruneTerminalExecutionsAsync(olderThanMs)`.
-- **Execution ids are unique per cell only.** Default step idempotency keys and `ctx.uuid()` are derived from the execution id, so two cells that reuse an id and call the same provider account produce the same keys. Use ids that are unique across cells, or pass `idempotencyKey` yourself.
+- **Keep execution IDs unique across cells.** From 0.1.2, new executions record the host-supplied tenant and cell identity and jurisdiction in a hash with the execution ID. Premier uses that scope for default step, compensation and outbox keys. Older executions retain their original key format. Explicit keys and `ctx.uuid()` still need attention when multiple cells share a provider account.
 - **The signature does not name the cell class or the environment.** A request signed for one is accepted by any other that shares the key and the cell name. Give each cell class and each environment its own key.
 
 ## 3. Secrets
@@ -111,6 +111,8 @@ npm run deploy -- --secrets-file ../my-app.secrets
 To rotate an existing secret, run `npx cf workers secrets update PREMIER_RPC_KEY --type secret_text` and enter the replacement at the prompt.
 
 ## 5. Changing a workflow while executions wait
+
+When upgrading to 0.1.2, back up the database before migrating to schema 16. Keep a schema-compatible runtime ready for rollback. Retain the original compiled workflow for any execution parked in an expression involving a spread or a computed method call. The newer compiler can persist different intermediate values for these expressions.
 
 When upgrading from 0.1.0, check your execution IDs. New IDs must be nonempty and cannot contain `/`, `\`, `..` or NUL. Existing IDs containing path separators or `..` can finish on inline SQLite storage. Drain them before enabling a blob store, which uses IDs as object key prefixes. Finish any empty or NUL-containing IDs on 0.1.0 first.
 

@@ -463,6 +463,11 @@ CREATE TABLE _premier_mutation_chunks (
     REFERENCES _premier_steps (execution_id, fiber_id, step_key) ON DELETE CASCADE
 ) WITHOUT ROWID;
 `),
+  // NULL pins executions started before 0.1.2 to their original external keys.
+  (s) => s.exec(`
+ALTER TABLE _premier_executions ADD COLUMN effect_scope TEXT;
+CREATE INDEX idx_comp_loser ON _premier_compensations (execution_id, comp_seq DESC) WHERE status = 'LOSER';
+`),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;
 export const PREMIER_SCHEMA_VERSION = SCHEMA_VERSION;

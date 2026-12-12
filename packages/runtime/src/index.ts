@@ -34,6 +34,7 @@ import {
   DurableOp,
   IllegalStateError,
   PendingCompensationsError,
+  sha256HexSync,
   type BoundRepoMutation,
   type BoundRepoQuery,
   type CompiledAppMigration,
@@ -1123,13 +1124,15 @@ export class PremierCellRuntime {
   /** The running turn's abort controller per execution: a cancellation aborts the step or model call in flight. */
   readonly #turnAborts = new Map<string, AbortController>();
   /** Cached per-turn metadata (workflow name, traceparent, active generation) so `#emit` and `ctx.step` avoid per-event SQL queries. */
-  readonly #turnMeta = new Map<string, { workflow: string; traceparent?: string; generation: number }>();
+  readonly #turnMeta = new Map<string, { workflow: string; traceparent?: string; generation: number; effectScope?: string }>();
+  readonly #providerNamespace: string;
   /** All secret values resolved during an execution's active turn, checked against checkpointed frames, rollbacks, and returns. */
   readonly #turnSecrets = new Map<string, Set<string>>();
   /** Executions whose last turn stopped at `maxStepsPerTurn` with work left, for `alarm()` to leave to the next alarm. */
   readonly #yielded = new Set<string>();
   /** Compensations running now, by execution and key: a nested race's settle and its outer race's never run one twice. */
   readonly #activeComps = new Map<string, Promise<void>>();
+  readonly #dispatchingCompensable = new Map<string, number>();
   #registeredScrubber: ((s: string) => string) | null = null;
   #registeredSecretSet: Set<string> | null = null;
   #scrubberKey = "";
@@ -1165,6 +1168,8 @@ export class PremierCellRuntime {
   readonly #continueAsNewUnwind = new Set<string>();
   #lastFlowSweepMs = 0;
   #lastAlarmAtMs: number | null = null;
+  #alarmWriteFailed = false;
+  readonly #turnRecoveryAt = new Map<string, number>();
 
   constructor({
     storage,
@@ -1262,6 +1267,8 @@ export class PremierCellRuntime {
     this.compressCheckpoints = compressCheckpoints ?? Boolean(spilloverEncryption);
     this.pitrSafeMode = pitrSafeMode;
     this.doId = doId ?? `default:${++defaultDoCounter}`;
+    // Auto-assigned isolate IDs are transient. Use only identities supplied by the host.
+    this.#providerNamespace = JSON.stringify([this.jurisdiction, tenantId ?? null, doId ?? null]);
     this.memoryLeaseTable = memoryLeaseTable;
     this.instanceEpoch = Symbol(`premier.do:${this.doId}`);
     // Clear any stale leases left behind by a prior crashed/evicted instance of this same DO.
@@ -3099,9 +3106,10 @@ export class PremierCellRuntime {
         throw coded("PREMIER_E_EXECUTION_EXISTS", `an execution with id "${executionId}" already exists in this cell`);
       }
       this.storage.run(
-        `INSERT INTO _premier_executions (execution_id, durable_name, bundle_hash, replay_plan_hash, status, active_generation, wake_count, created_at_ms, updated_at_ms, traceparent, jurisdiction, generation_started_at_ms)
-         VALUES (?, ?, ?, ?, 'RUNNING', 1, 0, ?, ?, ?, ?, ?)`,
-        [executionId, compiledWorkflow.name, compiledWorkflow.bundleHash, replayHashOf(compiledWorkflow), now, now, traceparent, this.jurisdiction, now],
+        `INSERT INTO _premier_executions (execution_id, durable_name, bundle_hash, replay_plan_hash, status, active_generation, wake_count, created_at_ms, updated_at_ms, traceparent, jurisdiction, generation_started_at_ms, effect_scope)
+         VALUES (?, ?, ?, ?, 'RUNNING', 1, 0, ?, ?, ?, ?, ?, ?)`,
+        [executionId, compiledWorkflow.name, compiledWorkflow.bundleHash, replayHashOf(compiledWorkflow), now, now, traceparent, this.jurisdiction, now,
+          sha256HexSync(JSON.stringify([this.#providerNamespace, executionId]))],
       );
       this.storage.run(
         `INSERT INTO _premier_fibers (fiber_id, execution_id, status, pc, loop_iter, rng_seq, fencing_token, slots_cde)
@@ -3109,6 +3117,20 @@ export class PremierCellRuntime {
         [executionId, slotsBlob],
       );
     });
+    this.#armTurnRecovery();
+  }
+
+  // A newly accepted start may have no other alarm to reconstruct the cell after a crash.
+  // Use a bounded fallback until the turn supplies a checkpoint, preserving any sooner wake.
+  #armTurnRecovery(): number {
+    const deadline = this.clock.now() + 30_000;
+    if (this.#alarmWriteFailed || this.#lastAlarmAtMs === null || deadline < this.#lastAlarmAtMs) {
+      // A failed write leaves only an intended deadline. Retry it without postponing a sooner wake.
+      const at = Math.min(this.#lastAlarmAtMs ?? deadline, deadline);
+      this.storage.setAlarm(at);
+      this.#lastAlarmAtMs = at;
+    }
+    return deadline;
   }
 
   #deliverEventInTx(executionId: string, eventName: string, blob: Uint8Array, capabilityFiberId?: string): boolean {
@@ -3501,18 +3523,27 @@ export class PremierCellRuntime {
       this.#yielded.delete(executionId);
       // What the execution's rows point to now: a turn that supersedes one of them (a newer frame, a continueAsNew) frees its blob.
       const refs = this.#spillRefs(executionId);
-      const execRow = this.storage.get(`SELECT status, durable_name, traceparent, active_generation FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+      const execRow = this.storage.get(`SELECT status, durable_name, traceparent, active_generation, effect_scope FROM _premier_executions WHERE execution_id = ?`, [executionId]);
       const before = execRow?.status;
       if (execRow) {
         this.#turnMeta.set(executionId, {
           workflow: String(execRow.durable_name),
           generation: Number(execRow.active_generation),
+          effectScope: execRow.effect_scope == null ? undefined : String(execRow.effect_scope),
           ...(execRow.traceparent ? { traceparent: String(execRow.traceparent) } : {}),
         });
       }
       const started = performance.now();
       this.#emit("turn_start", executionId);
-      return this.#driveTurn(executionId, info, ac.signal)
+      const drive = async () => {
+        if (before === "RUNNING" || before === "BLOCKED") {
+          this.#turnRecoveryAt.set(executionId, this.#armTurnRecovery());
+          // A buffered platform alarm must be durable before a provider sees the first request.
+          if (this.storage.flushAlarms) await this.#flushAlarmWrites();
+        }
+        return this.#driveTurn(executionId, info, ac.signal);
+      };
+      return drive()
         .finally(() => {
           if (this.#turnAborts.get(executionId) === ac) this.#turnAborts.delete(executionId);
         })
@@ -3544,6 +3575,7 @@ export class PremierCellRuntime {
         )
         .then(
           (state) => {
+            this.#turnRecoveryAt.delete(executionId);
             // A turn that yielded or parked a compensation backoff keeps the retry time it set.
             if (info.yielded) {
               this.#yielded.add(executionId);
@@ -3584,6 +3616,7 @@ export class PremierCellRuntime {
             return state;
           },
           (err) => {
+            this.#turnRecoveryAt.delete(executionId);
             if (!isFatalTurnAbort(err)) {
               if (codeOf(err) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") {
                 // Transient isolate/DO memory pressure (ADR-0015/0021): defer with 250-1000 ms jitter without counting as a turn failure.
@@ -3632,7 +3665,7 @@ export class PremierCellRuntime {
           WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL
          UNION
          SELECT c.execution_id FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id
-          WHERE c.status = 'LOSER' AND e.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+          WHERE c.status = 'LOSER' AND e.status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED') AND e.retry_at_ms IS NULL
          ORDER BY id LIMIT ?`,
         [limit < 0 ? -1 : limit + this.#turnQueues.size],
       )
@@ -3702,6 +3735,17 @@ export class PremierCellRuntime {
     }
     const meterDue = this.#metering?.nextFlushDueMs() ?? null;
     if (meterDue !== null) at = at === null ? meterDue : Math.min(at, meterDue);
+    // The READY query excludes live turns. A concurrent turn finishing must not clear their
+    // only recovery wake or slide it forward on every recalculation.
+    // A race may finish while a losing provider still has a request in flight.
+    // Advance an expired deadline only, so an active provider cannot cause an alarm spin.
+    for (const pending of [this.#turnRecoveryAt, this.#dispatchingCompensable]) {
+      for (const [key, deadline] of pending) {
+        const wake = deadline > now ? deadline : now + 30_000;
+        if (wake !== deadline) pending.set(key, wake);
+        at = at === null ? wake : Math.min(at, wake);
+      }
+    }
     if (this.#alarmCooldownUntilMs > now && at !== null && at < this.#alarmCooldownUntilMs) {
       at = this.#alarmCooldownUntilMs;
     }
@@ -3710,9 +3754,19 @@ export class PremierCellRuntime {
     else this.storage.setAlarm(at);
   }
 
+  async #flushAlarmWrites(): Promise<void> {
+    try {
+      await this.storage.flushAlarms?.();
+      this.#alarmWriteFailed = false;
+    } catch (err) {
+      this.#alarmWriteFailed = true;
+      throw err;
+    }
+  }
+
   /** Resolves once every alarm write issued so far has reached the platform (a no-op on a synchronous storage). */
   async flushAlarms(): Promise<void> {
-    await this.storage.flushAlarms?.();
+    await this.#flushAlarmWrites();
     await this.flushPendingDeletions();
   }
 
@@ -4235,6 +4289,7 @@ export class PremierCellRuntime {
       this.#turnMeta.set(executionId, {
         workflow: String(exec.durable_name),
         generation: Number(exec.active_generation),
+        effectScope: exec.effect_scope == null ? undefined : String(exec.effect_scope),
         ...(exec.traceparent ? { traceparent: String(exec.traceparent) } : {}),
       });
       // Checked after the terminal statuses, so an execution that just ended is never marked as yielded.
@@ -4285,6 +4340,14 @@ export class PremierCellRuntime {
           `execution "${executionId}" belongs to jurisdiction "${String(exec.jurisdiction)}", which does not match this cell's jurisdiction "${this.jurisdiction}"`,
         );
         return this.getExecutionState(executionId);
+      }
+
+      // A detached loser can outlive its winner's turn. Its rollback must not depend
+      // on an unrelated event ever arriving for the waiting root.
+      if (stepsInTurn === 1 && this.storage.get(
+        "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [executionId],
+      )) {
+        await this.#runCompensations(executionId, wf, "status = 'LOSER'", [], new Set());
       }
 
       // ADR-0015 §2.4: Execution generation duration circuit breaker (reset by continueAsNew for eternal actors).
@@ -5561,7 +5624,7 @@ export class PremierCellRuntime {
       let outboxSeq = 0;
       const stepKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, String(payload.label));
       const repoOutbox = (item: { idempotencyKey?: string; targetKind: string; targetRef: string; payload: unknown; maxAttempts?: number }): string => {
-        const key = item.idempotencyKey ?? `ob:${stepKey}:${outboxSeq++}`;
+        const key = item.idempotencyKey ?? this.#providerKey("ob", executionId, fiberId, `${stepKey}:${outboxSeq++}`);
         this.outbox.enqueueInTx(executionId, { ...item, idempotencyKey: key } as OutboxEnqueueInput);
         return key;
       };
@@ -5764,7 +5827,9 @@ export class PremierCellRuntime {
       }
       const stepKey = deterministicStepKey(executionId, activeGen, fiberId, frame.$pc, frame.$loop, label);
       const where = [executionId, fiberId, stepKey];
-      let entryId = stepKey;
+      // Keep attempts in chronological order when two reservations share a timestamp.
+      const ledgerKey = `ai:v2:${sha256HexSync(JSON.stringify([executionId, fiberId, stepKey]))}`;
+      let entryId = ledgerKey;
       let done: Record<string, unknown> | undefined;
       let poisonedErr: RecordedError | undefined;
 
@@ -5793,7 +5858,9 @@ export class PremierCellRuntime {
           }
           // One ledger row per provider call: a row a dead call left RESERVED keeps counting at its worst case.
           const call = Number(row?.attempts ?? 0) + 1;
-          if (call > 1) entryId = `${stepKey}#${call}`;
+          // The ledger is shared by every execution in this cell. Each attempt
+          // gets a separate reservation, including retries after an eviction.
+          if (call > 1) entryId = `${ledgerKey}#${String(call).padStart(8, "0")}`;
           const committed = this.#committedAiNanos(executionId);
           if (committed + worstCaseNanos > this.maxBudgetNanos) {
             throw Object.assign(new Error(`AI budget cap exceeded: ${committed + worstCaseNanos} > ${this.maxBudgetNanos} usd_nanos`), {
@@ -6062,7 +6129,7 @@ export class PremierCellRuntime {
       // Preserve that attempt's persisted key across retries, cold starts and config changes.
       const idempotencyKey = existing
         ? String(existing.idempotency_key)
-        : typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : `idem:${stepKey}`;
+        : typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : this.#providerKey("idem", executionId, fiberId, stepKey);
       if (existing?.status === "COMPLETED") {
         if (comp && branchComps) rtIdxPush(branchComps, stepKey); // its row was committed with the result
         return { parked: false, value: await this.#load(executionId, existing.result_cde as ArrayLike<number>) };
@@ -6092,6 +6159,7 @@ export class PremierCellRuntime {
       }
       // Stored before any row that registers the compensation names it; pin until this step's commit/exit so a turn-end `#collect` cannot delete a detached race loser's capture blob.
       let capPinKey: string | null = null;
+      let dispatchKey: string | undefined;
       if (capturesBlob && this.blobStore && capturesBlob.byteLength > this.spilloverThresholdBytes) {
         if (fiberId !== "root" && !this.#genLive(executionId, activeGen)) {
           return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.step("${label}") ran after its generation ended; nothing was recorded`) };
@@ -6120,7 +6188,18 @@ export class PremierCellRuntime {
 
       // ADR-0015 §2.1: 1-phase fast path for explicitly idempotent, compensation-free root steps skips pre-IO PENDING writes.
       const fastOnePhase = !existing && payload.idempotent === true && !comp && fiberId === "root";
-      const compensateOnAmbiguous = payload.compensateOnAmbiguousTimeout === true;
+      const compensateOnAmbiguous = !!comp && payload.compensateOnAmbiguousTimeout === true;
+      // The undo row is also the durable ambiguity marker. An interrupted dispatch and a
+      // timeout both leave it behind, even when a later attempt gets an ordinary rejection.
+      const intent = "execution_id = ? AND fiber_id = ? AND comp_key = ? AND status IN ('PENDING', 'LOSER') AND no_result = 1";
+      let ambiguous = compensateOnAmbiguous && !!existing && !!this.storage.get(
+        `SELECT 1 AS present FROM _premier_compensations WHERE ${intent}`, where,
+      );
+      const clearRejectedIntent = () => {
+        if (compensateOnAmbiguous && !ambiguous) {
+          this.storage.run(`DELETE FROM _premier_compensations WHERE ${intent}`, where);
+        }
+      };
       let stepRowCreated = Boolean(existing);
       if (!fastOnePhase) {
         // Record RUNNING without advancing rng_seq/pc: a crash before the step commits re-enters the same PC with the same ctx.uuid() values.
@@ -6164,7 +6243,14 @@ export class PremierCellRuntime {
         if (stepRowCreated) {
           this.storage.transactionSync(() => {
             this.storage.run(`UPDATE _premier_steps SET runs = runs + 1 WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, where);
+            if (comp && compensateOnAmbiguous && !ambiguous) {
+              this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true, activeGen);
+            }
           });
+          if (compensateOnAmbiguous && fiberId !== "root" && !dispatchKey) {
+            dispatchKey = `${executionId}\0${stepKey}`;
+            this.#dispatchingCompensable.set(dispatchKey, this.clock.now() + 30_000);
+          }
         }
         const ac = linkedAbort(branchAbortSignal);
         const t0 = performance.now();
@@ -6248,6 +6334,7 @@ export class PremierCellRuntime {
             activeSecrets.clear();
             throw err;
           }
+          if (compensateOnAmbiguous && isAmbiguousStepError(err, branchAbortSignal?.aborted)) ambiguous = true;
           // If the failed attempt mutated `orig` (through an early closure capture) before throwing,
           // fail immediately with E221/E301 instead of retrying on corrupted outer state.
           // Skip when `shadowEntry.detached` (a slow race/any loser whose root already moved on).
@@ -6289,6 +6376,7 @@ export class PremierCellRuntime {
           this.#emit("step_retry", executionId, ev);
           const wakeAt = backoffMs > 0 ? this.clock.now() + backoffMs : null;
           this.storage.transactionSync(() => {
+            clearRejectedIntent();
             if (!stepRowCreated) {
               this.storage.run(
                 `INSERT OR IGNORE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation)
@@ -6373,7 +6461,7 @@ export class PremierCellRuntime {
       if (!encodedRes) {
         const recorded = recordableError(failure, makeScrubber(activeSecrets));
         activeSecrets.clear();
-        const needsComp = Boolean(comp && (ran || (compensateOnAmbiguous && isAmbiguousStepError(failure, branchAbortSignal?.aborted))));
+        const needsComp = Boolean(comp && (ran || ambiguous));
         this.storage.transactionSync(() => {
           if (!stepRowCreated) {
             this.storage.run(
@@ -6388,7 +6476,8 @@ export class PremierCellRuntime {
             );
           }
           // The body ran (or opt-in compensateOnAmbiguousTimeout), so its undo is owed with no result to hand it.
-          if (needsComp && comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true, activeGen);
+          if (!needsComp) clearRejectedIntent();
+          else if (comp && !compensateOnAmbiguous) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, encodeSafe(undefined), true, activeGen);
           if (fiberId !== "root") this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`, [executionId, fiberId]);
         });
         if (needsComp && branchComps) rtIdxPush(branchComps, stepKey);
@@ -6419,7 +6508,11 @@ export class PremierCellRuntime {
           );
         }
         // In the transaction that commits the result, in a branch too: a completed step is never without its compensation.
-        if (comp) this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, storedRes!, false, activeGen);
+        if (compensateOnAmbiguous) {
+          this.storage.run(`UPDATE _premier_compensations SET args_cde = ?, no_result = 0 WHERE ${intent}`, [storedRes, ...where]);
+        } else if (comp) {
+          this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, storedRes!, false, activeGen);
+        }
         if (fiberId !== "root") this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`, [executionId, fiberId]);
       });
       if (this.#replayRecorder || this.#capabilityInterceptor instanceof ReplayInterceptor) {
@@ -6433,6 +6526,7 @@ export class PremierCellRuntime {
       this.maybeCrash(`after-step:${label}`);
       return { parked: false, value: this.#dec(encodedRes!) };
       } finally {
+        if (dispatchKey) this.#dispatchingCompensable.delete(dispatchKey);
         if (capPinKey) this.#unpinBlob(capPinKey);
       }
     }
@@ -6561,14 +6655,7 @@ export class PremierCellRuntime {
       // A loser that completed anyway did work nobody wants: its compensations run now, not at some later rollback.
       // One that fails is noted on the race's own row, so the race throws for it after a crash as well.
       const settleLosers = async (value: unknown, winnerErr?: unknown): Promise<OpResult> => {
-        await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${racePrefix}.%`], new Set(), (failure) =>
-          this.storage.run(`UPDATE _premier_steps SET error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ? AND status = 'COMPLETED'`, [
-            encodeSafe(failure),
-            raceWhere[0],
-            raceWhere[1],
-            raceWhere[2],
-          ]),
-        );
+        await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${racePrefix}.%`], new Set(), raceWhere);
         if (winnerErr !== undefined) return { parked: false, threw: true, error: winnerErr };
         const failed = this.storage.get(`SELECT error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, raceWhere)?.error_cde;
         if (failed) return { parked: false, threw: true, error: thrown(decodeSafe(failed as ArrayLike<number>) as RecordedError) };
@@ -6592,7 +6679,7 @@ export class PremierCellRuntime {
           const row = pendingRaceComps[pi];
           const fid = String(row.fiber_id);
           const key = String(row.comp_key);
-          if (this.#onWinningPath(executionId, fid, fiberId.length)) {
+          if (!this.#losingRace(executionId, fid, fiberId.length)) {
             if (branchComps) rtIdxPush(branchComps, key);
           } else {
             rtIdxPush(lateLoserKeys, key);
@@ -7258,10 +7345,10 @@ export class PremierCellRuntime {
   }
 
   /**
-   * Whether every race a branch fiber id passes through, from `from` on, picked that branch. Each `.race.gG-pP-lL.B`
+   * The journal key of the first race or any that chose another branch, if one did. Each `.race.gG-pP-lL.B`
    * segment names the race (its fiber id before the segment, generation, pc, loop) and the branch B taken in it.
    */
-  #onWinningPath(executionId: string, fid: string, from: number): boolean {
+  #losingRace(executionId: string, fid: string, from = 0): string[] | undefined {
     const seg = /\.(race|any)\.g(\d+)-p(\d+)-l(\d+)\.(\d+)/g;
     seg.lastIndex = from;
     for (let m = seg.exec(fid); m; m = seg.exec(fid)) {
@@ -7273,9 +7360,9 @@ export class PremierCellRuntime {
           ? /:win:(\d+)$/.exec(String(row.idempotency_key ?? ""))?.[1]
           : undefined;
       // An undecided inner race/any has no loser yet; a decided one that picked another branch makes this one a loser.
-      if (win !== undefined && win !== m[5]) return false;
+      if (win !== undefined && win !== m[5]) return [executionId, raceFiber, key];
     }
-    return true;
+    return undefined;
   }
 
   /** Spills and commits the `ctx.onRollback` registrations the block just run queued, in the order it made them. */
@@ -7294,6 +7381,16 @@ export class PremierCellRuntime {
         this.#registerCompensation(executionId, "root", r.key, r.name, r.handler, r.captures, r.args, false, r.generation);
       }
     });
+  }
+
+  // Keep local journal keys unchanged. Frame each user-controlled component separately
+  // so delimiters in a label can never consume a different execution's ID or fiber.
+  #providerKey(kind: "idem" | "comp" | "ob", executionId: string, fiberId: string, key: string): string {
+    const meta = this.#turnMeta.get(executionId);
+    const scope = meta ? meta.effectScope
+      : this.storage.get("SELECT effect_scope FROM _premier_executions WHERE execution_id = ?", [executionId])?.effect_scope;
+    if (scope == null) return `${kind}:${key}`;
+    return `${kind}:v2:${sha256HexSync(JSON.stringify([scope, fiberId, key]))}`;
   }
 
   /** Store a compensation. `key` is where in the run it was registered, so doing it again after a crash changes nothing. */
@@ -7350,21 +7447,29 @@ export class PremierCellRuntime {
     where: string,
     params: unknown[],
     activeSecrets: Set<string>,
-    onFailedInTx?: (failure: RecordedError) => void,
+    raceWhere?: string[],
     allowBackoff = false,
   ): Promise<boolean> {
     const secret = this.#makeSecretResolver(executionId, activeSecrets);
+    let before: number | undefined;
     while (true) {
       const row = this.storage.get(
         `SELECT * FROM _premier_compensations
           WHERE execution_id = ?
             AND (${where})
+            ${before === undefined ? "" : "AND comp_seq < ?"}
             AND (status != 'PENDING' OR generation = (SELECT active_generation FROM _premier_executions e WHERE e.execution_id = _premier_compensations.execution_id))
           ORDER BY comp_seq DESC LIMIT 1`,
-        rtIdxConcat([executionId], params),
+        rtIdxConcat([executionId], before === undefined ? params : rtIdxConcat(params, [before])),
       );
       if (!row) return false;
       const ck = `${executionId}\0${String(row.comp_key ?? `#${String(row.comp_seq)}`)}`;
+      // A live race loser can still return a receipt after the grace period. Let
+      // #settleLateLoser undo it then. A fresh isolate has no live dispatch to wait for.
+      if (row.status === "LOSER" && this.#dispatchingCompensable.has(ck)) {
+        before = Number(row.comp_seq);
+        continue;
+      }
       const busy = this.#activeComps.get(ck);
       if (busy) {
         // Another settle is running this one: wait for it, then look again at what it left.
@@ -7376,7 +7481,7 @@ export class PremierCellRuntime {
       let retryAttempt = 0;
       try {
         // A transient failure returns the attempt count (> 0) so we either retry immediately or schedule exponential backoff.
-        retryAttempt = await this.#runCompensation(executionId, wf, row, activeSecrets, secret, onFailedInTx);
+        retryAttempt = await this.#runCompensation(executionId, wf, row, activeSecrets, secret, raceWhere);
       } finally {
         this.#activeComps.delete(ck);
         release();
@@ -7399,7 +7504,7 @@ export class PremierCellRuntime {
     row: Record<string, unknown>,
     activeSecrets: Set<string>,
     secret: (ref: unknown) => Secret<string>,
-    onFailedInTx?: (failure: RecordedError) => void,
+    raceWhere?: string[],
   ): Promise<number> {
     const name = String(row.handler_name);
     const label = String(row.label);
@@ -7432,7 +7537,9 @@ export class PremierCellRuntime {
             all: forbidCompSql,
           })
         : sandboxedDb(this.storage);
-      const cctx = { secret, storage: compStorage, idempotencyKey: `comp:${String(row.comp_key ?? row.comp_seq)}`, ...(row.no_result ? { resultUnavailable: true } : {}) };
+      const cctx = { secret, storage: compStorage,
+        idempotencyKey: this.#providerKey("comp", executionId, String(row.fiber_id), String(row.comp_key ?? row.comp_seq)),
+        ...(row.no_result ? { resultUnavailable: true } : {}) };
       const arg = await this.#load(executionId, row.args_cde as ArrayLike<number>);
       if (row.captures_cde != null) {
         const fn = wf.compensations && Object.hasOwn(wf.compensations, name) ? wf.compensations[name] : undefined;
@@ -7463,8 +7570,21 @@ export class PremierCellRuntime {
         failure ? encodeSafe(failure) : null,
         row.comp_seq,
       ]);
-      if (failure) {
-        onFailedInTx?.({ name: "CompensationError", code: "PREMIER_E_COMPENSATION_FAILED", message: `PREMIER_E_COMPENSATION_FAILED: ${label} did not run: ${failure.message}` });
+      if (failure && row.status === "LOSER") {
+        // Cold recovery can exhaust a refund before replay reaches settleLosers.
+        // Commit both failures together so another eviction cannot expose the winner as a success.
+        const owner = raceWhere ?? this.#losingRace(executionId, String(row.fiber_id));
+        if (owner) {
+          const error: RecordedError = {
+            name: "CompensationError",
+            code: "PREMIER_E_COMPENSATION_FAILED",
+            message: `PREMIER_E_COMPENSATION_FAILED: ${label} did not run: ${failure.message}`,
+          };
+          this.storage.run(
+            `UPDATE _premier_steps SET error_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ? AND status = 'COMPLETED'`,
+            [encodeSafe(error), ...owner],
+          );
+        }
       }
     });
     if (retry) return attempts;
@@ -7769,7 +7889,10 @@ export class PremierCellRuntime {
         const name = `onRollback:${label}`;
         const ref = compensationRef(handler ?? name, `ctx.onRollback("${label}")`)!;
         // Re-running this block after a crash makes the same calls in the same order, so position plus ordinal names the call.
-        const key = `${deterministicStepKey(executionId, activeGen, "root", frame.$pc, frame.$loop, name)}#${rollbacks++}`;
+        const legacyKey = `${deterministicStepKey(executionId, activeGen, "root", frame.$pc, frame.$loop, name)}#${rollbacks++}`;
+        // v1 persisted this in the same namespace as ordinary step compensations.
+        const key = this.#turnMeta.get(executionId)?.effectScope
+          ? `rollback:v2:${sha256HexSync(legacyKey)}` : legacyKey;
         const captures = ref.captures === undefined ? null : this.#encFor(executionId, ref.captures, `ctx.onRollback("${label}")`);
         const argsBlob = this.#encFor(executionId, args, `ctx.onRollback("${label}")`);
         const tooBig = (b: Uint8Array | null): boolean => !!b && !!this.blobStore && b.byteLength > this.spilloverThresholdBytes;

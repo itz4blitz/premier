@@ -2311,6 +2311,18 @@ struct OperandScan<'c> {
 }
 
 impl<'a> Visit<'a> for OperandScan<'_> {
+    fn visit_template_literal(&mut self, template: &oxc_ast::ast::TemplateLiteral<'a>) {
+        // Even a nested substitution of a plain identifier can call user-defined toString.
+        self.effects |= !template.expressions.is_empty();
+        walk::walk_template_literal(self, template);
+    }
+
+    fn visit_spread_element(&mut self, spread: &oxc_ast::ast::SpreadElement<'a>) {
+        // A nested spread can run user code even when its source is just an identifier.
+        self.effects = true;
+        walk::walk_spread_element(self, spread);
+    }
+
     fn visit_await_expression(&mut self, aw: &oxc_ast::ast::AwaitExpression<'a>) {
         if self.fn_depth == 0 && durable_op_name(&aw.argument, self.ctx).is_some() {
             self.awaits += 1;
@@ -2388,40 +2400,56 @@ impl<'a> Visit<'a> for OperandScan<'_> {
     }
 }
 
-/// The sub-expressions of `expr` in evaluation order, all of which always run, each with whether
-/// its value may be parked in a slot (a bare callee is a function, which no slot can hold).
-/// `None` for expression kinds with no such strict operand list.
-fn operands_of<'e, 'x>(expr: &'e Expression<'x>) -> Option<Vec<(&'e Expression<'x>, bool)>> {
-    fn args<'e, 'x>(ops: &mut Vec<(&'e Expression<'x>, bool)>, arguments: &'e [Argument<'x>]) {
+/// What must be evaluated before advancing to the next operand. A spread consumes its
+/// source now. A method reference checks its receiver after the key, before any argument.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperandKind<'e> {
+    Value,
+    Callee,
+    SpreadElements,
+    SpreadProperties,
+    TemplateSubstitution,
+    Method(&'e str),
+    ComputedMethodKey,
+}
+
+type Operand<'e, 'x> = (&'e Expression<'x>, OperandKind<'e>);
+
+/// The strict operands of `expr`, in evaluation order.
+fn operands_of<'e, 'x>(expr: &'e Expression<'x>) -> Option<Vec<Operand<'e, 'x>>> {
+    use OperandKind::*;
+    fn args<'e, 'x>(ops: &mut Vec<Operand<'e, 'x>>, arguments: &'e [Argument<'x>]) {
         for arg in arguments {
             ops.push(match arg {
-                Argument::SpreadElement(spread) => (&spread.argument, true),
-                other => (other.to_expression(), true),
+                Argument::SpreadElement(spread) => (&spread.argument, SpreadElements),
+                other => (other.to_expression(), Value),
             });
         }
     }
     let mut ops = Vec::new();
     match expr {
-        Expression::ParenthesizedExpression(e) => ops.push((&e.expression, true)),
-        Expression::TSAsExpression(e) => ops.push((&e.expression, true)),
-        Expression::TSSatisfiesExpression(e) => ops.push((&e.expression, true)),
-        Expression::TSNonNullExpression(e) => ops.push((&e.expression, true)),
-        Expression::TSTypeAssertion(e) => ops.push((&e.expression, true)),
-        Expression::UnaryExpression(e) => ops.push((&e.argument, true)),
+        Expression::ParenthesizedExpression(e) => ops.push((&e.expression, Value)),
+        Expression::TSAsExpression(e) => ops.push((&e.expression, Value)),
+        Expression::TSSatisfiesExpression(e) => ops.push((&e.expression, Value)),
+        Expression::TSNonNullExpression(e) => ops.push((&e.expression, Value)),
+        Expression::TSTypeAssertion(e) => ops.push((&e.expression, Value)),
+        Expression::UnaryExpression(e) => ops.push((&e.argument, Value)),
         Expression::BinaryExpression(e) => {
-            ops.push((&e.left, true));
-            ops.push((&e.right, true));
+            ops.push((&e.left, Value));
+            ops.push((&e.right, Value));
         }
-        Expression::SequenceExpression(e) => ops.extend(e.expressions.iter().map(|x| (x, true))),
-        Expression::TemplateLiteral(e) => ops.extend(e.expressions.iter().map(|x| (x, true))),
+        Expression::SequenceExpression(e) => ops.extend(e.expressions.iter().map(|x| (x, Value))),
+        Expression::TemplateLiteral(e) => {
+            ops.extend(e.expressions.iter().map(|x| (x, TemplateSubstitution)))
+        }
         Expression::ArrayExpression(e) => {
             for element in &e.elements {
                 match element {
                     ArrayExpressionElement::SpreadElement(spread) => {
-                        ops.push((&spread.argument, true))
+                        ops.push((&spread.argument, SpreadElements))
                     }
                     ArrayExpressionElement::Elision(_) => {}
-                    other => ops.push((other.to_expression(), true)),
+                    other => ops.push((other.to_expression(), Value)),
                 }
             }
         }
@@ -2431,42 +2459,43 @@ fn operands_of<'e, 'x>(expr: &'e Expression<'x>) -> Option<Vec<(&'e Expression<'
                     // A shorthand `{ a }` is an operand too; `lower_expr_to_js` spells a spilled one `a: <tmp>`.
                     ObjectPropertyKind::ObjectProperty(p) => {
                         if let Some(key) = p.key.as_expression() {
-                            ops.push((key, true));
+                            ops.push((key, Value));
                         }
-                        ops.push((&p.value, true));
+                        ops.push((&p.value, Value));
                     }
                     // A method's computed key runs in order; its function is made in place.
                     ObjectPropertyKind::MethodProperty(m) => {
                         if let Some(key) = m.key.as_expression() {
-                            ops.push((key, true));
+                            ops.push((key, Value));
                         }
                     }
                     ObjectPropertyKind::SpreadProperty(spread) => {
-                        ops.push((&spread.argument, true))
+                        ops.push((&spread.argument, SpreadProperties))
                     }
                 }
             }
         }
-        Expression::StaticMemberExpression(e) => ops.push((&e.object, true)),
-        Expression::PrivateFieldExpression(e) => ops.push((&e.object, true)),
+        Expression::StaticMemberExpression(e) => ops.push((&e.object, Value)),
+        Expression::PrivateFieldExpression(e) => ops.push((&e.object, Value)),
         Expression::ComputedMemberExpression(e) => {
-            ops.push((&e.object, true));
-            ops.push((&e.expression, true));
+            ops.push((&e.object, Value));
+            ops.push((&e.expression, Value));
         }
         Expression::CallExpression(e) => {
             match &e.callee {
-                // `this` for the call: the receiver is an ordinary value operand.
-                Expression::StaticMemberExpression(m) => ops.push((&m.object, true)),
-                Expression::ComputedMemberExpression(m) => {
-                    ops.push((&m.object, true));
-                    ops.push((&m.expression, true));
+                Expression::StaticMemberExpression(m) => {
+                    ops.push((&m.object, Method(m.property.name.as_str())))
                 }
-                callee => ops.push((callee, false)),
+                Expression::ComputedMemberExpression(m) => {
+                    ops.push((&m.object, Value));
+                    ops.push((&m.expression, ComputedMethodKey));
+                }
+                callee => ops.push((callee, Callee)),
             }
             args(&mut ops, &e.arguments);
         }
         Expression::NewExpression(e) => {
-            ops.push((&e.callee, false));
+            ops.push((&e.callee, Callee));
             args(&mut ops, &e.arguments);
         }
         _ => return None,
@@ -3645,14 +3674,22 @@ impl<'a> CfgBuilder<'a> {
     fn lower_early(
         &mut self,
         expr: &Expression<'_>,
-        spillable: bool,
+        kind: OperandKind<'_>,
         later_effects: bool,
     ) -> Option<Lowered> {
         let awaits = self.has_durable_await(expr);
-        if !awaits && self.is_stable(expr, later_effects) {
+        let snapshot = matches!(
+            kind,
+            OperandKind::SpreadElements
+                | OperandKind::SpreadProperties
+                | OperandKind::TemplateSubstitution
+        );
+        if !snapshot && !awaits && self.is_stable(expr, later_effects) {
             return None;
         }
-        if matches!(expr.get_inner_expression(), Expression::ClassExpression(_)) {
+        if kind != OperandKind::TemplateSubstitution
+            && matches!(expr.get_inner_expression(), Expression::ClassExpression(_))
+        {
             // No slot can hold a class, and leaving it in place would run its code late.
             self.refuse(
                 "PREMIER_E105",
@@ -3667,7 +3704,8 @@ impl<'a> CfgBuilder<'a> {
         while let Expression::ParenthesizedExpression(p) = inner {
             inner = &p.expression;
         }
-        if awaits
+        if !snapshot
+            && awaits
             && matches!(
                 inner,
                 Expression::AwaitExpression(_)
@@ -3687,7 +3725,7 @@ impl<'a> CfgBuilder<'a> {
             );
             return Some((js, used));
         }
-        if !spillable {
+        if kind == OperandKind::Callee {
             self.refuse(
                 "PREMIER_E105",
                 expr.span(),
@@ -3696,7 +3734,18 @@ impl<'a> CfgBuilder<'a> {
             );
             return Some((js, used));
         }
-        let tmp = self.alloc_temp("t");
+        // Keeping the operand itself would defer iteration, getters and conversion errors until resume.
+        // Spreads copy only the container so its values still alias their original objects.
+        // Live temp names are part of the replay hash. A snapshot must not resume as
+        // a raw operand or a different kind of snapshot at the same slot index.
+        let (prefix, js) = match kind {
+            OperandKind::SpreadElements => ("spread_elements", format!("[...({js})]")),
+            OperandKind::SpreadProperties => ("spread_properties", format!("{{...({js})}}")),
+            // Native template conversion has the string hint and throws on symbols.
+            OperandKind::TemplateSubstitution => ("template_string", format!("`${{({js})}}`")),
+            _ => ("t", js),
+        };
+        let tmp = self.alloc_temp(prefix);
         self.blocks[self.current_pc]
             .instrs
             .push(CfgInstr::BindSlot {
@@ -3709,13 +3758,28 @@ impl<'a> CfgBuilder<'a> {
 
     /// Lower operands given in evaluation order so each still runs exactly once and in that
     /// order: whatever runs before the last suspend is settled first, the rest stays in place.
-    fn lower_operands(&mut self, ops: &[(&Expression<'_>, bool)]) -> Vec<Replaced> {
-        let scans: Vec<(usize, bool)> = ops.iter().map(|(e, _)| self.scan(e)).collect();
+    fn lower_operands(&mut self, ops: &[Operand<'_, '_>]) -> Vec<Replaced> {
+        let scans: Vec<(usize, bool)> = ops
+            .iter()
+            .map(|(expr, kind)| {
+                let (awaits, effects) = self.scan(expr);
+                // The operation around the expression can also invoke an iterator,
+                // property getter or coercion before the next operand.
+                let implicit_effects = matches!(
+                    kind,
+                    OperandKind::SpreadElements
+                        | OperandKind::SpreadProperties
+                        | OperandKind::TemplateSubstitution
+                        | OperandKind::ComputedMethodKey
+                );
+                (awaits, effects || implicit_effects)
+            })
+            .collect();
         let Some(last_await) = scans.iter().rposition(|s| s.0 > 0) else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (i, (expr, spillable)) in ops.iter().enumerate() {
+        for (i, &(expr, kind)) in ops.iter().enumerate() {
             if self.pending_comp_sites.contains_key(&expr.span()) {
                 // A lifted handler is left for its descriptor to be built after the operands:
                 // native closures read their captures by reference, so a later assignment in
@@ -3724,7 +3788,42 @@ impl<'a> CfgBuilder<'a> {
             }
             let lowered = if i < last_await {
                 let later_effects = scans[i + 1..=last_await].iter().any(|s| s.1);
-                self.lower_early(expr, *spillable, later_effects)
+                let value = self.lower_early(expr, kind, later_effects);
+                match kind {
+                    OperandKind::Method(name) => {
+                        // A nullish receiver throws on property access, even if the arguments
+                        // would have suspended. A missing/non-callable method on a *present*
+                        // receiver instead throws after its arguments have been evaluated.
+                        let (receiver, used_slots) =
+                            value.unwrap_or_else(|| self.rewrite(expr, Vec::new()));
+                        let key = serde_json::to_string(name).unwrap();
+                        self.blocks[self.current_pc]
+                            .instrs
+                            .push(CfgInstr::ExecExpr {
+                                expr_js: format!(
+                                    "((v: any) => v == null && v[{key}])(({receiver}))"
+                                ),
+                                used_slots: used_slots.clone(),
+                            });
+                        Some((receiver, used_slots))
+                    }
+                    OperandKind::ComputedMethodKey => {
+                        // Evaluate the key expression even for null, but ToPropertyKey only for
+                        // a present receiver. A computed property performs that conversion once.
+                        let (receiver, mut used_slots) = self.rewrite(ops[0].0, out.clone());
+                        let (key, key_slots) =
+                            value.unwrap_or_else(|| self.rewrite(expr, Vec::new()));
+                        used_slots.extend(key_slots);
+                        let slot = self.alloc_temp("key");
+                        self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
+                            slot: slot.clone(),
+                            expr_js: format!("((v: any, k: any) => v == null ? v[k] : Reflect.ownKeys({{[k]: 0}})[0])(({receiver}), ({key}))"),
+                            used_slots,
+                        });
+                        Some((format!("$f.s.{slot}"), vec![slot]))
+                    }
+                    _ => value,
+                }
             } else if i == last_await {
                 Some(self.lower_expr_to_js(expr))
             } else {
@@ -3848,7 +3947,7 @@ impl<'a> CfgBuilder<'a> {
                 if self.scan(head).0 != self.scan(expr).0 {
                     return self.refuse_await(chain.span);
                 }
-                let replaced = self.lower_operands(&[(head, true)]);
+                let replaced = self.lower_operands(&[(head, OperandKind::Value)]);
                 self.rewrite(expr, replaced)
             }
             _ => match operands_of(expr) {
@@ -3900,11 +3999,14 @@ impl<'a> CfgBuilder<'a> {
         expr: &Expression<'_>,
         assign: &AssignmentExpression<'_>,
     ) -> Lowered {
-        let mut ops: Vec<(&Expression<'_>, bool)> = match &assign.left {
+        let mut ops: Vec<Operand<'_, '_>> = match &assign.left {
             AssignmentTarget::AssignmentTargetIdentifier(_) => Vec::new(),
-            AssignmentTarget::StaticMemberExpression(m) => vec![(&m.object, true)],
+            AssignmentTarget::StaticMemberExpression(m) => vec![(&m.object, OperandKind::Value)],
             AssignmentTarget::ComputedMemberExpression(m) => {
-                vec![(&m.object, true), (&m.expression, true)]
+                vec![
+                    (&m.object, OperandKind::Value),
+                    (&m.expression, OperandKind::Value),
+                ]
             }
             // A destructuring target only binds; an await in one of its defaults has no rule.
             AssignmentTarget::ObjectAssignmentTarget(_)
@@ -3916,7 +4018,7 @@ impl<'a> CfgBuilder<'a> {
             _ => return self.refuse_await(assign.span),
         };
         if assign.operator == AssignmentOperator::Assign {
-            ops.push((&assign.right, true));
+            ops.push((&assign.right, OperandKind::Value));
             let replaced = self.lower_operands(&ops);
             return self.rewrite(expr, replaced);
         }
@@ -3929,9 +4031,9 @@ impl<'a> CfgBuilder<'a> {
         let rhs_effects = self.scan(&assign.right).1;
         let effects: Vec<bool> = ops.iter().map(|(e, _)| self.scan(e).1).collect();
         let mut parts: Vec<Lowered> = Vec::with_capacity(ops.len());
-        for (i, (operand, spillable)) in ops.iter().enumerate() {
+        for (i, (operand, kind)) in ops.iter().enumerate() {
             let later_effects = rhs_effects || effects[i + 1..].contains(&true);
-            let part = self.lower_early(operand, *spillable, later_effects);
+            let part = self.lower_early(operand, *kind, later_effects);
             parts.push(part.unwrap_or_else(|| self.rewrite(operand, Vec::new())));
         }
         let (target_js, mut used) = match (&assign.left, parts.as_slice()) {

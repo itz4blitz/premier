@@ -51,6 +51,9 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Type-check
         run: pnpm typecheck
+      - name: Resume SQLite and Worker executions created by previous npm releases
+        if: runner.os == 'Linux'
+        run: pnpm test:upgrade
       - name: TypeScript tests
         run: node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
       - name: Demo app tests

@@ -368,7 +368,8 @@ const tally = { returned: 0, threw: 0, rolledBack: 0, steps: 0 };
 type BatchResult = { code?: string; diagnostics: unknown[] };
 
 function compileBatch(start: number, count: number): BatchResult[] {
-  const driver = join(dirname(resolveCompilerBinary()), "examples", process.platform === "win32" ? "fuzz_batch.exe" : "fuzz_batch");
+  // In the release job the CLI comes from a platform artifact and the batch driver is built locally.
+  const driver = process.env.PREMIER_FUZZ_BATCH_BIN ?? join(dirname(resolveCompilerBinary()), "examples", process.platform === "win32" ? "fuzz_batch.exe" : "fuzz_batch");
   const input = Array.from({ length: count }, (_, i) => JSON.stringify(genProgram(start + i))).join("\n");
   const output = execFileSync(driver, [], { input, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   const results = output.trim().split(/\r?\n/).map(line => JSON.parse(line) as BatchResult);

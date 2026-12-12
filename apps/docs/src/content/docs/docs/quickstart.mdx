@@ -53,10 +53,12 @@ The commands below fetch the published starter. A source checkout can contain ne
        prompt: `Score a refund of ${req.amountCents} cents on ${req.orderId}: ${req.reason}`,
        provider: riskModel,
      });
+     // Rollback can look up a lost receipt by this key.
      const holdKey = "hold:" + req.orderId + ":" + ctx.uuid();
      const hold = await ctx.step("hold-funds", {
        idempotencyKey: holdKey,
        retry: { maxAttempts: 3 },
+       compensateOnAmbiguousTimeout: true,
        run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
        compensate: async (receipt, { idempotencyKey, resultUnavailable, secret }) => {
          const key = secret(stripeKey);

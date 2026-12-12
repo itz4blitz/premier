@@ -1,5 +1,7 @@
 # Premier implementation review
 
+The [0.1.2 candidate review](releases/REL-0.1.2.md) records the follow-up audit, regression coverage, and upgrade requirements for schema 16. The original findings below describe the 0.1.1 baseline.
+
 Reviewed locally on 2026-12-11. The baseline covers eight commits from `20466bb` to `8f25ce2`, the unfinished recovery, security and metering changes, and the fixes in this working tree. This review describes source behavior. A published package, a live deployment or a production recovery drill requires its own evidence.
 
 ## Verdict

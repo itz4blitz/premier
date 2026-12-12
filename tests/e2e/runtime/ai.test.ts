@@ -10,6 +10,22 @@ import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { crash, load } from "./helpers.ts";
 
 type Rt = Awaited<ReturnType<typeof createTestRuntime>>;
+
+test("AI reservations belong to one execution even with delimiter-like IDs and labels", async (t) => {
+  const { A, B } = await load(`
+    export const A = premier.durable({ name: "model-a" }, async ctx =>
+      await durableGenerate(ctx, "ship:g1:root:1:0:bill", { maxCostNanos: 100n, provider: llm }));
+    export const B = premier.durable({ name: "model-b" }, async ctx =>
+      await durableGenerate(ctx, "bill", { maxCostNanos: 100n, provider: llm }));
+  `, { durableGenerate, llm: async () => ({ output: "ok", costNanos: 1n }) });
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  for (const [wf, executionId] of [[A, "order"], [B, "order:g1:root:1:0:ship"]] as const) {
+    const h = await rt.start(wf, {}, { executionId });
+    assert.equal(await h.result(), "ok");
+    assert.equal(rt.storage.get("SELECT settled_nanos FROM _premier_ai_ledger WHERE execution_id = ?", [executionId])?.settled_nanos, "1");
+  }
+});
 const ledger = (rt: Rt) =>
   rt.storage.all(`SELECT status, reserved_nanos, settled_nanos FROM _premier_ai_ledger ORDER BY created_at_ms, entry_id`).map((r) => ({ ...r }));
 

@@ -1386,7 +1386,9 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       // What the key stands for: the method and its arguments, in the codec's canonical sorted-key bytes.
       let argBytes: Uint8Array;
       try {
-        argBytes = cdeEncode([item.method, item.args ?? null], "WIRE_SANDBOX");
+        // Older hashes conflated omitted and null. Neither can safely replay that
+        // ambiguous result. Keep the original tuple for all other argument values.
+        argBytes = cdeEncode(item.args == null ? [item.method, null, item.args === null] : [item.method, item.args], "WIRE_SANDBOX");
       } catch (err) {
         throw rpcError("PREMIER_E_RPC_ARGS", `The arguments of "${item.method}" cannot be fingerprinted for idempotencyKey "${key}": ${(err as Error).message}`);
       }

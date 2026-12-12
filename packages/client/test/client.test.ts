@@ -84,6 +84,169 @@ test("more than one argument is refused before anything is sent", async () => {
 
 const echo = (sent: Sent) => json(sent.map((c) => ({ id: c.id, ok: true, result: c.method })));
 
+test("rejected input fails its pipeline locally while independent siblings still run", async () => {
+  const { client, requests } = clientWith(echo);
+  const invalid: StandardSchemaV1 = { "~standard": { version: 1, vendor: "test", validate: async () => ({ issues: ["invalid"] }) } };
+  const first = client.pipe("first", [1], { inputSchema: invalid });
+  const second = client.pipe("second", [first.ref()]);
+  const third = client.call("third", [second.ref()]);
+  const sibling = client.call("sibling");
+  await Promise.all([
+    assert.rejects(first, rpcError("PREMIER_E_VALIDATION")),
+    assert.rejects(second, rpcError("PREMIER_E_PIPELINE_UPSTREAM")),
+    assert.rejects(third, rpcError("PREMIER_E_PIPELINE_UPSTREAM")),
+    sibling,
+  ]);
+  assert.equal(await sibling, "sibling");
+  assert.deepEqual(requests.map((batch) => batch.map((item) => item.method)), [["sibling"]]);
+  await assert.rejects(client.call("later", [first.ref()]), rpcError("PREMIER_E_PIPELINE_REF"));
+});
+
+test("a validator can call the same client without joining the batch it is validating", { timeout: 2000 }, async () => {
+  const { client, requests } = clientWith(echo);
+  const inputSchema: StandardSchemaV1 = {
+    "~standard": { version: 1, vendor: "test", validate: async () => ({ value: await client.call("lookup") }) },
+  };
+  assert.equal(await client.call("submit", [], { inputSchema }), "submit");
+  assert.deepEqual(requests.map((batch) => batch.map((item) => item.method)), [["lookup"], ["submit"]]);
+  assert.equal(requests[1][0].args, "lookup");
+});
+
+test("a validator can await an earlier call from the same tick without stalling independent calls", async () => {
+  const { client, requests } = clientWith(echo);
+  const earlier = client.call("lookup");
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 2000);
+  const inputSchema: StandardSchemaV1 = {
+    "~standard": { version: 1, vendor: "test", validate: async () => ({ value: await earlier }) },
+  };
+  try {
+    const submit = client.call("submit", [], { inputSchema, signal: ac.signal });
+    assert.deepEqual(await Promise.all([earlier, submit, client.call("other")]), ["lookup", "submit", "other"]);
+    assert.equal(requests.flat().find(item => item.method === "submit")?.args, "lookup");
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("a validator timeout drops its descendants, freeing unrelated siblings", async () => {
+  const requests: Sent[] = [];
+  const client = createPremierClient({
+    timeoutMs: 50,
+    fetch: async (_, init) => {
+      const sent = JSON.parse(String(init?.body)) as Sent;
+      requests.push(sent);
+      return echo(sent);
+    },
+  });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 2000);
+  const inputSchema: StandardSchemaV1 = {
+    "~standard": { version: 1, vendor: "test", validate: () => new Promise(() => {}) },
+  };
+  try {
+    const parent = client.pipe("parent", [], { inputSchema, signal: ac.signal });
+    const child = client.call("child", [parent.ref()]);
+    await Promise.all([
+      assert.rejects(parent, rpcError("PREMIER_E_TIMEOUT", 408)),
+      assert.rejects(child, rpcError("PREMIER_E_PIPELINE_UPSTREAM")),
+      client.call("sibling"),
+    ]);
+    assert.deepEqual(requests.flat().map(item => item.method), ["sibling"]);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("a stalled signer times out and retries only a complete keyed chain", async () => {
+  let attempts = 0;
+  const requests: Sent[] = [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  const client = createPremierClient({
+    timeoutMs: 50, retry: { baseDelayMs: 0, maxAttempts: 2 },
+    headers: () => ++attempts === 1 ? new Promise(() => {}) : {},
+    fetch: async (_, init) => {
+      const sent = JSON.parse(String(init?.body)) as Sent;
+      requests.push(sent);
+      return echo(sent);
+    },
+  });
+  try {
+    const signal = controller.signal;
+    const unsafe = client.pipe("unsafe", [], { signal });
+    const dependent = client.call("child", [unsafe.ref()], { idempotencyKey: "child", signal });
+    const safe = client.pipe("safe", [], { idempotencyKey: "safe", signal });
+    const kept = client.call("kept", [safe.ref()], { idempotencyKey: "kept", signal });
+    await Promise.all([
+      assert.rejects(unsafe, rpcError("PREMIER_E_TIMEOUT", 408)),
+      assert.rejects(dependent, rpcError("PREMIER_E_TIMEOUT", 408)),
+      safe, kept,
+    ]);
+    assert.equal(attempts, 2);
+    assert.deepEqual(requests.map(batch => batch.map(item => item.id)), [[2, 3]]);
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("aborting a running validator releases its batch even if validation never returns", { timeout: 2000 }, async () => {
+  const { client, requests } = clientWith(echo);
+  const ac = new AbortController();
+  const inputSchema: StandardSchemaV1 = {
+    "~standard": { version: 1, vendor: "test", validate: () => { queueMicrotask(() => ac.abort()); return new Promise(() => {}); } },
+  };
+  const parent = client.pipe("parent", [], { inputSchema, signal: ac.signal });
+  const child = client.call("child", [parent.ref()]);
+  const sibling = client.call("sibling");
+  await Promise.all([
+    assert.rejects(parent, rpcError("PREMIER_E_ABORTED")),
+    assert.rejects(child, rpcError("PREMIER_E_PIPELINE_UPSTREAM")),
+    sibling,
+  ]);
+  assert.equal(await sibling, "sibling");
+  assert.deepEqual(requests.map((batch) => batch.map((item) => item.method)), [["sibling"]]);
+});
+
+test("an aborted parent during backoff prevents any retry of its descendants", { timeout: 2000 }, async () => {
+  let sends = 0;
+  const client = createPremierClient({
+    retry: { baseDelayMs: 10_000, maxDelayMs: 10_000 },
+    fetch: async () => (sends++, new Response("busy", { status: 503 })),
+  });
+  const ac = new AbortController();
+  const parent = client.pipe("parent", [], { idempotencyKey: "p", signal: ac.signal });
+  const child = client.call("child", [parent.ref()], { idempotencyKey: "c" });
+  const dropped = client.call("unkeyed");
+  await Promise.all([
+    assert.rejects(parent, rpcError("PREMIER_E_ABORTED")),
+    assert.rejects(child, rpcError("PREMIER_E_HTTP", 503)),
+    assert.rejects(dropped, rpcError("PREMIER_E_HTTP", 503)).then(() => ac.abort()),
+  ]);
+  assert.equal(sends, 1);
+});
+
+test("retryNonIdempotent allows a standalone retry without repeating an unkeyed parent", async () => {
+  const batches: Sent[] = [];
+  const client = createPremierClient({
+    retry: { baseDelayMs: 0, retryNonIdempotent: true },
+    fetch: async (_url, init) => {
+      const sent = JSON.parse(String(init?.body)) as Sent;
+      batches.push(sent);
+      return batches.length === 1 ? new Response("busy", { status: 503 }) : echo(sent);
+    },
+  });
+  const parent = client.pipe("parent");
+  const child = client.call("child", [parent.ref()], { idempotencyKey: "c" });
+  const sibling = client.call("sibling");
+  await Promise.all([
+    assert.rejects(parent, rpcError("PREMIER_E_HTTP", 503)),
+    assert.rejects(child, rpcError("PREMIER_E_HTTP", 503)),
+    sibling,
+  ]);
+  assert.deepEqual(batches.map((batch) => batch.map((item) => item.method)), [["parent", "child", "sibling"], ["sibling"]]);
+});
+
 test("a call made while a request is in flight does not wait for it", async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));

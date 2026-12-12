@@ -14,7 +14,9 @@ import { parseDurationMs, type CompiledWorkflow } from "../../../packages/runtim
 
 // Keep generated sources on the checkout drive. The compiler verifies relative Premier
 // imports against this workspace and rejects file: URLs when Windows TEMP is elsewhere.
-const TMP = fs.mkdtempSync(path.join(import.meta.dirname, ".premier-compiler-e2e-"));
+const fixtureRoot = path.resolve(import.meta.dirname, "../../../target");
+fs.mkdirSync(fixtureRoot, { recursive: true });
+const TMP = fs.mkdtempSync(path.join(fixtureRoot, "premier-compiler-e2e-"));
 process.on("exit", () => fs.rmSync(TMP, { recursive: true, force: true }));
 let seq = 0;
 

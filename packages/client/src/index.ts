@@ -55,6 +55,9 @@ export interface PremierPipelineHandle<T = unknown> extends Promise<T> {
 interface BatchItem {
   method: string;
   arg: unknown;
+  inputSchema?: StandardSchemaV1;
+  parents?: BatchItem[];
+  referenced?: boolean;
   idempotencyKey?: string;
   signal?: AbortSignal;
   /** The call as it goes on the wire, and its id there. Set when it is packed into a request. */
@@ -98,12 +101,12 @@ export function createPremierClient({
   maxBatchCalls?: number;
   /** Largest JSON batch body the client will pack into one request (UTF-8 bytes, default 1 MiB). */
   maxBodyBytes?: number;
-  /** Give up on one attempt after this long (PREMIER_E_TIMEOUT). No limit by default. */
+  /** Time limit for input validation and for each HTTP attempt including signing (PREMIER_E_TIMEOUT). */
   timeoutMs?: number;
   /**
    * Send again after a network error, a timeout or HTTP 429/502/503/504, with exponential backoff and jitter. Off unless
-   * set. Only calls with an `idempotencyKey` are sent again, unless `retryNonIdempotent`. `headers` is called for each
-   * attempt, so a signing function gives each its own nonce.
+   * set. Only calls with an `idempotencyKey` are sent again, unless `retryNonIdempotent` is set for standalone calls.
+   * Pipelined retries require keys on the call and every dependency. Each attempt calls `headers` for a fresh nonce.
    */
   retry?: { maxAttempts?: number; baseDelayMs?: number; maxDelayMs?: number; retryNonIdempotent?: boolean };
 } = {}) {
@@ -113,40 +116,65 @@ export function createPremierClient({
   const encoder = new TextEncoder();
   let queue: BatchItem[] = [];
   let scheduled = false;
+  const expired = () => new PremierRpcError("PREMIER_E_TIMEOUT", `No answer in ${timeoutMs} ms`, 408);
+  const upstream = () => new PremierRpcError("PREMIER_E_PIPELINE_UPSTREAM", "A dependency failed before dispatch", 400);
+
+  // Validators and signers may ignore cancellation or never return. A late result
+  // cannot put a dropped call back into its batch or send a stale signature.
+  async function interruptible<T>(value: T | Promise<T>, signal?: AbortSignal, limit?: number): Promise<T> {
+    let abort!: () => void;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        abort = () => reject(signal?.reason);
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort);
+        if (limit) timer = setTimeout(() => reject(expired()), limit);
+        Promise.resolve(value).then(resolve, reject);
+      });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
 
   async function sendBatch(sent: BatchItem[]): Promise<void> {
-    // The request itself is aborted only when every call in it gave up; each caller is rejected by its own listener.
-    const request = new AbortController();
-    const done = new AbortController();
     let pending = sent;
-    const giveUp = (): void => {
-      if (pending.every((item) => item.signal?.aborted)) request.abort();
-    };
-    for (const item of sent) item.signal?.addEventListener("abort", giveUp, { signal: done.signal });
-
     const { maxAttempts = 3, baseDelayMs = 100, maxDelayMs = 2000, retryNonIdempotent } = retry ?? { maxAttempts: 1 };
+    const parents = retryNonIdempotent ? new Set(sent.flatMap((item) => item.parents ?? [])) : undefined;
+    // References only point backwards. Keep original wire ids and admit a retry only after all its parents.
+    const retain = (error: unknown, retrying = true): void => {
+      const kept = new Set<BatchItem>();
+      for (const item of pending) {
+        const safe = !retrying || item.idempotencyKey || (retryNonIdempotent && !item.parents && !parents?.has(item));
+        if (safe && !item.signal?.aborted && (!item.parents || item.parents.every((parent) => kept.has(parent)))) kept.add(item);
+        else item.reject(error);
+      }
+      pending = [...kept];
+    };
     for (let attempt = 1; pending.length > 0; attempt++) {
-      let signal = request.signal;
+      const request = new AbortController();
+      const { signal } = request;
+      let signing = true;
+      const timer = timeoutMs ? setTimeout(() => request.abort(expired()), timeoutMs) : undefined;
       let transient = false;
       let waitMs = 0;
       // Listeners of this attempt only: they go when it ends, not when the whole batch does.
       const step = new AbortController();
       try {
-        if (timeoutMs) {
-          const timeout = AbortSignal.timeout(timeoutMs);
-          if (typeof AbortSignal.any === "function") signal = AbortSignal.any([request.signal, timeout]);
-          else {
-            const either = new AbortController();
-            for (const source of [request.signal, timeout]) {
-              if (source.aborted) either.abort(source.reason);
-              else source.addEventListener("abort", () => either.abort(source.reason), { signal: step.signal });
-            }
-            signal = either.signal;
-          }
-        }
+        // Before fetch any cancellation invalidates the signature. After dispatch
+        // only cancel the shared request if no caller remains.
+        const giveUp = () => {
+          if (signing || pending.every(item => item.signal?.aborted)) request.abort();
+        };
+        for (const item of pending) item.signal?.addEventListener("abort", giveUp, { signal: step.signal });
+        if (pending.some(item => item.signal?.aborted)) request.abort();
+        signal.throwIfAborted();
         const body = `[${pending.map((item) => item.part)}]`;
         const resolvedHeaders =
-          typeof headers === "function" ? await headers({ method: "POST", pathname: new URL(url, "http://localhost").pathname, body }) : headers;
+          typeof headers === "function" ? await interruptible(headers({ method: "POST", pathname: new URL(url, "http://localhost").pathname, body }), signal) : headers;
+        signal.throwIfAborted();
+        signing = false;
         transient = true; // from here a throw is the network's
         const res = await fetchFn(url, { method: "POST", headers: { "content-type": "application/json", ...resolvedHeaders }, body, signal });
         transient = [429, 502, 503, 504].includes(res.status);
@@ -181,27 +209,38 @@ export function createPremierClient({
         }
         break;
       } catch (err) {
-        const timedOut = signal.aborted && !request.signal.aborted;
+        const timedOut = signal.reason instanceof PremierRpcError;
+        if (signing && signal.aborted && !timedOut) {
+          retain(upstream(), false);
+          attempt--; // no network attempt was made
+          continue;
+        }
         // A server that asks for a longer pause than maxDelayMs is not hurried: its 429 is the answer.
-        const again =
-          attempt < maxAttempts && (transient || timedOut) && waitMs <= maxDelayMs
-            ? pending.filter((item) => (retryNonIdempotent || item.idempotencyKey) && !item.signal?.aborted)
-            : [];
-        const error = timedOut ? new PremierRpcError("PREMIER_E_TIMEOUT", `No answer in ${timeoutMs} ms`, 408) : err;
-        for (const item of pending) if (!again.includes(item)) item.reject(error);
-        pending = again;
-        if (again.length === 0) break;
-        // The pause ends early when every caller still waiting gives up (request is then aborted).
+        const error = timedOut ? signal.reason : err;
+        const canRetry = attempt < maxAttempts && (transient || timedOut) && waitMs <= maxDelayMs;
+        if (!canRetry) {
+          for (const item of pending) item.reject(error);
+          break;
+        }
+        retain(error);
+        if (pending.length === 0) break;
+        // A parent can be aborted during backoff. Drop its descendants before signing another request.
         await new Promise<void>((r) => {
           const timer = setTimeout(r, Math.max(waitMs, Math.min(maxDelayMs, baseDelayMs * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2)));
-          request.signal.addEventListener("abort", () => (clearTimeout(timer), r()), { signal: step.signal });
+          const reconsider = () => {
+            retain(error);
+            if (pending.length === 0) {
+              clearTimeout(timer);
+              r();
+            }
+          };
+          for (const item of pending) item.signal?.addEventListener("abort", reconsider, { signal: step.signal });
         });
-        pending = pending.filter((item) => !item.signal?.aborted);
       } finally {
+        clearTimeout(timer);
         step.abort();
       }
     }
-    done.abort();
   }
 
   async function flushBatch(): Promise<void> {
@@ -209,6 +248,47 @@ export function createPremierClient({
     const mine = queue;
     queue = [];
     scheduled = false;
+    const failed = new Set<BatchItem>();
+    // Detach the batch before invoking user code. A validator may itself make an RPC through this client.
+    // Validate concurrently, then assign ids in call order even when schemas finish out of order.
+    const validating = mine.filter((item) => item.inputSchema);
+    if (validating.length) {
+      // A validator can await an earlier call from this tick. Give fast validators
+      // one turn to batch, then release ready calls up to the first pipeline.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const release = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const ready: BatchItem[] = [];
+          for (let i = 0; i < mine.length && !mine[i].referenced;) {
+            if (mine[i].inputSchema) i++;
+            else ready.push(...mine.splice(i, 1));
+          }
+          if (ready.length) void pack(ready, failed);
+        }, 0);
+      };
+      release();
+      await Promise.all(validating.map(async (item) => {
+        try {
+          if (!item.signal?.aborted) item.arg = await interruptible(validateStandardSchema(item.inputSchema, item.arg), item.signal, timeoutMs);
+        } catch (err) {
+          failed.add(item);
+          item.reject(err);
+        } finally {
+          item.inputSchema = undefined;
+          release();
+        }
+      }));
+      clearTimeout(timer);
+    }
+    await pack(mine, failed);
+  }
+
+  async function pack(mine: BatchItem[], failed: Set<BatchItem>) {
+    const reject = (item: BatchItem, error: unknown) => {
+      failed.add(item);
+      item.reject(error);
+    };
     while (mine.length > 0) {
       // A cell refuses more than 100 calls or a body larger than maxBodyBytes, so longer queues go out sequentially in chunks.
       const sent: BatchItem[] = [];
@@ -216,7 +296,8 @@ export function createPremierClient({
       let bytes = 1; // the brackets, less the comma the first call does not have
       while (mine.length > 0 && sent.length < chunkCap) {
         const item = mine.shift()!;
-        if (item.signal?.aborted) continue;
+        if (item.signal?.aborted) failed.add(item);
+        if (failed.has(item)) continue;
         // Resolve any pipelined handles (`handle.ref(...)`) against earlier calls in THIS batch chunk.
         // Preserve Date, URL, Uint8Array, and any object with a custom `toJSON()` untouched!
         const resolvePlaceholders = (v: unknown, depth = 0): unknown => {
@@ -224,6 +305,9 @@ export function createPremierClient({
           if (PIPE_REF in (v as Record<PropertyKey, unknown>)) {
             const ph = (v as PipePlaceholder)[PIPE_REF];
             const target = ph.item();
+            if (target && failed.has(target)) {
+              throw upstream();
+            }
             if (!target || target.id === undefined || !sent.includes(target)) {
               throw new PremierRpcError(
                 "PREMIER_E_PIPELINE_REF",
@@ -231,6 +315,7 @@ export function createPremierClient({
                 400,
               );
             }
+            (item.parents ??= []).push(target);
             return { $premierPipeRef: target.id, ...(ph.path.length > 0 ? { path: ph.path } : {}) };
           }
           if (Array.isArray(v)) return v.map((el) => resolvePlaceholders(el, depth + 1));
@@ -251,7 +336,8 @@ export function createPremierClient({
           const wireArg = resolvePlaceholders(item.arg);
           item.part = JSON.stringify({ id: (item.id = sent.length), method: item.method, args: wireArg, idempotencyKey: item.idempotencyKey });
         } catch (err) {
-          item.reject(
+          reject(
+            item,
             err instanceof PremierRpcError
               ? err
               : new PremierRpcError("PREMIER_E_RPC_ARGS", `The argument of "${item.method}" cannot be sent as JSON: ${(err as Error).message}`, 400),
@@ -260,7 +346,7 @@ export function createPremierClient({
         }
         const size = encoder.encode(item.part).byteLength + 1;
         if (size + 1 > maxBodyBytes) {
-          item.reject(new PremierRpcError("PREMIER_E_RPC_BODY_TOO_LARGE", `"${item.method}" exceeds maxBodyBytes`, 413));
+          reject(item, new PremierRpcError("PREMIER_E_RPC_BODY_TOO_LARGE", `"${item.method}" exceeds maxBodyBytes`, 413));
           continue;
         }
         if ((bytes += size) > maxBodyBytes) {
@@ -304,38 +390,25 @@ export function createPremierClient({
         };
       const fail = settle(reject);
       // Listening from the start: a call that is still queued, or still being validated, is rejected at once.
-      const onAbort = (): void => {
-        queue = queue.filter((queued) => queued !== itemRef);
-        fail(aborted());
-      };
+      const onAbort = (): void => fail(aborted());
       signal?.addEventListener("abort", onAbort);
-      const enqueue = (arg: unknown): void => {
-        if (signal?.aborted) return;
-        itemRef = {
-          method,
-          arg,
-          idempotencyKey: opts.idempotencyKey,
-          signal,
-          resolve: (val) => {
-            if (!signal?.aborted) Promise.resolve(outputSchema ? validateStandardSchema(outputSchema, val, true) : (val as T)).then(settle(resolve), fail);
-          },
-          reject: fail,
-        };
-        queue.push(itemRef);
-        if (!batching) {
-          void flushBatch();
-        } else if (!scheduled) {
-          scheduled = true;
-          queueMicrotask(() => void flushBatch());
-        }
+      itemRef = {
+        method,
+        arg: args[0],
+        inputSchema: opts.inputSchema,
+        idempotencyKey: opts.idempotencyKey,
+        signal,
+        resolve: (val) => {
+          if (!signal?.aborted) Promise.resolve(outputSchema ? validateStandardSchema(outputSchema, val, true) : (val as T)).then(settle(resolve), fail);
+        },
+        reject: fail,
       };
-      // Enqueue synchronously when no inputSchema is set so `pipe()` calls in the same tick preserve exact pipeline order!
-      if (!opts.inputSchema) {
-        enqueue(args[0]);
-      } else {
-        Promise.resolve()
-          .then(() => validateStandardSchema(opts.inputSchema, args[0]))
-          .then(enqueue, fail);
+      queue.push(itemRef);
+      if (!batching) {
+        void flushBatch();
+      } else if (!scheduled) {
+        scheduled = true;
+        queueMicrotask(() => void flushBatch());
       }
     });
     return { promise, getItem: () => itemRef };
@@ -372,6 +445,8 @@ export function createPremierClient({
     const { promise, getItem } = callInternal<T>(method, args, opts);
     return Object.assign(promise, {
       ref(...path: (string | number)[]): unknown {
+        const item = getItem();
+        if (item) item.referenced = true;
         return { [PIPE_REF]: { item: getItem, path } } satisfies PipePlaceholder;
       },
     });

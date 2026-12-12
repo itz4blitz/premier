@@ -188,7 +188,7 @@ Set `metering: {}` on a global cell to enable usage aggregation. Regional deploy
 Each cell is a single Durable Object: one SQLite database, one single-threaded alarm loop, and one write lock. Sending all production traffic to `"default"` bottlenecks on one DO.
 
 - **Shard by natural isolation boundary:** route by `tenant:<tenantId>`, `account:<accountId>`, or `bucket:<hash % N>` via `resolveCellKey` (and pass the matching `cellId` into `signRpcRequest`).
-- **Keep `executionId` globally unique across cells:** default step idempotency keys and `ctx.uuid()` derive from `executionId`. Prefix IDs with the cell/tenant key (for example `${tenantId}:order:${orderId}`) so two cells calling the same Stripe or SendGrid account never collide.
+- **Keep `executionId` globally unique across cells.** Prefix IDs with the tenant or cell key, for example `${tenantId}:order:${orderId}`. The 0.1.2 runtime scopes new default provider keys to the supplied cell and tenant identities. Previously started executions, application-supplied keys and `ctx.uuid()` do not gain this protection automatically.
 - **Avoid path-unsafe characters in `executionId`:** `/`, `\`, `..`, and NUL are rejected (`PREMIER_E_RPC_ARGS` / `PREMIER_E_INVALID_EXECUTION_ID`) because execution IDs scope R2 spillover keys.
 
 ### R2 checkpoint spillover
