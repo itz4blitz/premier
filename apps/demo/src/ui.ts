@@ -114,9 +114,9 @@ export function renderDemoHtml(): string {
 
     .shell {
       display: grid;
-      grid-template-rows: 48px minmax(0, 1fr) 26px;
+      grid-template-rows: 48px minmax(0, 1fr) auto;
       height: 100dvh;
-      width: 100vw;
+      width: 100%;
       overflow: hidden;
     }
 
@@ -202,7 +202,7 @@ export function renderDemoHtml(): string {
     /* Main Split Shell */
     .split {
       display: grid;
-      grid-template-columns: minmax(480px, var(--left-w, 46%)) 5px minmax(0, 1fr);
+      grid-template-columns: minmax(480px, min(var(--left-w, 46%), 100% - 420px)) 5px minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
     }
@@ -210,7 +210,7 @@ export function renderDemoHtml(): string {
     /* LEFT: Realistic Product App */
     .app-pane {
       display: grid;
-      grid-template-rows: 42px minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr) auto;
       grid-template-columns: minmax(0, 1fr);
       border-right: 1px solid var(--border);
       background: #0a0a0e;
@@ -220,19 +220,21 @@ export function renderDemoHtml(): string {
 
     .pane-bar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      padding: 0 16px;
+      min-height: 42px;
+      padding: 6px 12px;
       background: var(--bg-bar);
       border-bottom: 1px solid var(--border);
-      gap: 10px;
+      gap: 6px 10px;
     }
 
     .seg {
       min-width: 0;
-      overflow-x: auto;
-      scrollbar-width: none;
-      display: inline-flex;
+      flex: auto;
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 2px;
       padding: 2px;
@@ -242,6 +244,7 @@ export function renderDemoHtml(): string {
     }
 
     .seg-btn {
+      flex: auto;
       font-family: var(--sans);
       font-size: 12px;
       font-weight: 500;
@@ -249,14 +252,14 @@ export function renderDemoHtml(): string {
       background: transparent;
       border: 0;
       border-radius: 5px;
-      padding: 4px 10px;
+      padding: 4px 6px;
       cursor: pointer;
       transition: all 0.12s;
       white-space: nowrap;
     }
     .seg-btn:hover { color: var(--text); }
-    .pane-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .btn-sm { height: 26px; padding: 0 10px; font-size: 11.5px; }
+    .pane-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+    .pane-actions .btn-sm { height: 26px; padding: 0 10px; font-size: 11.5px; }
     .btn-kill { color: #fda4af; border-color: rgba(251, 113, 133, 0.3); }
     .btn-kill:hover:not(:disabled) { background: rgba(251, 113, 133, 0.1); border-color: rgba(251, 113, 133, 0.5); }
 
@@ -352,6 +355,8 @@ export function renderDemoHtml(): string {
 
     .tier-row {
       display: inline-flex;
+      flex-wrap: wrap;
+      max-width: 100%;
       align-items: center;
       gap: 4px;
       flex-shrink: 0;
@@ -528,6 +533,7 @@ export function renderDemoHtml(): string {
 
     .prompt-actions {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       margin-top: 11px;
@@ -623,7 +629,7 @@ export function renderDemoHtml(): string {
     /* RIGHT: Live Premier Engine X-Ray */
     .xray-pane {
       display: grid;
-      grid-template-rows: 42px var(--code-h, 44%) 5px minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, var(--code-h, 44%)) 5px minmax(min(180px, 40%), 1fr);
       grid-template-columns: minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
@@ -632,21 +638,24 @@ export function renderDemoHtml(): string {
 
     .telemetry {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      padding: 0 14px;
+      min-height: 42px;
+      padding: 6px 14px;
       background: var(--bg-bar);
       border-bottom: 1px solid var(--border);
-      gap: 10px;
-      overflow: hidden;
+      gap: 4px 10px;
     }
 
     .tel-group {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 0;
+      row-gap: 4px;
       min-width: 0;
     }
+    #mStatus { margin-left: auto; }
 
     .stat {
       display: inline-flex;
@@ -702,10 +711,12 @@ export function renderDemoHtml(): string {
 
     .subbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      height: 32px;
-      padding: 0 14px;
+      gap: 4px 10px;
+      min-height: 32px;
+      padding: 5px 14px;
       background: #0d0d12;
       border-bottom: 1px solid var(--border-soft);
       font-family: var(--mono);
@@ -772,14 +783,13 @@ export function renderDemoHtml(): string {
 
     .tabs {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 2px;
-      height: 34px;
-      padding: 0 10px;
+      padding: 4px 8px;
       background: var(--bg-bar);
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
-      overflow-x: auto;
     }
 
     .tab {
@@ -990,9 +1000,12 @@ export function renderDemoHtml(): string {
     /* Footer */
     .statusbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      padding: 0 14px;
+      min-height: 26px;
+      gap: 4px 12px;
+      padding: 5px 14px;
       background: #0b0b10;
       border-top: 1px solid var(--border);
       font-family: var(--mono);
@@ -1000,7 +1013,7 @@ export function renderDemoHtml(): string {
       color: var(--text-3);
     }
 
-    .status-group { display: flex; align-items: center; gap: 12px; }
+    .status-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
     .status-btn {
       background: transparent;
       border: 0;
@@ -1017,19 +1030,26 @@ export function renderDemoHtml(): string {
 
     @media (max-width: 960px) {
       html, body { overflow: auto; }
-      .shell { height: auto; min-height: 100dvh; grid-template-rows: auto auto 28px; overflow: visible; }
-      .split { grid-template-columns: 1fr; }
+      .shell { height: auto; min-height: 100dvh; grid-template-rows: auto auto auto; overflow: visible; }
+      .topbar { flex-wrap: wrap; gap: 6px; padding: 8px 12px; }
+      .live-pill { overflow-wrap: anywhere; }
+      .split { grid-template-columns: minmax(0, 1fr); }
       .app-pane { border-right: 0; border-bottom: 1px solid var(--border); }
-      .xray-pane { grid-template-rows: auto 380px 300px; }
+      .xray-pane { grid-template-rows: auto 380px 360px; }
       .gutter-v, .gutter-h { display: none; }
       .top-right a { display: none; }
-      .pane-bar { flex-wrap: wrap; height: auto; padding: 6px 12px; }
-      .app-pane { grid-template-rows: auto minmax(0, 1fr) auto; }
-      .split { grid-template-columns: minmax(0, 1fr); }
-      .ticket-top, .tier-row, .telemetry { flex-wrap: wrap; }
-      .telemetry { padding: 6px 14px; }
+      .ticket-top, .outcome-banner, .tl-head { flex-wrap: wrap; }
       .hist-row { grid-template-columns: 78px minmax(0, 1fr) 56px; }
       .hist-row > :nth-child(3) { display: none; }
+    }
+    @media (max-width: 480px) {
+      .slash, .sub-brand { display: none; }
+      .app-body { padding: 14px; }
+      .prompt-box { padding: 10px; }
+      .prompt-actions { gap: 4px; }
+      .prompt-actions .btn { padding: 0 6px; font-size: 11.5px; }
+      .stat { padding: 0 6px; }
+      .meta-v { white-space: normal; overflow-wrap: anywhere; }
     }
   </style>
 </head>
@@ -1182,7 +1202,7 @@ export function renderDemoHtml(): string {
       sessionStorage.setItem(sessionKey, sessionId);
     }
 
-      const state = {
+    const state = {
       mode: "approval",
       amountCents: 49000,
       sessionId,
@@ -1201,10 +1221,12 @@ export function renderDemoHtml(): string {
       alarmText: "",
       logs: [],
       history: [],
+      historyRequest: 0,
       failTimes: 2,
       weightKg: 12,
       count: 5,
       polling: false,
+      pollFailures: 0,
       editor: null,
       models: {},
       decos: null,
@@ -1258,7 +1280,7 @@ export function renderDemoHtml(): string {
 
     function countdownBox(title, copy) {
       return '<div class="prompt-box">' +
-        '<div class="prompt-title"><span>' + title + '</span><span style="font-family:var(--mono);font-size:11px;color:#c4b5fd;">' + esc(state.alarmText || "…") + '</span></div>' +
+        '<div class="prompt-title"><span>' + title + '</span><span data-countdown style="font-family:var(--mono);font-size:11px;color:#c4b5fd;">' + esc(state.alarmText || "…") + '</span></div>' +
         '<div class="prompt-copy">' + copy + '</div>' +
         '<div class="alarm-bar"><div class="alarm-fill" id="alarmFill" style="width:' + state.alarmPct + '%"></div></div>' +
       '</div>';
@@ -1295,7 +1317,7 @@ export function renderDemoHtml(): string {
             tl(done("reserve-label") ? "done" : "pending", done("reserve-label") ? "✓" : "1", "Reserve shipping label", done("reserve-label") ? "COMMITTED" : "PENDING",
               '<div class="tl-detail"><span>' + esc(row("reserve-label")?.result?.labelId || "reserving…") + '</span></div>') +
             tl(booked ? "done" : running ? "active" : "pending", booked ? "✓" : "●", "Call carrier API (maxAttempts 4)",
-              booked ? "BOOKED · ATTEMPT " + attempts : backoff ? esc(state.alarmText || "BACKOFF") : "CALLING",
+              booked ? "BOOKED · ATTEMPT " + attempts : backoff ? '<span data-countdown>' + esc(state.alarmText || "BACKOFF") + '</span>' : "CALLING",
               '<div class="tl-detail"><span class="dots">' + dots + '</span>' + (carrier?.result?.trackingNo ? '<span>· ' + esc(carrier.result.trackingNo) + '</span>' : '') + '</div>' +
               (backoff ? countdownBox("Attempt " + attempts + " failed · parked at $pc=" + pc,
                 "<code>_premier_steps.attempts=" + attempts + "</code> is in SQLite. When the alarm fires, the runtime re-enters this one step with <code>attempt=" + (attempts + 1) + "</code>. Kill the isolate now and it still resumes.") : "")) +
@@ -1358,7 +1380,7 @@ export function renderDemoHtml(): string {
       }
       $("appBody").innerHTML = html;
       document.querySelectorAll("[data-opt]").forEach((b) => {
-        b.addEventListener("click", () => { state[b.dataset.opt] = Number(b.dataset.val); startCurrentMode(); });
+        b.addEventListener("click", () => startRun(state.mode, { [b.dataset.opt]: Number(b.dataset.val) }));
       });
       const btnAgain = $("btnAgain");
       if (btnAgain) btnAgain.addEventListener("click", startCurrentMode);
@@ -1379,8 +1401,10 @@ export function renderDemoHtml(): string {
     }
 
     async function loadHistory() {
+      const request = ++state.historyRequest;
       try {
         const data = await api("/api/executions?sessionId=" + encodeURIComponent(state.sessionId));
+        if (request !== state.historyRequest) return;
         state.history = data.executions;
         renderHistory();
       } catch (err) {
@@ -1388,8 +1412,8 @@ export function renderDemoHtml(): string {
       }
     }
 
-    function inspectUrl() {
-      return "/api/inspect?sessionId=" + encodeURIComponent(state.sessionId) + (state.executionId ? "&executionId=" + encodeURIComponent(state.executionId) : "");
+    function inspectUrl(executionId = state.executionId) {
+      return "/api/inspect?sessionId=" + encodeURIComponent(state.sessionId) + "&executionId=" + encodeURIComponent(executionId);
     }
 
     function updateUrl() {
@@ -1397,63 +1421,96 @@ export function renderDemoHtml(): string {
       history.replaceState(null, "", location.pathname + q);
     }
 
-    async function openRun(executionId) {
-      stopPolling();
-      state.executionId = executionId;
-      const data = await api(inspectUrl());
-      const mode = MODE_OF_WF[data.snapshot.durableName];
-      if (mode) state.mode = mode;
-      const input = data.inspect.frame.slots.input || {};
+    // Commit the identity, scenario and controls together, only after the request succeeds.
+    function showRun(data) {
+      const slots = data.inspect.frame.slots;
+      const input = slots.input || {};
       const result = data.snapshot.result || {};
-      const amt = input.amountCents ?? result.amountCents;
-      if (amt) state.amountCents = amt;
-      for (const k of ["failTimes", "weightKg", "count"]) if ((input[k] ?? result[k]) != null) state[k] = input[k] ?? result[k];
+      state.mode = MODE_OF_WF[data.snapshot.durableName];
+      state.executionId = data.executionId;
+      // The compiler prunes input after its last use, then prunes locals on return.
+      state.amountCents = input.amountCents ?? result.amountCents ?? state.amountCents;
+      state.count = input.count ?? slots.count ?? result.count ?? state.count;
+      state.weightKg = input.weightKg ?? slots.kg ?? result.weightKg ?? state.weightKg;
+      state.failTimes = input.failTimes ?? slots.failTimes ?? (result.attempts != null ? result.attempts - 1 : state.failTimes);
       state.snapshot = data.snapshot;
       state.inspect = data.inspect;
-      state.lastLatencyMs = data.inspect.inspectMs;
-      addLog("Opened " + executionId + " from SQLite → " + data.snapshot.status + " at $pc=" + data.inspect.frame.$pc, data.inspect.inspectMs);
+      state.lastLatencyMs = data.turnMs ?? data.resumeMs ?? data.inspect.inspectMs;
       updateUrl();
-      watchRun();
-      renderAll();
     }
 
-    async function crashIsolate() {
+    async function runAction(action) {
       if (state.busy) return;
       state.busy = true;
-      $("btnCrash").disabled = true;
-      const before = state.inspect?.isolate?.id || "?";
+      stopPolling();
+      document.querySelectorAll(".seg-btn").forEach(el => { el.disabled = true; });
+      $("appBody").inert = true;
+      $("btnShare").disabled = $("btnCrash").disabled = $("btnNewRun").disabled = true;
       try {
+        await action();
+      } catch (err) {
+        addLog("Error: " + err.message);
+        setTab("log");
+        if (!state.executionId) {
+          $("appBody").innerHTML = '<div class="prompt-box" role="alert">Could not load this run. ' +
+            esc(err.message) + '<div class="prompt-copy">Select a run from history or start a new one.</div></div>';
+          $("execIdLabel").textContent = "Run unavailable";
+        }
+      } finally {
+        state.busy = false;
+        document.querySelectorAll(".seg-btn").forEach(el => { el.disabled = false; });
+        $("appBody").inert = false;
+        $("btnShare").disabled = $("btnCrash").disabled = !state.executionId;
+        $("btnNewRun").disabled = false;
+        watchRun();
+        if (state.executionId) renderAll();
+        loadHistory();
+      }
+    }
+
+    function openRun(executionId) {
+      return runAction(async () => {
+        if (!ID_OK.test(executionId)) throw new Error("Invalid run ID.");
+        const data = await api(inspectUrl(executionId));
+        showRun(data);
+        addLog("Opened " + executionId + " from SQLite → " + data.snapshot.status + " at $pc=" + data.inspect.frame.$pc, data.inspect.inspectMs);
+      });
+    }
+
+    function crashIsolate() {
+      if (!state.executionId) return;
+      return runAction(async () => {
+        const before = state.inspect.isolate.id;
         const crash = await api("/api/crash", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ sessionId: state.sessionId }),
         });
         const data = await api(inspectUrl());
-        state.executionId = data.executionId;
-        state.snapshot = data.snapshot;
-        state.inspect = data.inspect;
-        state.lastLatencyMs = data.inspect.inspectMs;
+        showRun(data);
         addLog("⚡ ctx.abort() killed isolate " + before + " (" + crash.abortMs + " ms)");
         addLog("Isolate " + data.inspect.isolate.id + " rebuilt from SQLite → " + (data.snapshot.status === "RUNNING" ? "still parked" : data.snapshot.status) + " at $pc=" + data.inspect.frame.$pc + " · 0 replayed", data.inspect.inspectMs);
         setTab("log");
-        watchRun();
-      } catch (err) {
-        addLog("Crash: " + err.message);
-      } finally {
-        state.busy = false;
-        $("btnCrash").disabled = false;
-        renderAll();
-      }
+      });
+    }
+
+    function startBody(mode, options) {
+      return {
+        approval: { kind: "approval", amountCents: options.amountCents },
+        sleep: { kind: "sleep" },
+        retry: { kind: "retry", failTimes: options.failTimes },
+        fanout: { kind: "fanout", weightKg: options.weightKg },
+        batch: { kind: "batch", count: options.count },
+      }[mode];
     }
 
     function renderApi() {
       const o = location.origin;
       const sid = state.sessionId;
       const ex = state.executionId || "<executionId>";
-      const startBody = { approval: { kind: "approval", amountCents: state.amountCents }, sleep: { kind: "sleep" }, retry: { kind: "retry", failTimes: state.failTimes }, fanout: { kind: "fanout", weightKg: state.weightKg }, batch: { kind: "batch", count: state.count } }[state.mode];
       const post = (path, body) => "curl -s -X POST " + o + path + " -H 'content-type: application/json' -d '" + JSON.stringify(Object.assign({ sessionId: sid }, body)) + "'";
       const items = [
-        ["Start a " + MODES[state.mode].label + " run", post("/api/start", startBody)],
+        ["Start a " + MODES[state.mode].label + " run", post("/api/start", startBody(state.mode, state))],
         ["Inspect this run (frame + SQLite rows)", "curl -s '" + o + "/api/inspect?sessionId=" + sid + "&executionId=" + ex + "'"],
       ];
       if (state.mode === "approval") {
@@ -1502,6 +1559,7 @@ export function renderDemoHtml(): string {
     function stopPolling() {
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
       if (state.countdownTimer) { clearInterval(state.countdownTimer); state.countdownTimer = null; }
+      state.polling = false;
       state.alarmText = "";
     }
 
@@ -1510,7 +1568,7 @@ export function renderDemoHtml(): string {
       const res = await fetch(path, opts);
       const data = await res.json();
       state.lastEdgeRttMs = performance.now() - t0;
-      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (!res.ok) throw Object.assign(new Error(data.error || ("HTTP " + res.status)), { status: res.status });
       return data;
     }
 
@@ -1544,7 +1602,7 @@ export function renderDemoHtml(): string {
         const tiersHtml = Object.entries(ORDERS).map(([cents, o]) =>
           '<button class="tier-btn ' + (Number(cents) === state.amountCents ? 'active' : '') + '" data-cents="' + cents + '" type="button">' + o.amount.replace(".00", "") + '</button>'
         ).join("") +
-          '<input class="amt-input" id="amtInput" type="number" min="1" max="1000000" step="1" placeholder="Custom $" aria-label="Custom refund amount in dollars"' +
+          '<input class="amt-input" id="amtInput" type="number" min="0.01" max="1000000" step="0.01" placeholder="Custom $" title="Enter a dollar amount and press Enter or click New Run" aria-label="Custom refund amount in dollars, press Enter or click New Run to start"' +
           (ORDERS[state.amountCents] ? '' : ' value="' + state.amountCents / 100 + '"') + '>';
 
         let approvalBody = '<div class="tl-desc">Waiting for preceding steps…</div>';
@@ -1562,7 +1620,10 @@ export function renderDemoHtml(): string {
         } else if (snap?.status === "COMPLETED") {
           approvalBody = '<div class="tl-desc">Approved by reviewer. Workflow woke directly at <code>$pc=' + ins.frame.$pc + '</code> with <strong>0 replayed steps</strong>.</div>';
         } else if (failedOrCancelled) {
-          approvalBody = '<div class="tl-desc" style="color:#fda4af;">' + (snap.status === "CANCELLED" ? "Request cancelled." : "Manager declined.") + ' Premier automatically ran registered compensations in reverse (LIFO) order.</div>';
+          const reason = snap.status === "CANCELLED" ? "Request cancelled." :
+            snap.error?.code === "PREMIER_E_WAIT_TIMEOUT" ? "Manager approval timed out." :
+            snap.error?.message || "Approval failed.";
+          approvalBody = '<div class="tl-desc" style="color:#fda4af;">' + esc(reason) + ' Premier automatically ran registered compensations in reverse (LIFO) order.</div>';
         }
 
         let outcomeHtml = "";
@@ -1637,15 +1698,10 @@ export function renderDemoHtml(): string {
           outcomeHtml;
 
         document.querySelectorAll(".tier-btn").forEach((b) => {
-          b.addEventListener("click", () => {
-            state.amountCents = Number(b.dataset.cents);
-            startCurrentMode();
-          });
+          b.addEventListener("click", () => startRun("approval", { amountCents: Number(b.dataset.cents) }));
         });
         $("amtInput").addEventListener("keydown", (e) => {
-          if (e.key !== "Enter") return;
-          const cents = Math.round(Number(e.target.value) * 100);
-          if (cents > 0 && cents <= 100000000) { state.amountCents = cents; startCurrentMode(); }
+          if (e.key === "Enter" && e.target.value) startCurrentMode();
         });
         const btnApprove = $("btnApprove");
         const btnDecline = $("btnDecline");
@@ -1653,7 +1709,7 @@ export function renderDemoHtml(): string {
         const btnAgain = $("btnAgain");
         if (btnApprove) btnApprove.addEventListener("click", () => sendDecision(true));
         if (btnDecline) btnDecline.addEventListener("click", () => sendDecision(false));
-        if (btnCancel) btnCancel.addEventListener("click", cancelWorkflow);
+        if (btnCancel) btnCancel.addEventListener("click", () => sendDecision());
         if (btnAgain) btnAgain.addEventListener("click", startCurrentMode);
         return;
       }
@@ -1689,10 +1745,10 @@ export function renderDemoHtml(): string {
           '<div class="tl-item ' + (sleeping ? 'active' : completed ? 'done' : 'pending') + '">' +
             '<div class="tl-rail"><div class="tl-icon">' + (sleeping ? '●' : completed ? '✓' : '2') + '</div><div class="tl-line"></div></div>' +
             '<div>' +
-              '<div class="tl-head"><span class="tl-title">Cloudflare Durable Object Alarm (3s)</span><span class="tl-meta">' + (sleeping ? esc(state.alarmText || 'SLEEPING') : completed ? 'ALARM FIRED' : 'WAITING') + '</span></div>' +
+              '<div class="tl-head"><span class="tl-title">Cloudflare Durable Object Alarm (3s)</span><span class="tl-meta">' + (sleeping ? '<span data-countdown>' + esc(state.alarmText || 'SLEEPING') + '</span>' : completed ? 'ALARM FIRED' : 'WAITING') + '</span></div>' +
               (sleeping
                 ? '<div class="prompt-box">' +
-                    '<div class="prompt-title"><span>Sleeping at $pc=' + ins.frame.$pc + '</span><span style="font-family:var(--mono);font-size:11px;color:#c4b5fd;">' + esc(state.alarmText || '3.0s') + '</span></div>' +
+                    '<div class="prompt-title"><span>Sleeping at $pc=' + ins.frame.$pc + '</span><span data-countdown style="font-family:var(--mono);font-size:11px;color:#c4b5fd;">' + esc(state.alarmText || '3.0s') + '</span></div>' +
                     '<div class="prompt-copy">Live variables saved to <code>_premier_fibers.slots_cde</code> (' + ins.frame.frameCdeBytes + ' B). No timer loop or container stays alive while waiting.</div>' +
                     '<div class="alarm-bar"><div class="alarm-fill" id="alarmFill" style="width:' + state.alarmPct + '%"></div></div>' +
                   '</div>'
@@ -2080,78 +2136,87 @@ export function renderDemoHtml(): string {
       const left = Math.max(0, wakeAt - Date.now());
       state.alarmPct = Math.min(100, Math.round(((total - left) / total) * 100));
       state.alarmText = left > 0 ? "wakes in " + (left / 1000).toFixed(1) + "s" : "firing DO alarm…";
-      renderApp();
+      document.querySelectorAll("[data-countdown]").forEach(el => { el.textContent = state.alarmText; });
+      const fill = $("alarmFill");
+      if (fill) fill.style.width = state.alarmPct + "%";
     }
 
     async function pollRun() {
-      if (!state.executionId || state.polling) return;
+      if (!state.pollTimer || state.polling || state.busy) return;
       state.polling = true;
+      const timer = state.pollTimer;
       const prev = state.snapshot;
       try {
         const data = await api(inspectUrl());
-        if (data.executionId !== state.executionId) return;
-        state.snapshot = data.snapshot;
+        // An action may have stopped this poll and reopened even the same execution.
+        if (timer !== state.pollTimer || data.executionId !== state.executionId) return;
+        const next = data.snapshot;
+        state.pollFailures = 0;
         state.inspect = data.inspect;
-        if (prev && data.snapshot.wakeCount > prev.wakeCount) {
-          state.lastLatencyMs = prev.wakeAtMs ? data.inspect.alarmMetrics?.lastAlarmResumeMs : null;
+        if (next.status === prev.status && next.wakeCount === prev.wakeCount && next.pc === prev.pc &&
+            next.waitKind === prev.waitKind && next.wakeAtMs === prev.wakeAtMs) {
+          renderTelemetry();
+          return;
+        }
+        state.snapshot = next;
+        if (next.wakeCount > prev.wakeCount) {
+          const alarm = prev.waitKind !== "WaitEvent" || next.error?.code === "PREMIER_E_WAIT_TIMEOUT";
+          state.lastLatencyMs = alarm ? data.inspect.alarmMetrics?.lastAlarmResumeMs : null;
           addLog(
-            (prev.wakeAtMs ? "DO alarm() woke the run" : "Event delivered elsewhere") + " → $pc=" + data.inspect.frame.$pc + " · " +
+            (alarm ? "DO alarm() woke the run" : "Updated in another session") + " → $pc=" + data.inspect.frame.$pc + " · " +
               (data.snapshot.status === "RUNNING" ? "parked again (" + data.snapshot.waitKind + ")" : data.snapshot.status) + " · 0 replayed",
             state.lastLatencyMs,
           );
         }
-        if (data.snapshot.status !== "RUNNING") {
-          stopPolling();
-          loadHistory();
-        } else if (Boolean(data.snapshot.wakeAtMs) !== Boolean(prev?.wakeAtMs)) {
-          watchRun();
-        }
+        watchRun();
+        loadHistory();
         renderAll();
       } catch (err) {
+        if (timer !== state.pollTimer) return;
+        if (err.status !== 404 && ++state.pollFailures < 3) return;
         stopPolling();
-        addLog("Poll error: " + err.message);
+        document.querySelectorAll("[data-countdown]").forEach(el => { el.textContent = "Updates paused"; });
+        addLog("Updates paused. Click Inspect SQLite to retry. " + err.message);
+        setTab("log");
       } finally {
-        state.polling = false;
+        if (timer === state.pollTimer) state.polling = false;
       }
     }
 
     // Timer waits (sleep, retry backoff) poll fast and count down; event waits poll slowly so a shared link sees approvals made elsewhere.
     function watchRun() {
       stopPolling();
+      state.pollFailures = 0;
       const snap = state.snapshot;
       if (!snap || snap.status !== "RUNNING") return;
-      if (snap.wakeAtMs) {
+      if (snap.waitKind === "WaitEvent" || !snap.wakeAtMs) {
+        // wakeAtMs here is the manager's deadline, not a countdown.
+        state.pollTimer = setInterval(pollRun, 2500);
+      } else {
         tickAlarm();
         state.countdownTimer = setInterval(tickAlarm, 140);
         state.pollTimer = setInterval(pollRun, 320);
-      } else if (snap.waitKind === "WaitEvent") {
-        state.pollTimer = setInterval(pollRun, 2500);
       }
     }
 
-    async function startCurrentMode() {
-      if (state.busy) return;
-      stopPolling();
-      state.busy = true;
-      renderAll();
-      try {
-        const body = {
-          approval: { kind: "approval", amountCents: state.amountCents },
-          sleep: { kind: "sleep" },
-          retry: { kind: "retry", failTimes: state.failTimes },
-          fanout: { kind: "fanout", weightKg: state.weightKg },
-          batch: { kind: "batch", count: state.count },
-        }[state.mode];
-        body.sessionId = state.sessionId;
+    function startCurrentMode() {
+      const amount = state.mode === "approval" && $("amtInput");
+      if (amount && !amount.reportValidity()) return;
+      if (amount && amount.value) {
+        return startRun("approval", { amountCents: Math.round(Number(amount.value) * 100) });
+      }
+      return startRun(state.mode);
+    }
+
+    function startRun(mode, overrides = {}) {
+      return runAction(async () => {
+        const body = startBody(mode, { ...state, ...overrides });
         const data = await api("/api/start", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ ...body, sessionId: state.sessionId }),
         });
-        state.executionId = data.executionId;
-        state.snapshot = data.snapshot;
-        state.inspect = data.inspect;
-        state.lastLatencyMs = data.turnMs;
+        showRun(data);
         setTab("frame");
         if (state.mode === "approval") {
           addLog("Started approvalDemo (" + orderFor(state.amountCents).amount + ") → parked at $pc=" + data.inspect.frame.$pc + " (" + data.inspect.frame.frameCdeBytes + " B CBOR)", data.turnMs);
@@ -2160,76 +2225,30 @@ export function renderDemoHtml(): string {
         } else {
           addLog("Started " + MODES[state.mode].wf + " → " + (data.snapshot.status === "RUNNING" ? "parked at $pc=" + data.inspect.frame.$pc + " (" + data.snapshot.waitKind + ")" : data.snapshot.status + " in one DO turn"), data.turnMs);
         }
-        updateUrl();
-        watchRun();
-        loadHistory();
-      } catch (err) {
-        addLog("Error: " + err.message);
-      } finally {
-        state.busy = false;
-        renderAll();
-      }
+      });
     }
 
-    async function sendDecision(approved) {
-      if (!state.executionId || state.busy) return;
-      state.busy = true;
-      renderApp();
-      try {
-        const data = await api("/api/event", {
+    function sendDecision(approved) {
+      if (!state.executionId || state.snapshot?.waitKind !== "WaitEvent") return;
+      return runAction(async () => {
+        const data = await api(approved == null ? "/api/cancel" : "/api/event", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ sessionId: state.sessionId, executionId: state.executionId, approved }),
         });
-        state.snapshot = data.snapshot;
-        state.inspect = data.inspect;
-        state.lastLatencyMs = data.resumeMs;
-        if (!approved) setTab("compensations");
-        addLog(
-          approved
-            ? "Approved → resumed at $pc=" + data.inspect.frame.$pc + " → COMPLETED (0 replayed)"
-            : "Declined → LIFO rollback ran compensate:risk-check then compensate:hold-funds",
-          data.resumeMs,
-        );
-        watchRun();
-        loadHistory();
-      } catch (err) {
-        addLog("Error: " + err.message);
-      } finally {
-        state.busy = false;
-        renderAll();
-      }
+        showRun(data);
+        // A different tab may have made the decision before this request arrived.
+        const snap = data.snapshot;
+        if (snap.status === "COMPLETED") {
+          addLog("Approved → resumed at $pc=" + data.inspect.frame.$pc + " → COMPLETED (0 replayed)", data.resumeMs);
+        } else {
+          setTab("compensations");
+          addLog((snap.error?.message || snap.status) + " → " + snap.status, data.resumeMs);
+        }
+      });
     }
 
-    async function cancelWorkflow() {
-      if (!state.executionId || state.busy) return;
-      stopPolling();
-      state.busy = true;
-      renderApp();
-      try {
-        const data = await api("/api/cancel", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ sessionId: state.sessionId, executionId: state.executionId }),
-        });
-        state.snapshot = data.snapshot;
-        state.inspect = data.inspect;
-        state.lastLatencyMs = data.resumeMs;
-        setTab("compensations");
-        addLog("Cancelled → unwound pending compensations in LIFO order", data.resumeMs);
-        loadHistory();
-      } catch (err) {
-        addLog("Error: " + err.message);
-      } finally {
-        state.busy = false;
-        renderAll();
-      }
-    }
-
-    document.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => {
-      state.mode = b.dataset.mode;
-      startCurrentMode();
-    }));
+    document.querySelectorAll(".seg-btn").forEach((b) => b.addEventListener("click", () => startRun(b.dataset.mode)));
     $("btnCrash").addEventListener("click", crashIsolate);
     $("btnShare").addEventListener("click", async () => {
       updateUrl();
@@ -2249,7 +2268,7 @@ export function renderDemoHtml(): string {
     });
     $("historyList").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-run]");
-      if (btn && !state.busy) openRun(btn.dataset.run).catch((err) => addLog("Open: " + err.message));
+      if (btn) openRun(btn.dataset.run);
     });
     $("sqlBody").addEventListener("click", async (e) => {
       const btn = e.target.closest("[data-copy]");
@@ -2257,19 +2276,9 @@ export function renderDemoHtml(): string {
       try { await navigator.clipboard.writeText(btn.dataset.copy); btn.textContent = "copied ✓"; } catch { btn.textContent = "copy failed"; }
     });
     $("btnNewRun").addEventListener("click", startCurrentMode);
-    $("btnRefresh").addEventListener("click", async () => {
-      try {
-        const data = await api(inspectUrl());
-        if (data.executionId) state.executionId = data.executionId;
-        state.snapshot = data.snapshot;
-        state.inspect = data.inspect;
-        addLog("Inspected DO SQLite (" + data.inspect.tables.steps.length + " steps, " + data.inspect.tables.compensations.length + " compensations)", data.inspect.inspectMs);
-        watchRun();
-        renderAll();
-        loadHistory();
-      } catch (err) {
-        addLog("Inspect: " + err.message);
-      }
+    $("btnRefresh").addEventListener("click", () => {
+      const id = state.executionId || sharedRun;
+      if (id) openRun(id);
     });
     $("sqlTabs").addEventListener("click", (e) => {
       const btn = e.target.closest(".tab");
@@ -2278,12 +2287,11 @@ export function renderDemoHtml(): string {
 
     // A shared link reopens its run from SQLite; otherwise auto-start so visitors see a real parked DO right away.
     const sharedRun = params.get("run");
-    if (sharedRun && ID_OK.test(sharedRun)) {
-      openRun(sharedRun).catch((err) => { addLog("Shared run: " + err.message); startCurrentMode(); });
+    if (sharedRun !== null) {
+      openRun(sharedRun);
     } else {
       startCurrentMode();
     }
-    loadHistory();
     initResize();
     loadEditor();
   </script>

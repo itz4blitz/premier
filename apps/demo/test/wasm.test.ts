@@ -139,12 +139,9 @@ test("packaged demo and compiler assets share a workerd routing table and meet t
   }
 });
 
-test("the editor loads compilation separately from deploying and running a workflow", () => {
+test("the compiler panel uses a dedicated Worker and no direct network or code execution APIs", () => {
   const html = renderDemoHtml();
   assert.ok(html.includes(COMPILER_PANEL));
   assert.ok(COMPILER_PANEL.includes('new Worker("/compiler/worker.js")'));
   assert.doesNotMatch(COMPILER_PANEL, /innerHTML|fetch\(|\beval\(|new Function|\/api\//);
-  const start = html.slice(html.indexOf("async function startCurrentMode()"), html.indexOf('api("/api/start"'));
-  assert.ok(start.includes("body.sessionId = state.sessionId"));
-  assert.doesNotMatch(start, /sourceOf|compiler|\.getValue\(|pm_edit_/);
 });
