@@ -6598,11 +6598,8 @@ impl<'a> RepoHandlerChecker<'a> {
                 parts.push(SqlTemplatePart::Param(idx));
             }
         }
-        // Round-5 P0 #1 & P2: Never allow a template/fragment to end inside an open quote or `--` line comment!
-        if lex_state != SqlLexState::None {
-            return false;
-        }
-        true
+        // A template must end outside quotes and line comments.
+        lex_state == SqlLexState::None
     }
 
     fn validate_parsed_sql(&mut self, sql: &str, tenant_params: &HashSet<usize>, span: Span) {
