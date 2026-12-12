@@ -9,6 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once, type EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import type { stageBuild } from "./build-output.ts";
 import { writeSynthesizedConfig, type PremierConfig } from "./config.ts";
 
@@ -251,19 +252,36 @@ export async function startHost(opts: HostOptions) {
           } catch { /* only control protocol events indicate readiness */ }
         });
       });
-      async function ready() {
-        if (stopping || child.exitCode !== null || child.signalCode) return false;
+      const running = () => !stopping && child.exitCode === null && child.signalCode === null;
+      let lastFailure = "no response";
+      async function probe(deadline?: AbortSignal) {
+        if (!running()) return false;
         if (!cluster) return true;
         try {
+          const timeout = AbortSignal.timeout(3000);
           const res = await fetch("http://" + cluster.addr + "/ready", {
-            signal: AbortSignal.timeout(3000), redirect: "error",
+            signal: deadline ? AbortSignal.any([timeout, deadline]) : timeout, redirect: "error",
           });
+          if (!res.ok) lastFailure = "HTTP " + res.status;
           await res.body?.cancel();
-          return res.ok;
-        } catch { return false; }
+          return res.ok && running();
+        } catch (error) {
+          // Report only the failure category. Headers, bodies and exception messages may contain secrets.
+          lastFailure = error instanceof Error && error.name === "TimeoutError" ? "probe timed out" : "request failed";
+          return false;
+        }
       }
-      if (!await ready()) throw new Error("workerd failed cluster readiness. Check GET /ready on the private cluster address and verify bucket access.");
-      const host = Object.freeze({ origin, close, closed, ready });
+      // The control fd announces the HTTP socket before cluster membership
+      // necessarily converges. Retry only this read-only startup probe.
+      const deadline = AbortSignal.timeout(15_000);
+      for (let wait = 50; !await probe(deadline); wait = Math.min(500, wait * 2)) {
+        if (!running() || deadline.aborted) {
+          const reason = running() ? lastFailure : "process exited";
+          throw new Error("workerd failed cluster readiness (" + reason + "). Check GET /ready on the private cluster address and verify bucket access.");
+        }
+        await delay(wait);
+      }
+      const host = Object.freeze({ origin, close, closed, ready: () => probe() });
       if (cluster) members.set(host, {
         cluster: digest(JSON.stringify([config.name, cluster.bucket, cluster.endpoint, digest(fs.readFileSync(cluster.file))])),
         dataDir: fs.realpathSync.native(dataDir),

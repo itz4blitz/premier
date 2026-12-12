@@ -83,8 +83,12 @@ test("workerd persists cell state in the cluster bucket across disjoint hosts", 
     try {
       assert.equal(await count(primary.origin), '[1,"1",2]');
       await assert.rejects(handoffHost(primary, primary), /separate member/);
+      // The HTTP listener can come up before the peer has joined. Force only
+      // the first readiness probe to fail, then require a real workerd response.
+      const probe = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }), { times: 1 });
       const successor = await launch("second");
       try {
+        assert.match(String(probe.mock.calls[0].arguments[0]), /\/ready$/);
         assert.equal(await successor.ready(), true);
         assert.equal(await count(successor.origin), '[2,"1",2]');
         await handoffHost(primary, successor);
