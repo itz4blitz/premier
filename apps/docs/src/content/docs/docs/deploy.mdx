@@ -88,7 +88,7 @@ Things to know before you rely on a cell:
 
 - **One alarm drives every due execution side by side**, and starts the ones that come due while it is open. A step that never returns keeps the alarm handler open: give every `fetch` a timeout.
 - **Automatic retention pruning (30-day default).** Unless you set `retentionMs: 0`, the cell's scheduled GC alarm automatically deletes terminal executions (`COMPLETED`, `FAILED`, `CANCELLED`) older than `retentionMs` along with their spilled R2 blobs (and orphaned `_premier_blobs` records), channel logs, fired timers, expired RPC nonces, and expired idempotency records — even when no executions are currently active. You can also prune on demand via `premier.prune` or `runtime.pruneTerminalExecutionsAsync(olderThanMs)`.
-- **Keep execution IDs unique across cells.** From 0.1.2, new executions record the host-supplied tenant and cell identity and jurisdiction in a hash with the execution ID. Premier uses that scope for default step, compensation and outbox keys. Older executions retain their original key format. Explicit keys and `ctx.uuid()` still need attention when multiple cells share a provider account.
+- **Keep execution IDs unique across cells.** From 0.1.2, new executions record the host-supplied tenant and cell identity and jurisdiction in a hash with the execution ID. Premier uses that scope for `ctx.uuid()` and default step, compensation and outbox keys. Older executions retain their original key format. Supply globally unique explicit keys when multiple cells share a provider account.
 - **The signature does not name the cell class or the environment.** A request signed for one is accepted by any other that shares the key and the cell name. Give each cell class and each environment its own key.
 
 ## 3. Secrets
@@ -99,14 +99,24 @@ For the first deploy, prepare a separate file outside the repository with the sa
 
 ## 4. Run and deploy
 
-The project's scripts run `premier build` before calling `cf`. Run the local server first and test a [signed request](/docs/calling-from-your-app). When ready to publish, sign in to Cloudflare and pass the secrets file to `cf deploy`.
+Run the local server first and test a [signed request](/docs/calling-from-your-app). For a **new app generated with 0.1.2**, sign in and create its first deployment.
 
 ```bash title="terminal"
 npm run dev
 # Stop the local server before continuing in this terminal.
 npx cf auth login
+npm run deploy:first -- --secrets-file ../my-app.secrets
+```
+
+`deploy:first` runs `premier build --deployment-lock init` before calling Cloudflare. It compiles in strict mode and creates `premier.deployment.lock.json` only if absent. Commit the lock and keep a copy with the release artifacts. If Cloudflare rejected the upload after the build succeeded, the lock is already present. Retry with the regular deployment command.
+
+```bash title="subsequent deployments"
 npm run deploy -- --secrets-file ../my-app.secrets
 ```
+
+The regular script runs `premier build --deployment-lock check`. A missing or changed baseline stops the command before `cf deploy`. Local development, tests and a plain `premier build` leave this baseline alone.
+
+**Using the 0.1.1 starter?** Its original `npm run deploy` runs a plain build. It has no deployment lock. To adopt this check, upgrade all Premier packages together, account for existing executions as described below, then initialize the verified baseline with `npx premier build --deployment-lock init`. Set your deploy script to `premier build --deployment-lock check && cf deploy`. New strict diagnostics may require explicit types on values held across waits and provider results.
 
 To rotate an existing secret, run `npx cf workers secrets update PREMIER_RPC_KEY --type secret_text` and enter the replacement at the prompt.
 
@@ -118,7 +128,7 @@ When upgrading from 0.1.0, check your execution IDs. New IDs must be nonempty an
 
 An execution that is waiting has a stored frame: a program counter and some variables. A new build can only continue it if the frame still means the same thing.
 
-**The replay hash.** Every compiled workflow carries a `replayPlanHash`. Two builds have the same hash exactly when one can resume what the other stored: the same checkpoints in the same places, the same `try`/`catch`/`finally` layout, the same compensation handlers and captured variables, the same fan-out operations.
+**The replay hash.** Every compiled workflow carries a `replayPlanHash`. The runtime uses it to select the plan for a saved execution. It covers checkpoint layout, control flow, known live types and compensation captures. Matching hashes cannot establish that business rules or provider behavior are unchanged.
 
 - Changing only what runs between checkpoints (the body of a step, the body of a compensation, a calculation, a log line) keeps the hash. An execution that is waiting then runs the new code, including a new compensation body.
 - Adding, removing or reordering a `ctx.*` call, changing which variables are live across one, adding or removing a compensation, or changing what a compensation captures changes it.
@@ -135,13 +145,15 @@ premier inspect src/refund.cell.ts --diff previous/refund.cell.ts
 
 It exits 1 when the new build cannot resume the old one's executions, and lists the checkpoints that changed. From a build script, `checkDeploy(file, previous)` in `@premierdev/cli` returns `{ compatible, changes }`.
 
-This is a command you have to run. Nothing runs it for you, and nothing stops a deploy.
+Run this comparison explicitly to explain differences. The starter's deployment check separately compares Worker and cell identities, actual compiled plan and bundle hashes, and content hashes for the Worker entry, cell entries and local dependencies reported by the compiler. It deliberately stops even a change to a provider implementation with the same frame layout. It cannot inspect external providers, deployed registrations, every transitive dependency or environment settings. Calling `cf deploy` directly bypasses the check.
 
-**Multi-version draining.** When you must change the checkpoint layout of a workflow that has in-flight executions, keep the previous compiled build registered beside the new one. `createPremierCellClass` registers every workflow with `runtime.registerVersion(wf)`:
+For a planned upgrade, run `npx premier build --deployment-lock candidate`. Review `.premier/generated/premier.deployment.lock.json` against the deployed copy. The review command writes a local build and leaves the root baseline intact. Check the contract, exercise an old execution on the new Worker and address any incompatible plans. Only then copy the reviewed candidate over the project-root lock, commit it and run `npm run deploy`. A lock file records a reviewed build. Keep the release artifact and deployment history to establish which build is live.
+
+**Multi-version draining.** When you change a checkpoint layout with executions in flight, retain the original compiled module and its provider adapters. For example, put the previous `.premier/generated/RefundCell.compiled.ts` and `src/lib.ts` under `releases/v1/` with their relative paths intact. Include any other files those modules import. Verify the package versions they need before upgrading dependencies. Register the old plan first and the new one last.
 
 ```ts title="src/worker.ts"
-import { RefundAgent as RefundV1 } from "./generated/refund.v1.compiled.ts";
-import { RefundAgent as RefundV2 } from "./generated/refund.v2.compiled.ts";
+import { RefundAgent as RefundV1 } from "../releases/v1/.premier/generated/RefundCell.compiled.ts";
+import { RefundAgent as RefundV2 } from "../.premier/generated/RefundCell.compiled.ts";
 
 export const RefundCell = createPremierCellClass({
   // Oldest to newest: new premier.start calls run RefundV2, while in-flight
@@ -151,9 +163,11 @@ export const RefundCell = createPremierCellClass({
 });
 ```
 
-Pair `premier inspect <new> --diff <previous>` in CI with `[FlowV1, FlowV2]` registration: in-flight runs drain safely on `FlowV1` while new traffic starts on `FlowV2`. Once all `FlowV1` executions reach a terminal state, drop `FlowV1` in a follow-up deploy. See [Production Operations](/docs/production-operations#4-zero-downtime-deploys--versioning) for the full rollout checklist.
+Make sure the retained files are in your deployment checkout. The starter ignores generated files, so restore them from the release artifact or explicitly include the archived paths in version control. If both versions have the same replay hash, registering both selects the latest implementation for that hash. Drain old runs before a provider change that cannot safely handle the old receipts. Drop a distinct old plan only after all its executions finish. See [Production Operations](/docs/production-operations#4-zero-downtime-deploys--versioning) for the full rollout checklist.
 
 ### Check the contract before deploying
+
+Frame lenses can transform live slots. They cannot migrate undo receipts and captures in the separate compensation journal. An incompatible execution with outstanding compensation records blocks with `PREMIER_E_UPGRADE_FAILED` before a lens can run. Keep the matching build registered to drain it, including any failed undo that an operator may need to retry.
 
 From the directory containing `premier.config.ts`, list every configured cell entry in one invocation. Keep the new lock under version control and the previous release's lock in an independent artifact store.
 

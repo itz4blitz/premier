@@ -49,17 +49,20 @@ The commands below fetch the published starter. A source checkout can contain ne
 
    export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx, req: RefundRequest) => {
      const stripeKey = ctx.secret("STRIPE_KEY");
-     const risk = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
+     const risk: { score: number; summary: string } = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
        prompt: `Score a refund of ${req.amountCents} cents on ${req.orderId}: ${req.reason}`,
        provider: riskModel,
      });
      // Rollback can look up a lost receipt by this key.
-     const holdKey = "hold:" + req.orderId + ":" + ctx.uuid();
-     const hold = await ctx.step("hold-funds", {
+     const holdKey: string = "hold:" + req.orderId + ":" + ctx.uuid();
+     const hold: { holdId: string } = await ctx.step("hold-funds", {
        idempotencyKey: holdKey,
        retry: { maxAttempts: 3 },
        compensateOnAmbiguousTimeout: true,
-       run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
+       run: async ({ idempotencyKey, secret }) => {
+         const held: { holdId: string } = await stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey);
+         return held;
+       },
        compensate: async (receipt, { idempotencyKey, resultUnavailable, secret }) => {
          const key = secret(stripeKey);
          const holdId = resultUnavailable || !receipt ? await stripe.findHoldId(key, holdKey) : receipt.holdId;
@@ -68,7 +71,9 @@ The commands below fetch the published starter. A source checkout can contain ne
      });
      const decision = await ctx.waitEvent<{ approved: boolean }>("await-mgr", "manager-approval", { timeout: "7d" });
      if (!decision.approved) throw new Error("Manager declined");
-     await ctx.step("capture", ({ idempotencyKey, secret }) => stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey));
+     await ctx.step("capture", async ({ idempotencyKey, secret }) => {
+       await stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey);
+     });
      return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
    });
    ```

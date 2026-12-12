@@ -18,6 +18,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
+use premier_analyzer::oracle::IrLiteral;
 use premier_analyzer::{
     PremierTypeIR, PremierTypeId, StorableBuiltinKind, TypeIrArena, TypeOracle, WireOpaqueKind,
 };
@@ -219,6 +220,10 @@ pub struct CfgFunction {
     /// a suspended frame, keyed by lowered slot.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub slot_types: BTreeMap<String, String>,
+    /// Values persisted separately from the frame, by handler id and capture name.
+    /// The empty capture name denotes the receipt or explicit rollback argument.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rollback_types: BTreeMap<String, BTreeMap<String, String>>,
     /// Type aliases and interfaces declared in the handler, emitted in a scope around the whole
     /// compiled object (`step` and `compensations`) so the code that names them still type-checks.
     #[serde(default)]
@@ -532,6 +537,9 @@ pub fn compare_replay_compatibility(old: &CfgFunction, new: &CfgFunction) -> Rep
         if captures_of(old, id).is_none() {
             changes.push(format!("compensation `{id}` added"));
         }
+    }
+    if old.rollback_types != new.rollback_types {
+        changes.push("stored compensation argument or capture type changed".to_owned());
     }
     for slot in &old.cell_slots {
         if !new.cell_slots.contains(slot) {
@@ -938,6 +946,20 @@ fn lower_durable_decl(
     builder.check_names_and_operations(params, &body);
     if let Some(param) = params.items.get(1) {
         builder.lower_input_param(param);
+        if let BindingPattern::BindingIdentifier(id) = &param.pattern
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            let mut reads = InputReads {
+                scoping: cx.scoping,
+                symbol,
+                fields: Some(FxHashSet::default()),
+            };
+            match body {
+                Ok(body) => reads.visit_function_body(body),
+                Err(expr) => reads.visit_expression(expr),
+            }
+            builder.input_fields = reads.fields;
+        }
     }
     match body {
         Ok(body) => builder.lower_body(body),
@@ -2028,6 +2050,8 @@ struct CompSite {
     key: u32,
     kind: &'static str,
     label: String,
+    /// Step operation (whose resolved result is stored) or explicit onRollback argument.
+    argument: Option<Span>,
     /// The handler with every captured name read from `$c`.
     lifted_js: String,
     captures: Vec<Capture>,
@@ -2052,6 +2076,7 @@ impl CompSiteFinder<'_> {
         shorthand: bool,
         kind: &'static str,
         label: &str,
+        argument: Option<Span>,
     ) {
         match handler.get_inner_expression() {
             // The name of a handler registered with the runtime, or no compensation at all.
@@ -2084,6 +2109,7 @@ impl CompSiteFinder<'_> {
             key: handler.span().start,
             kind,
             label: label.to_owned(),
+            argument,
             lifted_js,
             captures: collector.captures,
             problems: collector.problems,
@@ -2115,7 +2141,14 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
                         match prop {
                             ObjectPropertyKind::ObjectProperty(p) if is_comp(&p.key) => {
                                 let span = if p.shorthand { p.span } else { p.value.span() };
-                                self.lift(&p.value, span, p.shorthand, "compensate", &label);
+                                self.lift(
+                                    &p.value,
+                                    span,
+                                    p.shorthand,
+                                    "compensate",
+                                    &label,
+                                    Some(call.span),
+                                );
                             }
                             ObjectPropertyKind::MethodProperty(p) if is_comp(&p.key) => {
                                 self.sites.push(CompSite {
@@ -2124,6 +2157,7 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
                                     key: p.span.start,
                                     kind: "compensate",
                                     label: label.clone(),
+                                    argument: Some(call.span),
                                     lifted_js: "undefined".into(),
                                     captures: Vec::new(),
                                     problems: vec![(
@@ -2139,7 +2173,17 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
                 }
                 ("onRollback", Some(arg)) => {
                     if let Some(handler) = arg.as_expression() {
-                        self.lift(handler, handler.span(), false, "onRollback", &label);
+                        self.lift(
+                            handler,
+                            handler.span(),
+                            false,
+                            "onRollback",
+                            &label,
+                            call.arguments
+                                .get(2)
+                                .and_then(|a| a.as_expression())
+                                .map(GetSpan::span),
+                        );
                     }
                 }
                 _ => {}
@@ -2588,10 +2632,54 @@ struct FinallyExit {
     bump_loop: bool,
 }
 
+/// An unused optional request property may be added without changing the accepted
+/// input frame. If the whole value escapes or is indexed dynamically, keep its full type.
+struct InputReads<'s> {
+    scoping: &'s Scoping,
+    symbol: SymbolId,
+    fields: Option<FxHashSet<String>>,
+}
+
+impl InputReads<'_> {
+    fn is_input(&self, id: &oxc_ast::ast::IdentifierReference<'_>) -> bool {
+        id.reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            == Some(self.symbol)
+    }
+}
+
+impl<'a> Visit<'a> for InputReads<'_> {
+    fn visit_static_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::StaticMemberExpression<'a>,
+    ) {
+        if let Expression::Identifier(id) = member.object.get_inner_expression()
+            && self.is_input(id)
+        {
+            if let Some(fields) = &mut self.fields {
+                fields.insert(member.property.name.to_string());
+            }
+            return;
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.is_input(id) {
+            self.fields = None;
+        }
+    }
+}
+
 /// Project-local type IDs change when an unrelated module is opened. Number the
 /// reachable graph from the binding instead. Each node is visited once, even for
 /// cyclic aliases. The digest deliberately contains no filenames or source spans.
-fn slot_type_fingerprint(arena: &TypeIrArena, root: PremierTypeId) -> Option<String> {
+fn slot_type_fingerprint(
+    arena: &TypeIrArena,
+    root: PremierTypeId,
+    fields: Option<&FxHashSet<String>>,
+) -> Option<String> {
     match arena.get(root) {
         PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_)) => return None,
         PremierTypeIR::Boolean => return Some("boolean".into()),
@@ -2619,6 +2707,15 @@ fn slot_type_fingerprint(arena: &TypeIrArena, root: PremierTypeId) -> Option<Str
             PremierTypeIR::Object {
                 props, index_sig, ..
             } => {
+                if nodes.is_empty()
+                    && let Some(fields) = fields
+                {
+                    *props = std::mem::take(props)
+                        .into_vec()
+                        .into_iter()
+                        .filter(|p| !p.optional || fields.contains(p.name.as_ref()))
+                        .collect();
+                }
                 props.sort_by(|a, b| a.name.cmp(&b.name));
                 for prop in props {
                     remap(&mut prop.ty);
@@ -2671,6 +2768,10 @@ struct CfgBuilder<'a> {
     param_ctx: String,
     op_ctx: OpCtx<'a>,
     param_input: Option<String>,
+    /// The entry input and unnamed await results have no corresponding live symbol.
+    stored_values: BTreeMap<String, Span>,
+    input_fields: Option<FxHashSet<String>>,
+    rollback_types: BTreeMap<String, BTreeMap<String, String>>,
     slots_order: Vec<String>,
     slots_set: FxHashSet<String>,
     sym_to_slot: FxHashMap<SymbolId, String>,
@@ -2802,6 +2903,9 @@ impl<'a> CfgBuilder<'a> {
             param_ctx: op_ctx.name.to_owned(),
             op_ctx,
             param_input: None,
+            stored_values: BTreeMap::new(),
+            input_fields: None,
+            rollback_types: BTreeMap::new(),
             slots_order: Vec::new(),
             // A slot is a property of a plain object, so these names would reach its prototype
             // (or be refused by the checkpoint codec): taken, they make `unique_slot` rename.
@@ -2859,6 +2963,9 @@ impl<'a> CfgBuilder<'a> {
             }
         };
         self.param_input = Some(slot.clone());
+        // startExecution durably accepts the initial frame before the first turn runs.
+        self.stored_values
+            .insert(slot.clone(), param.pattern.span());
         if let Some(default) = &param.initializer {
             self.lower_default(&slot, default);
         }
@@ -3158,6 +3265,36 @@ impl<'a> CfgBuilder<'a> {
         splice(self.source, expr, replaced, hits)
     }
 
+    fn persisted_type(
+        &self,
+        span: Span,
+        argument: bool,
+        fields: Option<&FxHashSet<String>>,
+    ) -> Option<String> {
+        let ty = self.oracle.type_of_span(self.file_path, span).ok()?;
+        self.oracle.with_arena(|arena| {
+            let ty = match arena.get(ty) {
+                PremierTypeIR::StorableBuiltin(StorableBuiltinKind::DurablePromise(inner)) => {
+                    *inner
+                }
+                // Changing a literal rollback argument does not change its primitive layout.
+                PremierTypeIR::Literal(lit) if argument => {
+                    return Some(
+                        match lit {
+                            IrLiteral::NumberBits(_) => "number",
+                            IrLiteral::String(_) => "string",
+                            IrLiteral::Bool(_) => "boolean",
+                            IrLiteral::BigInt(_) => "bigint",
+                        }
+                        .into(),
+                    );
+                }
+                _ => ty,
+            };
+            slot_type_fingerprint(arena, ty, fields)
+        })
+    }
+
     /// Lift the compensation handlers in `expr` out of the frame. A closure lives only in the
     /// isolate that created it, and a cold start between a step and its rollback is the normal
     /// case. So each handler becomes an entry of the workflow's `compensations` table that reads
@@ -3225,6 +3362,25 @@ impl<'a> CfgBuilder<'a> {
                         .map(|(name, ..)| name.clone())
                         .collect();
                     captured.sort();
+                    // A captured value can be dead as far as the main frame is concerned
+                    // but still be used days later by a compensation on another build.
+                    let mut types = BTreeMap::new();
+                    for (name, _, sym) in &site.captures {
+                        if let Some(ty) = sym.and_then(|s| {
+                            self.persisted_type(self.scoping.symbol_span(s), false, None)
+                        }) {
+                            types.insert(name.clone(), ty);
+                        }
+                    }
+                    if let Some(ty) = site
+                        .argument
+                        .and_then(|span| self.persisted_type(span, true, None))
+                    {
+                        types.insert(String::new(), ty);
+                    }
+                    if !types.is_empty() {
+                        self.rollback_types.insert(id.clone(), types);
+                    }
                     self.compensations.push((
                         id.clone(),
                         format!(
@@ -3569,6 +3725,10 @@ impl<'a> CfgBuilder<'a> {
         self.set_term_pos(pos);
         self.persist_points.push((self.current_pc, pos, None));
         self.branch_ops.insert(self.current_pc, branch_ops);
+        if let Some(slot) = &result_slot {
+            self.stored_values
+                .insert(slot.clone(), op.get_inner_expression().span());
+        }
         let label_kind = match op.get_inner_expression() {
             Expression::CallExpression(call) => match kind {
                 SuspendKind::Sleep => {
@@ -5752,6 +5912,9 @@ impl<'a> CfgBuilder<'a> {
         let mut stored_slots: FxHashSet<&str> = FxHashSet::default();
         for cp in &checkpoints {
             stored_slots.extend(cp.live_slots.iter().map(String::as_str));
+            // The runtime writes the receipt into the resume slot. This definition is
+            // intentionally absent from live_in, but a cold resume can still read it.
+            stored_slots.extend(cp.result_slot.as_deref());
         }
         for ex in &self.ex_table {
             stored_slots.extend(ex.catch_live.iter().map(String::as_str));
@@ -5767,9 +5930,23 @@ impl<'a> CfgBuilder<'a> {
                     .type_of_span(self.file_path, self.scoping.symbol_span(*sym))
                 && let Some(fingerprint) = self
                     .oracle
-                    .with_arena(|arena| slot_type_fingerprint(arena, ty))
+                    .with_arena(|arena| slot_type_fingerprint(arena, ty, None))
             {
                 slot_types.insert(slot.clone(), fingerprint);
+            }
+        }
+        for (slot, span) in &self.stored_values {
+            let input = self.param_input.as_ref() == Some(slot);
+            let fields = if input {
+                self.input_fields.as_ref()
+            } else {
+                None
+            };
+            if (input || stored_slots.contains(slot.as_str()))
+                && !slot_types.contains_key(slot)
+                && let Some(ty) = self.persisted_type(*span, false, fields)
+            {
+                slot_types.insert(slot.clone(), ty);
             }
         }
         for b in &self.blocks {
@@ -5817,6 +5994,10 @@ impl<'a> CfgBuilder<'a> {
             replay.update(b"\0premier:slot-types:v1\0");
             replay.update(serde_json::to_vec(&slot_types).unwrap());
         }
+        if !self.rollback_types.is_empty() {
+            replay.update(b"\0premier:rollback-types:v1\0");
+            replay.update(serde_json::to_vec(&self.rollback_types).unwrap());
+        }
         let replay_digest = replay.finalize();
         let replay_plan_hash = format!("rplan:{}", hex::encode(&replay_digest[..16]));
         // Two block-scoped types of one name cannot share one scope: both stay dropped. Interfaces
@@ -5846,6 +6027,7 @@ impl<'a> CfgBuilder<'a> {
             compensation_lines: self.compensation_lines,
             cell_slots,
             slot_types,
+            rollback_types: self.rollback_types,
             local_types,
             config_fields: Vec::new(),
             io_types: None,
@@ -6689,7 +6871,7 @@ mod tests {
         let a = build("", "number", "0");
         let b = build("type Unrelated = { a: string };", "number", "'unused'");
         let c = build("", "string", "0");
-        assert_eq!(a.slot_types.keys().collect::<Vec<_>>(), ["stored"]);
+        assert_eq!(a.slot_types.keys().collect::<Vec<_>>(), ["input", "stored"]);
         assert_eq!(a.replay_plan_hash, b.replay_plan_hash);
         assert_ne!(a.replay_plan_hash, c.replay_plan_hash);
         assert_ne!(a.function_hash(), c.function_hash());

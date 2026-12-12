@@ -60,8 +60,11 @@ test("replay hashes distinguish ordinary operands, spread snapshots and template
   const elements = await hash('[...input.items, await ctx.step("end", () => 1)]');
   const properties = await hash('{ ...input.items, value: await ctx.step("end", () => 1) }');
   const template = await hash('`${input.items}:${await ctx.step("end", () => 1)}`');
-  // Ordinary values retain the pre-fix replay hash so parked runs can still resume.
-  assert.equal(ordinary, "rplan:c542429e1c2ab55b1703c7ef0800c425");
+  // Opaque results retain the historical shape-only hash. A newly known receipt
+  // type must block an exchange with a pre-typed deployment.
+  const unknown = await hash('[input.items, await ctx.step("end", () => 1 as unknown)]');
+  assert.equal(unknown, "rplan:c542429e1c2ab55b1703c7ef0800c425");
+  assert.notEqual(ordinary, unknown);
   assert.equal(new Set([ordinary, elements, properties, template]).size, 4);
   assert.equal(ordinary, await hash('[input.items, await ctx.step("end", () => 2)]'));
   assert.equal(template, await hash('`${input.items}:${await ctx.step("end", () => 2)}`'));

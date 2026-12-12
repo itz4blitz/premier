@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { stageBuild } from "./build-output.ts";
+import type { PremierCellConfig, PremierConfig, SynthesizedArtifact } from "./config.ts";
+
+type Mode = "init" | "check" | "candidate";
+const digest = (source: string) => createHash("sha256").update(source.replaceAll("\r\n", "\n")).digest("hex");
+interface Compilation {
+  dependencies: string[];
+  functions: Array<{ durable_name: string; export_name: string; replay_plan_hash: string; bundle_hash: string }>;
+}
+
+function fail(reason: string): never {
+  throw Object.assign(new Error(reason), { code: "PREMIER_E_DEPLOYMENT_LOCK", exitCode: 3 });
+}
+
+// Bind the actual compiled plans to their cell, Worker and local dependencies.
+// A types.lock alone cannot detect a binding swap or a changed provider implementation.
+export function deploymentLock(root: string, config: PremierConfig, mode: Mode) {
+  const filename = "premier.deployment.lock.json";
+  const baseline = path.join(root, filename);
+  if (mode === "check" && !fs.existsSync(baseline)) {
+    fail(`Missing ${filename}. Restore the reviewed release lock. Only a new application should use --deployment-lock init.`);
+  }
+  if (mode === "init" && fs.existsSync(baseline)) {
+    fail(`${filename} already exists. Use --deployment-lock check for subsequent deployments.`);
+  }
+  if (!config.cells?.length || config.cells.some(cell => !cell.entry)) {
+    fail("Deployment verification requires a source entry for every cell.");
+  }
+  const files = new Map<string, string>();
+  function track(name: string): string {
+    const file = path.resolve(root, name);
+    const relative = path.relative(root, file).split(path.sep).join("/");
+    files.set(relative, digest(fs.readFileSync(file, "utf8")));
+    return relative;
+  }
+  const entrypoint = track(config.entrypoint ?? "./worker.ts");
+  const cells: Array<Record<string, unknown>> = [];
+  return {
+    record(cell: PremierCellConfig, compiled: Compilation) {
+      if (!compiled.functions.length) fail(`No compiled workflows for ${cell.className}.`);
+      const workflows = compiled.functions.map(fn => ({
+        name: fn.durable_name, export: fn.export_name, replayPlanHash: fn.replay_plan_hash, bundleHash: fn.bundle_hash,
+      }));
+      for (const file of compiled.dependencies) track(file);
+      cells.push({
+        className: cell.className, binding: cell.binding, jurisdiction: cell.jurisdiction ?? "global",
+        entry: track(cell.entry!), workflows,
+      });
+    },
+    finish(staged: ReturnType<typeof stageBuild>, artifact: SynthesizedArtifact) {
+      const manifest = {
+        schemaVersion: "premier.deployment.v1", appId: config.appId, entrypoint, cells,
+        // Hash the final output after transforms. Never copy binding values into the lock.
+        deployment: { tool: artifact.tool, sha256: digest(artifact.content) },
+        sources: Object.fromEntries([...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
+      };
+      if (mode !== "check") {
+        const target = mode === "init" ? baseline : path.join(root, ".premier/generated", filename);
+        staged.write(target, JSON.stringify(manifest, null, 2) + "\n", mode === "init");
+        return;
+      }
+      let prior: unknown;
+      try {
+        prior = JSON.parse(fs.readFileSync(baseline, "utf8"));
+      } catch {
+        fail(`Could not read ${filename}. Restore the reviewed release lock.`);
+      }
+      if (!isDeepStrictEqual(prior, manifest)) {
+        const previous = (prior as { sources?: Record<string, string> } | null)?.sources;
+        const changed = [...files].filter(([file, hash]) => previous?.[file] !== hash).map(([file]) => file);
+        const reason = changed.length ? `Changed sources: ${changed.join(", ")}.` : "Check the generated deployment config, cell mapping and compiled workflow versions.";
+        fail(`Deployment differs from ${filename}. ${reason} Run premier build --deployment-lock candidate for review. Retain previous workflows and adapters or drain existing runs before replacing the lock.`);
+      }
+    },
+  };
+}

@@ -127,3 +127,99 @@ test("strict builds compare the integrity-checked project lock to the compiled s
   writeFileSync(lock, "{}");
   assert.equal(build().exitCode, 3);
 });
+
+test("deployment lock rejects a bucket-only change without publishing or exposing binding values", t => {
+  const root = mkdtempSync(join(tmpdir(), "premier-deploy-bucket-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "worker.ts"), "export {};");
+  writeFileSync(join(root, "order.ts"), `export const Order = premier.durable({ name: "order" }, async ctx => {
+    await ctx.sleep("delay", "1s");
+    return "ok";
+  });`);
+  const setBucket = (bucketName: string) => writeFileSync(join(root, "premier.config.json"), JSON.stringify({
+    appId: "shop",
+    cells: [{ className: "Orders", binding: "ORDERS", entry: "order.ts" }],
+    bindings: { r2: { PREMIER_BLOBS: { bucketName } }, vars: { MODE: "private-binding-value" } },
+  }));
+  const build = (mode: string) => run(root, "build", "--deployment-lock", mode);
+  const lock = "premier.deployment.lock.json";
+  const generated = join(root, ".premier/generated/cloudflare.config.ts");
+  setBucket("production-checkpoints");
+  const first = build("init");
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const baseline = readFileSync(join(root, lock), "utf8");
+  const before = readFileSync(generated, "utf8");
+  assert.match(before, /production-checkpoints/);
+  assert.doesNotMatch(baseline, /production-checkpoints|private-binding-value/);
+  setBucket("empty-checkpoints");
+  const rejected = build("check");
+  assert.equal(rejected.exitCode, 3);
+  assert.doesNotMatch(JSON.stringify(rejected), /empty-checkpoints|private-binding-value/);
+  assert.equal(readFileSync(generated, "utf8"), before);
+  assert.equal(build("candidate").ok, true);
+  const candidate = readFileSync(join(root, ".premier/generated", lock), "utf8");
+  assert.notEqual(candidate, baseline);
+  assert.doesNotMatch(candidate, /empty-checkpoints|private-binding-value/);
+  assert.equal(readFileSync(join(root, lock), "utf8"), baseline);
+});
+
+test("deployment builds keep a reviewed baseline across local builds, provider edits and cell remapping", t => {
+  const root = mkdtempSync(join(tmpdir(), "premier-deploy-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const config = {
+    appId: "shop",
+    cells: [{ className: "Orders", binding: "ORDERS", entry: "order.ts" }],
+  };
+  const configFile = join(root, "premier.config.json");
+  writeFileSync(configFile, JSON.stringify(config));
+  writeFileSync(join(root, "worker.ts"), "export {};");
+  const provider = join(root, "provider.ts");
+  writeFileSync(provider, "export const currency = 'USD';\n");
+  const source = `import { currency } from "./provider.ts";
+    export const Order = premier.durable({ name: "order" }, async (ctx, input: { id: string }) => {
+      await ctx.sleep("delay", "1s");
+      return { id: input.id, currency };
+    });`;
+  const order = join(root, "order.ts");
+  writeFileSync(order, source);
+  const build = (...args: string[]) => run(tmpdir(), "build", "--cwd", root, ...args);
+  const deploy = () => build("--deployment-lock", "check");
+  const baseline = join(root, "premier.deployment.lock.json");
+  const artifact = join(root, ".premier/generated/Orders.compiled.ts");
+  assert.equal(deploy().exitCode, 3, "a clean checkout must not silently become a first deployment");
+  assert.equal(existsSync(artifact), false);
+  assert.equal(build("--deployment-lock", "other").exitCode, 2);
+  assert.equal(build("--deployment-lock", "check", "--deployment-lock", "init").exitCode, 2);
+  const init = build("--deployment-lock", "init");
+  assert.equal(init.ok, true, JSON.stringify(init));
+  const saved = readFileSync(baseline, "utf8");
+  assert.match(saved, /rplan:/);
+  assert.equal(build("--deployment-lock", "init").exitCode, 3, "no replacement through init");
+  assert.equal(deploy().ok, true);
+  const first = readFileSync(artifact, "utf8");
+  writeFileSync(order, source.replace('"delay"', '"another"'));
+  assert.equal(deploy().exitCode, 3);
+  assert.equal(readFileSync(artifact, "utf8"), first, "a rejected deploy must not publish the staged build");
+  assert.equal(build().ok, true, "local development can still build new plans");
+  assert.equal(run(root, "lock-gen", "order.ts", "-o", "types.lock").ok, true);
+  assert.equal(deploy().exitCode, 3, "local builds and a regenerated types.lock cannot bless new plans");
+  writeFileSync(order, source.replaceAll("\n", "\r\n"));
+  writeFileSync(provider, "export const currency = 'USD';\r\n");
+  assert.equal(deploy().ok, true, "Git line-ending conversion must not break the baseline");
+  writeFileSync(provider, "export const currency = 'EUR';\n");
+  const changed = deploy();
+  assert.equal(changed.exitCode, 3);
+  assert.match(changed.diagnostics[0].message, /provider\.ts/);
+  assert.equal(build("--deployment-lock", "candidate").ok, true);
+  const proposal = readFileSync(join(root, ".premier/generated/premier.deployment.lock.json"), "utf8");
+  assert.notEqual(proposal, saved);
+  assert.equal(readFileSync(baseline, "utf8"), saved);
+  assert.equal(deploy().exitCode, 3, "generating a proposal never approves it");
+  writeFileSync(provider, "export const currency = 'USD';\n");
+  config.cells[0].binding = "ANOTHER";
+  writeFileSync(configFile, JSON.stringify(config));
+  assert.equal(deploy().exitCode, 3);
+  assert.equal(readFileSync(baseline, "utf8"), saved);
+  writeFileSync(baseline, "{}");
+  assert.equal(deploy().exitCode, 3);
+});

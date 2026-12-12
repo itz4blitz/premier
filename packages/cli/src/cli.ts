@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { stageBuild } from "./build-output.ts";
+import { deploymentLock } from "./deployment-lock.ts";
 import {
   inspectFile,
   loadPremierConfig,
@@ -36,6 +37,7 @@ Options:
   --json         Print the result as one JSON object (a JSON array of them for several files)
   --strict       Fail closed on unknown/any types during check or compile
   --config <p>   Path to premier.config.ts (for build / doctor)
+  --deployment-lock <init|check|candidate>  Create, verify or preview a deployment baseline during build
   --cwd <dir>    Working directory override
   --live         Enable read-only live checks DOC-11 & DOC-12 in doctor
   --probe-write  Enable active __premier_doctor_probe/ write canary in doctor --live
@@ -220,6 +222,7 @@ if (args[0] === "build") {
   let cwd = process.cwd();
   let configPath: string | undefined;
   let target = "cloudflare";
+  let lockMode: "init" | "check" | "candidate" | undefined;
   const emitBuildError = (exitCode: number, code: string, message: string, diags?: unknown[], data: unknown = null): never => {
     if (asJson) {
       process.stdout.write(
@@ -245,6 +248,14 @@ if (args[0] === "build") {
       target = args[++i];
       continue;
     }
+    if (a === "--deployment-lock" && !lockMode) {
+      const mode = args[++i];
+      if (mode === "init" || mode === "check" || mode === "candidate") {
+        lockMode = mode;
+        continue;
+      }
+      emitBuildError(2, "PREMIER_E_CLI_USAGE", "--deployment-lock requires init, check or candidate");
+    }
     emitBuildError(2, "PREMIER_E_CLI_USAGE", `Unexpected argument for build: ${a}`);
   }
   if (target !== "cloudflare") {
@@ -255,8 +266,9 @@ if (args[0] === "build") {
     const projectRoot = path.dirname(loaded.path);
     const compiledCells: Array<{ className: string; entry: string; outPath: string }> = [];
     if (loaded.config.typeOracle?.strictLocks) verifyProjectLock(projectRoot, loaded.config);
+    const deployment = lockMode && deploymentLock(projectRoot, loaded.config, lockMode);
     const staged = stageBuild(projectRoot);
-    const strictFlag = loaded.config.typeOracle?.strictLocks ? ["--strict"] : [];
+    const strictFlag = loaded.config.typeOracle?.strictLocks || deployment ? ["--strict"] : [];
     for (const cell of loaded.config.cells ?? []) {
       if (!cell.entry) continue;
       const entryAbs = path.resolve(projectRoot, cell.entry);
@@ -283,9 +295,11 @@ if (args[0] === "build") {
           { configPath: loaded.path, target },
         );
       }
+      deployment?.record(cell, JSON.parse(res.stdout).data);
       compiledCells.push({ className: cell.className, entry: cell.entry, outPath: outAbs });
     }
     const synthesized = writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells }, staged.write);
+    deployment?.finish(staged, synthesized.artifact);
     staged.publish();
     const envelope = {
       schemaVersion: "2.0",

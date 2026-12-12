@@ -25,6 +25,8 @@ export class Registry {
       return Response.json({ ...status, keyVersions: [] });
     } else if (op === "ack") {
       this.registry.markRestoreApplied(...args);
+    } else if (op === "attest") {
+      this.registry.attestCellMinActiveKid(...args);
     }
     return Response.json(true);
   }
@@ -41,6 +43,7 @@ const RuntimeCell = createPremierCellClass({
   tenantKeyRegistry: env => ({
     coldBootCheck: (...args) => call(env, "check", ...args),
     markRestoreApplied: (...args) => call(env, "ack", ...args),
+    attestCellMinActiveKid: (...args) => call(env, "attest", ...args),
   }),
   methods: { echo: x => x },
 });
@@ -51,6 +54,11 @@ export class Cell {
       // Reconstruct from exactly the same Durable Object storage with no in-memory boot state.
       this.runtimeCell = new RuntimeCell(this.ctx, this.env);
       return new Response("restarted");
+    }
+    if (new URL(req.url).pathname === "/resume") {
+      const rt = this.runtimeCell.runtime;
+      await rt.resumeFromRestoredPaused({ verifyBundlePresent: () => true });
+      return Response.json(rt.restoreAudit().map(entry => entry.action));
     }
     return this.runtimeCell.fetch(req);
   }
@@ -94,4 +102,9 @@ test("workerd rechecks a separate SQLite registry on reconstruction and refuses 
     assert.equal(((await refused.json()) as { error: { code: string } }).error.code, "PREMIER_E_RESTORED_PAUSED");
     assert.equal(await (await mf.dispatchFetch("https://app.example/pending")).json(), null);
   }
+  assert.deepEqual(await (await mf.dispatchFetch("https://app.example/resume")).json(), ["paused", "acknowledged", "resumed"]);
+  assert.equal(await (await mf.dispatchFetch("https://app.example/restart")).text(), "restarted");
+  const resumed = await invoke();
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(await resumed.json(), [{ id: 1, ok: true, result: { id: "order" } }]);
 });

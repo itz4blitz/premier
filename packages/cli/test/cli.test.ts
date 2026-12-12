@@ -315,10 +315,22 @@ test("the platform compiler packages on disk are what the generator writes, and 
     assert.deepEqual(platformPackages(os, arch), [`@premierdev/compiler-${packageTarget}`]);
   }
   const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
-  assert.deepEqual([...release.matchAll(/\{ target: ([a-z0-9-]+),/g)].map((m) => m[1]).sort(), [...TARGETS].sort(), "the release workflow builds every native target");
+  for (const job of ["compiler", "install"]) {
+    const body = release.split(new RegExp(`^  ${job}:$`, "m"))[1]?.split(/^  [\w-]+:$/m)[0];
+    assert.ok(body, `release workflow requires a ${job} job`);
+    const targets = [...body.matchAll(/\{ target: ([a-z0-9-]+),/g)].map(m => m[1]).sort();
+    assert.deepEqual(targets, [...TARGETS].sort(), `${job} job covers every native target once`);
+    if (job === "install") {
+      assert.match(body, /^    needs: package\s*$/m);
+      assert.match(body, /node scripts\/verify-platform-install\.ts tarballs "\$\{\{ matrix\.target \}\}"/);
+    }
+  }
   // Only the last job, publish, can read the npm token or ask for an OIDC token, and it installs and builds nothing.
   const [building, publishing] = release.replace(/^\s*#.*$/gm, "").split(/^  publish:$/m);
   assert.ok(publishing, "the release workflow has a publish job");
+  assert.match(publishing, /^    needs: \[package, install\]\s*$/m, "all native installs must pass before publication");
+  assert.match(publishing, /^    if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)\s*$/m,
+    "release branch builds must never publish to npm");
   assert.doesNotMatch(building, /secrets\.|id-token|NPM_TOKEN|NODE_AUTH_TOKEN/);
   assert.match(publishing, /id-token: write/);
   assert.doesNotMatch(publishing, /pnpm|actions\/checkout|npm (install|ci)|cargo/);

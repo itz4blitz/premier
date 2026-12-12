@@ -165,7 +165,7 @@ For completeness, the other lints that exist for safety rather than style. All a
 They resolve names by binding, and see through `const M = Math`, destructuring, constant computed keys and `globalThis.` prefixes. They do not follow a value through a function call, a reassigned `let`, or another file. `function now() { return Date.now(); }` called from a workflow is not flagged.
 
 <Aside type="caution" title="ctx.uuid() and ctx.random() are not cryptographic">
-`ctx.uuid()` and `ctx.random()` are deterministic replay PRNGs seeded from the execution ID and sequence counter so crashes reproduce the same IDs. Never use them for security tokens, session IDs, nonces, or secrets. Generate cryptographic randomness inside a `ctx.step` with `crypto.getRandomValues()` or `crypto.randomUUID()` so the step result is checkpointed once.
+`ctx.uuid()` and `ctx.random()` reproduce the same sequence after a crash. New executions on 0.1.2 derive it from the stored execution scope and counter. That scope includes the execution ID, jurisdiction and host-supplied tenant and cell IDs. Runs started on older versions retain their original sequence. Never use these values for security tokens, session IDs, nonces or secrets.
 </Aside>
 
 ## 7. Post-quantum cryptography

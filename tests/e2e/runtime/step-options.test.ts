@@ -243,6 +243,36 @@ test("the key scope is durable across host changes and legacy fast steps keep th
   assert.equal(calls.length, 6);
 });
 
+test("provider lookup UUIDs differ by tenant and cell, remain stable after relocation and preserve pre-v16 values", async (t) => {
+  const calls: string[] = [];
+  const { Pay } = await load(`
+    export const Pay = premier.durable({name: "charge-by-reference"}, async ctx => {
+      const ref = ctx.uuid();
+      return await ctx.step("charge", { idempotencyKey: ref, run: () => record(ref) });
+    });
+  `, { record: (ref: string) => { calls.push(ref); return ref; } });
+  const ids: string[] = [];
+  for (const [tenantId, doId] of [["tenant-a", "one"], ["tenant-b", "one"], ["tenant-a", "two"], ["a", "legacy"], ["b", "legacy"]]) {
+    const rt = await createTestRuntime({ doId, tenantId });
+    t.after(() => rt.close());
+    rt.runtime.startExecution("order", Pay, {});
+    if (doId === "legacy") rt.storage.run("UPDATE _premier_executions SET effect_scope = NULL");
+    rt.setCrashHook("after-run:charge", crash);
+    await assert.rejects(rt.runtime.driveTurn("order"), isCrash);
+    const first = calls.at(-1)!;
+    assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    ids.push(first);
+    const cold = new PremierCellRuntime({ storage: rt.storage, clock: rt.clock, doId: "relocated", tenantId });
+    cold.register(Pay);
+    assert.equal((await cold.driveTurn("order"))?.result, first);
+    assert.equal(calls.at(-1), first);
+    assert.equal(stepRows(rt)[0].idempotency_key, first);
+  }
+  assert.equal(ids[3], "061e6488-9c6c-411b-aeb4-6b1f1c3874c2");
+  assert.equal(ids[3], ids[4]);
+  assert.equal(new Set(ids).size, 4, JSON.stringify(ids));
+});
+
 test("an explicit rollback cannot be shadowed by a step label", async (t) => {
   const log: string[] = [];
   const { Job } = await load(`

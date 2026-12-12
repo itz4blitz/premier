@@ -19,17 +19,20 @@ export interface RefundRequest {
 
 export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx, req: RefundRequest) => {
   const stripeKey = ctx.secret("STRIPE_KEY");
-  const risk = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
+  const risk: { score: number; summary: string } = await durableGenerate<{ score: number; summary: string }>(ctx, "assess-risk", {
     prompt: \`Score a refund of \${req.amountCents} cents on \${req.orderId}: \${req.reason}\`,
     provider: riskModel,
   });
   // Rollback can look up a lost receipt by this key.
-  const holdKey = "hold:" + req.orderId + ":" + ctx.uuid();
-  const hold = await ctx.step("hold-funds", {
+  const holdKey: string = "hold:" + req.orderId + ":" + ctx.uuid();
+  const hold: { holdId: string } = await ctx.step("hold-funds", {
     idempotencyKey: holdKey,
     retry: { maxAttempts: 3 },
     compensateOnAmbiguousTimeout: true,
-    run: ({ idempotencyKey, secret }) => stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey),
+    run: async ({ idempotencyKey, secret }) => {
+      const held: { holdId: string } = await stripe.hold(secret(stripeKey), req.orderId, req.amountCents, idempotencyKey);
+      return held;
+    },
     compensate: async (receipt, { idempotencyKey, resultUnavailable, secret }) => {
       const key = secret(stripeKey);
       const holdId = resultUnavailable || !receipt ? await stripe.findHoldId(key, holdKey) : receipt.holdId;
@@ -38,17 +41,17 @@ export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx,
   });
   const decision = await ctx.waitEvent<{ approved: boolean }>("await-mgr", "manager-approval", { timeout: "7d" });
   if (!decision.approved) throw new Error("Manager declined");
-  await ctx.step("capture", ({ idempotencyKey, secret }) => stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey));
+  await ctx.step("capture", async ({ idempotencyKey, secret }) => {
+    await stripe.capture(secret(stripeKey), hold.holdId, idempotencyKey);
+  });
   return { status: "refunded", holdId: hold.holdId, riskScore: risk.score };
 });
 `;
 
 const LIB = `import type { Secret } from "@premierdev/core";
 
-// Stateless demo. A Worker can lose all module memory while approval is pending.
-// Derive the same receipt from the hold request key even after a cold start.
-// A real provider must persist receipts, deduplicate each write by its key,
-// reject conflicting requests and confirm the hold exists before releasing it.
+// Stateless demo. Real providers must persist receipts, deduplicate writes,
+// reject key conflicts and confirm the hold before release.
 const demoHoldId = (holdKey: string) => "h_" + holdKey;
 
 export const stripe = {
@@ -221,7 +224,8 @@ export function scaffoldProject(
       test: `${build} && node --test test/refund.test.ts`,
       typecheck: `${build} && tsc --noEmit`,
       dev: `${build} && cf dev`,
-      deploy: `${build} && cf deploy`,
+      "deploy:first": `${build} --deployment-lock init && cf deploy`,
+      deploy: `${build} --deployment-lock check && cf deploy`,
     },
     dependencies: {
       "@premierdev/ai": `^${version}`,

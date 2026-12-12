@@ -140,8 +140,9 @@ export interface DurableContext {
       /** 1-phase fast path for retry-safe/idempotent read steps: skips pre-IO PENDING commit (ADR-0015 §2.1). */
       idempotent?: boolean;
       /**
-       * Record a provisional undo before dispatch. Across a crash, cancellation or ambiguous timeout,
-       * the undo may receive no receipt. Look up the original request before reversing its effect.
+       * Record a provisional undo before dispatch. After a crash, cancellation, timeout or lost
+       * connection the undo may receive no receipt. Mark other unknown outcomes with
+       * `ambiguous: true` on the thrown error and look up the original request before reversing it.
        */
       compensateOnAmbiguousTimeout?: boolean;
     },

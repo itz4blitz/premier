@@ -8,6 +8,8 @@ In a [scaffolded project](https://premier.dev/docs/quickstart), `premier build` 
 
 Use `lock-gen`, `lock-verify`, `lock-diff` and `lock-fix` to generate, verify, compare and reformat contract snapshots.
 
+For a new deployment, `premier build --deployment-lock init` records cell mappings, compiled plan and bundle hashes, and the Worker, cell and compiler-discovered source hashes in `premier.deployment.lock.json`. Use `--deployment-lock check` in the deployment script to require the reviewed baseline. Use `--deployment-lock candidate` for a separate review copy under `.premier/generated/`. All three modes compile in strict mode.
+
 Set `typeOracle.strictLocks` to verify the current `types.lock` against every configured cell entry on build and during `doctor`. Generate it from the project root. An optional `typeOracle.previousLock` points to a separately retained deployed lock and enables upgrade, database and security checks. Review [deploy safety](../../apps/docs/src/content/docs/docs/deploy.mdx) before upgrading a live workflow.
 
 `premier lsp` runs the Premier language server over stdin and stdout; point your editor's LSP client at it.

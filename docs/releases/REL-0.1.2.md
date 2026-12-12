@@ -1,6 +1,6 @@
 # REL-0.1.2 · Premier announcement candidate
 
-**Local candidate.** The intended first release audience is a TypeScript team moving a background job to SQLite-backed Cloudflare Durable Objects. The [architecture review](../IMPLEMENTATION_REVIEW.md) and [ADR index](../adr/README.md) distinguish this path from the wider roadmap.
+**Unpublished candidate.** The intended first release audience is a TypeScript team moving a background job to SQLite-backed Cloudflare Durable Objects. The [architecture review](../IMPLEMENTATION_REVIEW.md) and [ADR index](../adr/README.md) distinguish this path from the wider roadmap.
 
 ## What an adopter should be able to rely on
 
@@ -12,6 +12,15 @@
 | Two workflow identities cannot collapse to the same key by moving a separator. | [Provider and undo tests](../../tests/e2e/runtime/step-options.test.ts) and [AI ledger tests](../../tests/e2e/runtime/ai.test.ts) exercise delimiter-like input, independent cells, old key formats and retry reservations. |
 | A signed batch preserves dependencies through validation, cancellation and retries. | [Signed pipeline tests](../../tests/e2e/cloudflare/signed-pipeline.test.ts) run through the Worker and cell. [Client tests](../../packages/client/test/client.test.ts) cover asynchronous inputs, signing and transport failures. |
 | An existing execution can cross a deployment. | [Upgrade check](../../scripts/verify-upgrade.ts) installs released packages in a temporary project, parks an order, then opens its SQLite storage with the candidate. It verifies approval, decline, an incompatible build and a crash after provider success. It also replaces a running Worker and checks a cached signed start, the old approval and a new start. |
+
+## Results of the second review
+
+- [The HTTP test](../../tests/e2e/runtime/provider-disconnect.test.ts) commits requests in a separate SQLite ledger and drops the connection after both the write and its reversal. The runtime recognizes nested transport errors. A retry commits a single hold. Cancellation during backoff and terminal failure each produce one release, even if the release response is lost.
+- [Provider identity tests](../../tests/e2e/runtime/step-options.test.ts) check that two tenants can use the same order ID without generating the same lookup UUID. Cold starts keep the stored scope, and pre-v16 executions keep their previous sequences.
+- [Restore tests](../../tests/e2e/runtime/restore-snapshot.test.ts) open a real disk backup and check fencing, activation and dispatch across restarts. [Worker tests](../../tests/e2e/cloudflare/registry-workerd.test.ts) exercise recovery with an independent registry.
+- [Compiler and runtime regressions](../../tests/e2e/compiler/replay-storage.test.ts) cover accepted input, unnamed results, compensation captures and receipts. A frame-only lens cannot migrate an outstanding undo. The [demo](../../apps/demo/test/demo.test.ts) retains plans from both the original build and 0.1.1.
+- The starter now uses a [reviewed deployment baseline](../../apps/docs/src/content/docs/docs/deploy.mdx) that checks workflow plans, provider sources, Worker configuration and storage bindings. Normal local builds leave the baseline alone.
+- [Native installation](../../scripts/verify-platform-install.ts) checks the release tarballs using an empty npm cache, executes the platform compiler and language server and runs the generated starter. The release workflow requires all six targets before tag publication. A candidate branch has no publication step.
 
 ## Upgrade checklist
 
@@ -27,7 +36,7 @@
 - The differential campaign compared 10,000 generated programs with native execution, both with and without cold starts. The ordinary CLI run also passed 200 cases. These tests cover the generator's language subset.
 - Both previous public versions, 0.1.0 and 0.1.1, passed four SQLite scenarios and a signed Worker replacement apiece. Old cached starts survived, old approvals finished and fresh orders selected the new plan.
 - [Pack smoke](../../scripts/pack-smoke.ts) installed local tarballs, started the language server, built the scaffold, ran its four tests and executed the [signed refund guide](../../apps/docs/src/content/docs/docs/calling-from-your-app.mdx) from a separate production-only caller against workerd. The docs build produced 23 pages. Size limits, repository invariants and all eight shipped-code checks passed. Ten additional design simulations do not establish implementation.
-- The [public package checker](../../scripts/verify-public-release.ts) matched all 14 packages for [0.1.1](REL-0.1.1.md) against that release's build output and provenance metadata. The 0.1.2 candidate remains local.
+- The [public package checker](../../scripts/verify-public-release.ts) matched all 14 packages for [0.1.1](REL-0.1.1.md) against that release's build output and provenance metadata.
 
 ## Before announcing
 

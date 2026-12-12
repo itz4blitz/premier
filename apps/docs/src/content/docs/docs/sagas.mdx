@@ -55,7 +55,15 @@ Module-level imports and functions are fine: `payments` and `inventory` above ar
 
 ## When compensations run
 
-If a provider might accept a write before its reply times out, set `compensateOnAmbiguousTimeout: true` on the step. Premier records the undo before dispatch. A later successful retry supplies its receipt. Cancellation during backoff or an eviction before the reply can leave the outcome unknown. Your handler must tolerate `undefined` and use the original request key to check what happened. If the provider reports no effect, there is nothing to reverse. Keep the compensation key separate so repeated undo attempts are safe.
+If a provider might accept a write before its reply times out, set `compensateOnAmbiguousTimeout: true` on the step. Premier records the undo before dispatch. A later successful retry supplies its receipt. Cancellation during backoff or an eviction before the reply can leave the outcome unknown. Your handler must tolerate `undefined` and use the original request key to check what happened. If the provider confirms no effect, there is nothing to reverse. Keep the compensation key separate so repeated undo attempts are safe.
+
+Premier recognizes standard timeout and abort errors and common socket failures, including transport errors nested in `fetch`'s `cause`. When an adapter reports an unknown outcome another way, throw an error marked `ambiguous: true`. For example, a provider might return an incomplete receipt after committing a reservation.
+
+```ts
+throw Object.assign(new Error("Reservation outcome unknown", { cause }), { ambiguous: true });
+```
+
+Throw an ordinary error for a confirmed rejection. If a lookup is inconclusive, the undo handler must fail so the operator can retry or reconcile it. Returning successfully would mark the undo complete.
 
 - **The workflow throws and nothing catches it.** All pending compensations run, newest first, and the execution ends `FAILED` with the error.
 - **The workflow is cancelled.** The same, and the execution ends `CANCELLED`.
@@ -106,11 +114,12 @@ A cancellation requested while the workflow is waiting takes effect on its next 
 ## Failure during a rollback
 
 - **The process dies.** The status of each compensation is a row in SQLite. After the restart the rollback continues: finished compensations are skipped, and the one that was interrupted runs again with the same `idempotencyKey`. A compensation runs at least once, so make it idempotent or pass the key to the API it calls.
-- **A compensation throws, or its handler no longer exists.** It is recorded as failed and is not retried. The remaining compensations still run. The execution ends `FAILED` with `PREMIER_E_COMPENSATION_FAILED`, and the error that started the rollback is its `cause`. Someone has to look at it: the failed compensation's work was not undone.
+- **A compensation throws.** The runtime retries transient failures up to `maxCompensationAttempts` total attempts, three by default. An interrupted attempt counts. A missing handler fails immediately. The remaining compensations still run. If an undo fails permanently the execution ends `FAILED` with `PREMIER_E_COMPENSATION_FAILED`. Check the original error and reconcile any external effects before retrying.
+- **An operator repairs the failure.** Call `retryFailedCompensations(executionId)` on the runtime and drive another turn. A cell with `enableAdminMethods` also accepts a signed `premier.retryCompensations` call with `[{ executionId }]`. Restrict this operation to authorized operators. It resets failed attempts while preserving the undo keys.
 - **A rollback never goes forward again.** An event that arrives late, after a timeout started the rollback, does not revive the workflow.
 
 ## Deploys
 
-Which steps have a compensation, and which variables each one captures, is part of the workflow's replay hash. If you deploy a build that adds or removes a compensation, or changes what one captures, an execution started on the old build is `BLOCKED` until a compatible build is back.
+The replay hash includes compensation registrations and the types the compiler can establish for stored arguments and captures. Retain the old workflow and its adapters for pending executions. Without a compatible plan or a safe migration, an execution is `BLOCKED`.
 
 The body of a compensation is not part of the hash. If you edit only the body, an execution that is waiting or in the middle of a rollback is not blocked: it runs the new body against the results the old build stored. See [Deploy](/docs/deploy).

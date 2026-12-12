@@ -8,6 +8,7 @@ export function stageBuild(root: string) {
   fs.mkdirSync(parent, { recursive: true });
   const temp = fs.mkdtempSync(path.join(parent, ".build-"));
   const staged = new Map<string, string>();
+  const exclusive = new Set<string>();
   // The CLI exits directly after emitting a diagnostic, including for native compiler failures.
   const cleanup = () => fs.rmSync(temp, { recursive: true, force: true });
   process.once("exit", cleanup);
@@ -23,7 +24,8 @@ export function stageBuild(root: string) {
 
   return {
     reserve,
-    write(destination: string, content: string) {
+    write(destination: string, content: string, createOnly = false) {
+      if (createOnly) exclusive.add(destination);
       fs.writeFileSync(reserve(destination), content, "utf8");
     },
     publish() {
@@ -31,14 +33,16 @@ export function stageBuild(root: string) {
       const files = Array.from(staged, ([destination, file], i) => {
         if (!fs.statSync(file).isFile()) throw new Error(`Missing build output: ${destination}`);
         fs.mkdirSync(path.dirname(destination), { recursive: true });
-        const backup = fs.existsSync(destination) ? path.join(temp, `previous-${i}`) : undefined;
+        const backup = !exclusive.has(destination) && fs.existsSync(destination) ? path.join(temp, `previous-${i}`) : undefined;
         if (backup) fs.copyFileSync(destination, backup);
         return { destination, file, backup };
       });
       let published = 0;
       try {
         for (const { file, destination } of files) {
-          fs.renameSync(file, destination);
+          // Concurrent first builds must never replace an existing reviewed deployment lock.
+          if (exclusive.has(destination)) fs.copyFileSync(file, destination, fs.constants.COPYFILE_EXCL);
+          else fs.renameSync(file, destination);
           published++;
         }
       } catch (error) {

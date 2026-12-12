@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Run on each target machine using the exact tarballs from the package job.
+// An empty npm cache and --offline make a missing optional binary a hard failure.
+import assert from "node:assert/strict";
+import { execFileSync, execSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PACKAGE_TARGETS } from "../packages/compiler-binaries/generate.ts";
+
+const [directory, target] = process.argv.slice(2);
+assert.ok(directory && target, "Usage: node scripts/verify-platform-install.ts <tarballs-dir> <os-arch>");
+assert.equal(process.platform + "-" + process.arch, target, "Run on the requested platform with a native Node binary");
+const root = mkdtempSync(path.join(os.tmpdir(), "premier-platform-"));
+const env = { ...process.env, npm_config_cache: path.join(root, "cache") } as NodeJS.ProcessEnv;
+for (const name of ["PREMIER_COMPILE_BIN", "PREMIER_LSP_BIN", "CARGO_TARGET_DIR", "NODE_PATH", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
+const modules = path.join(root, "node_modules");
+const app = path.join(root, "orders");
+const js = ["create-premier", "cli", "core", "cde", "runtime", "testing", "ai", "client"];
+const dependency = (name: string) => [
+  name === "create-premier" ? name : "@premierdev/" + name,
+  "file:" + path.resolve(directory, name + ".tgz").replaceAll("\\", "/"),
+];
+const platform = target === "win32-arm64" ? "win32-x64" : target;
+const compiler = "@premierdev/compiler-" + platform;
+const run = (file: string, args: string[], cwd = root, input?: string) =>
+  execFileSync(process.execPath, [file, ...args], { cwd, env, encoding: "utf8", windowsHide: true, timeout: 90_000, input });
+
+try {
+  const dependencies = Object.fromEntries(js.map(dependency));
+  const overrides = Object.fromEntries(PACKAGE_TARGETS.map(t => dependency("compiler-" + t)));
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ private: true, type: "module", dependencies, overrides }));
+  execSync("npm install --offline --include=optional --ignore-scripts --no-fund --no-audit", { cwd: root, env, stdio: "inherit", timeout: 90_000 });
+  const cli = path.join(modules, "@premierdev/cli/dist/cli.js");
+  const manifest = (name: string) => JSON.parse(readFileSync(path.join(modules, name, "package.json"), "utf8"));
+  const version = manifest("@premierdev/cli").version;
+  assert.equal(manifest(compiler).version, version);
+  const native = path.join(modules, compiler, target === "win32-arm64" ? "arm64" : "");
+  writeFileSync(path.join(root, "resolve.mjs"), `
+    import { resolveCompilerBinary, resolveLspBinary } from "@premierdev/cli";
+    process.stdout.write(JSON.stringify([resolveCompilerBinary(), resolveLspBinary()]));
+  `);
+  const executables: string[] = JSON.parse(run("resolve.mjs", []));
+  assert.deepEqual(executables.map(file => path.dirname(file)), [native, native]);
+  const init = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { processId: null, rootUri: null, capabilities: {} } });
+  const reply = run(cli, ["lsp"], root, `Content-Length: ${Buffer.byteLength(init)}\r\n\r\n${init}`);
+  assert.match(reply, /"name":"premier-lsp"/);
+  run(path.join(modules, "create-premier/dist/bin.js"), ["orders"]);
+  run(cli, ["check", "src/refund.cell.ts"], app);
+  run(cli, ["build"], app);
+  const tests = run("--test", ["test/refund.test.ts"], app);
+  assert.match(tests, /pass [1-9]/);
+  assert.match(tests, /fail 0/);
+  console.log(`PASS ${target} Premier ${version} offline install, native compiler, language server and starter tests`);
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

@@ -386,11 +386,21 @@ const AMBIGUOUS_ERROR_CODES = new Set([
 
 function isAmbiguousStepError(err: unknown, aborted?: boolean): boolean {
   if (aborted) return true;
-  if (!err || typeof err !== "object") return false;
-  const e = err as { name?: unknown; code?: unknown; ambiguous?: unknown };
-  if (e.ambiguous === true) return true;
-  if (e.name === "TimeoutError" || e.name === "AbortError") return true;
-  if (typeof e.code === "string" && AMBIGUOUS_ERROR_CODES.has(e.code)) return true;
+  // fetch wraps a transport failure in a TypeError. Dropping the provisional undo on
+  // that wrapper alone can strand a write that committed before the socket closed.
+  const seen = new Set<object>();
+  while (err && typeof err === "object" && seen.size < 16 && !seen.has(err)) {
+    seen.add(err);
+    const e = err as { name?: unknown; code?: unknown; ambiguous?: unknown; cause?: unknown };
+    try {
+      if (e.ambiguous === true || e.name === "TimeoutError" || e.name === "AbortError") return true;
+      if (typeof e.code === "string" && AMBIGUOUS_ERROR_CODES.has(e.code)) return true;
+      err = e.cause;
+    } catch {
+      // An unreadable provider error cannot establish rejection. Reconcile by key.
+      return true;
+    }
+  }
   return false;
 }
 
@@ -940,7 +950,14 @@ export function parseDurationMs(d: string | number): number {
   return ms;
 }
 
-function deterministicUuid(execId: string, seq: number): string {
+function deterministicUuid(execId: string, seq: number, effectScope?: string): string {
+  // Replay the original sequence for existing executions. New runs also separate two
+  // cells that reuse a business ID, even when a step uses ctx.uuid() as its own key.
+  if (effectScope != null) {
+    const hex = sha256HexSync(JSON.stringify(["uuid", effectScope, seq]));
+    const variant = ((parseInt(hex[16], 16) & 3) | 8).toString(16);
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  }
   let h1 = 0x811c9dc5 ^ seq;
   let h2 = 0x9e3779b9 ^ (seq * 2654435761);
   for (let i = 0; i < execId.length; i++) {
@@ -1031,6 +1048,10 @@ const isCodecError = (err: unknown): err is Error & { code: string } => {
 };
 
 const isUnstorableError = (err: unknown): err is Error & { code: string } => isCodecError(err) || codeOf(err) === "PREMIER_E301";
+
+// A post-restore workflow or child fiber may reuse an ID that did not yet
+// exist in the restored image. Never accept its pre-restore callback token.
+const NEW_FIBER_FENCE = "COALESCE((SELECT CAST(value AS INTEGER) + 1 FROM _premier_meta WHERE key = 'boot_epoch'), 1)";
 
 /**
  * Timed executions with a wake or retry time at or before the two bound times, as (t, id). A retry time outranks the fiber's
@@ -1400,6 +1421,7 @@ export class PremierCellRuntime {
     this.outbox = new OutboxInboxEngine({
       storage: this.storage,
       clock: this.clock,
+      ...(tenantKeyRegistry && { dispatchEpoch: () => this.isOperational() ? this.bootEpoch : null }),
       // P1-10 + N1: enforce secret-leakage guard AND standard inline STORAGE_LOCAL cap (never spillover cap) so every enqueued outbox row decodes cleanly.
       encodePayload: (execId, payload, label) => {
         const blob = encodeSafe(payload);
@@ -2174,23 +2196,22 @@ export class PremierCellRuntime {
         );
       }
 
-      // 2. Verify every active PENDING/LOSER Saga compensation handler in the active generation still exists in the target build!
-      const execActiveGen = Number(exec.active_generation ?? 1);
-      const activeCompRows = this.storage.all(
-        `SELECT DISTINCT handler_name FROM _premier_compensations WHERE execution_id = ? AND generation = ? AND status IN ('PENDING', 'LOSER')`,
-        [executionId, execActiveGen],
-      );
-      for (const row of activeCompRows) {
-        const hid = String(row.handler_name);
-        const hasHandler =
-          (wf.compensations && typeof wf.compensations[hid] === "function") || typeof this.handlers[hid] === "function";
-        if (!hasHandler) {
+      // 2. A frame lens transforms slots only. A handler with the same name can expect
+      // a different receipt or capture. Failed undos may still be retried by an operator.
+      const requireNoStoredUndo = () => {
+        const active = this.storage.get(
+          `SELECT 1 FROM _premier_compensations WHERE execution_id = ?
+            AND (status = 'LOSER' OR (generation = ? AND status IN ('PENDING', 'FAILED'))) LIMIT 1`,
+          [executionId, Number(exec.active_generation ?? 1)],
+        );
+        if (active) {
           throw coded(
             "PREMIER_E_UPGRADE_FAILED",
-            `target build of "${wf.name}" is missing active compensation handler "${hid}" required by execution "${executionId}"`,
+            `execution "${executionId}" has stored compensations outside the frame. Retain the original build of "${wf.name}" to finish the execution.`,
           );
         }
-      }
+      };
+      requireNoStoredUndo();
 
       // 3. Resolve target checkpoint PC / wait_label / res_slot from target workflow metadata.
       const meta = (wf.meta ?? {}) as {
@@ -2356,6 +2377,7 @@ export class PremierCellRuntime {
       this.storage.transactionSync(() => {
         const curExec = this.storage.get(`SELECT replay_plan_hash, status FROM _premier_executions WHERE execution_id = ?`, [executionId]);
         if (!curExec || String(curExec.replay_plan_hash ?? "") !== stored) return;
+        requireNoStoredUndo(); // Undo state may have changed during frame hydration or spill.
         this.storage.run(
           `UPDATE _premier_executions SET replay_plan_hash = ?, bundle_hash = ?, status = 'RUNNING', error_cde = NULL, updated_at_ms = ? WHERE execution_id = ?`,
           [loaded, wf.bundleHash, this.clock.now(), executionId],
@@ -2569,14 +2591,16 @@ export class PremierCellRuntime {
     let res: ColdBootCheckResult;
     try {
       res = await this.#registryCall(registry => registry.coldBootCheck(this.tenantId, this.doId, this.clock.now()));
-      const pending = res.pendingRestore;
+      const pending = res.pendingRestore ?? res.lastAppliedRestore ?? null;
       if (res.tenantId !== this.tenantId || res.jurisdiction !== this.jurisdiction ||
           !["ACTIVE", "SHREDDING", "SHREDDED"].includes(res.tenantState) ||
           (res.tenantState === "ACTIVE" && (!Number.isSafeInteger(res.activeKeyVersion) || res.activeKeyVersion < 1)) ||
+          res.pendingRestore === undefined || (res.pendingRestore !== null && res.lastAppliedRestore !== undefined) ||
           (pending !== null && (pending.tenantId !== this.tenantId || pending.cellId !== this.doId ||
-            typeof pending.restoreId !== "string" || !pending.restoreId.trim() || pending.appliedAtMs !== null ||
+            typeof pending.restoreId !== "string" || !pending.restoreId.trim() ||
+            (res.pendingRestore ? pending.appliedAtMs !== null : !Number.isSafeInteger(pending.appliedAtMs)) ||
             !Number.isSafeInteger(pending.preRestoreBootEpoch) || pending.preRestoreBootEpoch < 0 ||
-            pending.preRestoreBootEpoch >= Number.MAX_SAFE_INTEGER))) {
+            pending.preRestoreBootEpoch >= Number.MAX_SAFE_INTEGER - 1))) {
         throw new Error("Invalid registry response");
       }
     } catch {
@@ -2614,9 +2638,10 @@ export class PremierCellRuntime {
     const lastRestoreId = lastRestoreRow ? String(lastRestoreRow.value) : null;
     const pendingAckRow = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'pending_restore_ack'`);
     const pendingAckId = pendingAckRow ? String(pendingAckRow.value) : null;
-    if (res.pendingRestore && res.pendingRestore.restoreId !== lastRestoreId) {
-      const nextBootEpoch = Math.max(this.bootEpoch, res.pendingRestore.preRestoreBootEpoch) + 1;
-      const restoreId = res.pendingRestore.restoreId;
+    const intent = res.pendingRestore ?? res.lastAppliedRestore;
+    if (intent && intent.restoreId !== lastRestoreId) {
+      const nextBootEpoch = Math.max(this.bootEpoch, intent.preRestoreBootEpoch) + 1;
+      const restoreId = intent.restoreId;
       this.storage.transactionSync(() => {
         this.storage.run(
           `INSERT INTO _premier_meta(key, value) VALUES
@@ -2630,21 +2655,23 @@ export class PremierCellRuntime {
         );
         this.storage.run(
           `UPDATE _premier_fibers
-           SET fencing_token = fencing_token + 1
+           SET fencing_token = MAX(fencing_token + 1, ?)
            WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'FORCE_CANCELLED')`,
+          [nextBootEpoch + 1],
         );
         this.storage.run(
           `UPDATE _premier_outbox
            SET status = 'QUARANTINED_POST_RESTORE'
            WHERE status = 'PENDING'`,
         );
+        this.#recordRestore("paused", restoreId);
       });
+      // A previously armed alarm may have fired and been refused in quarantine.
+      this.#lastAlarmAtMs = null;
       await this.#ackRestore(restoreId);
-      this.storage.run(`DELETE FROM _premier_meta WHERE key = 'pending_restore_ack'`);
     } else {
       if (pendingAckId) {
         await this.#ackRestore(pendingAckId);
-        this.storage.run(`DELETE FROM _premier_meta WHERE key = 'pending_restore_ack'`);
       } else if (res.pendingRestore && res.pendingRestore.restoreId === lastRestoreId) {
         await this.#ackRestore(res.pendingRestore.restoreId);
       }
@@ -2682,6 +2709,52 @@ export class PremierCellRuntime {
         httpStatus: 503, retryable: true,
       });
     }
+    this.storage.transactionSync(() => {
+      if (this.storage.get("SELECT value FROM _premier_meta WHERE key='last_restore_id'")?.value !== restoreId) {
+        throw coded("FENCING_TOKEN_STALE", "Restore changed during acknowledgement");
+      }
+      this.storage.run("DELETE FROM _premier_meta WHERE key='pending_restore_ack' AND value=?", [restoreId]);
+      this.#recordRestore("acknowledged", restoreId);
+    });
+  }
+
+  #recordRestore(action: string, restoreId: string, itemKey?: string): void {
+    const epoch = this.bootEpoch;
+    const itemHash = itemKey === undefined ? undefined : sha256HexSync(itemKey);
+    this.storage.run(
+      `INSERT OR IGNORE INTO _premier_meta (key, value) VALUES (?, ?)`,
+      [`restore_audit/${epoch}/${itemHash ?? action}`,
+        JSON.stringify({ restoreId, bootEpoch: epoch, atMs: this.clock.now(), action, itemHash })],
+    );
+  }
+
+  /** Cell-local receipts. Export these outside the restore domain before another rewind. */
+  restoreAudit(epoch = this.bootEpoch): { restoreId: string; bootEpoch: number; atMs: number; action: string; itemHash?: string }[] {
+    if (!Number.isSafeInteger(epoch) || epoch < 0) throw coded("PREMIER_E_DR_INVALID_INPUT", "Invalid boot epoch");
+    return this.storage.all("SELECT value FROM _premier_meta WHERE key GLOB ? ORDER BY rowid", [`restore_audit/${epoch}/*`])
+      .map(row => JSON.parse(String(row.value)));
+  }
+
+  /** Resolve only a provider-verified outbox item on the specified paused restore. Unresolved rows stay quarantined. */
+  reconcileRestoredOutbox(restoreId: string, idempotencyKey: string, action: "confirmed" | "retry" | "dead-letter"): void {
+    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) this.assertOperational();
+    this.storage.transactionSync(() => {
+      if (this.opMode !== "RESTORED_PAUSED" ||
+          this.storage.get("SELECT value FROM _premier_meta WHERE key='last_restore_id'")?.value !== restoreId) {
+        throw coded("FENCING_TOKEN_STALE", "Reconciliation requires the matching paused restore");
+      }
+      if (!["confirmed", "retry", "dead-letter"].includes(action) || typeof idempotencyKey !== "string" || !idempotencyKey) {
+        throw coded("PREMIER_E_DR_INVALID_INPUT", "Invalid outbox reconciliation");
+      }
+      const logged = this.storage.get("SELECT value FROM _premier_meta WHERE key=?", [`restore_audit/${this.bootEpoch}/${sha256HexSync(idempotencyKey)}`]);
+      if (logged && JSON.parse(String(logged.value)).action === action) return;
+      if (logged || !this.storage.get("SELECT 1 FROM _premier_outbox WHERE status='QUARANTINED_POST_RESTORE' AND idempotency_key=?", [idempotencyKey])) {
+        throw coded("PREMIER_E_DR_INVALID_INPUT", "Outbox item is not awaiting reconciliation");
+      }
+      if (action === "confirmed") this.storage.run("DELETE FROM _premier_outbox WHERE idempotency_key=?", [idempotencyKey]);
+      else this.storage.run("UPDATE _premier_outbox SET status=? WHERE idempotency_key=?", [action === "retry" ? "PENDING" : "DLQ", idempotencyKey]);
+      this.#recordRestore(action, restoreId, idempotencyKey);
+    });
   }
 
   /**
@@ -2797,6 +2870,9 @@ export class PremierCellRuntime {
       throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${mode}", expected RESTORED_PAUSED`);
     }
 
+    const epoch = this.bootEpoch;
+    const restoreId = String(this.storage.get("SELECT value FROM _premier_meta WHERE key='last_restore_id'")?.value ?? "");
+    const currentKid = this.activeKeyVersion;
     const activeBundleHashes = this.#collectActiveBundleHashes(true);
     for (const h of activeBundleHashes) {
       const ok = await opts.verifyBundlePresent(h);
@@ -2819,9 +2895,12 @@ export class PremierCellRuntime {
       if (curMode !== "RESTORED_PAUSED") {
         throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${curMode}", expected RESTORED_PAUSED`);
       }
+      if (this.bootEpoch !== epoch || this.activeKeyVersion !== currentKid ||
+          String(this.storage.get("SELECT value FROM _premier_meta WHERE key='last_restore_id'")?.value ?? "") !== restoreId) {
+        throw coded("FENCING_TOKEN_STALE", "Restore or active key changed during reconciliation");
+      }
     };
 
-    const currentKid = this.activeKeyVersion;
     const preMinAeadKid = this.#minLocalAeadKid();
     if (preMinAeadKid !== null && preMinAeadKid < currentKid && !opts.rekeyLocalAeadTables) {
       throw coded(
@@ -2829,7 +2908,7 @@ export class PremierCellRuntime {
         `Local AEAD rows at kid=${preMinAeadKid} < activeKeyVersion=${currentKid} require rekeyLocalAeadTables before activation`,
       );
     }
-    const nextSearchEpoch = this.searchEpoch + 1;
+    const nextSearchEpoch = Math.max(this.searchEpoch + 1, epoch);
     let rekeyedRows = 0;
 
     // Step 1: Perform & verify local AEAD rekey BEFORE emitting any VERSION_PRESENCE_FULL_SNAPSHOT!
@@ -2857,7 +2936,36 @@ export class PremierCellRuntime {
       });
     }
 
-    // Step 3: Re-assert op_mode === RESTORED_PAUSED atomically so an in-flight GDPR shred can NEVER be resurrected!
+    // Attest while dispatch is still blocked. A lost response must leave the
+    // cell paused so the same restore can safely be retried.
+    if (this.#tenantKeyRegistry) {
+      assertStillRestoredPaused();
+      const minBlobKidRow = this.storage.get(
+        `SELECT MIN(kid) AS mk FROM _premier_blob_refs WHERE state IN ('PENDING', 'ACTIVE')`,
+      );
+      const postMinAeadKid = this.#minLocalAeadKid();
+      let minActiveKid = currentKid;
+      if (minBlobKidRow?.mk != null) minActiveKid = Math.min(minActiveKid, Number(minBlobKidRow.mk));
+      if (postMinAeadKid !== null) minActiveKid = Math.min(minActiveKid, postMinAeadKid);
+      try {
+        await this.#registryCall(registry => registry.attestCellMinActiveKid(
+          this.tenantId, this.doId, minActiveKid, this.clock.now(), { restoreId, activeKeyVersion: currentKid },
+        ));
+      } catch {
+        throw Object.assign(coded("PREMIER_E_KEY_REGISTRY_UNAVAILABLE", "Restore key attestation failed"), {
+          httpStatus: 503, retryable: true,
+        });
+      }
+      // Another restore may have been armed after attestation and before its reply.
+      await this.coldBootSync();
+    }
+
+    // Re-arm the restored schedules and retries while delivery is still paused.
+    // Never report a failed alarm write with an already active, stranded cell.
+    assertStillRestoredPaused();
+    this.#lastAlarmAtMs = null;
+    this.#writeNextAlarm();
+    await this.#flushAlarmWrites();
     this.storage.transactionSync(() => {
       assertStillRestoredPaused();
       this.storage.run(
@@ -2868,20 +2976,9 @@ export class PremierCellRuntime {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
         [nextSearchEpoch, this.clock.now()],
       );
+      this.#recordRestore("resumed", restoreId);
     });
-
-    if (this.#tenantKeyRegistry) {
-      const minBlobKidRow = this.storage.get(
-        `SELECT MIN(kid) AS mk FROM _premier_blob_refs WHERE state IN ('PENDING', 'ACTIVE')`,
-      );
-      const postMinAeadKid = this.#minLocalAeadKid();
-      let minActiveKid = currentKid;
-      if (minBlobKidRow?.mk != null) minActiveKid = Math.min(minActiveKid, Number(minBlobKidRow.mk));
-      if (postMinAeadKid !== null) minActiveKid = Math.min(minActiveKid, postMinAeadKid);
-      await this.#tenantKeyRegistry.attestCellMinActiveKid(this.tenantId, this.doId, minActiveKid, this.clock.now());
-    }
-
-    return { bootEpoch: this.bootEpoch, searchEpoch: nextSearchEpoch, activeBundleHashes, rekeyedRows };
+    return { bootEpoch: epoch, searchEpoch: nextSearchEpoch, activeBundleHashes, rekeyedRows };
   }
 
   /** Step (b) of GDPR Art. 17 4-step shred fence: halt alarms, outbox, and turns atomically & emit 1->0 version drops (ADR-0025 §2.2). */
@@ -3113,7 +3210,7 @@ export class PremierCellRuntime {
       );
       this.storage.run(
         `INSERT INTO _premier_fibers (fiber_id, execution_id, status, pc, loop_iter, rng_seq, fencing_token, slots_cde)
-         VALUES ('root', ?, 'READY', 0, 0, 0, 1, ?)`,
+         VALUES ('root', ?, 'READY', 0, 0, 0, ${NEW_FIBER_FENCE}, ?)`,
         [executionId, slotsBlob],
       );
     });
@@ -3681,6 +3778,10 @@ export class PremierCellRuntime {
    */
   syncAlarm(): void {
     this.assertOperational();
+    this.#writeNextAlarm();
+  }
+
+  #writeNextAlarm(): void {
     const next = this.storage.get(`SELECT MIN(t) AS t FROM (${DUE_TIMED_SQL} UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)`, [
       Number.MAX_SAFE_INTEGER,
       Number.MAX_SAFE_INTEGER,
@@ -5398,7 +5499,7 @@ export class PremierCellRuntime {
         this.storage.transactionSync(() => {
           this.storage.run(
             `INSERT OR IGNORE INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-             VALUES (?, ?, 'root', ?, 0, 0, 0, 1, 'Sleep', ?, ?, ?)`,
+             VALUES (?, ?, 'root', ?, 0, 0, 0, ${NEW_FIBER_FENCE}, 'Sleep', ?, ?, ?)`,
             [fiberId, executionId, doneNow ? "COMPLETED" : "WAITING", payload.label ?? "sleep", doneNow ? null : wakeAt, emptyBlob],
           );
         });
@@ -5478,7 +5579,7 @@ export class PremierCellRuntime {
             } else {
               this.storage.run(
                 `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wait_event, wake_at_ms, slots_cde)
-                 VALUES (?, ?, 'root', 'COMPLETED', 0, 0, ?, 1, 'WaitEvent', ?, ?, NULL, ?)`,
+                 VALUES (?, ?, 'root', 'COMPLETED', 0, 0, ?, ${NEW_FIBER_FENCE}, 'WaitEvent', ?, ?, NULL, ?)`,
                 [fiberId, executionId, taken.eventSeq, payload.label ?? eventName, eventName, rawVal],
               );
             }
@@ -5523,7 +5624,7 @@ export class PremierCellRuntime {
         this.storage.transactionSync(() => {
           this.storage.run(
             `INSERT OR IGNORE INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wait_event, wake_at_ms, slots_cde)
-             VALUES (?, ?, 'root', 'WAITING', 0, 0, 0, 1, 'WaitEvent', ?, ?, ?, ?)`,
+             VALUES (?, ?, 'root', 'WAITING', 0, 0, 0, ${NEW_FIBER_FENCE}, 'WaitEvent', ?, ?, ?, ?)`,
             [fiberId, executionId, payload.label ?? eventName, eventName, wakeAt, emptyBlob],
           );
         });
@@ -6398,7 +6499,7 @@ export class PremierCellRuntime {
                 const emptyBlob = encodeSafe(null);
                 this.storage.run(
                   `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-                   VALUES (?, ?, 'root', 'WAITING', 0, 0, 0, 1, 'Retry', ?, ?, ?)
+                   VALUES (?, ?, 'root', 'WAITING', 0, 0, 0, ${NEW_FIBER_FENCE}, 'Retry', ?, ?, ?)
                    ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'WAITING', wait_kind = 'Retry', wait_label = excluded.wait_label, wake_at_ms = excluded.wake_at_ms`,
                   [fiberId, executionId, label, wakeAt, emptyBlob],
                 );
@@ -6602,7 +6703,7 @@ export class PremierCellRuntime {
             this.#releaseAndDeleteChildFibers(executionId, `fiber_id LIKE ?`, [`${joinPrefix}.%`]);
             this.storage.run(
               `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde, unwind_cde)
-               VALUES (?, ?, 'root', 'FAILED', 0, 0, 0, 1, 'Join', ?, NULL, ?, ?)
+               VALUES (?, ?, 'root', 'FAILED', 0, 0, 0, ${NEW_FIBER_FENCE}, 'Join', ?, NULL, ?, ?)
                ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'FAILED', wake_at_ms = NULL, unwind_cde = excluded.unwind_cde`,
               [joinPrefix, executionId, kind, emptyBlob, encodeSafe(rec)],
             );
@@ -6631,7 +6732,7 @@ export class PremierCellRuntime {
           );
           this.storage.run(
             `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-             VALUES (?, ?, 'root', 'COMPLETED', 0, 0, 0, 1, 'Join', ?, NULL, ?)
+             VALUES (?, ?, 'root', 'COMPLETED', 0, 0, 0, ${NEW_FIBER_FENCE}, 'Join', ?, NULL, ?)
              ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'COMPLETED', wake_at_ms = NULL, slots_cde = excluded.slots_cde`,
             [joinPrefix, executionId, kind, storedVal],
           );
@@ -7066,7 +7167,7 @@ export class PremierCellRuntime {
           this.#releaseAndDeleteChildFibers(executionId, `fiber_id LIKE ?`, [`${mapPrefix}.%`]);
           this.storage.run(
             `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde, unwind_cde)
-             VALUES (?, ?, 'root', 'FAILED', 0, 0, 0, 1, 'Join', 'map', NULL, ?, ?)
+             VALUES (?, ?, 'root', 'FAILED', 0, 0, 0, ${NEW_FIBER_FENCE}, 'Join', 'map', NULL, ?, ?)
              ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'FAILED', wake_at_ms = NULL, unwind_cde = excluded.unwind_cde`,
             [mapPrefix, executionId, emptyBlob, encodeSafe(rec)],
           );
@@ -7086,7 +7187,7 @@ export class PremierCellRuntime {
           );
           this.storage.run(
             `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-             VALUES (?, ?, 'root', 'COMPLETED', 0, 0, 0, 1, 'Join', 'map', NULL, ?)
+             VALUES (?, ?, 'root', 'COMPLETED', 0, 0, 0, ${NEW_FIBER_FENCE}, 'Join', 'map', NULL, ?)
              ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'COMPLETED', wake_at_ms = NULL, slots_cde = excluded.slots_cde`,
             [mapPrefix, executionId, storedVal],
           );
@@ -7228,7 +7329,7 @@ export class PremierCellRuntime {
           this.storage.transactionSync(() => {
             this.storage.run(
               `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-               VALUES (?, ?, 'root', 'READY', 0, ?, 0, 1, 'Retry', 'retry', NULL, ?)
+               VALUES (?, ?, 'root', 'READY', 0, ?, 0, ${NEW_FIBER_FENCE}, 'Retry', 'retry', NULL, ?)
                ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'READY', loop_iter = excluded.loop_iter, wake_at_ms = NULL`,
               [retryPrefix, executionId, attempt, emptyBlob],
             );
@@ -7246,7 +7347,7 @@ export class PremierCellRuntime {
               );
               this.storage.run(
                 `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-                 VALUES (?, ?, 'root', 'COMPLETED', 0, ?, 0, 1, 'Retry', 'retry', NULL, ?)
+                 VALUES (?, ?, 'root', 'COMPLETED', 0, ?, 0, ${NEW_FIBER_FENCE}, 'Retry', 'retry', NULL, ?)
                  ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'COMPLETED', loop_iter = excluded.loop_iter, wake_at_ms = NULL, slots_cde = excluded.slots_cde`,
                 [retryPrefix, executionId, attempt, storedVal],
               );
@@ -7274,7 +7375,7 @@ export class PremierCellRuntime {
             this.#releaseAndDeleteChildFibers(executionId, `fiber_id LIKE ?`, [`${retryPrefix}.%`]);
             this.storage.run(
               `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde, unwind_cde)
-               VALUES (?, ?, 'root', 'FAILED', 0, ?, 0, 1, 'Retry', 'retry', NULL, ?, ?)
+               VALUES (?, ?, 'root', 'FAILED', 0, ?, 0, ${NEW_FIBER_FENCE}, 'Retry', 'retry', NULL, ?, ?)
                ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = 'FAILED', loop_iter = excluded.loop_iter, wake_at_ms = NULL, unwind_cde = excluded.unwind_cde`,
               [retryPrefix, executionId, attempt, emptyBlob, encodeSafe(rec)],
             );
@@ -7296,7 +7397,7 @@ export class PremierCellRuntime {
           this.#releaseAndDeleteChildFibers(executionId, `fiber_id = ? OR fiber_id LIKE ?`, [prevAttemptPrefix, `${prevAttemptPrefix}.%`]);
           this.storage.run(
             `INSERT INTO _premier_fibers (fiber_id, execution_id, parent_id, status, pc, loop_iter, rng_seq, fencing_token, wait_kind, wait_label, wake_at_ms, slots_cde)
-             VALUES (?, ?, 'root', ?, 0, ?, 0, 1, 'Retry', 'retry', ?, ?)
+             VALUES (?, ?, 'root', ?, 0, ?, 0, ${NEW_FIBER_FENCE}, 'Retry', 'retry', ?, ?)
              ON CONFLICT (execution_id, fiber_id) DO UPDATE SET status = excluded.status, loop_iter = excluded.loop_iter, wake_at_ms = excluded.wake_at_ms`,
             [retryPrefix, executionId, wakeAt !== null ? "WAITING" : "READY", attempt, wakeAt, emptyBlob],
           );
@@ -7833,13 +7934,13 @@ export class PremierCellRuntime {
       },
       uuid: () => {
         assertTick();
-        const id = deterministicUuid(executionId, frame.$rng);
+        const id = deterministicUuid(executionId, frame.$rng, this.#turnMeta.get(executionId)?.effectScope);
         frame.$rng += 1;
         return id;
       },
       random: () => {
         assertTick();
-        const hex = deterministicUuid(executionId, frame.$rng).slice(0, 8);
+        const hex = deterministicUuid(executionId, frame.$rng, this.#turnMeta.get(executionId)?.effectScope).slice(0, 8);
         frame.$rng += 1;
         return parseInt(hex, 16) / 0x100000000;
       },

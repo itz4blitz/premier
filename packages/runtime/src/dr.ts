@@ -363,6 +363,8 @@ export interface ColdBootCheckResult {
   readonly activeKeyVersion: number;
   readonly keyVersions: readonly TenantKeyVersionRecord[];
   readonly pendingRestore: RestoreIntent | null;
+  /** A boot between arming and rewinding can consume the acknowledgement before storage is restored. */
+  readonly lastAppliedRestore?: RestoreIntent;
 }
 
 export interface ShredApproval {
@@ -411,7 +413,8 @@ export interface SignedErasureCertificate extends ErasureCertificatePayload {
 export interface TenantKeyRegistryClient {
   coldBootCheck(tenantId: string, cellId: string, nowMs: number): Promise<ColdBootCheckResult> | ColdBootCheckResult;
   markRestoreApplied(tenantId: string, cellId: string, restoreId: string, nowMs: number): Promise<void> | void;
-  attestCellMinActiveKid(tenantId: string, cellId: string, minActiveKid: number, nowMs: number): Promise<void> | void;
+  attestCellMinActiveKid(tenantId: string, cellId: string, minActiveKid: number, nowMs: number,
+    fence?: { restoreId: string; activeKeyVersion: number }): Promise<void> | void;
 }
 
 const TKR_DDL = `
@@ -596,7 +599,8 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
   }
 
   /** Record a Cell's attested minimum active `kid` across `_premier_blob_refs` + local AEAD tables (ADR-0025 §2.1). */
-  attestCellMinActiveKid(tenantId: string, cellId: string, minActiveKid: number, nowMs: number = Date.now()): void {
+  attestCellMinActiveKid(tenantId: string, cellId: string, minActiveKid: number, nowMs: number = Date.now(),
+    fence?: { restoreId: string; activeKeyVersion: number }): void {
     assertNonEmptyId(tenantId, "tenantId");
     assertNonEmptyId(cellId, "cellId");
     if (!Number.isSafeInteger(minActiveKid) || minActiveKid < 1) {
@@ -607,6 +611,16 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     if (!t) throw drErr("PREMIER_E_TENANT_NOT_FOUND", `Tenant "${tenantId}" not found`, 404);
     if (t.state !== "ACTIVE") throw drErr("PREMIER_E_TENANT_SHREDDED", `Tenant "${tenantId}" is ${String(t.state)}`, 410);
     const activeVer = Number(t.active_key_version);
+    if (fence) {
+      const latest = this.#storage.get(
+        `SELECT restore_id, applied_at_ms FROM _premier_tkr_restore_intents
+          WHERE tenant_id = ? AND cell_id = ? ORDER BY created_at_ms DESC, restore_id DESC LIMIT 1`,
+        [tenantId, cellId],
+      );
+      if (latest?.restore_id !== fence.restoreId || latest.applied_at_ms == null || activeVer !== fence.activeKeyVersion) {
+        throw drErr("FENCING_TOKEN_STALE", "Restore or active key changed while attesting", 409);
+      }
+    }
     if (minActiveKid > activeVer) {
       throw drErr(
         "PREMIER_E_ATTESTATION_INVALID",
@@ -744,7 +758,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     assertNonEmptyId(opts.bookmark, "bookmark");
     const targetTs = assertFiniteMs(opts.targetTs, "targetTs");
     const nowMs = assertFiniteMs(opts.nowMs ?? Date.now(), "nowMs");
-    if (!Number.isSafeInteger(opts.preRestoreBootEpoch) || opts.preRestoreBootEpoch < 0) {
+    if (!Number.isSafeInteger(opts.preRestoreBootEpoch) || opts.preRestoreBootEpoch < 0 || opts.preRestoreBootEpoch >= Number.MAX_SAFE_INTEGER - 1) {
       throw drErr("PREMIER_E_DR_INVALID_INPUT", "preRestoreBootEpoch must be a non-negative integer");
     }
 
@@ -764,9 +778,21 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
       );
       if (existing) {
         // Idempotent replay of an existing (or already-applied) restoreId MUST NOT wipe a valid post-restore attestation!
+        if (existing.bookmark !== opts.bookmark || Number(existing.target_ts) !== targetTs ||
+            Number(existing.pre_restore_boot_epoch) !== opts.preRestoreBootEpoch) {
+          throw drErr("PREMIER_E_DR_INVALID_INPUT", "Restore ID already identifies a different restore");
+        }
         storedRow = existing;
         return;
       }
+      // The timestamp also orders acknowledgements. Two arms can arrive within a
+      // millisecond, and the caller's wall clock can lag the prior request.
+      const latest = this.#storage.get(
+        `SELECT MAX(created_at_ms) AS at FROM _premier_tkr_restore_intents WHERE tenant_id = ? AND cell_id = ?`,
+        [opts.tenantId, opts.cellId],
+      );
+      const createdAt = Math.max(nowMs, Number(latest?.at ?? -1) + 1);
+      if (!Number.isSafeInteger(createdAt)) throw drErr("PREMIER_E_DR_INVALID_INPUT", "Invalid restore timestamp");
       // Pin cell attestation at min_active_kid = 0 (instead of DELETE!) so retireKeyVersion & shredTenant
       // remain blocked/aware of this Cell even after coldBootSync calls markRestoreApplied() while still RESTORED_PAUSED!
       this.#storage.run(
@@ -779,7 +805,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
         `INSERT INTO _premier_tkr_restore_intents
            (tenant_id, cell_id, restore_id, target_ts, bookmark, pre_restore_boot_epoch, created_at_ms, applied_at_ms)
          VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
-        [opts.tenantId, opts.cellId, opts.restoreId, targetTs, opts.bookmark, opts.preRestoreBootEpoch, nowMs],
+        [opts.tenantId, opts.cellId, opts.restoreId, targetTs, opts.bookmark, opts.preRestoreBootEpoch, createdAt],
       );
       storedRow = this.#storage.get(
         `SELECT restore_id, target_ts, bookmark, pre_restore_boot_epoch, created_at_ms, applied_at_ms
@@ -843,8 +869,8 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     const pendingRow = this.#storage.get(
       `SELECT restore_id, target_ts, bookmark, pre_restore_boot_epoch, created_at_ms, applied_at_ms
        FROM _premier_tkr_restore_intents
-       WHERE tenant_id = ? AND cell_id = ? AND applied_at_ms IS NULL
-       ORDER BY created_at_ms DESC LIMIT 1`,
+       WHERE tenant_id = ? AND cell_id = ?
+       ORDER BY created_at_ms DESC, restore_id DESC LIMIT 1`,
       [tenantId, cellId],
     );
     const pendingRestore: RestoreIntent | null = pendingRow
@@ -856,11 +882,15 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
           bookmark: String(pendingRow.bookmark),
           preRestoreBootEpoch: Number(pendingRow.pre_restore_boot_epoch),
           createdAtMs: Number(pendingRow.created_at_ms),
-          appliedAtMs: null,
+          appliedAtMs: pendingRow.applied_at_ms == null ? null : Number(pendingRow.applied_at_ms),
         }
       : null;
 
-    return { tenantId, tenantState, jurisdiction, activeKeyVersion, keyVersions, pendingRestore };
+    return {
+      tenantId, tenantState, jurisdiction, activeKeyVersion, keyVersions,
+      pendingRestore: pendingRestore?.appliedAtMs == null ? pendingRestore : null,
+      ...(pendingRestore?.appliedAtMs != null ? { lastAppliedRestore: pendingRestore } : {}),
+    };
   }
 
   markRestoreApplied(tenantId: string, cellId: string, restoreId: string, nowMs: number = Date.now()): void {

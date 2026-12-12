@@ -1595,6 +1595,8 @@ export interface OutboxRecord {
 export type OutboxDispatcher = (item: OutboxRecord, signal?: AbortSignal) => Promise<void> | void;
 
 export interface OutboxHost {
+  /** Fence queued sends and late provider replies when the cell is restored. */
+  dispatchEpoch?(): number | null;
   readonly storage: DoStorageAdapter;
   readonly clock: { now(): number };
   /** Secret-checked and size-capped encoder (wired to `#encFor` on `PremierCellRuntime` so resolved secrets cannot leak via outbox). */
@@ -1686,6 +1688,8 @@ export class OutboxInboxEngine {
     limitOrOpts: number | { limit?: number; maxConcurrent?: number; timeoutMs?: number } = 64,
   ): Promise<{ delivered: number; retried: number; deadLettered: number }> {
     this.#host.assertOperational?.();
+    const epoch = this.#host.dispatchEpoch?.();
+    const current = () => epoch !== null && epoch === this.#host.dispatchEpoch?.();
     const opts = typeof limitOrOpts === "number" ? { limit: limitOrOpts } : limitOrOpts;
     const limit = opts.limit ?? 64;
     const maxConcurrent = Math.max(1, Math.trunc(opts.maxConcurrent ?? DEFAULT_OUTBOX_CONCURRENCY));
@@ -1736,6 +1740,7 @@ export class OutboxInboxEngine {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let decodedPayload: unknown = undefined;
       try {
+        if (!current()) return;
         // N1: decode inside runOne's try/catch so a corrupt/oversized row retries -> DLQ instead of throwing out of pumpOutbox or leaking #inFlight.
         decodedPayload = decodeLocal(raw.rawPayload);
         const item: OutboxRecord = {
@@ -1759,11 +1764,13 @@ export class OutboxInboxEngine {
           (timer as { unref?: () => void }).unref?.();
         });
         await Promise.race([Promise.resolve(dispatcher(item, ac.signal)), timeoutPromise]);
+        if (!current()) return;
         this.#host.storage.transactionSync(() => {
           this.#host.storage.run(`DELETE FROM _premier_outbox WHERE idempotency_key = ?`, [raw.idempotencyKey]);
         });
         delivered++;
       } catch (err) {
+        if (!current()) return;
         const msg = err instanceof Error ? err.message : String(err);
         const nextAttempts = raw.attempts + 1;
         const isDlq = nextAttempts >= raw.maxAttempts;
@@ -1817,7 +1824,7 @@ export class OutboxInboxEngine {
     });
     await Promise.all(workers);
 
-    if (delivered > 0 || retried > 0 || deadLettered > 0) this.#host.syncAlarm();
+    if (current() && (delivered > 0 || retried > 0 || deadLettered > 0)) this.#host.syncAlarm();
     return { delivered, retried, deadLettered };
   }
 
