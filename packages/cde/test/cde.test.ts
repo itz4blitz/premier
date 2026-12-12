@@ -19,6 +19,13 @@ const SPEC_PATH = path.resolve(
   "PREMIER_CDE_WIRE_SPEC.md",
 );
 
+test("decoded byte strings own their bytes even when the transport reuses a Node Buffer", () => {
+  const packet = Buffer.from(encode(new Uint8Array([1, 2, 3]), "STORAGE_LOCAL"));
+  const bytes = decode(packet, "STORAGE_LOCAL") as Uint8Array;
+  packet.fill(0);
+  assert.deepEqual(bytes, new Uint8Array([1, 2, 3]));
+});
+
 function hexToBytes(hexStr: string): Uint8Array {
   const clean = hexStr.replace(/[^0-9a-fA-F]/g, "");
   const out = new Uint8Array(clean.length / 2);

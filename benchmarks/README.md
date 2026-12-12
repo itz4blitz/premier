@@ -18,7 +18,7 @@ This runs all three benchmarks end-to-end, verifies that Premier and the event-s
    - **Premier (shipped):** Compiles a real N-step `premier.durable` workflow (`for` loop of `ctx.step` + `ctx.waitEvent` + final `ctx.step`) into a `switch ($f.$pc)` state machine, runs through step N on `@premierdev/testing` (`node:sqlite`), invokes `simulateEviction()` to tear down the isolate and construct a fresh `PremierCellRuntime`, and measures wall-clock latency (`performance.now()`, p50/p95/p99 over 35 measured trials after 5 warmups) to deliver the event, load the single checkpoint from `_premier_fibers`, and execute step N+1.
    - **Event-sourced replay baseline (in-process SQLite reference model):** Executes the **exact same uncompiled TypeScript workflow function** on an in-process `node:sqlite` database using the standard event-sourced replay algorithm (Temporal / Cloudflare Workflows model): cold-start a fresh engine instance, read all N historical step rows from SQLite, replay the workflow function from line 1 validating determinism and deserializing each cached result, then execute step N+1.
    - **How to read the result.** The horizontal axis counts steps in one workflow. The timer includes runtime reconstruction, event delivery and one final step. The reference script does less setup and reads one result for each completed step. Both use local SQLite. This experiment measures neither throughput nor how response time changes with user traffic.
-   - **What survives eviction.** Both engines keep their SQLite connection. Premier’s `SqliteStatements` can reuse parameterized statements prepared when the workflow parked. The replay script prepares SQL on demand. To measure a cache miss, call `rt.storage.exec("SELECT 1")` just before `const sqlBefore` in the benchmark. This clears the adapter’s statement cache while preserving all rows. Replay was quicker at 10 steps in that control.
+   - **What survives eviction.** Both engines keep their SQLite connection. Premier’s `SqliteStatements` can reuse parameterized statements prepared when the workflow parked. The replay script prepares SQL on demand. Run `node benchmarks/run.ts --resume-controls` to measure both drivers with prepared statements reused and cleared. Replay was quicker at 10 steps in the cleared-cache control for 0.1.4.
    - **When this optimization applies.** The final step here is a pure calculation on small records after an untimed event wait. The compiler emits a guarded evaluator for that shape. The runtime reads the checkpoint and checks for a prior receipt, then commits the consumed event, receipt, result and completed root together. Calls with side effects, timers, or pending recovery work follow the ordinary driver.
 
 2. **Checkpoint frame byte size with exact backward-liveness pruning (`10, 50, 100, 250, 500` steps):**
@@ -31,6 +31,12 @@ This runs all three benchmarks end-to-end, verifies that Premier and the event-s
 3. **Build-time deploy-safety detection (`premier inspect --diff`):**
    - Measures both end-to-end CLI wall-clock time (including OS subprocess spawn) and internal Rust compiler time (`envelope.durationMs`) for `premier inspect <new> --diff <old>` across compatible edits (exit `0`) and breaking edits (removing or reordering checkpoints, exit `1` with `PREMIER_E_VERSION_MISMATCH`).
    - Contrasts this directly against running the same breaking edit on the event-sourced replay baseline, where the build succeeds silently and the workflow crashes at runtime with `REPLAY_NONDETERMINISM` when a parked execution wakes.
+
+## Checking the resume optimization
+
+`node benchmarks/run.ts --resume-controls` writes `target/benchmarks/resume-controls.json` and leaves the published results intact. The ordinary run removes only the optional terminal evaluator from the compiled module. Each cache miss clears the Node adapter’s prepared statements before the timer starts. The connection and database remain open.
+
+Every combination runs the same five history lengths. After timing, the harness verifies the result against replay, checks that one event was consumed and counts the single-attempt step receipts. The replay reference runs alongside each combination. Use repeated runs on an idle machine to assess small differences. A process restart, a remote database or a provider request adds work outside this measurement.
 
 ## Files
 

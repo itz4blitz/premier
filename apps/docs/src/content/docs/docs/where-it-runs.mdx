@@ -27,6 +27,8 @@ try {
 }
 ```
 
+If you implement `DoStorageAdapter`, make sure `get()` returns rows from SQLite statements such as `UPDATE … RETURNING`. Premier uses the returned row to confirm that a checkpoint or event update succeeded. In Node, check `statement.columns().length` to see whether the statement returns rows. Keep the checkpoint and event updates in the same synchronous transaction.
+
 ## Production: Cloudflare Durable Objects
 
 `createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. A parked workflow can resume after eviction. Other executions in the same cell can still make progress while it waits.

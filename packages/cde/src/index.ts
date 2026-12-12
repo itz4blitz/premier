@@ -431,7 +431,8 @@ export function decode(
         if (text.length === n) { pos += n; return text; }
       }
       const s = body.subarray(pos, pos += n);
-      if (mt === 2) return s.slice();
+      // Buffer.slice() aliases the transport's memory. Always copy byte strings.
+      if (mt === 2) return new Uint8Array(s);
       try { return TD.decode(s); } catch { return fail("INVALID_UTF8", st); }
     }
     if (mt === 4) { const n = rArg(ai); if (n > body.length - pos) fail("UNEXPECTED_EOF", n); const a = reg<unknown[]>([]); for (let i = 0; i < n; i++) a.push(it(d + 1)); return a; }

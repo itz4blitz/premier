@@ -11,6 +11,172 @@ const encryption = {
   activeKid: 1, keys: { 1: new Uint8Array(32).fill(7) },
 };
 
+test("polling reads one snapshot without fetching the input or live slots", async t => {
+  const { receive } = await load(`
+    export const receive = premier.durable({ name: "receive" }, async (ctx, input: string) => {
+      await ctx.waitEvent("gate", "go");
+      return input.length;
+    });
+  `);
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const h = await rt.start(receive, "x".repeat(8192));
+  for (const parked of [true, false]) {
+    if (!parked) await rt.deliverEvent(h, "go", {});
+    const before = rt.storage.sqlLog.length;
+    const state = await rt.runtime.getExecutionStateAsync(h.executionId);
+    const queries = rt.storage.sqlLog.slice(before);
+    assert.deepEqual(state, h.status());
+    assert.equal(state?.waitKind, parked ? "WaitEvent" : null);
+    assert.equal(state?.result, parked ? undefined : 8192);
+    assert.equal(queries.length, 1);
+    assert.doesNotMatch(queries[0]!, /\*|input_cde|slots_cde/i);
+  }
+});
+
+for (const mode of ["parked", "buffered", "child", "buffered child"]) {
+  const buffered = mode.startsWith("buffered");
+  for (const contention of [false, true]) {
+    test(`event admission: ${mode} wait under ${contention ? "contention" : "a hard cap"}`, async t => {
+      const { receive } = await load(`
+        export const receive = premier.durable({ name: "receive" }, async (ctx) => {
+          ${buffered ? 'await ctx.sleep("delay", "1s");' : ""}
+          ${mode.endsWith("child")
+            ? 'const values = await ctx.all([ctx.waitEvent<string>("gate", "go")]); return values[0].length;'
+            : 'const value = await ctx.waitEvent<string>("gate", "go"); return value.length;'}
+        });
+      `);
+      const leases = new IsolateMemoryLeaseTable({ maxPerDoBytes: 1024, maxIsolateBytes: 1024 });
+      const rt = await createTestRuntime({ memoryLeaseTable: leases, maxExecutionSteps: 2 });
+      t.after(() => rt.close());
+      const h = await rt.start(receive, {});
+      await rt.simulateEviction(h);
+      const payload = "x".repeat(contention ? 300 : 9000);
+      rt.runtime.deliverEvent(h.executionId, "go", payload);
+      const consumed = () => rt.storage.get("SELECT consumed FROM _premier_events")?.consumed;
+      const drive = () => buffered ? rt.clock.advance(1000) : rt.runtime.driveTurn(h.executionId);
+      if (contention) {
+        const release = leases.acquireLease("other", Symbol(), 600, rt.clock.now());
+        assert.ok(release);
+        if (buffered) await drive(); // alarms defer contended turns
+        else await assert.rejects(drive(), { code: "PREMIER_E_MEMORY_BUDGET_EXCEEDED" });
+        assert.equal(consumed(), 0);
+        assert.equal(leases.totalBytes(), 600);
+        release();
+        await rt.clock.advance(1001);
+        assert.equal(await h.result(), payload.length);
+        assert.equal(consumed(), 1);
+        assert.equal(rt.storage.get("SELECT total_steps FROM _premier_executions")?.total_steps, buffered ? 2 : 1);
+      } else {
+        await drive();
+        assert.equal(h.status()?.error?.code, "PREMIER_E_MEMORY_LIMIT_EXCEEDED");
+        assert.equal(consumed(), 0);
+      }
+      assert.equal(leases.totalBytes(), 0);
+    });
+  }
+}
+
+test("an event delivered while the root checkpoint is uploading cannot strand an untimed wait", async t => {
+  const { receive } = await load(`
+    export const receive = premier.durable({ name: "receive" }, async ctx => {
+      const data = "x".repeat(1024);
+      const value = await ctx.waitEvent("gate", "go");
+      return [data.length, value];
+    });
+  `);
+  const blobStore = createInMemoryBlobStore();
+  const rt = await createTestRuntime({ blobStore, spilloverThresholdBytes: 256, maxExecutionSteps: 1 });
+  t.after(() => rt.close());
+  const put = blobStore.put;
+  let delivered = false;
+  blobStore.put = async (...args) => {
+    if (!delivered) {
+      delivered = true;
+      rt.runtime.deliverEvent("upload", "go", 42);
+    }
+    await put(...args);
+  };
+  const h = await rt.start(receive, {}, { executionId: "upload" });
+  assert.ok(delivered);
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), [1024, 42]);
+  assert.equal(rt.storage.get("SELECT consumed FROM _premier_events")?.consumed, 1);
+});
+
+for (const buffered of [false, true]) {
+  test(`cancellation during a ${buffered ? "buffered" : "parked"} event checkpoint leaves the event unconsumed`, async t => {
+    const { receive } = await load(`
+      export const receive = premier.durable({ name: "receive" }, async ctx => {
+        ${buffered ? 'await ctx.sleep("delay", "1s");' : ""}
+        const message = await ctx.waitEvent<string>("gate", "go");
+        return message.length;
+      });
+    `);
+    const blobStore = createInMemoryBlobStore();
+    const rt = await createTestRuntime({ blobStore, spilloverThresholdBytes: 256 });
+    t.after(() => rt.close());
+    const h = await rt.start(receive, {});
+    const put = blobStore.put;
+    blobStore.put = async (...args) => {
+      rt.runtime.requestCancel(h.executionId);
+      await put(...args);
+    };
+    await rt.deliverEvent(h, "go", "x".repeat(900));
+    if (buffered) await rt.clock.advance(1000);
+    assert.equal(h.status()?.status, "CANCELLED");
+    assert.equal(rt.storage.get("SELECT consumed FROM _premier_events")?.consumed, 0);
+  });
+}
+
+test("a failed parallel wait releases sibling events when the combined values exceed the cap", async t => {
+  const { join } = await load(`
+    export const join = premier.durable({ name: "join" }, async ctx => {
+      await ctx.all([ctx.waitEvent("first", "a"), ctx.waitEvent("second", "b")]);
+    });
+  `);
+  const leases = new IsolateMemoryLeaseTable({ maxPerDoBytes: 1024 });
+  const rt = await createTestRuntime({ memoryLeaseTable: leases });
+  t.after(() => rt.close());
+  const h = await rt.start(join, {});
+  rt.runtime.deliverEvent(h.executionId, "a", "x".repeat(300));
+  rt.runtime.deliverEvent(h.executionId, "b", "y".repeat(300));
+  await rt.runtime.driveTurn(h.executionId);
+  assert.equal(h.status()?.error?.code, "PREMIER_E_MEMORY_LIMIT_EXCEEDED");
+  assert.deepEqual(rt.storage.all("SELECT consumed FROM _premier_events").map(r => r.consumed), [0, 0]);
+  assert.equal(leases.totalBytes(), 0);
+});
+
+test("contention loading a compensation receipt preserves the last undo attempt across eviction", async t => {
+  const refunds: string[] = [];
+  const { pay } = await load(`
+    export const pay = premier.durable({ name: "pay" }, async ctx => {
+      await ctx.step("charge", {
+        run: () => "x".repeat(700),
+        compensate: receipt => { refunds.push(receipt); },
+      });
+      await ctx.waitEvent("gate", "go");
+    });
+  `, { refunds });
+  const leases = new IsolateMemoryLeaseTable({ maxPerDoBytes: 2048, maxIsolateBytes: 2048 });
+  const rt = await createTestRuntime({ memoryLeaseTable: leases, maxCompensationAttempts: 1 });
+  t.after(() => rt.close());
+  const h = await rt.start(pay, {});
+  assert.equal(h.status()?.waitKind, "WaitEvent");
+  const release = leases.acquireLease("other", Symbol(), 900, rt.clock.now());
+  assert.ok(release);
+  await assert.rejects(rt.cancel(h), { code: "PREMIER_E_MEMORY_BUDGET_EXCEEDED" });
+  assert.deepEqual(refunds, []);
+  assert.equal(rt.storage.get("SELECT attempts FROM _premier_compensations")?.attempts, 0);
+  assert.equal(leases.totalBytes(), 900);
+  release();
+  await rt.simulateEviction(h);
+  await rt.clock.advance(1001);
+  assert.equal(h.status()?.status, "CANCELLED");
+  assert.deepEqual(refunds, ["x".repeat(700)]);
+  assert.equal(leases.totalBytes(), 0);
+});
+
 test("R2 size metadata rejects a larger object before reading its body", async () => {
   let reads = 0;
   const r2 = createR2BlobStore({

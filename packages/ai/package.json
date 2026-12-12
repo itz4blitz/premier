@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/ai",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Durable model calls for Premier workflows, with a cost ledger.",
   "license": "MIT OR Apache-2.0",
   "repository": {

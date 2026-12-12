@@ -27,7 +27,8 @@ export function createWorkerdShapedState(name = "default") {
           const stmt = db.prepare(query);
           const params = bindings.map((b) => (b instanceof ArrayBuffer ? new Uint8Array(b) : b)) as SQLInputValue[];
           let rows: Record<string, unknown>[] = [];
-          if (/^\s*(SELECT|WITH)\b/i.test(query)) {
+          // SQLite also returns rows for writes with RETURNING, as does workerd.
+          if (stmt.columns().length) {
             rows = (stmt.all(...params) as Record<string, unknown>[]).map((r) =>
               Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v instanceof Uint8Array ? v.slice().buffer : v])),
             );

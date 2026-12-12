@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/testing",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "In-memory test runtime for Premier workflows: virtual clock, eviction and crash injection.",
   "license": "MIT OR Apache-2.0",
   "repository": {

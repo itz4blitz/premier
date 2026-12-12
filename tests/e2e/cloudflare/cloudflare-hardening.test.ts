@@ -293,7 +293,7 @@ test("Schema & workerd-storage: nonce expires_at_ms index exists, SQL splitter h
     sql: {
       exec(query: string, ...bindings: unknown[]) {
         const stmt = db.prepare(query);
-        const rows = /^\s*SELECT\b/i.test(query) ? stmt.all(...(bindings as never[])) : (stmt.run(...(bindings as never[])), []);
+        const rows = stmt.columns().length ? stmt.all(...(bindings as never[])) : (stmt.run(...(bindings as never[])), []);
         return { toArray: () => rows as Record<string, unknown>[] };
       },
     },

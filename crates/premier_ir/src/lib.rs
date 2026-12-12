@@ -4440,6 +4440,20 @@ impl<'a> CfgBuilder<'a> {
                 self.lower_binding_pattern(&ap.left, &val_slot);
             }
             BindingPattern::ObjectPattern(obj) => {
+                // Empty patterns have no property read to reject a nullish source.
+                // For computed keys the check must also precede key evaluation.
+                if obj
+                    .properties
+                    .first()
+                    .is_none_or(|p| p.key.as_expression().is_some())
+                {
+                    self.blocks[self.current_pc]
+                        .instrs
+                        .push(CfgInstr::ExecExpr {
+                            expr_js: format!("(({{}}: any) => {{}})($f.s.{rhs_slot})"),
+                            used_slots: vec![rhs_slot.to_owned()],
+                        });
+                }
                 let mut excluded_keys: Vec<String> = Vec::new();
                 let mut excluded_used_slots: Vec<String> = Vec::new();
                 for prop in &obj.properties {
@@ -4459,7 +4473,7 @@ impl<'a> CfgBuilder<'a> {
                         }
                         PropertyKey::StaticNumericLiteral(n) | PropertyKey::NumericLiteral(n) => {
                             let raw = n.value.to_string();
-                            excluded_keys.push(serde_json::to_string(&raw).unwrap());
+                            excluded_keys.push(format!("String({raw})"));
                             (format!("$f.s.{rhs_slot}[{raw}]"), vec![rhs_slot.to_owned()])
                         }
                         other => {
@@ -4471,10 +4485,13 @@ impl<'a> CfgBuilder<'a> {
                                         .instrs
                                         .push(CfgInstr::BindSlot {
                                             slot: key_slot.clone(),
-                                            expr_js: k_js,
+                                            // Let JS apply ToPropertyKey exactly once, including symbols.
+                                            expr_js: format!(
+                                                "Reflect.ownKeys({{ [({k_js})]: 0 }})[0]"
+                                            ),
                                             used_slots: k_used,
                                         });
-                                    excluded_keys.push(format!("String($f.s.{key_slot})"));
+                                    excluded_keys.push(format!("$f.s.{key_slot}"));
                                     excluded_used_slots.push(key_slot.clone());
                                     (
                                         format!("$f.s.{rhs_slot}[$f.s.{key_slot}]"),
@@ -4527,7 +4544,9 @@ impl<'a> CfgBuilder<'a> {
                     self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
                         slot: rest_tmp.clone(),
                         expr_js: format!(
-                            "Object.fromEntries(Object.entries($f.s.{rhs_slot}).filter(([k]) => !(new Set([{excl}]).has(k))))"
+                            // CopyDataProperties skips excluded keys before invoking getters.
+                            // Check enumerability in order as a getter can change later keys.
+                            "((src: any, omit: Set<PropertyKey>) => {{ const out = {{}}; for (const k of Reflect.ownKeys(Object(src))) {{ if (!omit.has(k) && Object.prototype.propertyIsEnumerable.call(src, k)) Object.defineProperty(out, k, {{ value: src[k], enumerable: true, writable: true, configurable: true }}); }} return out; }})($f.s.{rhs_slot}, new Set<PropertyKey>([{excl}]))"
                         ),
                         used_slots: rest_used,
                     });
@@ -4536,13 +4555,42 @@ impl<'a> CfgBuilder<'a> {
             }
             BindingPattern::ArrayPattern(arr) => {
                 let arr_slot = self.alloc_temp("arr");
+                // Let JS advance and close an iterator exactly as far as a flat
+                // binding requires. Elisions skip reads and rest produces a dense array.
+                // Nested/default bindings can suspend and still need the source in the frame.
+                let flat = arr.elements.iter().all(|e| {
+                    matches!(
+                        e.as_binding_pattern(),
+                        None | Some(BindingPattern::BindingIdentifier(_))
+                    )
+                });
+                let source = if flat {
+                    let mut pattern = String::new();
+                    let mut values = String::new();
+                    for (idx, elem) in arr.elements.iter().enumerate() {
+                        if elem.as_binding_pattern().is_some() {
+                            let name = format!("v{idx}");
+                            pattern.push_str(&name);
+                            values.push_str(&name);
+                        }
+                        pattern.push(',');
+                        values.push(',');
+                    }
+                    if arr.rest.is_some() {
+                        pattern.push_str("...tail");
+                        values.push_str("tail");
+                    }
+                    format!("(([{pattern}]: any) => [{values}])($f.s.{rhs_slot})")
+                } else {
+                    format!(
+                        "((v: unknown) => (Array.isArray(v) ? v : [...(v as Iterable<unknown>)]))($f.s.{rhs_slot})"
+                    )
+                };
                 self.blocks[self.current_pc]
                     .instrs
                     .push(CfgInstr::BindSlot {
                         slot: arr_slot.clone(),
-                        expr_js: format!(
-                            "((v: unknown) => (Array.isArray(v) ? v : [...(v as Iterable<unknown>)]))($f.s.{rhs_slot})"
-                        ),
+                        expr_js: source,
                         used_slots: vec![rhs_slot.to_owned()],
                     });
                 for (idx, elem) in arr.elements.iter().enumerate() {
@@ -4583,7 +4631,11 @@ impl<'a> CfgBuilder<'a> {
                         .instrs
                         .push(CfgInstr::BindSlot {
                             slot: rest_tmp.clone(),
-                            expr_js: format!("$f.s.{arr_slot}.slice({start})"),
+                            expr_js: if flat {
+                                format!("$f.s.{arr_slot}[{start}]")
+                            } else {
+                                format!("[...$f.s.{arr_slot}.slice({start})]")
+                            },
                             used_slots: vec![arr_slot],
                         });
                     self.lower_binding_pattern(&rest.argument, &rest_tmp);
@@ -6813,7 +6865,7 @@ mod tests {
             "uninitialized `var x;` must not reset x to undefined"
         );
 
-        // ArrayPattern materializes non-array iterables; ObjectPattern rest tracks computed keys
+        // ArrayPattern follows native iterator consumption; ObjectPattern rest tracks computed keys
         let arr_src = r#"
         export const W = premier.durable({ name: "arr" }, async (ctx, input: any) => {
             const [h, ...t] = "abc";
@@ -6830,8 +6882,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            arr_dump.contains("Array.isArray(v) ? v : [...(v as Iterable<unknown>)]"),
-            "ArrayPattern must materialize iterables: {arr_dump}"
+            arr_dump.contains("[v0,...tail]") && arr_dump.contains("[v0,tail]"),
+            "ArrayPattern must use iterator bindings for the head and rest: {arr_dump}"
         );
         // Dynamic computed-key destructuring lowers rest exclusions in IR while ADR-0017 repo_checks flags PREMIER_E507
         let destr_src = r#"
@@ -6855,7 +6907,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            instr_dump.contains("String($f.s.$__key_"),
+            instr_dump.contains("Reflect.ownKeys(")
+                && instr_dump.contains("new Set<PropertyKey>([$f.s.$__key_"),
             "ObjectPattern rest must exclude evaluated computed keys: {instr_dump}"
         );
 

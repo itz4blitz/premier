@@ -106,7 +106,7 @@ async function verifyWorkerUpgrade(dir: string, version: string) {
   }
 }
 
-const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3"];
+const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4"];
 const versions = process.argv.length > 2 ? process.argv.slice(2) : previousReleases;
 const packages = ["cli", "core", "runtime", "testing"];
 for (const version of versions) {
@@ -139,7 +139,7 @@ for (const version of versions) {
     const testing = createRequire(file("package.json")).resolve("@premierdev/testing");
     const { createTestRuntime } = await import(pathToFileURL(testing).href) as { createTestRuntime: typeof createCurrentTestRuntime };
 
-    if (version === "0.1.3") {
+    if (version === "0.1.3" || version === "0.1.4") {
       // Both compilers see the same source. The new continuation must be able to
       // finish an old checkpoint without registering the original workflow.
       writeFileSync(file("terminal.ts"), terminalWorkflow);
@@ -148,7 +148,8 @@ for (const version of versions) {
       assert.ok(compiled.ok, JSON.stringify(compiled.diagnostics));
       const { Add: oldAdd } = await load("terminal-old.ts");
       const { Add: newAdd } = await load("terminal-new.ts");
-      assert.equal(oldAdd.terminalSteps, undefined);
+      if (version === "0.1.3") assert.equal(oldAdd.terminalSteps, undefined);
+      else assert.ok(oldAdd.terminalSteps);
       assert.ok(newAdd.terminalSteps);
       assert.equal(newAdd.replayPlanHash, oldAdd.replayPlanHash);
       const legacy = await createTestRuntime();
