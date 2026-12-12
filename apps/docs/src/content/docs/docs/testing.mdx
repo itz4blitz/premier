@@ -14,7 +14,7 @@ Test the **compiled** workflow on Node 24 or newer. `@premierdev/testing` runs P
 
 ## A test with a wait and a cold start
 
-In the [refund starter](/docs/quickstart), save this as a new test file. Its payment and risk adapters are local stubs. Check both the workflow error and what happened to the hold.
+In the [refund starter](/docs/quickstart/), save this as a new test file. Its payment and risk adapters are local stubs. Check both the workflow error and what happened to the hold.
 
 ```ts title="test/timeout.test.ts"
 import assert from "node:assert/strict";
@@ -62,8 +62,8 @@ Call `createTestRuntime()` for the defaults, or pass an options object.
 | `handlers` | Compensation handlers by name, for hand-written workflow objects. Compiled workflows carry their own |
 | `clockStartMs` | Where the simulated clock starts |
 | `maxBudgetNanos`, `maxGenBudgetNanos` | AI budget per execution or per generation |
-| `migrations`, `repositories`, `tenantId` | Exercise the same [local schema and queries](/docs/workflows#local-data) as the cell |
-| `blobStore`, `spilloverThresholdBytes`, `maxSpilloverBytes` | Exercise checkpoint spillover with an [in-memory blob store](/docs/api-reference#premierdevruntimespillover) |
+| `migrations`, `repositories`, `tenantId` | Exercise the same [local schema and queries](/docs/workflows/#local-data) as the cell |
+| `blobStore`, `spilloverThresholdBytes`, `maxSpilloverBytes` | Exercise checkpoint spillover with an [in-memory blob store](/docs/api-reference/#premierdevruntimespillover) |
 | `onLifecycleEvent`, `lifecycleEvents` | Observe failures or all lifecycle events |
 | `upgradeLenses` | Register the same state transformations as a deployment |
 
@@ -211,4 +211,4 @@ The mock also models WebSocket auto-responses. After `state.setWebSocketAutoResp
 
 ## What the numbers mean
 
-A seven-day jump advances the test clock immediately. Elapsed wall time includes local runtime work and any real calls your adapters make. See [benchmarks](/docs/benchmarks) for the costs measured. Validate platform routing and alarms separately in your [deployment environment](/docs/deploy).
+A seven-day jump advances the test clock immediately. Elapsed wall time includes local runtime work and any real calls your adapters make. See [benchmarks](/docs/benchmarks/) for the costs measured. Validate platform routing and alarms separately in your [deployment environment](/docs/deploy/).

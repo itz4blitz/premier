@@ -83,7 +83,7 @@ export default defineConfig({
             { label: "Error Codes", slug: "docs/errors" },
             { label: "FAQ", slug: "docs/faq" },
             { label: "Glossary", slug: "docs/glossary" },
-            { label: "Compiler Examples", link: "/compiler-examples" },
+            { label: "Compiler Examples", link: "/compiler-examples/" },
             { label: "Live Playground", link: "https://demo.premier.dev", attrs: { target: "_blank", rel: "noreferrer" } },
           ],
         },

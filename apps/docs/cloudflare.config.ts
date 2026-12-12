@@ -9,7 +9,7 @@ export default defineConfig({
     compatibilityDate: "2026-12-08",
     domains: ["premier.dev", "www.premier.dev"],
     assets: {
-      htmlHandling: "drop-trailing-slash",
+      htmlHandling: "force-trailing-slash",
       notFoundHandling: "404-page",
     },
     observability: {

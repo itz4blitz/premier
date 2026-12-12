@@ -40,9 +40,9 @@ export const Refund = Object.freeze({
 - Before a case suspends, variables that nothing reads afterwards are deleted from `$f.s`, so they are not stored.
 - `meta.checkpoints` lists each checkpoint's position, kind, label and where it resumes. Use `premier inspect` to review live variables.
 - `meta.pcMap` maps each program counter to a source line and column.
-- `replayPlanHash` identifies the checkpoint layout. See [Deploy](/docs/deploy).
+- `replayPlanHash` identifies the checkpoint layout. See [Deploy](/docs/deploy/).
 
-The [compiler examples](/compiler-examples) show a full compiled module.
+The [compiler examples](/compiler-examples/) show a full compiled module.
 
 ## 2. One turn
 
@@ -92,6 +92,6 @@ An eviction discards process memory. What happens next depends on the last commi
 
 ## 5. Fan-out, rollback and long loops
 
-- Fan-out operations can park branches across turns, including during sleeps, event waits and retry backoff. See [Workflows](/docs/workflows#fan-out).
-- Failure or cancellation starts rollback of registered compensations, newest first. Undo calls can fail or repeat. Reconcile any failed undo before redriving it. See [Undo and rollback](/docs/sagas).
+- Fan-out operations can park branches across turns, including during sleeps, event waits and retry backoff. See [Workflows](/docs/workflows/#fan-out).
+- Failure or cancellation starts rollback of registered compensations, newest first. Undo calls can fail or repeat. Reconcile any failed undo before redriving it. See [Undo and rollback](/docs/sagas/).
 - `ctx.continueAsNew(input)` starts a new generation with fresh local state. Bound the input you carry forward and monitor retained history and outstanding work.

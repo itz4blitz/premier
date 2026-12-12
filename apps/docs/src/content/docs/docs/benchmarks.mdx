@@ -57,7 +57,7 @@ What the scaling curves show:
 
 This benchmark compiles an `N`-step workflow where every step `tmp_0` … `tmp_{N-1}` returns a ~2 KiB temporary payload (`2,048`-byte string plus metadata) that is folded into a numeric `digest` and never referenced again before suspending at `await ctx.waitEvent("park", "go")`.
 
-During compilation, `premier_ir` computes exact backward liveness across the control-flow graph and `premier_lower` emits `delete $f.s.tmp_<k>;` before subsequent suspensions (see [How It Works](/docs/architecture)). The benchmark compares three real SQLite byte measurements when parked after step `N`:
+During compilation, `premier_ir` computes exact backward liveness across the control-flow graph and `premier_lower` emits `delete $f.s.tmp_<k>;` before subsequent suspensions (see [How It Works](/docs/architecture/)). The benchmark compares three real SQLite byte measurements when parked after step `N`:
 
 1. **Premier (`_premier_fibers.slots_cde`):** The actual CDE-encoded frame loaded and rewritten on every wake.
 2. **Unpruned frame:** The exact same compiled state machine, runtime, and CDE codec with `delete $f.s.<dead>;` stripped out.
@@ -79,7 +79,7 @@ Premier still persists per-step idempotency receipts in `_premier_steps.result_c
 
 ## 3. Build-time deploy-safety detection (`premier inspect --diff`)
 
-When you edit a workflow that has parked executions in flight, `premier inspect <new> --diff <previous>` compares the compiled checkpoint plans and `replayPlanHash` before you deploy (see [Deploy](/docs/deploy)).
+When you edit a workflow that has parked executions in flight, `premier inspect <new> --diff <previous>` compares the compiled checkpoint plans and `replayPlanHash` before you deploy (see [Deploy](/docs/deploy/)).
 
 Each scenario runs **3 warmup trials + 25 measured trials**. The table reports both end-to-end CLI wall-clock latency (spawning the `premier-compile` subprocess on Windows) and the compiler's internal analysis time (`envelope.durationMs`, on a `debug` Rust build).
 
@@ -116,4 +116,4 @@ cargo build -p premier_compiler_cli
 node benchmarks/run.ts
 ```
 
-The script prints all three tables to stdout and writes the full machine-readable output (environment metadata, per-trial percentile stats, SQL query counts, frame byte counts, and diff diagnostics) to `benchmarks/results.json`. See [Testing](/docs/testing) for details on the `@premierdev/testing` harness it uses, or [Why Premier?](/docs/why-premier) for the architectural trade-offs behind these numbers.
+The script prints all three tables to stdout and writes the full machine-readable output (environment metadata, per-trial percentile stats, SQL query counts, frame byte counts, and diff diagnostics) to `benchmarks/results.json`. See [Testing](/docs/testing/) for details on the `@premierdev/testing` harness it uses, or [Why Premier?](/docs/why-premier/) for the architectural trade-offs behind these numbers.

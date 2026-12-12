@@ -17,15 +17,15 @@ Compiler diagnostics use three digits after `PREMIER_E`. Most runtime errors use
 
 A network timeout tells you that the client stopped waiting. The server may already have accepted the request.
 
-1. Read [`premier.status`](/docs/api-reference#cell-methods) on the same cell with the original `executionId`. Omit the status call's idempotency key so you get a fresh snapshot.
+1. Read [`premier.status`](/docs/api-reference/#cell-methods) on the same cell with the original `executionId`. Omit the status call's idempotency key so you get a fresh snapshot.
 2. If a built-in write had an idempotency key, retry **the same method and arguments with the same key**. Sign the new HTTP request with a fresh timestamp and nonce. A cached start receipt can describe an earlier wait, so check status again for the latest state.
 3. If a custom method returns `PREMIER_E_RPC_OUTCOME_UNKNOWN`, reconcile with the service it called before sending another write. A new key could create a duplicate.
 
-See [idempotency keys](/docs/calling-from-your-app#idempotency-keys) and [a test for lost receipts](/docs/testing#crash-points).
+See [idempotency keys](/docs/calling-from-your-app/#idempotency-keys) and [a test for lost receipts](/docs/testing/#crash-points).
 
 ## Common fixes
 
-Move network requests inside steps. Use a deterministic ID for the workflow and return plain data the [codec](/docs/primitives#the-codec-premierdevcde) can store. Throw on a failed HTTP status so an error page cannot become a successful checkpoint.
+Move network requests inside steps. Use a deterministic ID for the workflow and return plain data the [codec](/docs/primitives/#the-codec-premierdevcde) can store. Throw on a failed HTTP status so an error page cannot become a successful checkpoint.
 
 ```ts title="PREMIER_E101 and PREMIER_E243"
 const requestId = ctx.uuid();
@@ -52,17 +52,17 @@ const [b, c] = await ctx.all([ctx.step("b", () => loadB()), ctx.step("c", () => 
 await ctx.map(items, (item) => ctx.step("send", ({ idempotencyKey }) => send(item, idempotencyKey)));
 ```
 
-The [compiler examples](/compiler-examples) show the exact output of the compiler for several of these.
+The [compiler examples](/compiler-examples/) show the exact output of the compiler for several of these.
 
 ## Compiler diagnostics
 
-Run `npx premier check src/refund.cell.ts` from the [starter](/docs/quickstart). Add `--json` for machine-readable diagnostics with zero-based positions. Check the reported expression and suggested fix first. Some codes identify more than one unsupported pattern.
+Run `npx premier check src/refund.cell.ts` from the [starter](/docs/quickstart/). Add `--json` for machine-readable diagnostics with zero-based positions. Check the reported expression and suggested fix first. Some codes identify more than one unsupported pattern.
 
 ### Things the compiler cannot compile
 
 | Code | Meaning |
 | :--- | :--- |
-| `PREMIER_E101` | The workflow awaited a raw promise, an unknown method or an expression the compiler cannot lower to a durable operation. Move ordinary asynchronous work into `ctx.step`. Use [durable groups](/docs/workflows#fan-out) such as `ctx.allSettled` and `ctx.any` for concurrent work. |
+| `PREMIER_E101` | The workflow awaited a raw promise, an unknown method or an expression the compiler cannot lower to a durable operation. Move ordinary asynchronous work into `ctx.step`. Use [durable groups](/docs/workflows/#fan-out) such as `ctx.allSettled` and `ctx.any` for concurrent work. |
 | `PREMIER_E102` | A durable operation was called inside a step, mutation or compensation callback. Move the operation into the workflow body or a separate branch. |
 | `PREMIER_E103` | The file has a syntax error. |
 | `PREMIER_E104` | A use of `premier.durable` that is not compiled: `export default`, a handler passed by reference, an alias, `premier.durable.fn`, or a config whose `name` is not a string literal written in the call. Also reported when a file has no workflow at all. |
@@ -90,7 +90,7 @@ Run `npx premier check src/refund.cell.ts` from the [starter](/docs/quickstart).
 
 ### Lints
 
-Some checks follow imported types across local files. Others inspect only the current source, so keep nondeterministic calls inside steps even when they are hidden behind helpers. See [Secrets and security](/docs/security#6-determinism-lints).
+Some checks follow imported types across local files. Others inspect only the current source, so keep nondeterministic calls inside steps even when they are hidden behind helpers. See [Secrets and security](/docs/security/#6-determinism-lints).
 
 | Code | Meaning |
 | :--- | :--- |
@@ -109,13 +109,13 @@ Some checks follow imported types across local files. Others inspect only the cu
 
 ### Repositories and migrations
 
-Start with the migration that creates the table and the [repository method](/docs/workflows#local-data) that uses it. The compiler checks the declared schema, SQL and tenant scope together.
+Start with the migration that creates the table and the [repository method](/docs/workflows/#local-data) that uses it. The compiler checks the declared schema, SQL and tenant scope together.
 
 | Code | Fix |
 | :--- | :--- |
 | `PREMIER_E504` | Remove `async` and promises from repository handlers. Move network calls into a separate step. |
 | `PREMIER_E505` | A query writes data. Move the write into a mutation. |
-| `PREMIER_E506` | Check SQL syntax and statement kind. In a raw `ctx.mutate` callback, issue one allowed statement per call. See [SQL checks](/docs/security#5-sql-checks). |
+| `PREMIER_E506` | Check SQL syntax and statement kind. In a raw `ctx.mutate` callback, issue one allowed statement per call. See [SQL checks](/docs/security/#5-sql-checks). |
 | `PREMIER_E507` | The analyzer cannot verify the module, import or repository call. Follow the diagnostic at the source location. Use static imports and direct references to declared methods. |
 | `PREMIER_E508` | Check the table, column or alias against the migration schema. Qualify ambiguous columns. |
 | `PREMIER_E509` | Scope each tenant-bound query and write to the host's `ctx.tenantId`, including subqueries. Do not overwrite the tenant column. |
@@ -126,7 +126,7 @@ Start with the migration that creates the table and the [repository method](/doc
 
 ### Contract checks
 
-When comparing `types.lock` files, run `premier lock-diff <new> --diff <old>`. Add `--db` for database changes and `--security` for security checks. Keep the previous lockfile as the baseline while you [review the upgrade](/docs/deploy#5-changing-a-workflow-while-executions-wait).
+When comparing `types.lock` files, run `premier lock-diff <new> --diff <old>`. Add `--db` for database changes and `--security` for security checks. Keep the previous lockfile as the baseline while you [review the upgrade](/docs/deploy/#5-changing-a-workflow-while-executions-wait).
 
 | Code | Next step |
 | :--- | :--- |
@@ -151,7 +151,7 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | `PREMIER_E_AI_BUDGET_EXCEEDED` | A `durableGenerate` reservation would take the execution over its AI budget. |
 | `PREMIER_E_AI_SCHEMA_MISMATCH` | Model output failed schema validation. Check the provider response shape and the schema supplied to `durableGenerate`. |
 | `PREMIER_E_REPO_NOT_FOUND` | Register the repository on the host and in tests. |
-| `PREMIER_E_INTERNAL_TABLE_ACCESS` | The SQL names an internal table. Use [the inspection API](/docs/api-reference#cell-methods) to examine execution data. |
+| `PREMIER_E_INTERNAL_TABLE_ACCESS` | The SQL names an internal table. Use [the inspection API](/docs/api-reference/#cell-methods) to examine execution data. |
 | `PREMIER_E517` | A strict cell refused raw SQL. Use registered repository methods for application data. |
 | `PREMIER_E_UNCOMPILED_COMPENSATION` | A step was given a compensation function that the compiler did not lift. |
 | `PREMIER_E_UNCOMPILED_FRAME` | A `ctx` operation was awaited in code that was not compiled. |
@@ -172,7 +172,7 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | `PREMIER_E_VERSION_MISMATCH` | `BLOCKED` | The deployed build cannot resume what an earlier build stored. Nothing ran. |
 | `PREMIER_E_WORKFLOW_NOT_REGISTERED` | `BLOCKED` | The cell has no workflow with the execution's name. Nothing ran. |
 
-For `FAILED` rollbacks, [inspect the compensations](/docs/api-reference#cell-methods), fix the underlying issue, then retry failed undos with `premier.retryCompensations` through an authorized admin client. For `BLOCKED` runs, [restore a compatible workflow](/docs/deploy#5-changing-a-workflow-while-executions-wait) before resuming.
+For `FAILED` rollbacks, [inspect the compensations](/docs/api-reference/#cell-methods), fix the underlying issue, then retry failed undos with `premier.retryCompensations` through an authorized admin client. For `BLOCKED` runs, [restore a compatible workflow](/docs/deploy/#5-changing-a-workflow-while-executions-wait) before resuming.
 
 ### Starting a cell
 
@@ -196,7 +196,7 @@ A request that fails authentication gets status 401 and `{ error: { code, messag
 | `PREMIER_E_RPC_AUTH_KID` | Check the key ID against the signing key ring on the Worker and cell. |
 | `PREMIER_E_RPC_AUTH_NONCE` | The nonce exceeds 256 characters. Use a fresh UUID per HTTP request. |
 | `PREMIER_E_RPC_AUTH_SIG` | The signature does not match this request and this cell. |
-| `PREMIER_E_RPC_REPLAY` | The nonce was already used. [Sign each attempt](/docs/security#3-signed-rpc-requests) again while keeping the call’s idempotency key. |
+| `PREMIER_E_RPC_REPLAY` | The nonce was already used. [Sign each attempt](/docs/security/#3-signed-rpc-requests) again while keeping the call’s idempotency key. |
 | `PREMIER_E_RPC_AUTH` | The request could not be verified for another reason. |
 
 Other failures:
@@ -239,4 +239,4 @@ For a `PremierRpcError`, inspect `code`, `status`, `issues` and any `correlation
 
 ### Sealed references
 
-`sealRef` and `verifySealedRef` throw an `Error` whose message starts with the code: `PREMIER_E_SEALED_REF_KID`, `_EXPIRY`, `_INVALID`, `_MALFORMED`, `_ENVELOPE`, `_UNKNOWN_KID`, `_TAMPERED`, `_EXPIRED`. See [Secrets and security](/docs/security#4-sealedref-a-signed-token-not-an-encrypted-one).
+`sealRef` and `verifySealedRef` throw an `Error` whose message starts with the code: `PREMIER_E_SEALED_REF_KID`, `_EXPIRY`, `_INVALID`, `_MALFORMED`, `_ENVELOPE`, `_UNKNOWN_KID`, `_TAMPERED`, `_EXPIRED`. See [Secrets and security](/docs/security/#4-sealedref-a-signed-token-not-an-encrypted-one).

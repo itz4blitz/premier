@@ -31,23 +31,23 @@ export const reminder = premier.durable(
 | `premier.upgrade(config, lens)` | Defines a synchronous forward transformation of stored workflow slots. Register it with `createPremierCellClass({ workflows, upgradeLenses })` or `runtime.registerUpgradeLens`. |
 | `premier.schedule(config)` | Declares a cron or interval schedule. Activate it with `runtime.schedules.forTenant(definition, tenantId).upsert(id)`. |
 | `premier.limiter(config)` | Declares a rate, concurrency or fair-queue limit. Bind it with `runtime.limiters.bind(definition, tenantId, entityKey)`. |
-| `premier.repo(name, definition)` | Defines named queries and mutations for the cell's database. See [repository operations](/docs/workflows#local-data). |
+| `premier.repo(name, definition)` | Defines named queries and mutations for the cell's database. See [repository operations](/docs/workflows/#local-data). |
 | `premier.migrations.define(...)`, `premier.migrations.fromDrizzle(...)` | Define application schema migrations or import a Drizzle migration history. |
 | `premier.schema<T>(descriptor?)` | Creates a Standard Schema. With no explicit descriptor, the compiler needs to generate one from the type. |
 | `premier.mcp(config)` | Describes a tool server. Configure the handler separately on the Worker or cell. |
 | `premier.error(name, code = name)` | Returns an `Error` subclass with that `code`. Stored errors with a registered code are rebuilt as instances of it. |
-| `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security). |
+| `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security/). |
 | `DurableContext`, `DurableStepContext`, `DurablePromise`, `MutateDb` | Types. |
 | `PremierUncompiledFrameError` | Thrown, with code `PREMIER_E_UNCOMPILED_FRAME`, when a `ctx` operation is awaited in code that was not compiled. |
 
-For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerHandler`](/docs/deploy#2-the-worker-and-the-cell). The compiler refuses `premier.durable.fn`.
+For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerHandler`](/docs/deploy/#2-the-worker-and-the-cell). The compiler refuses `premier.durable.fn`.
 
 ### `DurableContext`
 
 | Method | Signature | Notes |
 | :--- | :--- | :--- |
 | `step` | `step<T>(label, fn: (stepCtx) => T \| Promise<T>)` | Runs `fn`, stores the result. |
-| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey?, idempotent?, compensateOnAmbiguousTimeout? })` | `retry` takes `maxAttempts` and `backoffMs`. See [step options](/docs/workflows#steps). |
+| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey?, idempotent?, compensateOnAmbiguousTimeout? })` | `retry` takes `maxAttempts` and `backoffMs`. See [step options](/docs/workflows/#steps). |
 | `mutate` | `mutate(label, (db, args) => value, args?)` or `mutate(label, mutation, ...args)` | Synchronous write in the checkpoint transaction. `MutateDb` has `exec`, `run`, `get`, `all` and optional `enqueueOutbox`. |
 | `mutateBatch` | `mutateBatch(label, [{ fn, args? }, ...])` | A single transaction for the whole batch. |
 | `query` | `query(label, queryFn, ...args)` | Records a repository read. |
@@ -63,11 +63,11 @@ For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerH
 | `race` | `race<T>(ops)` | First settlement, success or failure. Cancels the losers. |
 | `any` | `any<T>(ops)` | First success. Throws `AggregateError` if every branch fails. |
 | `map` | `map(items, (item, index) => op, options?)` | Defaults to four active branches and `onError: "fail-fast"`. Set `onError: "collect"` for settled outcomes. |
-| `retry` | `retry(policy, (attempt) => op)` | New branch per attempt. The policy requires `maxAttempts`. See [fan-out](/docs/workflows#fan-out). |
+| `retry` | `retry(policy, (attempt) => op)` | New branch per attempt. The policy requires `maxAttempts`. See [fan-out](/docs/workflows/#fan-out). |
 | `onRollback` | `onRollback(label, fn?, args?): void` | Registers an undo. Without `fn`, the runtime looks for a handler named `onRollback:<label>`. |
-| `continueAsNew` | `continueAsNew(nextInput, options?): DurablePromise<never>` | Starts a fresh generation. See [handoff options](/docs/workflows#continuing-with-a-new-input). |
+| `continueAsNew` | `continueAsNew(nextInput, options?): DurablePromise<never>` | Starts a fresh generation. See [handoff options](/docs/workflows/#continuing-with-a-new-input). |
 
-Await the durable operations directly or compose them using [groups](/docs/workflows#fan-out). Call `random`, `uuid`, `secret` and `onRollback` synchronously.
+Await the durable operations directly or compose them using [groups](/docs/workflows/#fan-out). Call `random`, `uuid`, `secret` and `onRollback` synchronously.
 
 ### `DurableStepContext`
 
@@ -84,12 +84,12 @@ A step’s `run` function receives these fields.
 A step's `compensate(result, ctx)` receives `T | undefined`. An `onRollback` callback receives its registered arguments and the same context type.
 
 - `ctx.idempotencyKey` identifies the undo. It stays stable across retries. Keep the original request's lookup key separately.
-- `ctx.resultUnavailable` is `true` when no receipt was stored. [Reconcile the original request](/docs/sagas#writing-compensations) before reversing it.
+- `ctx.resultUnavailable` is `true` when no receipt was stored. [Reconcile the original request](/docs/sagas/#writing-compensations) before reversing it.
 - `ctx.secret(ref)` resolves a secret. `ctx.storage` provides access to application tables, subject to the cell's SQL restrictions.
 
 ## `@premierdev/client`
 
-Given a configured [signed client](/docs/calling-from-your-app), read the current execution with a fresh status call.
+Given a configured [signed client](/docs/calling-from-your-app/), read the current execution with a fresh status call.
 
 ```ts
 import type { ExecutionSnapshot } from "@premierdev/runtime";
@@ -101,13 +101,13 @@ const snapshot = await client.call<ExecutionSnapshot | null>(
 if (snapshot?.status === "FAILED") console.error(snapshot.error?.code);
 ```
 
-- `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBatchCalls?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call, pipe }`. Use [`pipe` for dependent calls in one batch](/docs/calling-from-your-app#client-details).
+- `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBatchCalls?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call, pipe }`. Use [`pipe` for dependent calls in one batch](/docs/calling-from-your-app/#client-details).
 - For WebSocket subscriptions, import `ActorSocketPool` from `@premierdev/client/channel`. For streaming procedures, import `createStreamClient` from `@premierdev/client/stream`.
 - `headers` is a record, or a function of `{ method: "POST", pathname, body }` that returns one, possibly as a promise. Use it to sign requests with `signRpcRequest` from `@premierdev/runtime/crypto`.
 - `call(method, args, options)`: `args` is an array with at most one element.
 - The client batches up to 100 calls and 1 MiB by default. Match `maxBatchCalls` and `maxBodyBytes` to the server's limits.
 - Retries are off by default. `retry: { maxAttempts: 3 }` allows up to three attempts on transient failures. Give each write a stable key and sign each HTTP attempt with a fresh nonce.
-- `PremierRpcError` carries `code`, `status`, `issues` and an optional `correlationId`. See [client errors](/docs/errors#the-client).
+- `PremierRpcError` carries `code`, `status`, `issues` and an optional `correlationId`. See [client errors](/docs/errors/#the-client).
 - `validateStandardSchema` and the type `StandardSchemaV1` are exported for the schema options.
 
 ### Cell methods
@@ -119,7 +119,7 @@ Pass each argument object as the only element of the array in `client.call(metho
 | `premier.start` | `{ executionId, workflow, input }` | Returns a snapshot after the first turn. `workflow` is the durable name, such as `"refund-agent"`. |
 | `premier.deliverEvent` | `{ executionId, eventName, payload }` | Delivers the event and drives the execution. A waiting run may finish or reach another wait. |
 | `premier.status` | `{ executionId }` | Reads the current snapshot or `null` for an unknown execution. Omit the key to avoid a cached answer. |
-| `premier.cancel` | `{ executionId, force? }` | Requests cancellation and drives the unwind. A `finally` block may still wait. See [cancellation](/docs/sagas#cancellation). |
+| `premier.cancel` | `{ executionId, force? }` | Requests cancellation and drives the unwind. A `finally` block may still wait. See [cancellation](/docs/sagas/#cancellation). |
 
 The following methods require `enableAdminMethods: true`. Restrict them with `authorize` because they can expose data or change other executions in the same cell.
 
@@ -128,7 +128,7 @@ The following methods require `enableAdminMethods: true`. Restrict them with `au
 | `premier.list` | `{ status?, limit?, cursor? }` | Returns up to 100 rows by default. Pass the last row's `executionId` as `cursor` for the next page. |
 | `premier.inspect` | `{ executionId }` | Reads execution details, including steps and compensations. |
 | `premier.prune` | `{ olderThanMs }` | Deletes eligible terminal executions older than an **epoch timestamp** in milliseconds. Returns `{ pruned }`. |
-| `premier.retryCompensations` | `{ executionId }` | Resets failed compensations and drives rollback. [Check the failure first](/docs/sagas#failure-during-a-rollback). |
+| `premier.retryCompensations` | `{ executionId }` | Resets failed compensations and drives rollback. [Check the failure first](/docs/sagas/#failure-during-a-rollback). |
 
 ### Optional Cap’n Web batches
 
@@ -140,7 +140,7 @@ The browser authenticates to your app. Authorize each operation and validate its
 
 ### Cloudflare
 
-The Worker verifies requests and routes them to a cell. The cell owns the database and runs the compiled workflows. Start with the [Worker and cell setup](/docs/deploy#2-the-worker-and-the-cell).
+The Worker verifies requests and routes them to a cell. The cell owns the database and runs the compiled workflows. Start with the [Worker and cell setup](/docs/deploy/#2-the-worker-and-the-cell).
 
 | Factory | Required options | Returns |
 | :--- | :--- | :--- |
@@ -148,7 +148,7 @@ The Worker verifies requests and routes them to a cell. The cell owns the databa
 | `createPremierCellClass(options)` | `workflows`, an array of compiled workflows | A Durable Object class with `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel` |
 | `createWorkerdStorageAdapter(storage)` | Durable Object storage | A `DoStorageAdapter`. The cell class creates one for you. |
 
-Set `rpcKeyRing` on **both** factories for [signed RPC](/docs/security#3-signed-rpc-requests). Without a key ring, RPC returns 401 by default. `dangerouslyAllowUnauthenticatedRpc` bypasses authentication only on the layer where you set it.
+Set `rpcKeyRing` on **both** factories for [signed RPC](/docs/security/#3-signed-rpc-requests). Without a key ring, RPC returns 401 by default. `dangerouslyAllowUnauthenticatedRpc` bypasses authentication only on the layer where you set it.
 
 | Configuration | Where to set it |
 | :--- | :--- |
@@ -156,7 +156,7 @@ Set `rpcKeyRing` on **both** factories for [signed RPC](/docs/security#3-signed-
 | Routing | The Worker takes `resolveCellKey`, `resolveJurisdiction` and `onRequest`. By default it uses the `x-premier-cell` header or `"default"`. Unhandled non-RPC paths return 404 unless you enable `allowUnauthenticatedPaths`. |
 | Access | The cell's `authorize({ cellId, method, keyId, request, args, executionId, workflow })` must return `true` to allow a call. The cell also takes `secretNames`, `secrets`, `rpcLimits`, `methods` and `enableAdminMethods`. |
 | Persistence | The cell takes `migrations`, `repositories`, `upgradeLenses`, `blobStore` or `r2Bucket`, `r2Prefix`, `spilloverThresholdBytes` and `maxSpilloverBytes`. `retentionMs` defaults to 30 days. Set it to `0` to disable automatic pruning. |
-| Operations | Configure `onLifecycleEvent`, `lifecycleEvents`, `onTimer`, `maxBudgetNanos` and `maxGenBudgetNanos` on the cell. See [production operations](/docs/production-operations). |
+| Operations | Configure `onLifecycleEvent`, `lifecycleEvents`, `onTimer`, `maxBudgetNanos` and `maxGenBudgetNanos` on the cell. See [production operations](/docs/production-operations/). |
 
 Import `PremierWorkerHandlerOptions` and `PremierCellClassOptions` from `@premierdev/runtime` for the full option types.
 
@@ -177,7 +177,7 @@ All signing and cryptographic helpers are re-exported from `@premierdev/runtime`
 | `verifyManifest` | `<T>(signed: SignedManifest, { publicKeys, expectedDomain? }): Promise<T>` (strict domain separation: throws `PREMIER_E_MANIFEST_DOMAIN_MISMATCH` if a signed domain has no `expectedDomain`, or `PREMIER_E_MANIFEST_DOMAIN` on mismatch) |
 | Types | `KeyRing`, `SealedRefAad`, `PqSignatureAlgorithm`, `SigningKeyPair`, `SignedManifest` |
 
-See [Secrets and security](/docs/security).
+See [Secrets and security](/docs/security/).
 
 ### `@premierdev/runtime/spillover`
 
@@ -193,7 +193,7 @@ Checkpoint spillover helpers (also re-exported from `@premierdev/runtime`):
 | `isSpilloverPointer` / `assertValidExecutionId` | Fast header check for Tag `40966` pointers; execution ID path-safety validator |
 | Constants & types | `SPILLOVER_TAG` (`40966`), `CheckpointBlobStore`, `R2BucketLike`, `SpilloverRef`, `SpilloverEncryptionContext` |
 
-With a blob store configured, the default spillover threshold is 512 KiB (`DEFAULT_SPILLOVER_THRESHOLD_BYTES`). The default raw size threshold and maximum spillover size are each 4 MiB (`DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES` and `DEFAULT_MAX_SPILLOVER_BYTES`). See [storage and retention](/docs/production-operations#r2-checkpoint-spillover).
+With a blob store configured, the default spillover threshold is 512 KiB (`DEFAULT_SPILLOVER_THRESHOLD_BYTES`). The default raw size threshold and maximum spillover size are each 4 MiB (`DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES` and `DEFAULT_MAX_SPILLOVER_BYTES`). See [storage and retention](/docs/production-operations/#r2-checkpoint-spillover).
 
 ### `@premierdev/runtime/otel`
 
@@ -207,7 +207,7 @@ OpenTelemetry observer and W3C Trace Context helpers (zero SDK dependency; struc
 | `createTraceContext` | `(parent?: TraceContext \| null): TraceContext` |
 | Types | `OtelLifecycleObserver`, `OtelTracerLike`, `OtelMeterLike`, `OtelSpanLike`, `OtelAttributes`, `TraceContext` |
 
-See [Production Operations](/docs/production-operations#1-observability--opentelemetry).
+See [Production Operations](/docs/production-operations/#1-observability--opentelemetry).
 
 ### Other runtime modules
 
@@ -215,14 +215,14 @@ Import these subpaths directly when your application needs the corresponding int
 
 | Import from | Selected exports |
 | :--- | :--- |
-| `@premierdev/runtime/repo` | `createPremierDrizzleAdapter`, `RepositoryRegistry` for [local data](/docs/workflows#local-data) |
+| `@premierdev/runtime/repo` | `createPremierDrizzleAdapter`, `RepositoryRegistry` for [local data](/docs/workflows/#local-data) |
 | `@premierdev/runtime/mcp` | `compileMcpCatalog`, `searchMcpCatalog`, `createPremierMcpHandler` |
 | `@premierdev/runtime/security` | `deriveTenantDoKey`, `authorizeMethodCall`, `verifyEdgeWebhook` |
 | `@premierdev/runtime/replay` | `ReplayRecorder`, `ReplayInterceptor`, `diffReplayTapes` for optional diagnostic recordings. Ordinary resumes use stored checkpoints. |
 | `@premierdev/runtime/dr` | `TenantKeyRegistry`, `verifyErasureCertificate`, `reconcilePostRestoreFromReplays` |
 | `@premierdev/runtime/metering` | `TenantMeteringEngine`, `computeTenantCogsNanos`, `serializeUsageDelta` |
 
-See also [WebSocket channels and streams](/docs/primitives#websocket-channels-and-streams).
+See also [WebSocket channels and streams](/docs/primitives/#websocket-channels-and-streams).
 
 ### Cron and rate limiting
 
@@ -232,7 +232,7 @@ See also [WebSocket channels and streams](/docs/primitives#websocket-channels-an
 | `nextCronFireUtcMs` | `(expr: string \| ParsedCron, fromUtcMs: number, timeZone = "UTC", dstPolicy: "advance" \| "skip" = "advance"): number` |
 | `evaluateGcra` | `({ tatMs, nowMs, emissionMs, burst, cost? }): { allowed, newTatMs, retryAfterMs }` |
 
-These functions perform the calculations. The runtime's `schedules` and `limiters` APIs store the state in the cell. See [Cron, rate limits, AI and the codec](/docs/primitives).
+These functions perform the calculations. The runtime's `schedules` and `limiters` APIs store the state in the cell. See [Cron, rate limits, AI and the codec](/docs/primitives/).
 
 ### The runtime itself
 
@@ -259,9 +259,9 @@ Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultip
 | :--- | :--- |
 | `RUNNING` | Check `waitKind` and `wakeAtMs`. A workflow waiting for an event or timer is still running. `Join` means the root is waiting on branches. |
 | `COMPLETED` | Read `result`. |
-| `FAILED` | Inspect `error.code` and `error.cause`. Check for [failed compensations](/docs/sagas#failure-during-a-rollback) before repeating a write. |
+| `FAILED` | Inspect `error.code` and `error.cause`. Check for [failed compensations](/docs/sagas/#failure-during-a-rollback) before repeating a write. |
 | `CANCELLED` | The execution ended after cancellation. |
-| `BLOCKED` | Check the [deployment compatibility](/docs/deploy#5-changing-a-workflow-while-executions-wait) of the registered workflow and the stored build. |
+| `BLOCKED` | Check the [deployment compatibility](/docs/deploy/#5-changing-a-workflow-while-executions-wait) of the registered workflow and the stored build. |
 
 ## `@premierdev/ai`
 
@@ -278,7 +278,7 @@ const risk = await durableGenerate<{ score: number }>(ctx, "risk", {
 
 `durableGenerate<T>(ctx, label, options?)` returns a `DurablePromise<T>`. Options include `prompt`, `model`, `schema`, `maxCostNanos` and `provider`. The provider can resolve to `T` or `{ output, costNanos }`. If it omits the cost, the runtime keeps the reservation against the budget.
 
-`provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. If you supply a Standard Schema, the runtime validates the result before storing it. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
+`provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. If you supply a Standard Schema, the runtime validates the result before storing it. See [AI calls](/docs/primitives/#ai-calls-durablegenerate).
 
 `@premierdev/ai/agent` exports `durableTool`, `executeDurableTool`, `signToolApprovalResponse` and `verifySignedToolApprovalResponse` for tool definitions and approvals.
 
@@ -292,15 +292,15 @@ const risk = await durableGenerate<{ score: number }>(ctx, "risk", {
 
 ## `@premierdev/testing`
 
-- [`createTestRuntime(options?)`](/docs/testing#createtestruntimeoptions) returns a promise for a runtime with a manual clock, crash hooks and eviction simulation.
-- [`verifyCrashSafety({ workflow, input, ...options })`](/docs/testing#verifycrashsafety) compares crash schedules with a baseline and returns `Promise<{ schedulesTested, goldenResult }>`. Set `crashPhases` to include committed mutations or compensations.
+- [`createTestRuntime(options?)`](/docs/testing/#createtestruntimeoptions) returns a promise for a runtime with a manual clock, crash hooks and eviction simulation.
+- [`verifyCrashSafety({ workflow, input, ...options })`](/docs/testing/#verifycrashsafety) compares crash schedules with a baseline and returns `Promise<{ schedulesTested, goldenResult }>`. Set `crashPhases` to include committed mutations or compensations.
 - `createMockCloudflareDoState(name = "default")`
 
-See [Testing](/docs/testing).
+See [Testing](/docs/testing/).
 
 ## `@premierdev/cli`
 
-Use the CLI installed in your project. For example, run `npx premier inspect src/refund.cell.ts` in the [starter](/docs/quickstart).
+Use the CLI installed in your project. For example, run `npx premier inspect src/refund.cell.ts` in the [starter](/docs/quickstart/).
 
 ```bash
 premier check <file>                     # report diagnostics
@@ -318,12 +318,12 @@ premier --version                        # also -v
 ```
 
 - `premier check` and `premier compile` accept multiple files. Add `--strict` to reject unknown or `any` types that prevent static checks. With an output file, `compile --sourcemap` writes a companion `.map`.
-- `premier inspect <file>` prints replay and bundle hashes and one line per checkpoint with its position, kind, label, resume position and live variables. See [an annotated example](/docs/workflows#the-shape-the-compiler-accepts).
+- `premier inspect <file>` prints replay and bundle hashes and one line per checkpoint with its position, kind, label, resume position and live variables. See [an annotated example](/docs/workflows/#the-shape-the-compiler-accepts).
 - `<file>` can be a `.ts`, `.js`, `.mjs` or `.jsx` file. The compiled module is always TypeScript.
 - For one file, compiler commands with `--json` return `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. A multi-file check returns an array. Positions are zero-based. For `inspect`, the variables each checkpoint keeps are in `data.functions[].checkpoints[].live_slots`.
 - `premier build` and `premier doctor` read `premier.config.ts` by default. Both accept `--config <path>` and `--cwd <directory>`. The scaffold's `dev` and `deploy` scripts call the Cloudflare CLI after a successful build.
-- `premier lock-diff <new> --diff <old>` compares contract snapshots. Add `--db` and `--security` for the [database and security checks](/docs/errors#contract-checks).
-- The 0.1.2 CLI adds `premier build --deployment-lock init`, `check` and `candidate` to create, verify or preview a deployment baseline. The 0.1.1 starter runs a plain build. See [deployment compatibility](/docs/deploy#4-run-and-deploy).
+- `premier lock-diff <new> --diff <old>` compares contract snapshots. Add `--db` and `--security` for the [database and security checks](/docs/errors/#contract-checks).
+- The 0.1.2 CLI adds `premier build --deployment-lock init`, `check` and `candidate` to create, verify or preview a deployment baseline. The 0.1.1 starter runs a plain build. See [deployment compatibility](/docs/deploy/#4-run-and-deploy).
 - `premier doctor --json` returns a `premier.doctor.v1` report with individual checks. `--live` also queries the probe endpoints configured by `PREMIER_DOCTOR_LIVE_URL` and optionally authenticated with `PREMIER_DOCTOR_TOKEN`. Adding `--probe-write` to `--live` writes and deletes a test record.
 - A successful command exits 0. Compiler diagnostics and usage errors typically exit 1 or 2. Build and doctor can also exit 3 for compatibility failures or 4 for security failures.
 
@@ -332,7 +332,7 @@ premier --version                        # also -v
 - `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope. `compileFile`'s `data` is a `CompileResult`. They throw when the compiler cannot be run, when it dies (a signal, an exit status other than 0, 1 or 2, or no result printed), or when it prints more than 64 MiB for one file. The message names the binary, its exit status and what to do.
 - `runCompiler(args, bin?)` runs the binary and returns `{ ok, exitCode, stdout, stderr }` with both streams captured. It throws in the same cases.
 - `checkDeploy(file, previous)` returns `{ compatible, changes }`.
-- `defineConfig(config)`, `loadPremierConfig(cwd, configPath?)`, `synthesizeProjectConfig(config)` and `writeSynthesizedConfig(projectRoot, config)` support [project builds](/docs/deploy). `runDoctor({ projectRoot, config })` runs the static checks.
+- `defineConfig(config)`, `loadPremierConfig(cwd, configPath?)`, `synthesizeProjectConfig(config)` and `writeSynthesizedConfig(projectRoot, config)` support [project builds](/docs/deploy/). `runDoctor({ projectRoot, config })` runs the static checks.
 - `generateLockfile`, `diffLockfiles`, `verifyLockfile` and `fixLockfile` expose the contract checks to build scripts.
 - `resolveCompilerBinary()` returns the path of the compiler binary. It looks at `PREMIER_COMPILE_BIN`, then the platform package `@premierdev/compiler-<os>-<cpu>`, then, inside a clone of the repository, cargo's build output.
 - `emitCloudflareConfig({ name, entrypoint?, compatibilityDate?, compatibilityFlags?, cells?, multiJurisdiction?, containers? })` returns the text of a `cloudflare.config.ts`.
@@ -343,4 +343,4 @@ premier --version                        # also -v
 
 ## `create-premier`
 
-`create-premier <directory>` writes a project into an empty directory. `scaffoldProject(directory, { projectName? })` does the same from code. See the [quickstart](/docs/quickstart).
+`create-premier <directory>` writes a project into an empty directory. `scaffoldProject(directory, { projectName? })` does the same from code. See the [quickstart](/docs/quickstart/).

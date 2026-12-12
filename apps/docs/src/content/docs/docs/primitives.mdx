@@ -143,7 +143,7 @@ The limits are the `PROFILES` constants in `packages/cde/src/index.ts`. Decoding
 
 Supported values: `null`, `undefined`, booleans, numbers, `bigint`, strings, `Uint8Array`, `Date`, `RegExp`, `URL`, `Error`, `Map`, `Set`, arrays and plain objects. Class instances, `ArrayBuffer` and typed arrays other than `Uint8Array` are refused. A `Secret` is always refused. So is an object with a key named `__proto__`, `constructor` or `prototype` (`PREMIER_E_CDE_FORBIDDEN_KEY`).
 
-An `Error` is the one value that does not come back as itself from a plain `decode`: it returns a `Tagged` object holding the error's fields. Pass `options.resolveError` to `decode` to build an `Error` from them, which is what the runtime does. Subclasses are not kept either way: see [Errors](/docs/workflows#errors).
+An `Error` is the one value that does not come back as itself from a plain `decode`: it returns a `Tagged` object holding the error's fields. Pass `options.resolveError` to `decode` to build an `Error` from them, which is what the runtime does. Subclasses are not kept either way: see [Errors](/docs/workflows/#errors).
 
 Keep checkpointed values within the 1.5 MB `STORAGE_LOCAL` cap; store large blobs in external object storage and keep only references in workflow variables.
 

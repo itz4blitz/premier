@@ -82,7 +82,7 @@ const headers = await signRpcRequest({
 });
 ```
 
-It returns the headers `x-premier-kid`, `x-premier-cell`, `x-premier-ts`, `x-premier-nonce` and `x-premier-sig`. The signature is HMAC-SHA256 over the method, path, cell id, timestamp, nonce and a hash of the body. `@premierdev/client` calls it for you through its `headers` option. See [Calling from your app](/docs/calling-from-your-app).
+It returns the headers `x-premier-kid`, `x-premier-cell`, `x-premier-ts`, `x-premier-nonce` and `x-premier-sig`. The signature is HMAC-SHA256 over the method, path, cell id, timestamp, nonce and a hash of the body. `@premierdev/client` calls it for you through its `headers` option. See [Calling from your app](/docs/calling-from-your-app/).
 
 The cell checks, in this order of failure codes, all with status 401:
 
@@ -100,7 +100,7 @@ What this is and is not:
 - **Authentication vs. authorization.** The HMAC proves the caller holds a key in `rpcKeyRing`; it does not identify an end user. For per-tenant, per-workflow, or per-method access control (such as gating `enableAdminMethods: true`), pass `authorize` to `createPremierCellClass`. It receives `{ cellId, method, keyId, request, args, executionId, workflow }` and runs per call after signature verification and before execution or idempotency replay. Returning anything other than `true` (or throwing) refuses the call with `PREMIER_E_FORBIDDEN` (HTTP 403 when every call in a batch is refused).
 - **Content-Type and response hardening.** Both `createPremierWorkerHandler` and `createPremierCellClass` enforce `Content-Type: application/json` or `application/premier-cde` on RPC requests (refusing anything else, such as a cross-site `text/plain` form POST, with HTTP 415 `PREMIER_E_RPC_CONTENT_TYPE`) and set `cache-control: no-store` and `x-content-type-options: nosniff` on RPC responses.
 - The signature does not name the cell class or the environment. Give each cell class and each environment its own key: a request signed for one is accepted by any other that shares the key and the cell name.
-- Pass the same `rpcKeyRing` to `createPremierWorkerHandler`. By default the Worker fails closed: unsigned RPC requests return 401 and non-RPC paths return 404 (unless `onRequest` or `allowUnauthenticatedPaths: true` is set) before any Durable Object is reached. See [Deploy](/docs/deploy#2-the-worker-and-the-cell).
+- Pass the same `rpcKeyRing` to `createPremierWorkerHandler`. By default the Worker fails closed: unsigned RPC requests return 401 and non-RPC paths return 404 (unless `onRequest` or `allowUnauthenticatedPaths: true` is set) before any Durable Object is reached. See [Deploy](/docs/deploy/#2-the-worker-and-the-cell).
 - A request body over `maxRpcBodyBytes` (default 1 MiB) is refused with status 413 and `PREMIER_E_RPC_BODY_TOO_LARGE` before it is read in full.
 - `dangerouslyAllowUnauthenticatedRpc: true` turns the check off. Use it only when your own Worker authenticates every request before forwarding it, or in local experiments.
 - The low-level check is exported as `verifyRpcRequest({ headers, method, pathname, body, cellId, keyRing, nowMs, windowMs?, checkAndRecordNonce })` from `@premierdev/runtime/crypto`. It resolves to `{ ok: true, kid }` or `{ ok: false, code, message }` and does not throw for a bad request. `body` is a string, bytes, or a function that returns the bytes; the function is called only after the headers have passed, so a request that fails them is refused unread.

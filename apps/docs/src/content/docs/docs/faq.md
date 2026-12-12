@@ -17,7 +17,7 @@ Use packages supported by the host. A Node-only dependency that works in a local
 
 ## 4. How is this different from a replay-based engine?
 
-Premier compiles supported workflows into a `switch ($f.$pc)` state machine. It restores the saved frame and jumps directly to the stored program counter. The time to read and decode that frame depends on the live data. See [Why Premier?](/docs/why-premier) and [Benchmarks](/docs/benchmarks).
+Premier compiles supported workflows into a `switch ($f.$pc)` state machine. It restores the saved frame and jumps directly to the stored program counter. The time to read and decode that frame depends on the live data. See [Why Premier?](/docs/why-premier/) and [Benchmarks](/docs/benchmarks/).
 
 ## 5. What happens to waiting executions when I deploy new code?
 
@@ -27,7 +27,7 @@ Without a compatible plan or supported upgrade, a run can become `BLOCKED`. Keep
 
 ## 6. How are secrets kept out of SQLite?
 
-`ctx.secret("NAME")` returns a reference containing the secret name. Resolve it with `secret(ref)` inside a step or compensation. The compiler checks known secret values across waits and the checkpoint codec rejects wrapped secrets. Once you expose a string to a provider, keep it out of logs and return values. See [Secrets and security](/docs/security).
+`ctx.secret("NAME")` returns a reference containing the secret name. Resolve it with `secret(ref)` inside a step or compensation. The compiler checks known secret values across waits and the checkpoint codec rejects wrapped secrets. Once you expose a string to a provider, keep it out of logs and return values. See [Secrets and security](/docs/security/).
 
 ## 7. Does Premier call AI models directly?
 
@@ -43,7 +43,7 @@ No. Cells are isolated single-writer SQLite databases. For cross-tenant analytic
 
 ## 10. Am I locked into Cloudflare?
 
-The runtime uses `DoStorageAdapter` for SQLite, key-value storage and a single alarm. The supported deployment path targets Cloudflare Durable Objects. The Node adapter is for testing. Another production host needs its own adapter, single-writer routing, wake-ups and recovery testing. See [Where does it run?](/docs/where-it-runs).
+The runtime uses `DoStorageAdapter` for SQLite, key-value storage and a single alarm. The supported deployment path targets Cloudflare Durable Objects. The Node adapter is for testing. Another production host needs its own adapter, single-writer routing, wake-ups and recovery testing. See [Where does it run?](/docs/where-it-runs/).
 
 ## 11. Can a payment or email happen twice?
 

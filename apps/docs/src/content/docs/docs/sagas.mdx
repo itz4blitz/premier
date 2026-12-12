@@ -122,4 +122,4 @@ A cancellation requested while the workflow is waiting takes effect on its next 
 
 The replay hash includes compensation registrations and the types the compiler can establish for stored arguments and captures. Retain the old workflow and its adapters for pending executions. Without a compatible plan or a safe migration, an execution is `BLOCKED`.
 
-The body of a compensation is not part of the hash. If you edit only the body, an execution that is waiting or in the middle of a rollback is not blocked: it runs the new body against the results the old build stored. See [Deploy](/docs/deploy).
+The body of a compensation is not part of the hash. If you edit only the body, an execution that is waiting or in the middle of a rollback is not blocked: it runs the new body against the results the old build stored. See [Deploy](/docs/deploy/).

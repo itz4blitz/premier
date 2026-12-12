@@ -99,7 +99,7 @@ For the first deploy, prepare a separate file outside the repository with the sa
 
 ## 4. Run and deploy
 
-Run the local server first and test a [signed request](/docs/calling-from-your-app). For a **new app generated with 0.1.2**, sign in and create its first deployment.
+Run the local server first and test a [signed request](/docs/calling-from-your-app/). For a **new app generated with 0.1.2**, sign in and create its first deployment.
 
 ```bash title="terminal"
 npm run dev
@@ -163,7 +163,7 @@ export const RefundCell = createPremierCellClass({
 });
 ```
 
-Make sure the retained files are in your deployment checkout. The starter ignores generated files, so restore them from the release artifact or explicitly include the archived paths in version control. If both versions have the same replay hash, registering both selects the latest implementation for that hash. Drain old runs before a provider change that cannot safely handle the old receipts. Drop a distinct old plan only after all its executions finish. See [Production Operations](/docs/production-operations#4-zero-downtime-deploys--versioning) for the full rollout checklist.
+Make sure the retained files are in your deployment checkout. The starter ignores generated files, so restore them from the release artifact or explicitly include the archived paths in version control. If both versions have the same replay hash, registering both selects the latest implementation for that hash. Drain old runs before a provider change that cannot safely handle the old receipts. Drop a distinct old plan only after all its executions finish. See [Production Operations](/docs/production-operations/#4-zero-downtime-deploys--versioning) for the full rollout checklist.
 
 ### Check the contract before deploying
 

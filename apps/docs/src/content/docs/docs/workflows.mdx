@@ -32,9 +32,9 @@ export const approval = premier.durable(
 );
 ```
 
-Here `"approval"` is the name passed to `premier.start`. The checkpoint label is `"review"`. To wake it, [deliver an event](/docs/calling-from-your-app) with `eventName: "manager-approval"` to the same execution. The stored `requestedAt` survives even if the cell restarts before approval.
+Here `"approval"` is the name passed to `premier.start`. The checkpoint label is `"review"`. To wake it, [deliver an event](/docs/calling-from-your-app/) with `eventName: "manager-approval"` to the same execution. The stored `requestedAt` survives even if the cell restarts before approval.
 
-In a project with the [Premier CLI](/docs/api-reference#premierdevcli) installed, inspect the checkpoints before you run anything.
+In a project with the [Premier CLI](/docs/api-reference/#premierdevcli) installed, inspect the checkpoints before you run anything.
 
 ```bash
 npx premier check src/approval.cell.ts
@@ -49,7 +49,7 @@ checkpoints  2
   1  WaitEvent  "review"  resumes at 2, keeps input, requestedAt
 ```
 
-To serve this workflow, [compile it and register the generated export](/docs/deploy#2-the-worker-and-the-cell) with the cell.
+To serve this workflow, [compile it and register the generated export](/docs/deploy/#2-the-worker-and-the-cell) with the cell.
 
 ### Declaration rules
 
@@ -89,7 +89,7 @@ export const billingCycle = premier.durable(
 );
 ```
 
-A committed charge and an invoice insert are two separate operations. If the insert fails and a charge must be reversed, give the charge step a [compensation](/docs/sagas).
+A committed charge and an invoice insert are two separate operations. If the insert fails and a charge must be reversed, give the charge step a [compensation](/docs/sagas/).
 
 ### Compiler output
 
@@ -109,14 +109,14 @@ Relative imports, including dynamic imports with a static template or concatenat
 | `await ctx.waitEvent<T>(label, eventName, { timeout? })` | Waits for an event delivered with `premier.deliverEvent`. Its payload is the result. |
 | `await ctx.now()` | The current time in milliseconds, recorded once. |
 | `ctx.random()`, `ctx.uuid()` | A number in `[0, 1)` and a UUID, from a stored sequence, so a re-run gets the same values. Not awaited. |
-| `ctx.secret(name)` | A `SecretRef`. See [Secrets and security](/docs/security). Not awaited. |
+| `ctx.secret(name)` | A `SecretRef`. See [Secrets and security](/docs/security/). Not awaited. |
 | `await ctx.all(ops)`, `await ctx.allSettled(ops)` | Wait for a group. Choose whether to propagate a failure or collect each outcome. |
 | `await ctx.race(ops)`, `await ctx.any(ops)` | Take the first settlement or the first success, respectively. |
 | `await ctx.map(items, fn, options?)` | Run a bounded number of branches at once. |
 | `await ctx.retry(policy, fn)` | Run a new branch per attempt, with durable backoff. See [Fan-out](#fan-out). |
-| `ctx.onRollback(label, fn, args?)` | Registers a compensation that is not tied to a step. See [Undo and rollback](/docs/sagas). Not awaited. |
+| `ctx.onRollback(label, fn, args?)` | Registers a compensation that is not tied to a step. See [Undo and rollback](/docs/sagas/). Not awaited. |
 | `return ctx.continueAsNew(nextInput)` | Ends this run and starts the workflow again with a new input and an empty frame. |
-| `await durableGenerate(ctx, label, options)` | A model call with a cost ledger, from `@premierdev/ai`. See [AI calls](/docs/primitives#ai-calls-durablegenerate). |
+| `await durableGenerate(ctx, label, options)` | A model call with a cost ledger, from `@premierdev/ai`. See [AI calls](/docs/primitives/#ai-calls-durablegenerate). |
 
 The compiler reports `PREMIER_E101` for an unknown operation or a raw promise awaited in the workflow body. Put external I/O inside a step.
 
@@ -150,9 +150,9 @@ The imported `payments` adapter sends a unique merchant reference with the charg
 
 How a step ends:
 
-- **It returns.** The result is stored, in the same transaction as its compensation. The result must be a value the codec can store. If it is not, the step fails once with a `CdeError` and is not run again, because its function already ran. Its compensation is still registered, with no result to give it: see [Undo and rollback](/docs/sagas#writing-compensations).
+- **It returns.** The result is stored, in the same transaction as its compensation. The result must be a value the codec can store. If it is not, the step fails once with a `CdeError` and is not run again, because its function already ran. Its compensation is still registered, with no result to give it: see [Undo and rollback](/docs/sagas/#writing-compensations).
 - **It throws on its last attempt.** The error is stored and the step is final: when the workflow reaches it again it gets the same error and the function does not run.
-- **The process dies before the result commits.** The provider may already have accepted the request. A repeat attempt receives the same key. [Inject a crash after the provider returns](/docs/testing#crash-points) to check your adapter.
+- **The process dies before the result commits.** The provider may already have accepted the request. A repeat attempt receives the same key. [Inject a crash after the provider returns](/docs/testing/#crash-points) to check your adapter.
 
 Return new values from a step and assign them in the workflow. The compiler reports `PREMIER_E231` when a step assigns to or mutates a workflow variable. The runtime also checks for changes to the workflow frame and fails the step with `PREMIER_E221` if it detects one.
 
@@ -160,7 +160,7 @@ Return new values from a step and assign them in the workflow. The compiler repo
 
 Use `ctx.mutate` for a synchronous local write. Premier commits the write and a recoverable result together, so a crash before the next checkpoint does not repeat the write. A thrown error rolls back the transaction. Keep external requests out of the callback. For a local write and a later notification, a configured outbox lets the same transaction enqueue work for a dispatcher.
 
-If the cell uses application migrations or repositories, put SQL in a repository. Define the schema with `premier.migrations.define` and the methods with `premier.repo(name, { queries, mutations })`. Register `migrations` and `repositories` on the cell and in [tests](/docs/testing#createtestruntimeoptions).
+If the cell uses application migrations or repositories, put SQL in a repository. Define the schema with `premier.migrations.define` and the methods with `premier.repo(name, { queries, mutations })`. Register `migrations` and `repositories` on the cell and in [tests](/docs/testing/#createtestruntimeoptions).
 
 Given a registered `orders` repository with synchronous `getById`, `markShipped` and `log` methods, the workflow can keep the original read across a wait and check the current value after the writes.
 
@@ -177,7 +177,7 @@ const after = await ctx.queryLive(orders.queries.getById, input.id);
 return { before: before?.status, after: after?.status };
 ```
 
-`query` records the value at the checkpoint. Choose `queryLive` for a fresh read, for example when polling. If the second mutation throws, neither mutation commits. See [repository diagnostics](/docs/errors#repositories-and-migrations) for SQL and tenant checks.
+`query` records the value at the checkpoint. Choose `queryLive` for a fresh read, for example when polling. If the second mutation throws, neither mutation commits. See [repository diagnostics](/docs/errors/#repositories-and-migrations) for SQL and tenant checks.
 
 ## Errors
 
@@ -201,13 +201,13 @@ try {
 
 `premier.error(name, code = name)` returns an `Error` subclass with that `code`. A stored error with a registered code is rebuilt as an instance of it.
 
-An error that leaves the workflow starts the rollback and the execution ends `FAILED`. See [Undo and rollback](/docs/sagas).
+An error that leaves the workflow starts the rollback and the execution ends `FAILED`. See [Undo and rollback](/docs/sagas/).
 
 ## Waiting
 
 `ctx.sleep` and `ctx.waitEvent` park the caller until the timer fires, the event arrives or the wait times out. Other branches can keep running.
 
-An event delivered before its wait can be consumed when the workflow reaches it. Repeating the same delivery with a new RPC key can queue another event. Give each logical delivery a [stable key](/docs/calling-from-your-app#idempotency-keys).
+An event delivered before its wait can be consumed when the workflow reaches it. Repeating the same delivery with a new RPC key can queue another event. Give each logical delivery a [stable key](/docs/calling-from-your-app/#idempotency-keys).
 
 A timeout throws `PREMIER_E_WAIT_TIMEOUT`. In the approval example, an uncaught timeout fails the workflow. To make expiry an ordinary outcome, handle only that code and rethrow anything else.
 
@@ -225,7 +225,7 @@ try {
 }
 ```
 
-Returning `"expired"` completes the workflow. If expiry should release an earlier hold through rollback, let the timeout escape instead. [Test the deadline without waiting seven days](/docs/testing#a-test-with-a-wait-and-a-cold-start).
+Returning `"expired"` completes the workflow. If expiry should release an earlier hold through rollback, let the timeout escape instead. [Test the deadline without waiting seven days](/docs/testing/#a-test-with-a-wait-and-a-cold-start).
 
 ## Fan-out
 
@@ -252,7 +252,7 @@ const quote = await ctx.any([
 ]);
 ```
 
-The runtime stores each branch's sleep, event wait or step backoff. On restart it reuses completed results and resumes pending work. A winning `race` or `any` cancels the other branches. A losing wait leaves its event available. In-flight calls can still finish after cancellation, so attach [compensations](/docs/sagas) to effects that need undoing.
+The runtime stores each branch's sleep, event wait or step backoff. On restart it reuses completed results and resumes pending work. A winning `race` or `any` cancels the other branches. A losing wait leaves its event available. In-flight calls can still finish after cancellation, so attach [compensations](/docs/sagas/) to effects that need undoing.
 
 **Bound concurrency with `ctx.map`.** The default is four active branches. The default `onError: "fail-fast"` stops scheduling work on failure. Use `"collect"` for a settled result per item.
 
@@ -309,7 +309,7 @@ The compiler checks workflow code and can follow imported types across local mod
 - **`PREMIER_E202`**: the workflow captures a mutable module-level binding, or mutates a module-level `const`.
 - **`PREMIER_E301`**: a secret value is held across a wait.
 
-See [Error codes](/docs/errors) for diagnostic details and suggested fixes.
+See [Error codes](/docs/errors/) for diagnostic details and suggested fixes.
 
 ## When a turn itself fails
 
