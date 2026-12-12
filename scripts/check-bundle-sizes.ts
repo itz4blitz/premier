@@ -56,7 +56,8 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/dr", dir: "runtime", entry: "src/dr.ts", platform: "browser", maxGzipBytes: 16_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   { name: "@premierdev/runtime/security", dir: "runtime", entry: "src/security.ts", platform: "browser", maxGzipBytes: 14_000, forbid: NO_EVAL },
   { name: "@premierdev/runtime/metering", dir: "runtime", entry: "src/metering.ts", platform: "browser", maxGzipBytes: 10_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 96_000, forbid: ["PRAGMA user_version"] },
+  // 0.1.3 includes the stack interpreter, branch cleanup and per-branch step accounting (96,074 B).
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 97_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "@premierdev/vite/app", dir: "vite", entry: "src/app.ts", platform: "node", maxGzipBytes: 8_000, forbid: NO_EVAL },

@@ -170,3 +170,43 @@ test("parallel durable calls independently resume their own checkpoint and excep
   assert.deepEqual(await run.result(), [1, "branch"]);
   assert.deepEqual(events.sort(), ["-1","-2","1","2"]);
 });
+
+test("a branch resume charges each operation once and stops before a step over the execution limit", async t => {
+  const seen: number[] = [];
+  const { Flow } = await load(`
+    const child = premier.durable.fn("child", async ctx => {
+      await ctx.sleep("pause", "1s");
+      await ctx.step("allowed", () => effect(1));
+      await ctx.step("over", () => effect(2));
+    });
+    export const Flow = premier.durable({name:"bound"}, async ctx => {
+      try { await ctx.all([child(ctx)]); } catch (e) { return e.code; }
+    });`, { effect: (n: number) => seen.push(n) });
+  const rt = await createTestRuntime({maxExecutionSteps: 3});
+  t.after(() => rt.close());
+  const run = await rt.start(Flow, null);
+  await rt.simulateEviction(run);
+  await rt.clock.advance("1s");
+  assert.equal(await run.result(), "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS");
+  assert.deepEqual(seen, [1]);
+});
+
+test("a pending return from a parallel helper passes through both enclosing finally blocks", async t => {
+  const seen: string[] = [];
+  const { Flow } = await load(`
+    const child = premier.durable.fn("child", async ctx => {
+      try {
+        try { await ctx.sleep("pause", "1s"); return 3; }
+        finally { await ctx.step("inside", () => note("inside")); }
+      } finally { await ctx.step("outside", () => note("outside")); }
+    });
+    export const Flow = premier.durable({name:"nested-finally"}, async ctx => await ctx.all([child(ctx)]));`,
+    { note: (s: string) => seen.push(s) });
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const run = await rt.start(Flow, null);
+  await rt.simulateEviction(run);
+  await rt.clock.advance("1s");
+  assert.deepEqual(await run.result(), [3]);
+  assert.deepEqual(seen, ["inside", "outside"]);
+});

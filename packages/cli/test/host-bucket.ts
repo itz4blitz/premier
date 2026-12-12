@@ -38,7 +38,11 @@ export async function testBucket(file: string) {
       if (name.endsWith("/leader.json")) {
         const owner = JSON.parse(data.toString("utf8"));
         if (!expected && !absent) return finish(409);
-        stats.owners.set(owner.node, owner.epoch);
+        // A graceful release can write the outgoing epoch with no active
+        // node. Keep that object in the store, but only count named owners.
+        if (typeof owner.node === "string" && owner.node.length > 0) {
+          stats.owners.set(owner.node, owner.epoch);
+        }
       }
       const tag = '"' + createHash("sha256").update(data).digest("hex") + '"';
       db.prepare("INSERT OR REPLACE INTO objects VALUES(?,?,?,?)").run(name, data, tag, new Date().toISOString());

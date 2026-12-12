@@ -5109,34 +5109,12 @@ export class PremierCellRuntime {
         // ADR-0015 §2.4: Per-execution total steps & consecutive identical step-label spin-loop circuit breakers.
         // Skip re-counting when re-entering an already-running step on retry backoff or a parked combinator join!
         const isRetryReentry = fib.wait_kind === "Retry" || fib.wait_kind === "Join";
-        if (!isRetryReentry && op.kind !== "now" && op.kind !== "continueAsNew") {
-          const curTotal = Number(exec.total_steps ?? 0) + 1;
-          if (curTotal > this.maxExecutionSteps) {
-            const breakerErr = coded(
-              "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS",
-              `execution "${executionId}" exceeded maxExecutionSteps (${this.maxExecutionSteps})`,
-            );
-            this.#emit("dead_letter", executionId, { reason: "circuit_breaker_max_steps", code: breakerErr.code, error: { name: breakerErr.name, message: breakerErr.message, code: breakerErr.code } });
-            await this.#unwind(executionId, wf, frame, { t: 2, error: breakerErr });
+        if (!isRetryReentry) {
+          const error = this.#chargeStep(executionId, exec, op);
+          if (error) {
+            await this.#unwind(executionId, wf, frame, { t: 2, error });
             continue;
           }
-          const rawLabel = (op.payload as { label?: unknown } | null)?.label;
-          const labelKey = typeof rawLabel === "string" && rawLabel.length > 0 ? `${op.kind}:${rawLabel}` : null;
-          const prevLabel = exec.last_step_label != null ? String(exec.last_step_label) : null;
-          const nextConsecutive = labelKey !== null && labelKey === prevLabel ? Number(exec.consecutive_same_label ?? 0) + 1 : labelKey !== null ? 1 : 0;
-          if (labelKey !== null && nextConsecutive > this.maxConsecutiveSameLabel) {
-            const spinErr = coded(
-              "PREMIER_E_CIRCUIT_BREAKER_SPIN_LOOP",
-              `execution "${executionId}" executed "${rawLabel}" ${nextConsecutive} times consecutively (limit ${this.maxConsecutiveSameLabel})`,
-            );
-            this.#emit("dead_letter", executionId, { reason: "circuit_breaker_spin_loop", code: spinErr.code, error: { name: spinErr.name, message: spinErr.message, code: spinErr.code } });
-            await this.#unwind(executionId, wf, frame, { t: 2, error: spinErr });
-            continue;
-          }
-          this.storage.run(
-            `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ?, bill_steps_delta = bill_steps_delta + 1 WHERE execution_id = ?`,
-            [curTotal, labelKey, nextConsecutive, executionId],
-          );
         }
         let suspendResult: OpResult;
         try {
@@ -5748,6 +5726,37 @@ export class PremierCellRuntime {
     return bytes;
   }
 
+  #chargeStep(executionId: string, exec: Record<string, unknown>, op: DurableOp): Error | undefined {
+    if (op.kind === "now" || op.kind === "continueAsNew") return;
+    const trip = (reason: "circuit_breaker_max_steps" | "circuit_breaker_spin_loop", code: string, message: string) => {
+      const error = coded(code, message);
+      const { name } = error;
+      this.#emit("dead_letter", executionId, { reason, code, error: { name, message, code } });
+      return error;
+    };
+    const curTotal = Number(exec.total_steps ?? 0) + 1;
+    if (curTotal > this.maxExecutionSteps) {
+      return trip(
+        "circuit_breaker_max_steps", "PREMIER_E_CIRCUIT_BREAKER_MAX_STEPS",
+        `execution "${executionId}" exceeded maxExecutionSteps (${this.maxExecutionSteps})`,
+      );
+    }
+    const rawLabel = (op.payload as { label?: unknown } | null)?.label;
+    const labelKey = typeof rawLabel === "string" && rawLabel.length > 0 ? `${op.kind}:${rawLabel}` : null;
+    const prevLabel = exec.last_step_label != null ? String(exec.last_step_label) : null;
+    const nextConsecutive = labelKey !== null && labelKey === prevLabel ? Number(exec.consecutive_same_label ?? 0) + 1 : labelKey !== null ? 1 : 0;
+    if (labelKey !== null && nextConsecutive > this.maxConsecutiveSameLabel) {
+      return trip(
+        "circuit_breaker_spin_loop", "PREMIER_E_CIRCUIT_BREAKER_SPIN_LOOP",
+        `execution "${executionId}" executed "${rawLabel}" ${nextConsecutive} times consecutively (limit ${this.maxConsecutiveSameLabel})`,
+      );
+    }
+    this.storage.run(
+      `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ?, bill_steps_delta = bill_steps_delta + 1 WHERE execution_id = ?`,
+      [curTotal, labelKey, nextConsecutive, executionId],
+    );
+  }
+
   // Cancel leaves before their callers. Cleanup can itself park. A second
   // cancellation must not restart a finally block that already ran.
   async #drainCalls(id: string, root: CompiledWorkflow, gen: number, prefix: string): Promise<OpResult | undefined> {
@@ -5771,12 +5780,12 @@ export class PremierCellRuntime {
     payload: { label: string; args: unknown[] }, signal?: AbortSignal, keys?: string[],
   ): Promise<OpResult> {
     const fn = root.functions?.find(f => f.name === payload.label);
-    if (!fn) throw new PremierUncompiledFrameError("Unknown branch function");
+    if (!fn) throw new PremierUncompiledFrameError("Unknown durable function");
     if (parent && fiber.split(".call.").length + (callers(parent)?.length ?? 0) >= 64) {
       return { parked: false, threw: true, error: coded("PREMIER_E_STACK_DEPTH", "Durable call stack exceeds 64 frames") };
     }
     const path = parent ? `${fiber}.call.g${gen}-p${parent.$pc}-l${parent.$loop}` : fiber;
-    const row = this.storage.get("SELECT status, slots_cde, wait_kind FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?", [id, path]);
+    const row = this.storage.get("SELECT status, slots_cde, wait_kind, pc, loop_iter FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?", [id, path]);
     const cancelled = { parked: false, threw: true, error: new Error("Cancelled") };
     // On a failed join the original rejection remains authoritative while a
     // sibling's cleanup sleeps, even when that sibling has a lower index.
@@ -5839,7 +5848,22 @@ export class PremierCellRuntime {
         const at = `${path}.p${frame.$pc}-l${frame.$loop}`;
         let result: OpResult;
         try {
-          result = await this.#handleSuspendOp(id, root, frame, outcome.op as DurableOp, gen, at, signal, keys);
+          // The resume PC and monotone loop identify one logical suspension.
+          // Debit it before dispatch, atomically with its reentry marker.
+          const op = outcome.op as DurableOp;
+          const error = tick === 0 && row?.pc === frame.$pc && row.loop_iter === frame.$loop
+            ? undefined : this.storage.transactionSync(() => {
+              const limits = this.storage.get(
+                "SELECT total_steps, last_step_label, consecutive_same_label FROM _premier_executions WHERE execution_id = ?", [id]);
+              if (!limits) return cancelled.error;
+              const error = this.#chargeStep(id, limits, op);
+              if (!error) this.storage.run(
+                "UPDATE _premier_fibers SET pc=?,loop_iter=? WHERE execution_id=? AND fiber_id=?",
+                [frame.$pc, frame.$loop, id, path]);
+              return error;
+            });
+          result = error ? { parked: false, threw: true, error }
+            : await this.#handleSuspendOp(id, root, frame, op, gen, at, signal, keys);
         } finally {
           const shadow = this.#stepShadows.get(frame);
           if (shadow) {
@@ -5913,6 +5937,11 @@ export class PremierCellRuntime {
   ): Promise<OpResult> {
     const kind = op.kind;
     const payload = op.payload as Record<string, unknown>;
+    const finishSiblings = async (prefix: string) => {
+      const pending = await this.#drainCalls(executionId, wf, activeGen, prefix + ".");
+      return pending && fiberId === "root"
+        ? this.#parkRootJoin(executionId, kind, pending.wakeAtMs ?? null, activeGen) : pending;
+    };
     if (kind === "call") return this.#callBranch(executionId, wf, frame, activeGen, fiberId,
       payload as { label: string; args: unknown[] }, branchAbortSignal, branchComps);
     if (kind === "now") return { parked: false, value: this.clock.now() };
@@ -7159,10 +7188,8 @@ export class PremierCellRuntime {
       if (!isSettled) {
         const firstFailure = settled.find((r) => r.threw);
         if (firstFailure) {
-          if (wf.functions) {
-            const cleanup = await this.#drainCalls(executionId, wf, activeGen, joinPrefix + ".");
-            if (cleanup) return fiberId === "root" ? this.#parkRootJoin(executionId, kind, cleanup.wakeAtMs ?? null, activeGen) : cleanup;
-          }
+          const cleanup = wf.functions && await finishSiblings(joinPrefix);
+          if (cleanup) return cleanup;
           if (fiberId === "root") {
             // P0: release child WaitEvent events and delete child fibers atomically inside #unwind's transaction.
             return { ...firstFailure, releaseChildEventsOnUnwind: true };
@@ -7227,11 +7254,8 @@ export class PremierCellRuntime {
       // A loser that completed anyway did work nobody wants: its compensations run now, not at some later rollback.
       // One that fails is noted on the race's own row, so the race throws for it after a crash as well.
       const settleLosers = async (value: unknown, winnerErr?: unknown): Promise<OpResult> => {
-        if (wf.functions) {
-          const cleanup = await this.#drainCalls(executionId, wf, activeGen, racePrefix + ".");
-          if (cleanup) return fiberId === "root"
-            ? this.#parkRootJoin(executionId, kind, cleanup.wakeAtMs ?? null, activeGen) : cleanup;
-        }
+        const cleanup = wf.functions && await finishSiblings(racePrefix);
+        if (cleanup) return cleanup;
         await this.#runCompensations(executionId, wf, `status = 'LOSER' AND fiber_id LIKE ?`, [`${racePrefix}.%`], new Set(), raceWhere);
         if (winnerErr !== undefined) return { parked: false, threw: true, error: winnerErr };
         const failed = this.storage.get(`SELECT error_cde FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`, raceWhere)?.error_cde;
@@ -7634,10 +7658,8 @@ export class PremierCellRuntime {
 
       const mapErr = firstErr as OpResult | null;
       if (mapErr) {
-        if (wf.functions) {
-          const cleanup = await this.#drainCalls(executionId, wf, activeGen, mapPrefix + ".");
-          if (cleanup) return fiberId === "root" ? this.#parkRootJoin(executionId, kind, cleanup.wakeAtMs ?? null, activeGen) : cleanup;
-        }
+        const cleanup = wf.functions && await finishSiblings(mapPrefix);
+        if (cleanup) return cleanup;
         if (fiberId === "root") {
           return { ...mapErr, releaseChildEventsOnUnwind: true };
         }
