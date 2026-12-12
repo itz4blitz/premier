@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { emitCloudflareConfig, platformPackages, resolveCompilerBinary, resolveLspBinary } from "../src/index.ts";
-import { TARGETS, binaryName, lspBinaryName, platformPackageFiles } from "../../compiler-binaries/generate.ts";
+import { PACKAGE_TARGETS, TARGETS, binaryName, lspBinaryName, platformPackageFiles } from "../../compiler-binaries/generate.ts";
 
 const PKG = path.resolve(import.meta.dirname, "..");
 // Resolved once and handed to every child, so none of them has to ask cargo where the binary is.
@@ -217,7 +217,7 @@ test("PREMIER_COMPILE_BIN is looked at first", () => {
   }
 });
 
-test("PREMIER_LSP_BIN is looked at first, and Windows on ARM falls back to the x64 package", () => {
+test("PREMIER_LSP_BIN is looked at first", () => {
   const fake = path.join(TMP, "my-lsp");
   fs.writeFileSync(fake, "");
   const before = process.env.PREMIER_LSP_BIN;
@@ -228,7 +228,45 @@ test("PREMIER_LSP_BIN is looked at first, and Windows on ARM falls back to the x
     if (before === undefined) delete process.env.PREMIER_LSP_BIN;
     else process.env.PREMIER_LSP_BIN = before;
   }
-  assert.deepEqual(platformPackages("win32", "arm64"), ["@premierdev/compiler-win32-arm64", "@premierdev/compiler-win32-x64"]);
+});
+
+test("Windows ARM64 resolves both native tools from the shared package and falls back per executable", () => {
+  const root = path.join(TMP, "windows");
+  const pkg = path.join(root, "node_modules", "@premierdev", "compiler-win32-x64");
+  fs.cpSync(path.join(PKG, "src"), path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+  fs.mkdirSync(path.join(pkg, "arm64"), { recursive: true });
+  fs.writeFileSync(path.join(pkg, "package.json"), '{"name":"@premierdev/compiler-win32-x64"}');
+  const compiler = "premier-compile.exe";
+  const lsp = "premier-lsp.exe";
+  for (const exe of [compiler, lsp]) {
+    fs.writeFileSync(path.join(pkg, exe), "");
+    fs.writeFileSync(path.join(pkg, "arm64", exe), "");
+  }
+  // Keep simulated platform settings in a child process. Resolve real package
+  // files without attempting to run a Windows executable on non-Windows CI.
+  const probe = path.join(root, "resolve.ts");
+  fs.writeFileSync(probe, `
+    import { resolveCompilerBinary, resolveLspBinary } from "./src/index.ts";
+    Object.defineProperty(process, "platform", { value: "win32" });
+    Object.defineProperty(process, "arch", { value: process.argv[2] });
+    delete process.env.PREMIER_COMPILE_BIN;
+    delete process.env.PREMIER_LSP_BIN;
+    console.log(JSON.stringify([resolveCompilerBinary(), resolveLspBinary()]));
+  `);
+  const resolve = (arch: string) => {
+    const child = spawnSync(process.execPath, [probe, arch], { encoding: "utf8" });
+    assert.equal(child.status, 0, child.stderr);
+    return (JSON.parse(child.stdout) as string[]).map((file) => path.relative(fs.realpathSync(pkg), file));
+  };
+  assert.deepEqual(resolve("arm64"), [path.join("arm64", compiler), path.join("arm64", lsp)]);
+  assert.deepEqual(resolve("x64"), [compiler, lsp]);
+  fs.unlinkSync(path.join(pkg, "arm64", compiler));
+  assert.deepEqual(resolve("arm64"), [compiler, path.join("arm64", lsp)]);
+  fs.unlinkSync(path.join(pkg, "arm64", lsp));
+  assert.deepEqual(resolve("arm64"), [compiler, lsp]);
+  assert.deepEqual(platformPackages("win32", "arm64"), ["@premierdev/compiler-win32-x64"]);
+  assert.deepEqual(platformPackages("win32", "x64"), ["@premierdev/compiler-win32-x64"]);
   assert.deepEqual(platformPackages("linux", "arm64"), ["@premierdev/compiler-linux-arm64"]);
 });
 
@@ -260,6 +298,7 @@ test("premier lsp with no language server installed exits 2 and says how to get 
 test("the platform compiler packages on disk are what the generator writes, and the CLI lists every one as optional", () => {
   const dir = path.resolve(PKG, "..", "compiler-binaries");
   assert.deepEqual([...TARGETS].sort(), ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]);
+  assert.deepEqual([...PACKAGE_TARGETS].sort(), ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"]);
   assert.deepEqual([lspBinaryName("win32"), lspBinaryName("linux")], ["premier-lsp.exe", "premier-lsp"]);
   for (const [rel, content] of Object.entries(platformPackageFiles())) {
     assert.equal(
@@ -269,19 +308,28 @@ test("the platform compiler packages on disk are what the generator writes, and 
     );
   }
   const cli = JSON.parse(fs.readFileSync(path.join(PKG, "package.json"), "utf8")) as { optionalDependencies: Record<string, string> };
-  assert.deepEqual(Object.keys(cli.optionalDependencies).sort(), TARGETS.map((t) => `@premierdev/compiler-${t}`).sort());
+  assert.deepEqual(Object.keys(cli.optionalDependencies).sort(), PACKAGE_TARGETS.map((t) => `@premierdev/compiler-${t}`).sort());
+  for (const target of TARGETS) {
+    const [os, arch] = target.split("-");
+    const packageTarget = target === "win32-arm64" ? "win32-x64" : target;
+    assert.deepEqual(platformPackages(os, arch), [`@premierdev/compiler-${packageTarget}`]);
+  }
   const release = fs.readFileSync(path.resolve(PKG, "..", "..", ".github", "workflows", "release.yml"), "utf8");
-  assert.deepEqual([...release.matchAll(/\{ target: ([a-z0-9-]+),/g)].map((m) => m[1]).sort(), [...TARGETS].sort(), "the release workflow builds a binary for every platform package");
+  assert.deepEqual([...release.matchAll(/\{ target: ([a-z0-9-]+),/g)].map((m) => m[1]).sort(), [...TARGETS].sort(), "the release workflow builds every native target");
   // Only the last job, publish, can read the npm token or ask for an OIDC token, and it installs and builds nothing.
   const [building, publishing] = release.replace(/^\s*#.*$/gm, "").split(/^  publish:$/m);
   assert.ok(publishing, "the release workflow has a publish job");
   assert.doesNotMatch(building, /secrets\.|id-token|NPM_TOKEN|NODE_AUTH_TOKEN/);
   assert.match(publishing, /id-token: write/);
   assert.doesNotMatch(publishing, /pnpm|actions\/checkout|npm (install|ci)|cargo/);
-  for (const target of TARGETS) {
+  for (const target of PACKAGE_TARGETS) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, target, "package.json"), "utf8")) as { os: string[]; cpu: string[]; files: string[] };
-    assert.deepEqual([pkg.os.join(), pkg.cpu.join()], target.split("-"));
-    assert.deepEqual(pkg.files, [binaryName(pkg.os[0]), lspBinaryName(pkg.os[0]), "LICENSE-MIT", "LICENSE-APACHE"]);
+    const [os, arch] = target.split("-");
+    assert.deepEqual(pkg.os, [os]);
+    assert.deepEqual(pkg.cpu, target === "win32-x64" ? ["x64", "arm64"] : [arch]);
+    const tools = [binaryName(os), lspBinaryName(os)];
+    const nested = target === "win32-x64" ? tools.map((name) => `arm64/${name}`) : [];
+    assert.deepEqual(pkg.files, [...tools, ...nested, "LICENSE-MIT", "LICENSE-APACHE"]);
   }
 });
 

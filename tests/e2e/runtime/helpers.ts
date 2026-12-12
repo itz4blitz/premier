@@ -2,21 +2,10 @@
 // Shared by the runtime durability tests: compile real TypeScript with the native compiler and crash on demand.
 
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { compileSource } from "../compiler/harness.ts";
+import { compileSource, harnessImport } from "../compiler/harness.ts";
 import type { CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 
 let seq = 0;
-// Node resolves the compiled module from its real path, including /private on macOS.
-// The compiler harness writes it two directories below the temporary directory.
-const tempRoot = fs.realpathSync.native(os.tmpdir());
-function harnessImport(file: string): string {
-  const relative = path.relative(tempRoot, path.resolve(file));
-  return path.isAbsolute(relative) ? pathToFileURL(file).href : `../../${relative.replace(/\\/g, "/")}`;
-}
 const AI_SPEC_FROM_HARNESS = harnessImport("packages/ai/src/index.ts");
 export const CORE_SPEC_FROM_HARNESS = harnessImport("packages/core/src/index.ts");
 

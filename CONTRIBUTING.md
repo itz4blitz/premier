@@ -35,7 +35,7 @@ Workspace package versions must agree at release time.
 | `@premierdev/cli` | The `premier` command. It finds and runs `premier-compile` and `premier-lsp`. |
 | `@premierdev/vite` | A Vite plugin that compiles cell files in server builds and keeps them out of client bundles. |
 | `create-premier` | Writes a starter project. |
-| `@premierdev/compiler-<os>-<cpu>` | Six packages under `packages/compiler-binaries/`, one per platform (`win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`). Each holds the `premier-compile` and `premier-lsp` binaries, which are put in place at release time and never committed. `packages/compiler-binaries/generate.ts` writes them. |
+| `@premierdev/compiler-<os>-<cpu>` | Five packages cover six native targets. Linux and macOS each have x64 and ARM64 packages. `compiler-win32-x64` contains x64 binaries at the root and ARM64 binaries in `arm64/`. The release workflow adds `premier-compile` and `premier-lsp` to the generated packages. |
 
 ### Everything else
 
@@ -134,7 +134,7 @@ There is no formal RFC process yet. For a change to a wire format, the checkpoin
 
 ## Releases
 
-Pushing a version tag runs `.github/workflows/release.yml`. Stable tags publish to npm `latest` and prereleases publish to `next`. Set the workspace version in `Cargo.toml` and the nine package versions in `packages/*/package.json`. Run `node packages/compiler-binaries/generate.ts` to update all six platform manifests. Build the compiler and language server to refresh `Cargo.lock`. Review the lockfile and commit it with the manifests before tagging.
+Pushing a version tag runs `.github/workflows/release.yml`. Stable tags publish to npm `latest` and prereleases publish to `next`. Set the workspace version in `Cargo.toml` and the nine package versions in `packages/*/package.json`. Run `node packages/compiler-binaries/generate.ts` to update all five platform manifests. Build the compiler and language server to refresh `Cargo.lock`. Review the lockfile and commit it with the manifests before tagging.
 
 The workflow checks the versions, builds both binaries for six platforms, runs the release checks and installs the packed tarballs in a clean project. A separate job publishes those same tarballs using npm trusted publishing through GitHub Actions OIDC. Verify the registry version and dist-tag for each package before announcing a release.
 

@@ -5,7 +5,6 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,9 +12,17 @@ import { runCompiler, type CompilerEnvelope } from "../../../packages/cli/src/in
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { parseDurationMs, type CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "premier-compiler-e2e-"));
+// Keep generated sources on the checkout drive. The compiler verifies relative Premier
+// imports against this workspace and rejects file: URLs when Windows TEMP is elsewhere.
+const TMP = fs.mkdtempSync(path.join(import.meta.dirname, ".premier-compiler-e2e-"));
 process.on("exit", () => fs.rmSync(TMP, { recursive: true, force: true }));
 let seq = 0;
+
+/** writeModule creates each source in a direct child of TMP. */
+export function harnessImport(file: string): string {
+  const target = path.resolve(import.meta.dirname, "../../..", file);
+  return `../${path.relative(TMP, target).replace(/\\/g, "/")}`;
+}
 
 // Uncompiled, `premier.durable(cfg, handler)` is just the handler.
 (globalThis as Record<string, unknown>).premier ??= { durable: (_cfg: unknown, handler: unknown) => handler };

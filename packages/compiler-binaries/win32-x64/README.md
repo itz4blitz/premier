@@ -1,6 +1,6 @@
 # @premierdev/compiler-win32-x64
 
-The Premier compiler and language server binaries for win32 x64. Installed by @premierdev/cli.
+The Premier compiler and language server binaries for win32 x64 and arm64. Installed by @premierdev/cli.
 
 Do not depend on this package directly: install `@premierdev/cli`, which picks the package for your platform.
 

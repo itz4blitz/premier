@@ -258,9 +258,6 @@ importers:
       '@premierdev/compiler-linux-x64':
         specifier: workspace:*
         version: link:../compiler-binaries/linux-x64
-      '@premierdev/compiler-win32-arm64':
-        specifier: workspace:*
-        version: link:../compiler-binaries/win32-arm64
       '@premierdev/compiler-win32-x64':
         specifier: workspace:*
         version: link:../compiler-binaries/win32-x64
@@ -274,8 +271,6 @@ importers:
   packages/compiler-binaries/linux-arm64: {}
 
   packages/compiler-binaries/linux-x64: {}
-
-  packages/compiler-binaries/win32-arm64: {}
 
   packages/compiler-binaries/win32-x64: {}
 

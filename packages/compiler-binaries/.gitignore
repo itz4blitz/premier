@@ -1,3 +1,5 @@
 # The native binary is placed here by the release workflow or scripts/pack-smoke.ts, never committed.
 premier-compile
 premier-compile.exe
+premier-lsp
+premier-lsp.exe

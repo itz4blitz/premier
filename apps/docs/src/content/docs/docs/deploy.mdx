@@ -112,6 +112,8 @@ To rotate an existing secret, run `npx cf workers secrets update PREMIER_RPC_KEY
 
 ## 5. Changing a workflow while executions wait
 
+When upgrading from 0.1.0, check your execution IDs. New IDs must be nonempty and cannot contain `/`, `\`, `..` or NUL. Existing IDs containing path separators or `..` can finish on inline SQLite storage. Drain them before enabling a blob store, which uses IDs as object key prefixes. Finish any empty or NUL-containing IDs on 0.1.0 first.
+
 An execution that is waiting has a stored frame: a program counter and some variables. A new build can only continue it if the frame still means the same thing.
 
 **The replay hash.** Every compiled workflow carries a `replayPlanHash`. Two builds have the same hash exactly when one can resume what the other stored: the same checkpoints in the same places, the same `try`/`catch`/`finally` layout, the same compensation handlers and captured variables, the same fan-out operations.

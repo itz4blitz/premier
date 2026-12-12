@@ -2511,6 +2511,18 @@ export class PremierCellRuntime {
     return this.opMode === "ACTIVE";
   }
 
+  // Before 0.1.1 an ID was only a SQLite key. Let those rows drain without
+  // admitting new path IDs or ever using one as an external blob prefix.
+  #assertResumeId(executionId: string): void {
+    try {
+      assertValidExecutionId(executionId);
+    } catch (err) {
+      if (this.blobStore || typeof executionId !== "string" || !executionId || executionId.includes("\0")) throw err;
+      this.assertOperational();
+      if (!this.storage.get("SELECT 1 FROM _premier_executions WHERE execution_id = ?", [executionId])) throw err;
+    }
+  }
+
   assertOperational(): void {
     if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
       throw Object.assign(
@@ -2676,7 +2688,7 @@ export class PremierCellRuntime {
     eventName: string,
     payload: unknown,
   ): boolean {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     // Fail closed BEFORE inspecting fiber state on unverified 503 or SHREDDED 410!
     if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
       this.assertOperational();
@@ -2947,7 +2959,7 @@ export class PremierCellRuntime {
     keyRing: KeyRing,
     ttlMs: number = 3_600_000,
   ): Promise<{ token: string; tokenHash: string; expiresAtMs: number }> {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     this.assertOperational();
     const fib = this.storage.get(
       `SELECT status, wait_kind, wait_event, pc, fencing_token FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
@@ -3005,7 +3017,7 @@ export class PremierCellRuntime {
     payload: unknown,
     keyRing: KeyRing,
   ): Promise<boolean> {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     this.assertOperational();
     const fib = this.storage.get(
       `SELECT status, wait_kind, wait_event, pc, fencing_token, wait_event_token_hash FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
@@ -3166,7 +3178,7 @@ export class PremierCellRuntime {
   }
 
   deliverEvent(executionId: string, eventName: string, payload: unknown): boolean {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     this.assertOperational();
     if (typeof eventName !== "string" || eventName.length === 0 || eventName.length > MAX_EVENT_NAME_LENGTH) {
       throw coded("PREMIER_E_INVALID_EVENT", `eventName must be a non-empty string of at most ${MAX_EVENT_NAME_LENGTH} characters`);
@@ -3181,7 +3193,7 @@ export class PremierCellRuntime {
   }
 
   requestCancel(executionId: string, opts?: { force?: boolean }): void {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     this.assertOperational();
     const force = opts?.force === true;
     let abort = false;
@@ -3250,7 +3262,7 @@ export class PremierCellRuntime {
    * to `COMPENSATING` so operators can redrive dead-lettered rollbacks. Returns how many compensations were reset.
    */
   retryFailedCompensations(executionId: string): number {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     this.assertOperational();
     let reset = 0;
     this.storage.transactionSync(() => {
@@ -3476,7 +3488,7 @@ export class PremierCellRuntime {
    * Turns for one execution run one at a time, whoever calls.
    */
   driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
-    assertValidExecutionId(executionId);
+    this.#assertResumeId(executionId);
     try {
       this.assertOperational();
     } catch (err) {

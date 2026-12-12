@@ -125,6 +125,11 @@ jobs:
           path: artifacts
       - name: Put the binaries in their platform packages
         run: |
+          arm_dir=packages/compiler-binaries/win32-x64/arm64
+          mkdir -p "$arm_dir"
+          for name in premier-compile.exe premier-lsp.exe; do
+            install -m 755 "artifacts/compiler-win32-arm64/$name" "$arm_dir/$name"
+          done
           for dir in packages/compiler-binaries/*/; do
             target=$(basename "$dir")
             for name in premier-compile premier-lsp; do
@@ -153,7 +158,11 @@ jobs:
         run: node scripts/pack-smoke.ts --tarballs "$GITHUB_WORKSPACE/tarballs"
       - name: Every platform tarball holds its binaries
         run: |
-          test "$(ls tarballs/*.tgz | wc -l)" -eq 15
+          test "$(ls tarballs/*.tgz | wc -l)" -eq 14
+          for name in premier-compile.exe premier-lsp.exe; do
+            tar -xzOf tarballs/compiler-win32-x64.tgz "package/arm64/$name" | cmp - "artifacts/compiler-win32-arm64/$name"
+            tar -xzOf tarballs/compiler-win32-x64.tgz "package/$name" | cmp - "artifacts/compiler-win32-x64/$name"
+          done
           for dir in packages/compiler-binaries/*/; do
             target=$(basename "$dir")
             for name in premier-compile premier-lsp; do

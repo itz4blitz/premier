@@ -8,6 +8,7 @@ This release focuses on recovering work after a crash or a deployment. The [impl
 - Buffered schedules, permit notifications, compensation and confirmed model usage survive additional failure windows. Tenant registry checks can quarantine a restored cell until reconciliation.
 - The compiler tracks live slot types, RPC contracts and events. Project builds stage generated files, and strict builds can compare the current lock with a previous release.
 - The starter includes project configuration, a provider lookup key for missing receipts and an eviction test. The Vite plugin follows resolved dependencies.
+- The live demo keeps the five workflow builds from `20466bb` available for pending runs. After the storage upgrade, a rollback must retain a runtime that understands schema 15.
 
 ## Upgrading from 0.1.0
 
@@ -15,7 +16,8 @@ This release focuses on recovering work after a crash or a deployment. The [impl
 2. Review [deploy compatibility](../../apps/docs/src/content/docs/docs/deploy.mdx). New type information can change a replay fingerprint. Test a workflow-level upgrade lens on a saved execution or drain the original build. A frame hash alone cannot select a runtime migration.
 3. Treat a compensation receipt as `T | undefined`. Keep the original request key available for provider lookup. The compensation key identifies the undo request.
 4. Back up storage before rollout. The runtime upgrades its internal schema to version 15. A legacy completed mutation missing its receipt stops for reconciliation. Avoid reapplying its SQL.
+5. Drain existing IDs containing `/`, `\` or `..` on inline storage before configuring a blob store. New starts reject these IDs, empty strings and NUL characters. Finish any empty or NUL-containing IDs on the original runtime before upgrading.
 
 ## Release checks
 
-The release tag is `v0.1.1`. Verify all nine JavaScript packages and six native platform packages on npm, then install the published starter in an empty directory and run its checks. The [migration guide](../../apps/docs/src/content/docs/docs/migrating-a-job.mdx) covers the lost-response case.
+The release tag is `v0.1.1`. Verify all nine JavaScript packages and five platform packages on npm, then install the published starter in an empty directory and run its checks. The Windows package carries native x64 and ARM64 binaries for the compiler and language server. The [migration guide](../../apps/docs/src/content/docs/docs/migrating-a-job.mdx) covers the lost-response case.

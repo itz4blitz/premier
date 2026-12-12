@@ -60,9 +60,9 @@ let cargoTargetDir: string | null | undefined;
 
 /** The platform packages that can hold a binary for this machine, best first. */
 export function platformPackages(platform: string = process.platform, arch: string = process.arch): string[] {
-  const own = `@premierdev/compiler-${platform}-${arch}`;
-  // Windows on ARM runs x64 binaries under emulation, so the x64 package will do when the arm64 one is absent.
-  return platform === "win32" && arch === "arm64" ? [own, "@premierdev/compiler-win32-x64"] : [own];
+  // The Windows package ships both architectures under its original x64 name.
+  const packageArch = platform === "win32" && arch === "arm64" ? "x64" : arch;
+  return [`@premierdev/compiler-${platform}-${packageArch}`];
 }
 
 function resolveBinary(base: string, what: string, envVar: string, crate: string): string {
@@ -71,7 +71,10 @@ function resolveBinary(base: string, what: string, envVar: string, crate: string
   const candidates: Array<string | undefined> = [process.env[envVar]];
   for (const name of packages) {
     try {
-      candidates.push(path.join(path.dirname(createRequire(import.meta.url).resolve(`${name}/package.json`)), exe));
+      const dir = path.dirname(createRequire(import.meta.url).resolve(`${name}/package.json`));
+      // Windows on ARM can run the root x64 binary under emulation if the native one is missing.
+      if (process.platform === "win32" && process.arch === "arm64") candidates.push(path.join(dir, "arm64", exe));
+      candidates.push(path.join(dir, exe));
     } catch {
       // not installed: no package exists for this platform, or optional dependencies were skipped
     }

@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import {
   PremierCellRuntime,
+  createInMemoryBlobStore,
   createWorkerdStorageAdapter,
   parseDurationMs,
   type CompiledFrame,
@@ -66,6 +67,29 @@ test("two builds of one workflow coexist via registerVersion: an execution drain
   assert.deepEqual([h1.status()?.status, h1.status()?.result], ["COMPLETED", "from v1"]);
   assert.deepEqual([h2.status()?.status, h2.status()?.result], ["COMPLETED", "from v2"]);
   rt.close();
+});
+
+test("0.1.0 path IDs drain on inline storage only, without admitting new path IDs", async (t) => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const workflow = sleeper("legacy", "original", "drained");
+  const h = await rt.start(workflow, {});
+  const id = "shop/order";
+  // Reproduce the rows written by 0.1.0 before execution IDs became blob key prefixes.
+  for (const table of ["_premier_executions", "_premier_fibers", "_premier_steps"]) {
+    rt.storage.run(`UPDATE ${table} SET execution_id = ? WHERE execution_id = ?`, [id, h.executionId]);
+  }
+  const invalid = { code: "PREMIER_E_INVALID_EXECUTION_ID" };
+  assert.throws(() => rt.runtime.startExecution(id, workflow, {}), invalid);
+  assert.throws(() => rt.runtime.deliverEvent("shop/unknown", "event", {}), invalid);
+  const external = new PremierCellRuntime({ storage: rt.storage, clock: rt.clock, blobStore: createInMemoryBlobStore() });
+  assert.throws(() => external.driveTurn(id), invalid);
+  assert.throws(() => external.deliverEvent(id, "event", {}), invalid);
+  const cold = new PremierCellRuntime({ storage: rt.storage, clock: rt.clock });
+  cold.register(workflow);
+  assert.equal(cold.deliverEvent(id, "event", {}), false);
+  await rt.clock.advance("1h");
+  assert.equal((await cold.driveTurn(id))?.result, "drained");
 });
 
 test("a BLOCKED execution stays blocked on normal cancel until its build returns, and ends CANCELLED on force cancel", async () => {

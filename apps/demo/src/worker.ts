@@ -10,6 +10,7 @@ import {
   type CompiledWorkflow,
   type ExecutionSnapshot,
 } from "@premierdev/runtime";
+import * as previousWorkflows from "./generated/demo.20466bb.compiled.ts";
 import { approvalDemo, batchDemo, fanoutDemo, retryDemo, sleepDemo } from "./generated/demo.compiled.ts";
 import { renderDemoHtml } from "./ui.ts";
 
@@ -158,7 +159,9 @@ export class DemoCell extends DurableObject<DemoEnv> {
         DEMO_PAYMENT_KEY: env.DEMO_PAYMENT_KEY || "sk_demo_premier_live_edge_01",
       },
     });
-    for (const wf of WORKFLOWS.values()) this.#runtime.register(wf);
+    // Keep the exact pre-upgrade plans for parked runs. Register current plans last for new starts.
+    for (const wf of Object.values(previousWorkflows)) this.#runtime.registerVersion(wf);
+    for (const wf of WORKFLOWS.values()) this.#runtime.registerVersion(wf);
     this.#runtime.syncAlarm();
     // syncAlarm only queues the platform's setAlarm; a dropped write would leave a sleeping execution with no alarm.
     void ctx.blockConcurrencyWhile(() => this.#runtime.flushAlarms()).catch((err) => console.error("DemoCell alarm flush failed", err));

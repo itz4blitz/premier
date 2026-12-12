@@ -8,12 +8,22 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { approvalDemo as previousApproval } from "../src/generated/demo.20466bb.compiled.ts";
+import { approvalDemo } from "../src/generated/demo.compiled.ts";
 
 const DEMO_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-async function createDemoMiniflare(): Promise<Miniflare> {
+async function demoOptions(previous = false) {
   const bundle = await build({
     entryPoints: [path.join(DEMO_DIR, "src", "worker.ts")],
+    plugins: previous ? [{
+      name: "previous-demo",
+      setup(builder) {
+        builder.onResolve({ filter: /^\.\/generated\/demo\.compiled\.ts$/ }, () => ({
+          path: path.join(DEMO_DIR, "src", "generated", "demo.20466bb.compiled.ts"),
+        }));
+      },
+    }] : [],
     bundle: true,
     format: "esm",
     target: "esnext",
@@ -22,16 +32,51 @@ async function createDemoMiniflare(): Promise<Miniflare> {
     write: false,
     logLevel: "silent",
   });
-  return new Miniflare(
-    convertV4MiniflareOptions({
-      modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
-      compatibilityDate: "2026-12-08",
-      compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
-      durableObjects: { DEMO_CELL: { className: "DemoCell", useSQLite: true } },
-      bindings: { DEMO_PAYMENT_KEY: "sk_test_demo_workerd_99" },
-    }),
-  );
+  return convertV4MiniflareOptions({
+    modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
+    compatibilityDate: "2026-12-08",
+    compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
+    durableObjects: { DEMO_CELL: { className: "DemoCell", useSQLite: true } },
+    bindings: { DEMO_PAYMENT_KEY: "sk_test_demo_workerd_99" },
+  });
 }
+
+async function createDemoMiniflare(): Promise<Miniflare> {
+  return new Miniflare(await demoOptions());
+}
+
+test("workerd: cold upgrade resumes a 20466bb approval while new starts use the current build", async () => {
+  const mf = new Miniflare(await demoOptions(true));
+  const post = async (route: string, body: Record<string, unknown>) => {
+    const response = await mf.dispatchFetch(`https://demo.premier.dev/api/${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "upgrade_approval", ...body }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()) as Record<string, any>;
+  };
+  try {
+    assert.notEqual(previousApproval.replayPlanHash, approvalDemo.replayPlanHash);
+    const parked = await post("start", { kind: "approval", amountCents: 19800 });
+    assert.equal(parked.snapshot.waitKind, "WaitEvent");
+    assert.equal(parked.inspect.tables.executions[0].replay_plan_hash, previousApproval.replayPlanHash);
+
+    await mf.setOptions(await demoOptions());
+    const resumed = await post("event", { executionId: parked.executionId, approved: true });
+    assert.equal(resumed.inspect.isolate.coldStart, true);
+    assert.equal(resumed.snapshot.status, "COMPLETED");
+    assert.equal(resumed.snapshot.result.status, "captured");
+    assert.equal(resumed.snapshot.result.amountCents, 19800);
+    assert.equal(resumed.inspect.tables.executions[0].replay_plan_hash, previousApproval.replayPlanHash);
+    assert.equal(resumed.inspect.tables.steps.length, 3);
+
+    const fresh = await post("start", { kind: "approval" });
+    assert.equal(fresh.inspect.tables.executions[0].replay_plan_hash, approvalDemo.replayPlanHash);
+  } finally {
+    await mf.dispose();
+  }
+});
 
 test("apps/demo/cloudflare.config.ts validates against @cloudflare/config (cf 1.0)", async () => {
   const cfPkgDir = fs.realpathSync(path.join(DEMO_DIR, "node_modules", "cf"));

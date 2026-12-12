@@ -11,6 +11,8 @@ import path from "node:path";
 const HERE = import.meta.dirname;
 
 export const TARGETS = ["win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+// The existing Windows package carries both native architectures.
+export const PACKAGE_TARGETS = TARGETS.filter((target) => target !== "win32-arm64");
 
 export function binaryName(os: string): string {
   return os === "win32" ? "premier-compile.exe" : "premier-compile";
@@ -24,10 +26,12 @@ export function lspBinaryName(os: string): string {
 export function platformPackageFiles(): Record<string, string> {
   const { version } = JSON.parse(fs.readFileSync(path.join(HERE, "..", "cli", "package.json"), "utf8")) as { version: string };
   const files: Record<string, string> = {};
-  for (const target of TARGETS) {
+  for (const target of PACKAGE_TARGETS) {
     const [os, cpu] = target.split("-");
     const name = `@premierdev/compiler-${target}`;
-    const description = `The Premier compiler and language server binaries for ${os} ${cpu}. Installed by @premierdev/cli.`;
+    const cpus = os === "win32" ? ["x64", "arm64"] : [cpu];
+    const binaries = [binaryName(os), lspBinaryName(os)];
+    const description = `The Premier compiler and language server binaries for ${os} ${cpus.join(" and ")}. Installed by @premierdev/cli.`;
     const manifest = {
       name,
       version,
@@ -36,9 +40,9 @@ export function platformPackageFiles(): Record<string, string> {
       repository: { type: "git", url: "git+https://github.com/itz4blitz/premier.git", directory: `packages/compiler-binaries/${target}` },
       homepage: "https://premier.dev",
       os: [os],
-      cpu: [cpu],
+      cpu: cpus,
       // No "libc": the release workflow links the Linux binaries statically against musl, so one runs on glibc and on Alpine.
-      files: [binaryName(os), lspBinaryName(os), "LICENSE-MIT", "LICENSE-APACHE"],
+      files: [...binaries, ...(os === "win32" ? binaries.map((file) => `arm64/${file}`) : []), "LICENSE-MIT", "LICENSE-APACHE"],
       // The licence texts are copied in for the pack and removed after it, as in every other package.
       scripts: { prepack: "node ../../../scripts/pack-licences.ts", postpack: "node ../../../scripts/pack-licences.ts --remove" },
       publishConfig: { access: "public" },
@@ -56,5 +60,5 @@ if (import.meta.main) {
     fs.mkdirSync(path.dirname(path.join(HERE, rel)), { recursive: true });
     fs.writeFileSync(path.join(HERE, rel), content);
   }
-  console.log(`Wrote ${TARGETS.length} platform packages under ${HERE}`);
+  console.log(`Wrote ${PACKAGE_TARGETS.length} platform packages under ${HERE}`);
 }

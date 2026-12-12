@@ -5,7 +5,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { checkFile, compileFile, emitCloudflareConfig, inspectFile } from "../../../packages/cli/src/index.ts";
@@ -16,7 +15,8 @@ import { scaffoldProject } from "../../../packages/create-premier/src/index.ts";
 import { SCHEMA_VERSION, type CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "premier-vs-e2e-"));
+// Premier source imports need a relative path even if Windows TEMP is on another drive.
+const TMP_DIR = fs.mkdtempSync(path.join(import.meta.dirname, ".premier-vs-e2e-"));
 
 test.after(() => {
   fs.rmSync(TMP_DIR, { recursive: true, force: true });
@@ -39,8 +39,7 @@ async function compileAndLoad(name: string, tsSource: string, bindings: Record<s
     );
   }
   const aiPath = path.resolve(REPO_ROOT, "packages/ai/src/index.ts");
-  const relative = path.relative(fs.realpathSync.native(TMP_DIR), aiPath);
-  const aiSpec = path.isAbsolute(relative) ? pathToFileURL(aiPath).href : relative.replace(/\\/g, "/");
+  const aiSpec = path.relative(TMP_DIR, aiPath).replace(/\\/g, "/");
   const dgImport = hasDurableGenerate ? `\nimport { durableGenerate } from "${aiSpec}";\n` : "";
   const bindingImport = names.length ? `\nimport { ${names.join(", ")} } from "./${name}.bindings.ts";\n` : "";
   fs.writeFileSync(srcPath, tsSource + dgImport + bindingImport, "utf8");

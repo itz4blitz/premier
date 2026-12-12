@@ -13,11 +13,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveCompilerBinary, resolveLspBinary } from "../packages/cli/src/index.ts";
-import { TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binaries/generate.ts";
+import { TARGETS, PACKAGE_TARGETS, binaryName, lspBinaryName } from "../packages/compiler-binaries/generate.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PACKAGES = ["cde", "core", "client", "runtime", "ai", "testing", "cli", "vite", "create-premier"];
 const HOST = `${process.platform}-${process.arch}`;
+const HOST_PACKAGE = HOST === "win32-arm64" ? "win32-x64" : HOST;
+const HOST_PREFIX = HOST === "win32-arm64" ? "win32-x64/arm64" : HOST;
 assert.ok(TARGETS.includes(HOST), `no compiler package is defined for ${HOST}`);
 const tarballsOut = process.argv.includes("--tarballs") ? process.argv[process.argv.indexOf("--tarballs") + 1] : undefined;
 assert.ok(!process.argv.includes("--tarballs") || tarballsOut, "--tarballs needs a directory");
@@ -57,17 +59,19 @@ const pack = (dir: string, name: string) => {
   overrides[name] = `file:${posix(file)}`;
 };
 for (const pkg of PACKAGES) pack(path.join(ROOT, "packages", pkg), readJson(path.join(ROOT, "packages", pkg, "package.json")).name);
-for (const target of TARGETS) {
+for (const target of PACKAGE_TARGETS) {
   let dir = path.join(ROOT, "packages", "compiler-binaries", target);
-  if (target === HOST) {
+  if (target === HOST_PACKAGE) {
     // Staged at the depth it has in the repo, next to what its prepack script reads: the licence texts and the script.
     const stage = path.join(tmp, "stage");
     const staged = path.join(stage, "packages", "compiler-binaries", target);
     fs.cpSync(dir, staged, { recursive: true });
     for (const rel of ["LICENSE-MIT", "LICENSE-APACHE", "scripts/pack-licences.ts"]) fs.cpSync(path.join(ROOT, rel), path.join(stage, rel));
+    const binDir = HOST === "win32-arm64" ? path.join(staged, "arm64") : staged;
+    fs.mkdirSync(binDir, { recursive: true });
     for (const [from, name] of [[compilerBinary, binaryName(process.platform)], [lspBinary, lspBinaryName(process.platform)]]) {
-      fs.copyFileSync(from, path.join(staged, name));
-      fs.chmodSync(path.join(staged, name), 0o755);
+      fs.copyFileSync(from, path.join(binDir, name));
+      fs.chmodSync(path.join(binDir, name), 0o755);
     }
     dir = staged;
   }
@@ -76,16 +80,16 @@ for (const target of TARGETS) {
 
 // Every tarball carries both licence texts, and the copies made for packing are gone from the repo again.
 const LICENCES = ["LICENSE-MIT", "LICENSE-APACHE"];
-assert.equal(fs.readdirSync(tarballs).length, PACKAGES.length + TARGETS.length);
+assert.equal(fs.readdirSync(tarballs).length, PACKAGES.length + PACKAGE_TARGETS.length);
 for (const tarball of fs.readdirSync(tarballs)) {
   // A relative name: GNU tar, first on the PATH of a Windows runner's bash, reads "C:" as a remote host.
   const entries = execSync(`tar -tzf ${tarball}`, { cwd: tarballs, encoding: "utf8" }).split(/\r?\n/);
   for (const licence of LICENCES) assert.ok(entries.includes(`package/${licence}`), `${tarball}: ${licence} is missing`);
 }
-for (const dir of [...PACKAGES, ...TARGETS.map((t) => `compiler-binaries/${t}`)]) {
+for (const dir of [...PACKAGES, ...PACKAGE_TARGETS.map((t) => `compiler-binaries/${t}`)]) {
   for (const licence of LICENCES) assert.ok(!fs.existsSync(path.join(ROOT, "packages", dir, licence)), `packages/${dir}/${licence} was left behind by postpack`);
 }
-console.log(`\nAll ${PACKAGES.length + TARGETS.length} tarballs carry ${LICENCES.join(" and ")}.`);
+console.log(`\nAll ${PACKAGES.length + PACKAGE_TARGETS.length} tarballs carry ${LICENCES.join(" and ")}.`);
 
 // Every Premier name resolves to a tarball, and a lookup of the scope on a registry fails instead of going out.
 const offlinePremier = (dir: string) => {
@@ -162,8 +166,8 @@ console.log("Node Code Mode loader returned", run.result);
 `,
 );
 const imported = sh(empty, "node import-all.js");
-assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premierdev/compiler-${HOST}/`), "the compiler must come from the platform package");
-assert.match(posix(imported), new RegExp(`lsp: .*node_modules/@premierdev/compiler-${HOST}/`), "the language server must come from the platform package");
+assert.match(posix(imported), new RegExp(`compiler: .*node_modules/@premierdev/compiler-${HOST_PREFIX}/`), "the compiler must come from the platform package");
+assert.match(posix(imported), new RegExp(`lsp: .*node_modules/@premierdev/compiler-${HOST_PREFIX}/`), "the language server must come from the platform package");
 
 sh(empty, "pnpm exec premier --help");
 // A real initialize request: the installed language server must answer it. Content-Length counts bytes, not UTF-16 units.
