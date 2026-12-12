@@ -93,25 +93,30 @@ The commands below fetch the published starter. A source checkout can contain ne
    import { test } from "node:test";
    import { createTestRuntime } from "@premierdev/testing";
    import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
-   import { holds } from "../src/lib.ts";
+   import { stripe } from "../src/lib.ts";
 
-   test("capture after eviction", async () => {
+   test("capture after eviction", async (t) => {
      const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+     t.after(() => rt.close());
+     const hold = t.mock.method(stripe, "hold");
+     const capture = t.mock.method(stripe, "capture");
      const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" }, { executionId: "refund:ord_1" });
-     assert.equal(holds.get("h_ord_1"), "held");
+     assert.equal(capture.mock.callCount(), 0);
 
      await rt.clock.advance("2d");
      await rt.simulateEviction(refund);
      await rt.deliverEvent(refund, "manager-approval", { approved: true });
 
-     assert.deepEqual(await refund.result(), { status: "refunded", holdId: "h_ord_1", riskScore: 0.1 });
-     assert.equal(holds.get("h_ord_1"), "captured");
-     rt.close();
+     assert.equal(hold.mock.callCount(), 1);
+     const holdId = "h_" + hold.mock.calls[0].arguments[3];
+     assert.deepEqual(await refund.result(), { status: "refunded", holdId, riskScore: 0.1 });
+     assert.equal(capture.mock.callCount(), 1);
+     assert.equal(capture.mock.calls[0].arguments[1], holdId);
    });
    ```
 
 </Steps>
 
-The starter uses in-memory maps to stand in for a payment provider. Replace them with a durable provider that supports idempotent writes and lookup by the original request key before handling real payments.
+The starter simulates a payment provider. It derives the same demo receipt from the original request key after a restart. Before processing real payments, connect a provider that persists the transaction, deduplicates retries and lets you look up a missing receipt by that key.
 
 [Migrate one background job](/docs/migrating-a-job/) to practice a lost response and a restart, or continue with [Workflows](/docs/workflows), [How It Works](/docs/architecture) and [Deploy](/docs/deploy).

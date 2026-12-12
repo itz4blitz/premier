@@ -44,48 +44,28 @@ export const RefundAgent = premier.durable({ name: "refund-agent" }, async (ctx,
 
 const LIB = `import type { Secret } from "@premierdev/core";
 
-// Demo only. In production the provider must persist receipts and deduplicate writes.
-type HoldState = "held" | "captured" | "released";
-export const holds = new Map<string, HoldState>();
-const requests = new Map<string, { holdId: string; state: HoldState; amountCents?: number }>();
-
-function record(idempotencyKey: string, holdId: string, state: HoldState, amountCents?: number) {
-  const prior = requests.get(idempotencyKey);
-  if (prior) {
-    if (prior.holdId !== holdId || prior.state !== state || prior.amountCents !== amountCents) {
-      throw new Error("Idempotency key reused for a different request");
-    }
-    return;
-  }
-  if (state === "held" ? holds.has(holdId) : holds.get(holdId) !== "held") {
-    throw new Error("Invalid payment transition");
-  }
-  requests.set(idempotencyKey, { holdId, state, amountCents });
-  holds.set(holdId, state);
-}
+// Stateless demo. A Worker can lose all module memory while approval is pending.
+// Derive the same receipt from the hold request key even after a cold start.
+// A real provider must persist receipts, deduplicate each write by its key,
+// reject conflicting requests and confirm the hold exists before releasing it.
+const demoHoldId = (holdKey: string) => "h_" + holdKey;
 
 export const stripe = {
   async hold(key: Secret<string>, orderId: string, amountCents: number, idempotencyKey: string) {
     key.expose("stripe-hold");
-    const holdId = \`h_\${orderId}\`;
-    record(idempotencyKey, holdId, "held", amountCents);
-    return { holdId, amountCents, idempotencyKey };
+    return { holdId: demoHoldId(idempotencyKey), orderId, amountCents, idempotencyKey };
   },
   async findHoldId(key: Secret<string>, holdKey: string) {
     key.expose("stripe-lookup");
-    const receipt = requests.get(holdKey);
-    if (receipt?.state !== "held") throw new Error("Cannot confirm the original hold");
-    return receipt.holdId;
+    return demoHoldId(holdKey);
   },
   async capture(key: Secret<string>, holdId: string, idempotencyKey: string) {
     key.expose("stripe-capture");
-    record(idempotencyKey, holdId, "captured");
-    return { holdId };
+    return { holdId, idempotencyKey, status: "captured" };
   },
   async release(key: Secret<string>, holdId: string, idempotencyKey: string) {
     key.expose("stripe-release");
-    record(idempotencyKey, holdId, "released");
-    return { holdId };
+    return { holdId, idempotencyKey, status: "released" };
   },
 };
 
@@ -114,38 +94,50 @@ const TEST = `import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTestRuntime } from "@premierdev/testing";
 import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
-import { holds, stripe } from "../src/lib.ts";
+import { stripe } from "../src/lib.ts";
 
-test("capture after eviction", async () => {
+test("capture after eviction", async (t) => {
   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const hold = t.mock.method(stripe, "hold");
+  const capture = t.mock.method(stripe, "capture");
   const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" }, { executionId: "refund:ord_1" });
-  assert.equal(holds.get("h_ord_1"), "held");
+  assert.equal(capture.mock.callCount(), 0);
 
   await rt.clock.advance("2d");
   await rt.simulateEviction(refund);
   await rt.deliverEvent(refund, "manager-approval", { approved: true });
 
-  assert.deepEqual(await refund.result(), { status: "refunded", holdId: "h_ord_1", riskScore: 0.1 });
-  assert.equal(holds.get("h_ord_1"), "captured");
-  rt.close();
+  assert.equal(hold.mock.callCount(), 1);
+  const holdId = "h_" + hold.mock.calls[0].arguments[3];
+  assert.deepEqual(await refund.result(), { status: "refunded", holdId, riskScore: 0.1 });
+  assert.equal(capture.mock.callCount(), 1);
+  assert.equal(capture.mock.calls[0].arguments[1], holdId);
 });
 
-test("release on decline", async () => {
+test("release on decline", async (t) => {
   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const hold = t.mock.method(stripe, "hold");
+  const release = t.mock.method(stripe, "release");
+  const capture = t.mock.method(stripe, "capture");
   const refund = await rt.start(RefundAgent, { orderId: "ord_2", amountCents: 9900, reason: "Changed my mind" }, { executionId: "refund:ord_2" });
   await rt.simulateEviction(refund);
   await rt.deliverEvent(refund, "manager-approval", { approved: false });
 
   await assert.rejects(() => refund.result(), /Manager declined/);
-  assert.equal(holds.get("h_ord_2"), "released");
-  rt.close();
+  assert.equal(capture.mock.callCount(), 0);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(release.mock.calls[0].arguments[1], "h_" + hold.mock.calls[0].arguments[3]);
 });
 
 test("release after receipt loss and eviction", async (t) => {
   const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
   t.after(() => rt.close());
   const hold = stripe.hold;
-  t.mock.method(stripe, "hold", async (...args: Parameters<typeof hold>) => ({
+  const lookup = t.mock.method(stripe, "findHoldId");
+  const release = t.mock.method(stripe, "release");
+  const placed = t.mock.method(stripe, "hold", async (...args: Parameters<typeof hold>) => ({
     ...await hold(...args),
     readReceipt: () => "functions cannot be checkpointed",
   }));
@@ -153,10 +145,15 @@ test("release after receipt loss and eviction", async (t) => {
     throw Object.assign(new Error("evicted"), { code: "INJECTED_CRASH" });
   });
   const refund = await rt.start(RefundAgent, { orderId: "ord_3", amountCents: 500, reason: "Damaged" }, { executionId: "refund:ord_3" });
-  assert.equal(holds.get("h_ord_3"), "held");
+  assert.equal(release.mock.callCount(), 0);
   await rt.simulateEviction(refund);
   await assert.rejects(() => refund.result(), /cannot be checkpointed/);
-  assert.equal(holds.get("h_ord_3"), "released");
+  const holdKey = placed.mock.calls[0].arguments[3];
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(lookup.mock.calls[0].arguments[1], holdKey);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(release.mock.calls[0].arguments[1], "h_" + holdKey);
+  assert.notEqual(release.mock.calls[0].arguments[2], holdKey);
 });
 `;
 

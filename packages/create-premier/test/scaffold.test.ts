@@ -76,15 +76,13 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   for (const next of ["cd my-app", "pnpm install", "pnpm run check", "pnpm run compile", "pnpm test"]) assert.ok(created.stdout.includes(next), `prints "${next}"`);
 
   const app = path.join(TMP, "my-app");
-  // Replaying a provider request after a later operation must not restore the old hold state.
-  const { holds, stripe } = await import(pathToFileURL(path.join(app, "src", "lib.ts")).href);
+  // The demo models a provider that can recover a receipt from the original operation key.
+  const { stripe } = await import(pathToFileURL(path.join(app, "src", "lib.ts")).href);
   const providerKey = new Secret("sk_test_scaffold");
   const held = await stripe.hold(providerKey, "retry", 2500, "hold-key");
-  await stripe.capture(providerKey, held.holdId, "capture-key");
-  await stripe.hold(providerKey, "retry", 2500, "hold-key");
-  assert.equal(holds.get(held.holdId), "captured");
-  await assert.rejects(() => stripe.hold(providerKey, "retry", 5000, "hold-key"), /idempotency/i);
-  await assert.rejects(() => stripe.release(providerKey, held.holdId, "capture-key"), /idempotency/i);
+  assert.deepEqual(await stripe.hold(providerKey, "retry", 2500, "hold-key"), held);
+  assert.equal(await stripe.findHoldId(providerKey, "hold-key"), held.holdId);
+  assert.notEqual((await stripe.hold(providerKey, "retry", 2500, "another-key")).holdId, held.holdId);
   assert.deepEqual(listFiles(app), [".gitignore", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "premier.config.ts", "src/lib.ts", "src/refund.cell.ts", "src/worker.ts", "test/refund.test.ts", "tsconfig.json"]);
   const pkg = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")) as {
     name: string;
@@ -190,7 +188,8 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
     ]);
     assert.deepEqual([started.status, started.waitKind], ["RUNNING", "WaitEvent"]);
     const done = await client.call<State>("premier.deliverEvent", [{ executionId, eventName: "manager-approval", payload: { approved: true } }]);
-    assert.deepEqual([done.status, done.result?.status, done.result?.holdId], ["COMPLETED", "refunded", "h_ord_1"]);
+    assert.deepEqual([done.status, done.result?.status], ["COMPLETED", "refunded"]);
+    assert.match(done.result?.holdId ?? "", /^h_hold:ord_1:.+$/);
   } finally {
     await mf.dispose();
   }

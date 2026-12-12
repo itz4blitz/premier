@@ -48,7 +48,7 @@ try {
     await rt.deliverEvent(h, "manager-approval", { approved: true, managerId: "mgr_1" });
     const res = await h.result<{ status: string; holdId: string }>();
     assert.equal(res.status, "refunded");
-    assert.equal(res.holdId, "h_ord_1");
+    assert.match(res.holdId, /^h_hold:ord_1:.+$/);
     rt.close();
   });
 

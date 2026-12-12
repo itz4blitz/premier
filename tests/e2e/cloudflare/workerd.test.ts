@@ -329,7 +329,7 @@ test("workerd: a refused request creates no Durable Object and no database, a la
   }
 });
 
-test("workerd: a project create-premier just wrote compiles, bundles and runs with the settings in its cloudflare.config.ts", { timeout: 120_000 }, async () => {
+test("workerd: a project create-premier just wrote handles cold approvals and repeated orders with its Cloudflare config", { timeout: 120_000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "premier-scaffold-"));
   let mf: Miniflare | undefined;
   try {
@@ -362,15 +362,15 @@ test("workerd: a project create-premier just wrote compiles, bundles and runs wi
         },
       ],
     });
-    mf = new Miniflare(
+    const workerOptions = (revision: string) =>
       convertV4MiniflareOptions({
-        modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text }],
+        modules: [{ type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0].text + "\n// " + revision }],
         compatibilityDate,
         compatibilityFlags,
         durableObjects: { REFUND_CELL: { className: "RefundCell", useSQLite: true } },
         bindings: { PREMIER_RPC_KEY: RPC_KEY, STRIPE_KEY: "sk_test_workerd_scaffold" },
-      }),
-    );
+      });
+    mf = new Miniflare(workerOptions("initial"));
     const workerd = mf;
     const cellId = "scaffold";
     const client = createPremierClient({
@@ -378,12 +378,15 @@ test("workerd: a project create-premier just wrote compiles, bundles and runs wi
       fetch: ((url: string, init?: RequestInit) => workerd.dispatchFetch(url, init as never)) as unknown as typeof globalThis.fetch,
       headers: (req) => signRpcRequest({ ...req, kid: "k1", secret: RPC_KEY, tsMs: Date.now(), nonce: crypto.randomUUID(), cellId }),
     });
-    type State = { status: string; waitKind: string | null; result?: unknown };
+    type State = { status: string; waitKind: string | null; result?: { holdId: string }; error?: { message: string } };
     const executionId = "refund:ord_scaffold";
 
-    const started = await client.call<State>("premier.start", [
+    const start = (executionId: string) => client.call<State>("premier.start", [
       { executionId, workflow: "refund-agent", input: { orderId: "ord_scaffold", amountCents: 2500, reason: "Arrived late" } },
     ]);
+    const decide = (executionId: string, approved: boolean) =>
+      client.call<State>("premier.deliverEvent", [{ executionId, eventName: "manager-approval", payload: { approved } }]);
+    const started = await start(executionId);
     assert.deepEqual([started.status, started.waitKind], ["RUNNING", "WaitEvent"]);
 
     const unsigned = await workerd.dispatchFetch("http://example.local/_premier/rpc", {
@@ -397,9 +400,26 @@ test("workerd: a project create-premier just wrote compiles, bundles and runs wi
     assert.equal(elsewhere.status, 404);
     await elsewhere.arrayBuffer();
 
-    const done = await client.call<State>("premier.deliverEvent", [{ executionId, eventName: "manager-approval", payload: { approved: true } }]);
-    assert.equal(done.status, "COMPLETED");
-    assert.deepEqual(done.result, { status: "refunded", holdId: "h_ord_scaffold", riskScore: 0.1 });
+    // Reload the whole isolate, retaining SQLite but discarding the provider module's memory.
+    await workerd.setOptions(workerOptions("approval"));
+    const done = await decide(executionId, true);
+    assert.equal(done.status, "COMPLETED", done.error?.message);
+    assert.ok(done.result?.holdId);
+    assert.deepEqual(done.result, { status: "refunded", holdId: done.result.holdId, riskScore: 0.1 });
+
+    const secondId = executionId + ":second";
+    assert.equal((await start(secondId)).waitKind, "WaitEvent");
+    const second = await decide(secondId, true);
+    assert.equal(second.status, "COMPLETED");
+    assert.ok(second.result?.holdId);
+    assert.notEqual(second.result.holdId, done.result.holdId);
+
+    const declineId = executionId + ":decline";
+    assert.equal((await start(declineId)).waitKind, "WaitEvent");
+    await workerd.setOptions(workerOptions("decline"));
+    const declined = await decide(declineId, false);
+    assert.equal(declined.status, "FAILED");
+    assert.match(declined.error?.message ?? "", /Manager declined/);
   } finally {
     try {
       await mf?.dispose();
