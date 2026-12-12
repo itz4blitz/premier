@@ -1,238 +1,182 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Custom Starlight PageSidebar: table of contents on top, one fox illustration anchored at the bottom
 import MobileTableOfContents from "@astrojs/starlight/components/MobileTableOfContents.astro";
 import TableOfContents from "@astrojs/starlight/components/TableOfContents.astro";
 
-interface FoxSpec {
-  src: string;
-  alt: string;
-  quotes: string[];
-}
-
-// One description per image. The alt text says what the picture shows.
-const HERO = { src: "/mascot/fox-hero.png", alt: "A red fox standing, wearing a purple scarf with a hexagonal pendant" };
-const LEAP = { src: "/mascot/fox-leap.png", alt: "A red fox running, its purple scarf streaming behind it" };
-const SLEEPING = { src: "/mascot/fox-sleeping.png", alt: "A red fox curled up asleep" };
-const REWIND = { src: "/mascot/fox-rewind.png", alt: "A seated red fox with one paw on a round purple button that shows an undo arrow" };
-const VAULT = { src: "/mascot/fox-vault.png", alt: "A seated red fox with one paw on a purple padlock" };
-
-const FOX_BY_SLUG: Record<string, FoxSpec> = {
-  "docs/what-is-premier": {
-    ...HERO,
-    quotes: ["One function instead of a status column and a cron job.", "Compile async TypeScript straight to a resumable state machine."],
-  },
-  "docs/why-premier": {
-    ...LEAP,
-    quotes: ["A wake-up jumps straight to the stored checkpoint.", "Replay-free resumes in a single SQLite read."],
-  },
-  "docs/where-it-runs": {
-    ...SLEEPING,
-    quotes: ["Provider-agnostic SQLite runtime via DoStorageAdapter.", "Ships with Cloudflare Durable Objects & Node sqlite."],
-  },
-  "docs/recipes": {
-    ...REWIND,
-    quotes: ["Each recipe is one function.", "Compensations unwind newest first."],
-  },
-  "docs/calling-from-your-app": {
-    ...LEAP,
-    quotes: ["premier.start returns after the first turn.", "Every request to a cell is HMAC-SHA256 signed."],
-  },
-  "docs/api-reference": {
-    ...VAULT,
-    quotes: ["Typed end-to-end across compiler, runtime, and client.", "Zero external runtime dependencies."],
-  },
-  "docs/quickstart": {
-    ...HERO,
-    quotes: ["premier compile emits a zero-replay TypeScript state machine.", "Test a 7-day wait in milliseconds with createTestRuntime."],
-  },
-  "docs/architecture": {
-    ...LEAP,
-    quotes: ["One case per checkpoint.", "Dead variables are deleted before the frame is stored."],
-  },
-  "docs/workflows": {
-    ...SLEEPING,
-    quotes: ["While a workflow waits, nothing is running.", "One alarm per cell wakes every sleep."],
-  },
-  "docs/sagas": {
-    ...REWIND,
-    quotes: ["Last done, first undone.", "A compensation gets the same idempotency key on every attempt."],
-  },
-  "docs/primitives": {
-    ...HERO,
-    quotes: ["DST-aware cron, GCRA rate limiting, and canonical binary CDE.", "Exact nanodollar AI budget enforcement before every LLM call."],
-  },
-  "docs/security": {
-    ...VAULT,
-    quotes: ["Checkpoints store secret names, never values.", "HMAC-SHA256 + ML-DSA-65 (FIPS 204) post-quantum signing."],
-  },
-  "docs/testing": {
-    ...REWIND,
-    quotes: ["Advance the clock by seven days in one call.", "simulateEviction is a real cold start on the same storage."],
-  },
-  "docs/deploy": {
-    ...LEAP,
-    quotes: ["Run premier inspect --diff before you deploy.", "Checks compatibility against parked executions at build time."],
-  },
-  "docs/errors": {
-    ...VAULT,
-    quotes: ["Every compiler refusal includes a suggested fix.", "Catch non-determinism and secret leaks before deploy."],
-  },
-  "docs/faq": {
-    ...SLEEPING,
-    quotes: ["Dual-licensed MIT OR Apache-2.0.", "Open source compiler, runtime, and test harness."],
-  },
-  "docs/glossary": {
-    ...HERO,
-    quotes: ["Every term maps directly to the compiler and SQLite schema."],
-  },
+// Offer a concrete task related to the current article, separate from sequential pagination.
+const guides = {
+  start: { fox: "hero", href: "/docs/quickstart/", label: "Run the refund workflow" },
+  test: { fox: "sleeping", href: "/docs/testing/", label: "Test a cold start" },
+  migrate: { fox: "leap", href: "/docs/migrating-a-job/", label: "Move a job off a queue" },
+  sign: { fox: "vault", href: "/docs/calling-from-your-app/", label: "Send a signed request" },
+  undo: { fox: "rewind", href: "/docs/sagas/", label: "Undo a payment hold" },
+  operate: { fox: "vault", href: "/docs/production-operations/", label: "Monitor a running cell" },
+  inspect: { fox: "leap", href: "/compiler-examples/", label: "Inspect the compiled code" },
 };
 
-const routeId = (Astro.locals.starlightRoute?.id ?? "").replace(/\.(md|mdx)$/i, "");
-const fox = FOX_BY_SLUG[routeId] ?? FOX_BY_SLUG["docs/quickstart"];
+const related: Record<string, keyof typeof guides> = {
+  "docs/quickstart": "test",
+  "docs/why-premier": "migrate",
+  "docs/migrating-a-job": "sign",
+  "docs/where-it-runs": "sign",
+  "docs/calling-from-your-app": "test",
+  "docs/workflows": "inspect",
+  "docs/recipes": "undo",
+  "docs/primitives": "undo",
+  "docs/sagas": "test",
+  "docs/security": "sign",
+  "docs/testing": "migrate",
+  "docs/deploy": "operate",
+  "docs/production-operations": "test",
+  "docs/architecture": "inspect",
+  "docs/benchmarks": "test",
+  "docs/api-reference": "inspect",
+  "docs/errors": "inspect",
+};
+
+const { toc, id } = Astro.locals.starlightRoute;
+const guide = guides[related[id] ?? "start"];
 ---
 
-{
-  Astro.locals.starlightRoute.toc && (
-    <>
-      <div class="lg:sl-hidden">
-        <MobileTableOfContents />
-      </div>
-      <div class="right-sidebar-panel sl-hidden lg:sl-block">
-        <div class="pm-toc-rail">
-          <div class="sl-container">
-            <TableOfContents />
-          </div>
-          <div class="pm-rail-fox not-content" data-rail-fox data-quotes={JSON.stringify(fox.quotes)}>
-            <span class="pm-rail-quip" data-rail-quip aria-live="polite" />
-            <button type="button" class="pm-rail-btn" data-rail-btn aria-label="Show a short fact about this page">
-              <img src={fox.src} alt={fox.alt} width="168" height="168" loading="lazy" />
-            </button>
-          </div>
-        </div>
-      </div>
-    </>
-  )
-}
+{toc && (
+  <>
+    <div class="lg:sl-hidden">
+      <MobileTableOfContents />
+    </div>
+    <div class="right-sidebar-panel sl-hidden lg:sl-block">
+      <TableOfContents />
+      <a class="pm-guide" href={guide.href}>
+        <img
+          src={"/mascot/fox-" + guide.fox + ".png"}
+          alt=""
+          width="112"
+          height="112"
+          loading="lazy"
+          decoding="async"
+          fetchpriority="low"
+        />
+        <span>{guide.label} <span aria-hidden="true">→</span></span>
+      </a>
+    </div>
+  </>
+)}
 
 <script>
-  function bindRailFox() {
-    document.querySelectorAll<HTMLElement>("[data-rail-fox]").forEach((root) => {
-      if (root.dataset.bound === "1") return;
-      root.dataset.bound = "1";
-      const btn = root.querySelector<HTMLButtonElement>("[data-rail-btn]");
-      const quip = root.querySelector<HTMLElement>("[data-rail-quip]");
-      const quotes: string[] = JSON.parse(root.dataset.quotes || "[]");
-      let idx = 0;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-
-      btn?.addEventListener("click", () => {
-        if (!quip || quotes.length === 0) return;
-        quip.textContent = quotes[idx % quotes.length];
-        quip.classList.add("show");
-        idx++;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => quip.classList.remove("show"), 3200);
-      });
-    });
+  // Keep the active section visible even in the long API reference.
+  // Scroll only the navigation pane, never the article or a reader's focus.
+  function revealLink(pane: HTMLElement, link: Element | null) {
+    if (!link || !pane.clientHeight || pane.scrollHeight <= pane.clientHeight) return;
+    const { top, bottom } = link.getBoundingClientRect();
+    const bounds = pane.getBoundingClientRect();
+    if (top < bounds.top || bottom > bounds.bottom) {
+      pane.scrollTop += top - bounds.top - (pane.clientHeight - (bottom - top)) / 2;
+    }
   }
 
-  bindRailFox();
-  document.addEventListener("astro:page-load", bindRailFox);
+  const toc = document.querySelector("starlight-toc");
+  const sidebar = toc?.closest<HTMLElement>(".right-sidebar");
+  if (toc && sidebar) {
+    const revealCurrent = () => {
+      if (!sidebar.matches(":hover, :focus-within")) {
+        revealLink(sidebar, toc.querySelector('[aria-current="true"]'));
+      }
+    };
+    new MutationObserver(revealCurrent).observe(toc, {
+      subtree: true, attributes: true, attributeFilter: ["aria-current"],
+    });
+    revealCurrent();
+  }
+
+  const mobile = document.querySelector<HTMLDetailsElement>("#starlight__mobile-toc");
+  mobile?.addEventListener("toggle", () => {
+    const pane = mobile.querySelector<HTMLElement>(".dropdown");
+    if (mobile.open && pane) revealLink(pane, pane.querySelector('[aria-current="true"]'));
+  });
+
+  const nav = document.getElementById("starlight__sidebar");
+  if (nav) {
+    const current = nav.querySelector('[aria-current="page"]');
+    // A group closed in a previous session may contain the newly opened page.
+    current?.closest("details")?.setAttribute("open", "");
+    if (matchMedia("(min-width: 50rem)").matches) revealLink(nav, current);
+
+    // Starlight updates the host. Expose the same state on the actual button.
+    const menu = document.querySelector("starlight-menu-button");
+    if (menu) {
+      new MutationObserver(() => {
+        const open = menu.getAttribute("aria-expanded") === "true";
+        menu.querySelector("button")?.setAttribute("aria-expanded", String(open));
+        if (open) revealLink(nav, current);
+      }).observe(menu, { attributes: true, attributeFilter: ["aria-expanded"] });
+    }
+  }
 </script>
 
 <style>
-  @layer starlight.core {
-    .right-sidebar-panel {
-      padding: 1rem var(--sl-sidebar-pad-x);
-    }
-    .sl-container {
-      width: calc(var(--sl-sidebar-width) - 2 * var(--sl-sidebar-pad-x));
-    }
-    .right-sidebar-panel :global(h2) {
-      color: var(--sl-color-white);
-      font-size: var(--sl-text-h5);
-      font-weight: 600;
-      line-height: var(--sl-line-height-headings);
-      margin-bottom: 0.5rem;
-    }
-    .right-sidebar-panel :global(:where(a)) {
-      display: block;
-      font-size: var(--sl-text-xs);
-      text-decoration: none;
-      color: var(--sl-color-gray-3);
-      overflow-wrap: anywhere;
-    }
-    .right-sidebar-panel :global(:where(a):hover) {
-      color: var(--sl-color-white);
-    }
-    @media (min-width: 72rem) {
-      .sl-container {
-        max-width: calc(
-          (
-            (
-                100vw - var(--sl-sidebar-width) - 2 * var(--sl-content-pad-x) - 2 *
-                  var(--sl-sidebar-pad-x)
-              ) * 0.25
-          )
-        );
-      }
-    }
+  .right-sidebar-panel {
+    max-width: 18rem;
+    padding: 2rem var(--sl-sidebar-pad-x);
   }
 
-  .pm-toc-rail {
-    display: flex;
-    flex-direction: column;
-    min-height: calc(100vh - var(--sl-nav-height) - 2rem);
+  .right-sidebar-panel :global(h2) {
+    margin-bottom: 0.75rem;
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    line-height: var(--sl-line-height-headings);
   }
 
-  .pm-rail-fox {
-    margin-top: auto;
-    padding-top: 2rem;
+  .right-sidebar-panel :global(starlight-toc a) {
+    display: block;
+    padding-block: 0.36rem;
+    border-inline-start: 2px solid var(--sl-color-hairline);
+    border-radius: 0;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-xs);
+    line-height: 1.4;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    --pad-inline: 0.75rem;
+  }
+
+  .right-sidebar-panel :global(starlight-toc a:hover) {
+    color: var(--sl-color-white);
+    border-color: var(--sl-color-gray-3);
+  }
+
+  .right-sidebar-panel :global(starlight-toc a[aria-current="true"]) {
+    color: var(--sl-color-text-accent);
+    border-color: currentColor;
+    background: linear-gradient(90deg, var(--sl-color-accent-low), transparent);
+    font-weight: 600;
+  }
+
+  .pm-guide {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
-  }
-
-  .pm-rail-btn {
-    background: transparent;
-    border: none;
-    padding: 0;
-    cursor: pointer;
-    display: inline-flex;
-    transition: transform 0.2s ease, opacity 0.2s ease;
-    opacity: 0.92;
-  }
-
-  .pm-rail-btn:hover {
-    transform: translateY(-3px);
-    opacity: 1;
-  }
-
-  .pm-rail-btn img {
-    width: 168px;
-    height: auto;
-    display: block;
-    background: transparent;
-    filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.45));
-  }
-
-  .pm-rail-quip {
-    max-width: 185px;
-    font-family: var(--sl-font-mono);
-    font-size: 11px;
+    gap: 0.35rem;
+    width: fit-content;
+    margin-top: 1.5rem;
+    color: var(--sl-color-text-accent);
+    font-size: var(--sl-text-sm);
+    font-weight: 500;
     line-height: 1.45;
-    color: #c4b5fd;
-    min-height: 16px;
-    opacity: 0;
-    transform: translateY(4px);
-    transition: opacity 0.2s ease, transform 0.2s ease;
-    pointer-events: none;
+    text-decoration: none;
   }
 
-  .pm-rail-quip.show {
-    opacity: 1;
-    transform: translateY(0);
+  .pm-guide img {
+    object-fit: contain;
+    object-position: left bottom;
+  }
+
+  .pm-guide:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .pm-guide img { transition: transform 150ms ease-out; }
+    .pm-guide:is(:hover, :focus-visible) img { transform: translateY(-3px); }
   }
 </style>

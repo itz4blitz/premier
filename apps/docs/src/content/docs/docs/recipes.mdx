@@ -3,7 +3,7 @@ title: Recipes
 description: "Four workflows written with Premier: an onboarding sequence, failed-payment follow-up, provisioning with rollback, and an approval flow around a model call."
 ---
 
-Four multi-step flows, each as one workflow. Every example passes `premier check`. The helpers they call (`sendEmail`, `db`, `stripe`, `workspaces`, `mailer`, `callModel`) are your own code and are not shown.
+These four examples show workflow bodies. Supply your own provider and database helpers, including the imports for each file. Forward each write’s idempotency key to a provider that deduplicates retries. Use a distinct execution ID for each business operation across all tenants. For a complete runnable project, [start with a refund](/docs/quickstart/).
 
 ## 1. A 14-day onboarding sequence
 
@@ -17,8 +17,8 @@ export const onboarding = premier.durable(
   async (ctx: DurableContext, user: { id: string; email: string }) => {
     const resendKey = ctx.secret("RESEND_KEY");
 
-    await ctx.step("welcome", ({ secret }) =>
-      sendEmail(secret(resendKey), user.email, "welcome"),
+    await ctx.step("welcome", ({ secret, idempotencyKey }) =>
+      sendEmail(secret(resendKey), user.email, "welcome", idempotencyKey),
     );
 
     // The frame is stored and an alarm is set for three days from now
@@ -28,8 +28,8 @@ export const onboarding = premier.durable(
       db.userHasProject(user.id),
     );
     if (!hasProject) {
-      await ctx.step("nudge", ({ secret }) =>
-        sendEmail(secret(resendKey), user.email, "need-help"),
+      await ctx.step("nudge", ({ secret, idempotencyKey }) =>
+        sendEmail(secret(resendKey), user.email, "need-help", idempotencyKey),
       );
     }
 
@@ -37,8 +37,8 @@ export const onboarding = premier.durable(
 
     const upgraded = await ctx.step("check-paid", () => db.isPaidUser(user.id));
     if (!upgraded) {
-      await ctx.step("trial-ended", ({ secret }) =>
-        sendEmail(secret(resendKey), user.email, "trial-ended"),
+      await ctx.step("trial-ended", ({ secret, idempotencyKey }) =>
+        sendEmail(secret(resendKey), user.email, "trial-ended", idempotencyKey),
       );
     }
   },
@@ -55,23 +55,30 @@ import { premier, type DurableContext } from "@premierdev/core";
 export const paymentDunning = premier.durable(
   { name: "payment-dunning" },
   async (ctx: DurableContext, sub: { orgId: string; email: string }) => {
-    await ctx.step("warn-1", () => sendBillingAlert(sub.email, "Card failed"));
+    await ctx.step("warn-1", ({ idempotencyKey }) =>
+      sendBillingAlert(sub.email, "Card failed", idempotencyKey));
 
     // Wait up to three days for the payment-succeeded event
     try {
       await ctx.waitEvent("wait-paid-1", "payment-succeeded", { timeout: "3d" });
       return { recovered: true };
-    } catch {
-      await ctx.step("warn-2", () =>
-        sendBillingAlert(sub.email, "Final notice: 3 days left"),
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "PREMIER_E_WAIT_TIMEOUT")) {
+        throw error;
+      }
+      await ctx.step("warn-2", ({ idempotencyKey }) =>
+        sendBillingAlert(sub.email, "Final notice: 3 days left", idempotencyKey),
       );
     }
 
     try {
       await ctx.waitEvent("wait-paid-2", "payment-succeeded", { timeout: "3d" });
       return { recovered: true };
-    } catch {
-      await ctx.step("pause-org", () => pauseWorkspace(sub.orgId));
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "PREMIER_E_WAIT_TIMEOUT")) {
+        throw error;
+      }
+      await ctx.step("pause-org", ({ idempotencyKey }) => pauseWorkspace(sub.orgId, idempotencyKey));
       return { recovered: false };
     }
   },

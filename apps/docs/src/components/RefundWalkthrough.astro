@@ -1,0 +1,126 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import { Code } from "astro:components";
+import CopyButton from "./CopyButton.astro";
+import playground from "../data/playground.json";
+import { exampleTheme } from "../styles/premier-theme";
+
+const refund = playground.examples.find(({ id }) => id === "refund")!;
+const body = refund.source.split("=> {\n")[1].split("\n  },")[0].replace(/^    /gm, "");
+const stages = [
+  { name: "Place a hold", lines: [1, 2, 3], detail: "The payment provider returns a receipt. Premier records it in SQLite so the next step can use it." },
+  { name: "Wait for approval", lines: [8, 9, 10], detail: "The workflow pauses for up to seven days. No process needs to stay alive while the manager decides." },
+  { name: "Restart the worker", lines: [8, 9, 10], detail: "A new worker loads the saved position and the hold receipt. The completed hold stays recorded." },
+  { name: "Approve the refund", lines: [13, 14, 15], detail: "The approval event wakes the workflow. It captures the original hold without placing another one." },
+  { name: "Decline the refund", lines: [4, 5, 11], detail: "The error triggers compensation. The release handler uses its own key so the provider can deduplicate retries." },
+];
+---
+<section class="walkthrough" aria-label="Refund workflow walkthrough">
+  <div class="source" data-snippet>
+    <div class="bar">
+      <span class="filename"><b aria-hidden="true">TS</b> refund.cell.ts</span>
+      <a href="/compiler-examples/">Full example <span aria-hidden="true">↗</span></a>
+      <CopyButton label="Copy workflow body" />
+    </div>
+    <Code code={body} lang="ts" theme={exampleTheme} />
+  </div>
+  <div class="trace">
+    <div class="bar">
+      <h2>Workflow walkthrough</h2>
+      <span class="meter" aria-hidden="true">01 / 04</span>
+    </div>
+    <ol>
+      {stages.slice(0, 4).map((step, i) => (
+        <li>
+          <button type="button" data-stage={i} data-lines={step.lines.join(',')} aria-pressed={i === 0}>
+            <span class="number" aria-hidden="true">{i === 3 ? "4a" : i + 1}</span>{step.name}
+          </button>
+          {i === 3 && <button type="button" data-stage="4" data-lines={stages[4].lines.join(',')} aria-pressed="false">
+            <span class="number" aria-hidden="true">4b</span>{stages[4].name}
+          </button>}
+        </li>
+      ))}
+    </ol>
+    <div class="explanation" aria-live="polite">
+      {stages.map((step, i) => <p data-detail={i} hidden={i !== 0}>{step.detail}</p>)}
+    </div>
+    <a class="more" href="https://demo.premier.dev">Run a live workflow <span aria-hidden="true">↗</span></a>
+  </div>
+</section>
+<noscript><style>.trace ol, .trace .meter {display: none} .trace [data-detail] {display: block; margin-bottom: 1em}</style></noscript>
+<script>
+  const demo = document.querySelector('.walkthrough')!;
+  const buttons = demo.querySelectorAll<HTMLButtonElement>('[data-stage]');
+  const lines = demo.querySelectorAll('.line');
+  const details = demo.querySelectorAll<HTMLElement>('[data-detail]');
+  function show(button: HTMLButtonElement) {
+    const stage = Number(button.dataset.stage);
+    const active = button.dataset.lines!.split(',').map(Number);
+    const position = Math.min(stage, 3) + 1;
+    demo.querySelector('.meter')!.textContent = '0' + position + ' / 04';
+    buttons.forEach((item) => item.setAttribute('aria-pressed', String(button === item)));
+    details.forEach((text, index) => { text.hidden = index !== stage; });
+    lines.forEach((line, index) => line.classList.toggle('current', active.includes(index + 1)));
+  }
+  buttons.forEach(button => button.addEventListener('click', () => show(button)));
+  show(buttons[0]);
+</script>
+<style>
+  .walkthrough {
+    display: grid; grid-template-columns: minmax(0, 1.78fr) minmax(340px, 1fr);
+    background: #0e0e15; border: 1px solid #ffffff29; border-radius: 1rem;
+    box-shadow: 0 24px 72px #0004, inset 0 1px 0 #ffffff0b;
+  }
+  .source { min-width: 0; }
+  .trace { border-left: 1px solid var(--border); background: linear-gradient(140deg, #1a1927, #111119); border-radius: 0 1rem 1rem 0; }
+  .bar, .filename, button { display: flex; align-items: center; }
+  .bar { height: 54px; border-bottom: 1px solid var(--border); font-size: .84rem; padding: 0 1.5rem; gap: .65rem; }
+  .source .bar { padding-right: .75rem; }
+  .bar a { margin-left: auto; color: var(--violet); font-size: .81rem; }
+  .bar a:hover { color: white; }
+  .filename { gap: .7rem; font-family: var(--mono); }
+  .filename b { border-radius: 3px; background: #93c4ff; color: #132445; font: 700 .7rem/1.2rem var(--mono); text-align: center; width: 1.2rem; }
+  h2 { font-size: .9rem; letter-spacing: -.02em; }
+  .meter { margin-left: auto; font: .74rem var(--mono); color: var(--violet); }
+  .source :global(pre) {
+    border-radius: 0 0 0 1rem; font: .83rem/1.82 var(--mono); padding-block: 1.25rem; overflow: auto;
+    counter-reset: ln;
+  }
+  .source :global(code) { display: block; width: max-content; min-width: 100%; }
+  .source :global(.line) { display: inline-block; min-width: 100%; padding-right: 1.2rem; }
+  .source :global(.line::before) {
+    counter-increment: ln; content: counter(ln); display: inline-block; width: 3.5rem;
+    padding-right: 1.25rem; color: #9291a7; text-align: right; user-select: none;
+  }
+  .source :global(.current) { background: #8e7bff16; box-shadow: inset 3px 0 #a393ff; }
+  ol { list-style: none; margin: 1rem 1.5rem .65rem; padding: 0; position: relative; }
+  ol::before { content: ""; width: 1px; background: #49465f; position: absolute; left: 13px; top: 24px; bottom: 24px; }
+  button { gap: .8rem; width: 100%; position: relative; color: #c1c1ce; text-align: left; min-height: 44px; font-size: .93rem; font-weight: 500; }
+  .number {
+    width: 27px; height: 27px; background: #1b1a26; color: #c2bed8; border: 1px solid #4e4d61;
+    border-radius: 50%; font: .75rem var(--mono); display: grid; place-items: center;
+  }
+  button:hover, button[aria-pressed=true] { color: white; }
+  button:hover .number { border-color: var(--violet); }
+  [aria-pressed=true] .number { background: #715ce7; border-color: #ae9ffe; color: white; box-shadow: 0 0 0 5px #a898ff14; }
+  .explanation { padding-top: 1rem; margin: 0 1.5rem; border-top: 1px solid var(--border); min-height: 5.8rem; font-size: .89rem; }
+  .more { margin: 1rem 1.5rem 1.45rem; }
+  @media (max-width: 1090px) {
+    .source :global(pre) { font-size: .76rem; }
+    .walkthrough { grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr); }
+  }
+  @media (max-width: 890px) {
+    .walkthrough { grid-template-columns: 100%; }
+    .trace { border-radius: 0 0 1rem 1rem; border-left: none; border-top: 1px solid var(--border); }
+    .explanation { min-height: 4.5rem; }
+  }
+  @media (max-width: 550px) {
+    .source :global(pre) { font-size: .74rem; line-height: 1.7; }
+    .source :global(.line::before) { width: 2.35rem; padding-right: .8rem; }
+    .bar { padding-inline: 1rem; gap: .35rem; }
+    .bar a, .filename { font-size: .73rem; }
+    .filename { gap: .35rem; }
+    .explanation { min-height: 6rem; }
+  }
+  @media (max-width: 365px) { .filename b {display:none} .source .bar {padding-inline: .5rem;} }
+</style>

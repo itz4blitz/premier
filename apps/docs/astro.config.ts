@@ -17,7 +17,7 @@ export default defineConfig({
       favicon: "/favicon.svg",
       logo: {
         src: "./src/assets/premier-mark.svg",
-        alt: "premier",
+        alt: "",
       },
       components: {
         Head: "./src/components/PremierHead.astro",
@@ -29,21 +29,6 @@ export default defineConfig({
         styleOverrides: {
           borderRadius: "10px",
           borderWidth: "1px",
-          borderColor: "rgba(255, 255, 255, 0.05)",
-          codeBackground: "#0e0e13",
-          frames: {
-            editorActiveTabBackground: "#111117",
-            editorTabBarBackground: "#111117",
-            editorActiveTabBorderColor: "transparent",
-            editorActiveTabIndicatorTopColor: "transparent",
-            editorActiveTabIndicatorBottomColor: "transparent",
-            editorTabBarBorderBottomColor: "rgba(255, 255, 255, 0.05)",
-            editorActiveTabForeground: "#a1a1aa",
-            terminalTitlebarBackground: "#111117",
-            terminalTitlebarBorderBottomColor: "rgba(255, 255, 255, 0.05)",
-            terminalBackground: "#0e0e13",
-            frameBoxShadowCssValue: "none",
-          },
         },
       },
       head: [
@@ -54,38 +39,43 @@ export default defineConfig({
         { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" } },
         { tag: "meta", attrs: { name: "twitter:image", content: "https://premier.dev/og-image.jpg" } },
       ],
-      disable404Route: true,
       social: [
         { icon: "github", label: "GitHub", href: "https://github.com/itz4blitz/premier" },
       ],
       customCss: ["./src/styles/premier.css"],
       sidebar: [
         {
-          label: "Start Here",
+          label: "Get started",
           items: [
+            { label: "Overview", slug: "docs" },
+            { label: "Quickstart", slug: "docs/quickstart" },
             { label: "What is Premier?", slug: "docs/what-is-premier" },
             { label: "Why Premier?", slug: "docs/why-premier" },
-            { label: "Quickstart", slug: "docs/quickstart" },
             { label: "Migrate a job", slug: "docs/migrating-a-job" },
             { label: "Where Does It Run?", slug: "docs/where-it-runs" },
           ],
         },
         {
-          label: "Guides",
+          label: "Build a workflow",
           items: [
             { label: "Calling From Your App", slug: "docs/calling-from-your-app" },
             { label: "Recipes", slug: "docs/recipes" },
             { label: "Workflows", slug: "docs/workflows" },
             { label: "Undo & Rollback", slug: "docs/sagas" },
             { label: "Cron, Limits, AI & Codec", slug: "docs/primitives" },
-            { label: "Secrets & Security", slug: "docs/security" },
             { label: "Testing", slug: "docs/testing" },
+          ],
+        },
+        {
+          label: "Ship and operate",
+          items: [
+            { label: "Secrets & Security", slug: "docs/security" },
             { label: "Deploy", slug: "docs/deploy" },
             { label: "Production Operations", slug: "docs/production-operations" },
           ],
         },
         {
-          label: "Deep Dive & Reference",
+          label: "Reference",
           items: [
             { label: "How It Works", slug: "docs/architecture" },
             { label: "Benchmarks", slug: "docs/benchmarks" },

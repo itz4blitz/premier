@@ -1,0 +1,50 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import results from "../../../../benchmarks/results.json";
+
+const sample = results.benchmarks.coldEvictionResumeLatency;
+const points = sample.rows;
+const series = [
+  { key: "premier", name: "Premier", color: "var(--mint)" },
+  { key: "replayBaseline", name: "Local replay", color: "var(--violet)" },
+] as const;
+const x = (steps: number) => 46 + steps / 500 * 430;
+const ymax = Math.ceil(Math.max(...points.flatMap(r => series.map(s => r[s.key].p50Ms))) * 2) / 2;
+const y = (ms: number) => 208 - ms / ymax * 186;
+---
+<figure>
+  <figcaption>Median resume time <span>ms · lower is faster</span></figcaption>
+  <div class="legend">{series.map(s => <span style={{ "--line": s.color }}>{s.name}</span>)}</div>
+  <svg viewBox="0 0 500 247" role="img" aria-label="Median cold resume times by number of completed steps. The benchmarks page lists all values.">
+    {[0, .25, .5, .75, 1].map(f => (
+      <g>
+        <path d={`M46 ${y(f*ymax)} H480`} stroke="#ffffff20" />
+        <text x="35" y={y(f*ymax)+4} text-anchor="end">{f*ymax}</text>
+      </g>
+    ))}
+    {points.map(row => <text x={x(row.steps)} y="235" text-anchor="middle">{row.steps}</text>)}
+    {series.map(s => (
+      <g>
+        <polyline points={points.map(row => [x(row.steps),y(row[s.key].p50Ms)].join(",")).join(" ")}
+          fill="none" stroke={s.color} stroke-width="2.75" stroke-dasharray={s.key === "premier" ? undefined : "6 5"} />
+        {points.map(row => (
+          <circle cx={x(row.steps)} cy={y(row[s.key].p50Ms)} r="5" fill={s.color} stroke="#12121a" stroke-width="2">
+            <title>{s.name} · {row.steps} steps · {row[s.key].p50Ms.toFixed(3)} ms</title>
+          </circle>
+        ))}
+      </g>
+    ))}
+  </svg>
+  <p>Completed steps · {sample.measuredTrials} trials per point · Node SQLite</p>
+</figure>
+<style>
+  figure { --surface: #101017; --border: #ffffff20; --mint: #71e6c6; --violet: #b8adff; --muted: #b1b2c2; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace; color: #f8f8fc; background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: clamp(1rem, 2.4vw, 2.1rem); }
+  figcaption { font-weight: 550; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .35rem; }
+  figcaption span, p { color: var(--muted); font-size: .76rem; font-weight: 400; }
+  .legend { margin-block: 1.35rem .55rem; display: flex; gap: 1.25rem; font-size: .81rem; }
+  .legend span::before { content: ''; display: inline-block; width: 1.3rem; border-top: 3px solid var(--line); margin-right: .55rem; vertical-align: middle; }
+  .legend span:last-child::before { border-top-style: dashed; }
+  svg { display: block; width: 100%; }
+  text { font: 14px var(--mono); fill: #bebdcd; }
+  p { text-align: center; margin-top: .65rem; }
+</style>

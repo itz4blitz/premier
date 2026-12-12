@@ -60,8 +60,8 @@ export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcK
 | `blobStore` | Custom `CheckpointBlobStore` for checkpoints larger than `spilloverThresholdBytes`. |
 | `r2Bucket` | Cloudflare `R2Bucket` binding (or `(env) => R2BucketLike \| undefined`) used to build an R2 spillover store automatically. |
 | `r2Prefix` | Key prefix inside `r2Bucket`, default `"premier/<cell id>/"`. |
-| `spilloverThresholdBytes` | Byte threshold above which checkpoints spill to `blobStore` / `r2Bucket`, default `1_000_000` (1 MB). |
-| `maxSpilloverBytes` | Largest spilled checkpoint written or hydrated, default `16 * 1024 * 1024` (16 MiB). |
+| `spilloverThresholdBytes` | Byte threshold above which checkpoints spill to `blobStore` / `r2Bucket`, default `524_288` (512 KiB after compression). |
+| `maxSpilloverBytes` | Largest spilled checkpoint written or hydrated, default `4 * 1024 * 1024` (4 MiB). |
 | `onTimer` | `(timer, runtime) => void \| Promise<void>` invoked by `alarm()` for due named timers scheduled on `SingleAlarmMultiplexer`. |
 | `onLifecycleEvent` | Observer callback for runtime lifecycle events (for example `createOtelLifecycleObserver(...)` from `@premierdev/runtime/otel`). |
 | `lifecycleEvents` | `"failures"` (default, emits `dead_letter` only) or `"all"` (emits turns, steps, retries, compensations, blocks, and terminal states). |

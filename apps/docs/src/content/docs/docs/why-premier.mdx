@@ -1,30 +1,29 @@
 ---
 title: Why Premier?
-description: How Premier's provider-agnostic, replay-free compiled checkpoint model differs from job queues and replay engines, what ships in v0.1, and when not to use it.
+description: Decide when to keep a queue, when a saved checkpoint helps and what an external provider must do to handle retries.
 ---
 
 import ReplayVsBookmark from "../../../components/ReplayVsBookmark.astro";
 
-There are two common ways to make a multi-step backend flow survive restarts:
+**Keep a queue for independent jobs.** A thumbnail worker needs a file ID and one retry policy. If it fails, picking up the same job again is usually enough.
 
-1. **A job queue and a database.** Each step is a job. The flow's position lives in a status column, and a poller or a chain of jobs moves it forward. Waiting, undoing and deduplicating are code you write.
-2. **A replay-based workflow engine.** You write the flow as code. To wake a workflow, the engine runs the function again from the top and feeds it the recorded results of the steps that already finished. The code has to be deterministic, and a changed workflow has to stay compatible with the recorded history.
+**Consider Premier when the next step depends on earlier work.** A refund may place a hold, pause for a manager, then capture or release the hold. You need the same receipt after a restart, a timeout if the manager never responds and a way to recover if a provider accepts a write but loses the response.
 
-Premier does a third thing: it compiles the function into a state machine ahead of time and stores the machine's state at each checkpoint. A wake-up loads that state and continues.
+A queue can still deliver the initial request. Pick one owner for retries and progress after handoff. [Migrate a job](/docs/migrating-a-job/) walks through that boundary.
 
 ## Checkpoint resume and replay
 
-The animation below shows the order of events in each design. It is an illustration, not a benchmark:
+Step through a simulated restart, or see [benchmarks](/docs/benchmarks/) for measurements.
 
 <ReplayVsBookmark />
 
-What follows from the design, and is covered by tests in the repository:
+On recovery, Premier can use a checkpoint instead of rebuilding the workflow from its event history.
 
-- A wake-up does not visit earlier steps. It reads the stored frame (a program counter and the variables that are still live) and runs from there.
-- Variables that are no longer needed are deleted from the frame before it is stored, so the frame does not grow with the number of finished steps.
-- Code between two checkpoints can run more than once: if the process dies before the next checkpoint commits, that stretch runs again. Side effects belong inside `ctx.step`, whose result is stored once.
+- A parked workflow resumes from its stored frame, which holds a program counter and the variables that are still live.
+- The compiler drops dead variables before storage. A live array that accumulates every result can still make a frame large. Step records and other history also take storage.
+- If the process dies before the next checkpoint commits, code since the last checkpoint can run again. Put provider calls inside `ctx.step` and pass the step key to a provider that deduplicates writes. An interrupted callback can repeat before its result is saved.
 
-What does not follow automatically:
+Two checks still matter when you ship.
 
 - Changing a workflow while executions are waiting requires a compatibility check. Keep the earlier build registered or use a tested forward lens for a supported transformation. An incompatible execution without either option blocks. See [Deploy](/docs/deploy).
 - The compiler flags `Date.now()`, `Math.random()` and similar calls in a workflow, but these are lints with limits. See [Secrets and security](/docs/security).
@@ -32,26 +31,25 @@ What does not follow automatically:
 ## What Premier has today
 
 1. **Recoverable SQL mutations.** `ctx.mutate` commits domain writes and their recorded result together in the cell's SQLite database. If the process fails before the next checkpoint, the runtime can recover the result without applying the writes twice.
-2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime runs the compensations of finished steps in reverse order, and the rollback itself survives a restart. See [Undo and rollback](/docs/sagas).
-3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` crashes a workflow at three points around each step (discovering step labels automatically) and checks that it still ends with the same result. See [Testing](/docs/testing).
-4. **A deploy check.** `premier inspect <new> --diff <previous>` reports whether a new build can resume what the previous one stored. At run time an execution that does not match its build is blocked instead of run.
-5. **Provider-agnostic core.** `@premierdev/cli` emits plain TypeScript with zero cloud imports, and `@premierdev/runtime` persists through `DoStorageAdapter`. Ships with Cloudflare Durable Objects and Node `node:sqlite`.
+2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime attempts registered undo handlers newest first. It stores progress, but undo can fail and require operator action. See [Undo and rollback](/docs/sagas).
+3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` injects crashes at selected points and compares the final status and result or error. Assert provider effects separately. See [Testing](/docs/testing).
+4. **A deploy check.** Run `premier inspect <new> --diff <previous>` to compare compiled plans. A compatible layout can still contain a change to pricing, provider logic or event names. Test those changes against an existing run.
+5. **A storage adapter.** The runtime uses `DoStorageAdapter`. Cloudflare Durable Objects host production cells. Local tests use Node with `node:sqlite`. See [Where does it run?](/docs/where-it-runs/).
 
 ## Comparison
 
-| | Queue + database | Replay engine | Premier |
+| Decision | Queue + database | History-based engine | Premier |
 | :--- | :--- | :--- | :--- |
-| **How a flow resumes** | Job reads a status column | Re-runs from line 1 against history | Jumps straight to stored `$pc` |
-| **Where state lives** | Your tables | Engine history store | Cell's SQLite database |
-| **Data + workflow atomicity** | Separate commits | Separate commits | `ctx.mutate` commits both in one SQLite transaction |
-| **Code changes mid-flight** | Manual | Version markers in code | Build-time `replayPlanHash` diff; mismatches block safely |
-| **Undo / rollback** | Hand-written | Hand-written or helper | Built-in `compensate` (LIFO) |
-| **Runtime** | Your queue + DB | Engine cluster / hosted | `DoStorageAdapter` (Cloudflare DO + Node `node:sqlite`) |
-| **Languages** | Any | Multi-language | TypeScript |
+| How does a cold worker find its place? | Read job data and your progress record | Reconstruct progress from recorded events | Restore a frame and jump to its saved position |
+| Who models a long wait? | Your code or the queue scheduler | The engine records a timer or event | The cell stores the wait and schedules wake-ups |
+| How do you change running code? | Version payloads and progress records | Follow the engine's replay and versioning rules | Compare plans and retain compatible builds |
+| Where can a write be atomic? | Depends on the queue and database | Depends on the engine and integration | `ctx.mutate` commits SQL and its recoverable result inside one cell |
+
+No checkpoint can commit a third-party HTTP write in the same SQLite transaction. For any of these designs, decide how to deduplicate requests and reconcile a missing receipt.
 
 ## When not to use Premier
 
-- **Non-TypeScript services.** Premier compiles TypeScript only.
+- **Workflows you need to author in another language.** Premier compiles TypeScript. A service written in another language can still call it over signed HTTP.
 - **Simple fire-and-forget jobs.** One webhook or image resize is simpler on a plain queue.
 - **Shared relational state across workflows.** `ctx.mutate` is scoped to a single cell's SQLite database.
 - **Long CPU-heavy work.** Offload heavy compute to a worker/container called from a `ctx.step`.

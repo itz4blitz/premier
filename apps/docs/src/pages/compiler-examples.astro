@@ -1,242 +1,130 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev/compiler-examples: side-by-side TypeScript input and compiled state machine output.
-import { ClientRouter } from "astro:transitions";
 import { Code } from "astro:components";
-import premierMarkSvg from "../assets/premier-mark.svg?raw";
+import CopyButton from "../components/CopyButton.astro";
+import SiteShell from "../components/SiteShell.astro";
 import playground from "../data/playground.json";
-import { premierDarkTheme } from "../styles/premier-theme";
+import { exampleTheme } from "../styles/premier-theme";
 
-const examples = playground.examples;
+const examples = [...playground.examples].sort((a, b) => Number(b.ok) - Number(a.ok));
+const labels: Record<string, string> = {
+  refund: "Refund", "wait-in-branch": "Parallel timer", secret: "Exposed secret",
+  mutate: "Shared state", sql: "Unsafe SQL", clock: "Wall clock",
+};
 ---
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Compiler examples | premier</title>
-    <meta name="description" content="Side-by-side TypeScript workflows, compiled state machine output, and build-time diagnostics from premier-compile." />
-    <meta property="og:title" content="Compiler examples | premier" />
-    <meta property="og:description" content="Side-by-side TypeScript workflows, compiled state machine output, and build-time diagnostics." />
-    <meta property="og:image" content="https://premier.dev/og-image.jpg" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <ClientRouter />
-    <script is:inline>
-      (function () {
-        if (window.__premierBooted) return;
-        window.__premierBooted = true;
-        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        document.documentElement.classList.add("pm-loading");
-        var dismissed = false;
-        function dismiss() {
-          if (dismissed) return;
-          dismissed = true;
-          requestAnimationFrame(function () {
-            setTimeout(function () {
-              var s = document.getElementById("pm-play-splash");
-              if (s) s.classList.add("done");
-              document.documentElement.classList.remove("pm-loading");
-              setTimeout(function () { if (s) s.remove(); }, 340);
-            }, 180);
-          });
-        }
-        if (document.readyState === "loading") {
-          window.addEventListener("DOMContentLoaded", dismiss, { once: true });
-        } else {
-          dismiss();
-        }
-        setTimeout(dismiss, 900);
-      })();
-    </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
-    <style is:global>
-      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-      :root {
-        --bg: #09090b; --surface: #0e0e11; --border: rgba(255,255,255,0.08);
-        --fg: #fafafa; --muted: #a1a1aa; --dim: #71717a; --accent: #7c6bff;
-        --sans: 'Inter', -apple-system, sans-serif;
-        --mono: 'JetBrains Mono', ui-monospace, monospace;
-      }
-      body { background: var(--bg); color: var(--fg); font-family: var(--sans); -webkit-font-smoothing: antialiased; }
-      a { color: inherit; text-decoration: none; }
-      .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px 48px; }
-      header {
-        height: 76px; display: flex; align-items: center; justify-content: space-between;
-        border-bottom: 1px solid var(--border); margin-bottom: 24px;
-      }
-      .brand { display: inline-flex; align-items: center; gap: 12px; font-weight: 600; font-size: 24px; letter-spacing: -0.03em; }
-      .mark {
-        display: inline-flex; align-items: center; justify-content: center;
-        width: 48px; height: 48px; border-radius: 11px; flex-shrink: 0;
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(124, 107, 255, 0.14));
-        border: 1px solid rgba(167, 139, 250, 0.28);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      }
-      .mark :global(svg) { height: 32px; width: auto; max-width: 100%; display: block; }
-      nav { display: flex; gap: 24px; font-size: 14px; color: var(--muted); }
-      nav a:hover, nav a.active { color: var(--fg); }
-      h1 { font-size: 22px; font-weight: 600; margin-bottom: 8px; }
-      .lede { color: var(--muted); font-size: 14.5px; line-height: 1.6; max-width: 760px; margin-bottom: 20px; }
-      .lede code, .blurb code { font-family: var(--mono); font-size: 0.92em; color: var(--fg); }
-      .lede a { color: #a99cff; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(169, 156, 255, 0.4); }
-      .lede a:hover { color: #fff; text-decoration-color: #a99cff; }
-      .presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-      .btn {
-        min-height: 34px; padding: 6px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14);
-        background: var(--surface); color: var(--fg); font-size: 12.5px; cursor: pointer; font-family: var(--sans);
-      }
-      .btn[aria-selected="true"] { border-color: var(--accent); color: #c4b5fd; background: rgba(124, 107, 255, 0.12); }
-      .blurb { color: var(--muted); font-size: 13.5px; line-height: 1.6; margin-bottom: 12px; }
-      .grid { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
-      .grid > div { min-width: 0; }
-      .right { border-left: 1px solid var(--border); }
-      .bar { min-height: 40px; padding: 0 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
-      .grid pre { padding: 16px; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; overflow: auto; max-height: 560px; background: transparent !important; }
-      .diag { padding: 16px; font-size: 13.5px; line-height: 1.6; }
-      .diag + .diag { border-top: 1px solid var(--border); }
-      .diag-code { font-family: var(--mono); color: #f87171; font-weight: 600; }
-      .diag-pos { font-family: var(--mono); color: var(--dim); font-size: 12px; margin-left: 8px; }
-      .diag p { margin-top: 6px; color: #e4e4e7; }
-      .diag .fix { color: var(--muted); }
-      @media (max-width: 860px) {
-        .wrap { padding: 0 16px 36px; }
-        header { height: auto; padding: 16px 0; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
-        nav { gap: 16px; font-size: 13.5px; }
-        .grid { grid-template-columns: 1fr; }
-        .right { border-left: none; border-top: 1px solid var(--border); }
-        .grid pre { max-height: 320px; font-size: 12px; padding: 12px 14px; }
-      }
-
-      .pm-splash {
-        position: fixed;
-        inset: 0;
-        z-index: 9999;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--bg);
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
-      }
-      html.pm-loading .pm-splash { opacity: 1; pointer-events: auto; }
-      html.pm-loading .wrap { opacity: 0; }
-      .pm-splash.done { opacity: 0; pointer-events: none; }
-      .pm-splash-mark {
-        width: 56px;
-        height: 56px;
-        transform: scale(0.92);
-        transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
-      }
-      html.pm-loading .pm-splash-mark { transform: scale(1); }
-      .pm-splash.done .pm-splash-mark { transform: scale(1.04); }
-      .pm-splash-mark :global(svg) { width: 100%; height: 100%; }
-
-      @keyframes pm-play-in {
-        from { opacity: 0; transform: translateY(6px); }
-        to { opacity: 1; transform: translateY(0); }
-      }
-      .wrap {
-        animation: pm-play-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
-      }
-      ::view-transition-old(root) { animation: 140ms ease-out both pm-vt-out; }
-      ::view-transition-new(root) { animation: 220ms cubic-bezier(0.16, 1, 0.3, 1) both pm-vt-in; }
-      @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
-      @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
-      @media (prefers-reduced-motion: reduce) {
-        .pm-splash, .wrap, ::view-transition-old(root), ::view-transition-new(root) {
-          animation: none !important;
-          transition: none !important;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <div id="pm-play-splash" class="pm-splash" aria-hidden="true">
-      <div class="pm-splash-mark" set:html={premierMarkSvg} />
-    </div>
-    <div class="wrap">
-      <header>
-        <a class="brand" href="/"><span class="mark" aria-hidden="true" set:html={premierMarkSvg} /><span>premier</span></a>
-        <nav>
-          <a href="/docs/what-is-premier">Docs</a>
-          <a href="/docs/benchmarks">Benchmarks</a>
-          <a class="active" href="/compiler-examples">Compiler examples</a>
-          <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Playground</a>
-          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
-        </nav>
-      </header>
-
-      <h1>Compiler examples</h1>
-      <p class="lede">
-        Plain TypeScript on the left, compiled state machine (or build-time diagnostics) from <code>premier compile</code> on the right.
-        Want to run workflows live and kill isolates mid-wait? Open the
-        <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">interactive playground &rarr;</a>
-      </p>
-
-      <div class="presets" role="tablist" aria-label="Examples">
-        {examples.map((ex, i) => (
-          <button class="btn" type="button" role="tab" id={`tab-${ex.id}`} data-example={ex.id} aria-controls={`panel-${ex.id}`} aria-selected={i === 0 ? "true" : "false"}>
-            {ex.ok ? ex.title : `${ex.title} (${ex.diagnostics[0]?.code})`}
-          </button>
-        ))}
+<SiteShell title="Compiler examples — Premier"
+  description="Compare a TypeScript workflow with the actual state machine generated by Premier, and see how to fix common compiler errors.">
+  <div class="intro">
+    <p class="eyebrow">Inside the compiler</p>
+    <h1>From TypeScript to checkpoints</h1>
+    <p>Inspect the output of <code>premier compile</code> for two workflows and four rejected examples.
+      These examples use saved compiler output. To run a workflow, open the <a href="https://demo.premier.dev">live playground</a>.</p>
+  </div>
+  <nav class="examples" aria-label="Compiler examples">
+    {examples.map(ex => (
+      <a href={'#' + ex.id} data-example={ex.id}>
+        <span class:list={["indicator", { problem: !ex.ok }]} aria-hidden="true"></span>{labels[ex.id] ?? ex.title}
+      </a>
+    ))}
+  </nav>
+  {examples.map(ex => (
+    <section id={ex.id} aria-labelledby={'heading-' + ex.id}>
+      <div class="summary">
+        <div>
+          <h2 id={'heading-' + ex.id}>{ex.title}</h2>
+          <p>{ex.blurb}</p>
+        </div>
+        <span class:list={["result", { problem: !ex.ok }]}>{ex.ok ? "Compiled" : ex.diagnostics[0]?.code}</span>
       </div>
-
-      {examples.map((ex, i) => (
-        <section role="tabpanel" id={`panel-${ex.id}`} aria-labelledby={`tab-${ex.id}`} hidden={i !== 0}>
-          <p class="blurb">{ex.blurb}</p>
-          <div class="grid">
-            <div>
-              <div class="bar"><span>{ex.id}.cell.ts</span><span>source</span></div>
-              <Code code={ex.source} lang="ts" theme={premierDarkTheme} />
-            </div>
-            <div class="right">
-              <div class="bar">
-                <span>{ex.ok ? "premier compile: generated module" : "premier compile: diagnostics"}</span>
-                <span>exit {ex.exitCode}</span>
-              </div>
-              {ex.compiled && <Code code={ex.compiled} lang="ts" theme={premierDarkTheme} />}
-              {ex.diagnostics.map((d) => (
-                <div class="diag">
-                  <span class="diag-code">{d.code}</span>
-                  <span class="diag-pos">line {d.line}, column {d.column}</span>
-                  <p>{d.message}</p>
-                  {d.fix && <p class="fix">Fix: {d.fix}</p>}
-                </div>
-              ))}
-            </div>
+      <div class="grid">
+        <div data-snippet>
+          <div class="bar">
+            <span>{ex.id}.cell.ts</span>
+            <CopyButton label="Copy TypeScript source" />
           </div>
-        </section>
-      ))}
-    </div>
-
-    <script>
-      function bindExamples() {
-        const tabs = document.querySelectorAll<HTMLButtonElement>("[data-example]");
-        tabs.forEach((tab) => {
-          if (tab.dataset.bound === "1") return;
-          tab.dataset.bound = "1";
-          tab.addEventListener("click", () => {
-            tabs.forEach((t) => {
-              const on = t === tab;
-              t.setAttribute("aria-selected", on ? "true" : "false");
-              const panel = document.getElementById(`panel-${t.dataset.example}`);
-              if (panel) panel.hidden = !on;
-            });
-          });
-        });
-      }
-      bindExamples();
-      document.addEventListener("astro:page-load", bindExamples);
-    </script>
-  </body>
-</html>
+          <Code code={ex.source.trimEnd()} lang="ts" theme={exampleTheme} />
+        </div>
+        <div data-snippet>
+          <div class="bar">
+            <span>{ex.ok ? "Generated module" : "Diagnostics"}</span>
+            {ex.compiled && <CopyButton label="Copy generated module" />}
+          </div>
+          {ex.compiled && <Code code={ex.compiled.trimEnd()} lang="ts" theme={exampleTheme} />}
+          {ex.diagnostics.map(d => (
+            <div class="diagnostic">
+              <strong>{d.code}</strong> <small>Line {d.line}, column {d.column}</small>
+              <p>{d.message}</p>
+              {d.fix && <div class="fix"><h3>How to fix it</h3><p>{d.fix}</p></div>}
+              <a class="more" href="/docs/errors/">Look up error codes <span aria-hidden="true">→</span></a>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  ))}
+  <div class="after">
+    <a class="more" href="/docs/architecture/">How the runtime resumes <span aria-hidden="true">→</span></a>
+    <a class="more" href="/docs/testing/">Test a cold start <span aria-hidden="true">→</span></a>
+  </div>
+</SiteShell>
+<script>
+  const links = [...document.querySelectorAll<HTMLAnchorElement>('[data-example]')];
+  function selectExample(hash: string) {
+    const selected = links.find(a => a.hash === hash) ?? links[0];
+    for (const link of links) {
+      const current = link === selected;
+      if (current) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+      document.getElementById(link.dataset.example!)!.hidden = !current;
+    }
+  }
+  for (const link of links) {
+    link.addEventListener('click', (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      if (link.hash !== location.hash) history.pushState(null, '', link.hash);
+      selectExample(link.hash);
+    });
+  }
+  selectExample(location.hash);
+  window.addEventListener('popstate', () => selectExample(location.hash));
+  window.addEventListener('hashchange', () => selectExample(location.hash));
+</script>
+<style>
+  .intro { margin: 3rem 0 2rem; }
+  h1 { font-size: clamp(2.2rem, 4vw, 3.6rem); margin: .85rem 0 1rem; }
+  .intro p { max-width: 47rem; }
+  code { color: var(--ink); font-size: .92em; }
+  .examples, .after { display: flex; flex-wrap: wrap; gap: .55rem; }
+  .examples a { display: inline-flex; align-items: center; gap: .6rem; min-height: 44px; padding: .65rem 1rem; font-size: .88rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--surface); }
+  .examples a:hover { text-decoration: none; border-color: var(--violet); }
+  .examples a[aria-current] { background: #25203f; border-color: #9686ff; text-decoration: none; }
+  .indicator { width: 7px; height: 7px; border-radius: 100%; background: var(--mint); }
+  .indicator.problem { background: #ffa684; border-radius: 1px; transform: rotate(45deg); }
+  section { margin-top: 2.5rem; scroll-margin-top: 7rem; }
+  .summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+  h2 { font-size: 1.5rem; letter-spacing: -.03em; }
+  .summary p { margin-top: .5rem; font-size: .95rem; max-width: 50rem; }
+  .result, .diagnostic strong { font: 500 .86rem var(--mono); color: var(--mint); }
+  .problem, .diagnostic strong { color: #ffa684; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; background: #0e0e13; border: 1px solid var(--border); border-radius: .9rem; }
+  [data-snippet] { min-width: 0; }
+  [data-snippet] + [data-snippet] { border-left: 1px solid var(--border); }
+  .bar { display: flex; align-items: center; justify-content: space-between; padding-inline: 1rem .5rem; min-height: 50px; border-bottom: 1px solid var(--border); color: #dedcec; font: .85rem var(--mono); }
+  .grid :global(pre) { max-height: 35rem; font: .79rem/1.7 var(--mono); padding: 1.15rem; border-radius: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; scrollbar-color: #494757 transparent; }
+  .diagnostic { padding: 1.5rem; overflow-wrap: anywhere; }
+  small { color: var(--muted); margin-left: .4rem; }
+  .diagnostic p { margin-top: .55rem; font-size: .94rem; color: #e3e0ee; }
+  .fix { margin-block: 1.4rem; padding-left: 1em; border-left: 2px solid var(--mint); }
+  h3 { color: var(--mint); font-size: .9rem; }
+  .after { gap: 1.5rem; margin-top: 2rem; }
+  @media (max-width: 840px) {
+    .grid { grid-template-columns: 100%; }
+    [data-snippet] + [data-snippet] { border-left: 0; border-top: 1px solid var(--border); }
+    .grid :global(pre) { max-height: 25rem; }
+    .summary { align-items: flex-start; flex-direction: column; }
+    .intro { margin-top: 2rem; }
+    .examples { display: grid; grid-template-columns: 1fr 1fr; }
+    .examples a { padding-inline: .65rem; font-size: .8rem; }
+  }
+</style>

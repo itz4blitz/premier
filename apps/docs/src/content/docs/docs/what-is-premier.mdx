@@ -1,95 +1,87 @@
 ---
 title: What is Premier?
-description: Replay-free durable execution for TypeScript backed by SQLite checkpoints.
+description: See how an async TypeScript function can wait for days, survive a restart and resume from a SQLite checkpoint.
 ---
 
 import StackBeforeAfter from "../../../components/StackBeforeAfter.astro";
 
-Premier compiles `async` TypeScript workflows into resumable state machines backed by SQLite. When a workflow waits on a timer (`ctx.sleep`) or external event (`ctx.waitEvent`), only live local variables are saved. When it wakes, execution resumes directly at the checkpoint with zero replay.
+Premier is a TypeScript framework for work that outlives a request. Write an `async` function, mark the operations that can pause or call another service, and compile it. Premier saves the function's progress in SQLite so a new process can continue where the last one stopped.
 
-If a later step fails, registered `compensate` handlers unwind finished steps in reverse order. Runs on Cloudflare Durable Objects via `DoStorageAdapter` and locally in Node on `node:sqlite`.
+[Run the local quickstart](/docs/quickstart/) to approve a refund after a cold start, or [try the live demo](https://demo.premier.dev/) without installing anything.
 
-An external provider can accept a request just before the cell crashes. Pass the step's idempotency key to that provider so a retry returns the same receipt. The [migration guide](/docs/migrating-a-job/) walks through this failure and the restart test.
+## A reminder three days after signup
 
-## The problem it addresses
-
-A flow that spans several API calls and a multi-day wait usually ends up as a status column, a cron job and hand-written cleanup code. With Premier the same flow is one function:
-
-<StackBeforeAfter />
-
-## Next to your existing app
-
-Premier does not replace your web framework or your database. Your server starts a workflow and delivers events to it with signed HTTP requests:
-
-```ts title="app/api/signup/route.ts"
-import { createPremierClient } from "@premierdev/client";
-import { signRpcRequest } from "@premierdev/runtime/crypto";
-
-const premier = createPremierClient({
-  baseUrl: process.env.PREMIER_URL!,
-  // A cell rejects every request that is not signed with a key from its key ring
-  headers: (req) =>
-    signRpcRequest({
-      ...req,
-      cellId: "default",
-      kid: "k1",
-      secret: process.env.PREMIER_RPC_KEY!,
-      tsMs: Date.now(),
-      nonce: crypto.randomUUID(),
-    }),
-});
-
-export async function POST(req: Request) {
-  const { userId, email } = await req.json();
-
-  // Resolves after the workflow's first turn, when it has reached its first wait
-  await premier.call(
-    "premier.start",
-    [{ executionId: `onboard:${userId}`, workflow: "onboarding", input: { userId, email } }],
-    { idempotencyKey: `onboard:${userId}` },
-  );
-
-  return Response.json({ ok: true });
-}
-```
-
-And the workflow it starts:
+Suppose a customer signs up today. You want to welcome them immediately, send a reminder on day three only if they still need help, and send a final email when their trial ends on day fourteen.
 
 ```ts title="src/onboarding.cell.ts"
-import { premier, type DurableContext } from "@premierdev/core";
+import { premier } from "@premierdev/core";
 import { sendEmail } from "./lib/mailer.ts";
 import { hasCompletedSetup } from "./lib/projects.ts";
 
 export const onboarding = premier.durable(
   { name: "onboarding" },
-  async (ctx: DurableContext, user: { userId: string; email: string }) => {
-    await ctx.step("welcome-email", () => sendEmail(user.email, "welcome"));
+  async (ctx, user: { userId: string; email: string }) => {
+    await ctx.step("welcome", ({ idempotencyKey }) =>
+      sendEmail(user.email, "welcome", idempotencyKey));
 
-    // State is stored and an alarm is set. Three days later the function continues here.
-    await ctx.sleep("day-3-wait", "3d");
+    await ctx.sleep("day-3", "3d");
 
-    const activated = await ctx.step("check-setup", () => hasCompletedSetup(user.userId));
-    if (!activated) {
-      await ctx.step("nudge-email", () => sendEmail(user.email, "setup-nudge"));
+    const active = await ctx.step("check-setup", () =>
+      hasCompletedSetup(user.userId));
+    if (!active) {
+      await ctx.step("nudge", ({ idempotencyKey }) =>
+        sendEmail(user.email, "setup-nudge", idempotencyKey));
     }
 
     await ctx.sleep("trial-end", "11d");
-    await ctx.step("upgrade-prompt", () => sendEmail(user.email, "trial-ending"));
+    await ctx.step("upgrade", ({ idempotencyKey }) =>
+      sendEmail(user.email, "trial-ending", idempotencyKey));
   },
 );
 ```
 
-Your cell files import your normal application modules (`./lib/mailer.ts`, `./lib/projects.ts`), and the compiler automatically rebases those relative imports in the generated output.
+This example assumes your app supplies the two imported helpers. `sendEmail` forwards its third argument to a provider that deduplicates sends. The compiler adjusts relative imports when it writes the generated module.
 
-## The three parts
+## What survives a restart?
 
-1. **Compiler (`@premierdev/cli`).** A Rust binary (`premier check`, `premier compile`, `premier inspect`, `premier lock-verify`) that lowers `premier.durable(...)` functions into plain TypeScript state machines and flags non-deterministic code or leaked secrets.
-2. **Runtime (`@premierdev/runtime`).** Runs compiled state machines against `DoStorageAdapter` (SQLite + KV + single alarm). Ships with Cloudflare Durable Objects (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`).
-3. **Test harness (`@premierdev/testing`).** Runs the same runtime in Node on in-memory `node:sqlite` with a simulated clock and crash/eviction hooks.
+| When | What happens |
+| --- | --- |
+| Signup | The first turn sends the welcome email, records the next instruction and the user data still needed, and schedules a wake-up. |
+| While waiting | No JavaScript process needs to stay alive. The cell stores the checkpoint in SQLite. |
+| Day 3 | The runtime resumes after the first `sleep`. It checks the customer's **current** setup status, sends a reminder if needed, then waits another eleven days. |
+| Day 14 | The runtime resumes after the second `sleep` and sends the trial email. |
 
-## Next
+**Replay-free** means the runtime can resume from the saved instruction without running the function again from the top. It can still retry an interrupted step. If the email provider accepted a send just before a crash, the same step key lets the provider recognize the retry. [Test this failure with a simulated provider](/docs/migrating-a-job/#prove-what-happens-on-retry).
 
-- [Quickstart](/docs/quickstart)
-- [Why Premier?](/docs/why-premier)
-- [Where does it run?](/docs/where-it-runs)
-- [Live demo](https://demo.premier.dev)
+Use [`ctx.waitEvent`](/docs/workflows/#waiting) when a person or webhook determines when to continue. If a later operation fails, [compensations](/docs/sagas/) can run cleanup in reverse order. Releasing a hold can be a compensation. A delivered email cannot be recalled.
+
+## How it fits your app
+
+Your app keeps its own database, user sessions and authorization. A **cell** owns workflow storage and scheduling. An **execution** is one run inside that cell, such as `onboard:42`.
+
+<StackBeforeAfter />
+
+Register the compiled `onboarding` workflow in your cell. From a trusted server, use the [signed client](/docs/calling-from-your-app/) to start a run for a user who has just signed up.
+
+```ts title="Server after signup"
+const executionId = "onboard:" + user.id;
+const snapshot = await premier.call(
+  "premier.start",
+  [{
+    executionId,
+    workflow: "onboarding",
+    input: { userId: user.id, email: user.email },
+  }],
+  { idempotencyKey: executionId + ":start" },
+);
+```
+
+The normal first response is a snapshot of a running execution waiting on `Sleep`. The HTTP request ends there. Your server can read the current state later with `premier.status`.
+
+## What runs where?
+
+- **At build time**, [the CLI](/compiler-examples/) checks supported TypeScript and turns the workflow into a state machine. Put external calls in steps and keep values that cross a wait serializable.
+- **In production**, [the runtime](/docs/where-it-runs/) works through a storage adapter. The included Cloudflare integration uses a Durable Object with SQLite and an alarm.
+- **In local tests**, [the test harness](/docs/testing/) runs the compiled module on Node's `node:sqlite`. You can move time forward and replace the runtime while keeping the database.
+
+Start with the [quickstart](/docs/quickstart/) for a complete runnable example. If you're choosing between a queue, a scheduled job and a durable workflow, see [when to use Premier](/docs/why-premier/).

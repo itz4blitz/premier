@@ -1,0 +1,59 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+interface Props { label: string; command?: string }
+const { label, command } = Astro.props;
+---
+<copy-text>
+  <button type="button" hidden aria-label={label} title={label}>
+    {command && <><span class="prompt" aria-hidden="true">$</span><code>{command}</code></>}
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+      <rect x="8" y="8" width="13" height="13" rx="2.5"/>
+      <path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/>
+    </svg>
+  </button>
+  {command && <noscript><code>{command}</code></noscript>}
+  <span class="notice" role="status"></span>
+</copy-text>
+<script>
+  class CopyText extends HTMLElement {
+    connectedCallback() {
+      const button = this.querySelector('button')!;
+      const notice = this.querySelector<HTMLElement>('.notice')!;
+      button.hidden = false;
+      let timeout: number;
+      button.onclick = async () => {
+        const code = button.querySelector('code') ?? this.closest('[data-snippet]')!.querySelector('pre code')!;
+        try {
+          await navigator.clipboard.writeText(code.textContent!);
+          notice.textContent = 'Copied!';
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          window.getSelection()?.removeAllRanges();
+          window.getSelection()?.addRange(range);
+          notice.textContent = 'Selected. Copy with Ctrl/Cmd+C';
+        }
+        clearTimeout(timeout);
+        timeout = window.setTimeout(() => { notice.textContent = ''; }, 2400);
+      };
+    }
+  }
+  customElements.define('copy-text', CopyText);
+</script>
+<style>
+  copy-text { display: inline-flex; position: relative; }
+  button:not([hidden]) {
+    display: inline-flex; align-items: center; justify-content: center; min-width: 42px; height: 42px;
+    gap: .7rem; border-radius: .55rem; color: #bebfd0;
+  }
+  button:has(code) {
+    min-height: 49px; font-size: .86rem; background: #10121dc9; border: 1px solid #ffffff38;
+    color: #f4f3ff; padding-inline: 1rem;
+  }
+  button:hover { color: white; background: #222231; }
+  .prompt { color: var(--mint); font-family: var(--mono); }
+  .notice:not(:empty) {
+    position: absolute; right: 0; top: 100%; z-index: 2; background: #e3deff; color: #13131b;
+    white-space: nowrap; padding: .4rem .7rem; border-radius: .4rem; font: 500 .8rem Inter, system-ui, sans-serif;
+  }
+</style>

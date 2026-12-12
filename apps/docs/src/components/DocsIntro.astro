@@ -1,0 +1,19 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import { version } from "../../package.json";
+---
+<div class="intro not-content">
+  <div>
+    <a href="https://github.com/itz4blitz/premier/releases">v{version} · Release notes <span aria-hidden="true">↗</span></a>
+    <p>Write long-running workflows in async TypeScript. When a function pauses for a timer or an event, Premier stores its position and the variables it needs in SQLite. A fresh worker can continue from that checkpoint.</p>
+  </div>
+  <img src="/mascot/fox-leap.png" width="183" height="144" alt="" decoding="async" />
+</div>
+<style>
+  .intro { display: flex; align-items: center; gap: 1.4rem; }
+  .intro p { margin: .65rem 0 0; }
+  .intro a { color: var(--sl-color-text-accent); font: 500 .85rem var(--sl-font-mono); text-decoration: none; }
+  .intro a:hover { text-decoration: underline; }
+  .intro img { width: 28%; height: auto; flex-shrink: 0; }
+  @media (max-width: 39rem) { .intro img { display: none; } }
+</style>

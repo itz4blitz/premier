@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
+:root {
+  color-scheme: dark;
+  --bg: #09090b;
+  --surface: #101017;
+  --ink: #f8f8fc;
+  --muted: #b1b2c2;
+  --border: #ffffff20;
+  --violet: #b8adff;
+  --mint: #71e6c6;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  font-family: Inter, system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body, h1, h2, h3, p, pre, figure { margin: 0; }
+body { isolation: isolate; position: relative; }
+code, pre { font-family: var(--mono); }
+a { color: inherit; text-decoration: none; }
+a, button { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; color: inherit; font: inherit; background: none; padding: 0; border: 0; }
+:focus-visible { outline: 3px solid #cbbeff; outline-offset: 4px; }
+::selection { background: #5748aa; color: white; }
+.skip { position: absolute; top: -6rem; left: 1rem; z-index: 2; background: var(--surface); padding: 1rem; }
+.skip:focus { top: 1rem; }
+.container { width: min(1160px, 88%); margin-inline: auto; }
+header, footer, .brand, nav, .github, .demo, .button, .more {
+  display: flex;
+  align-items: center;
+}
+header, footer { gap: clamp(1.25rem, 2.6vw, 2.5rem); font-size: .9rem; }
+header { min-height: 92px; }
+.brand { font-size: 1.55rem; font-weight: 650; gap: .65rem; letter-spacing: -.045em; margin-right: auto; }
+.brand span { display: grid; place-items: center; width: 2.55rem; height: 2.55rem; border: 1px solid #b9aaff45; background: linear-gradient(135deg,#ffffff1c,#7450d426); border-radius: .7rem; }
+.brand svg { height: 1.85rem; }
+nav { gap: clamp(1.4rem, 2.3vw, 2.2rem); color: #d2d2df; }
+nav a { padding-block: .65rem; }
+nav a:hover, nav a[aria-current] { color: white; text-decoration: underline; text-underline-offset: .4em; text-decoration-color: var(--violet); }
+.github { gap: .5rem; }
+.demo, .button { font-weight: 600; gap: .6rem; justify-content: center; border-radius: .55rem; }
+.demo { border: 1px solid #ede9ff47; padding-inline: 1rem; min-height: 41px; background: #10112180; }
+.demo:hover { background: #302e4f; }
+.demo span, .button span, .more span { font-size: 1.2em; line-height: 1; }
+.button { background: #6852e4; color: white; font-size: .95rem; padding: 0 1.25rem; min-height: 49px; box-shadow: inset 0 1px 0 #ffffff40, 0 4px 22px #5c42d72b; }
+.button:hover { background: #725bf0; }
+.more { color: var(--violet); font-weight: 550; gap: .5rem; width: fit-content; font-size: .9rem; }
+.more:hover { color: white; }
+footer { margin-top: 5rem; min-height: 108px; border-top: 1px solid var(--border); justify-content: space-between; color: var(--muted); font-size: .825rem; }
+.eyebrow { font: 500 .76rem/1.5 var(--mono); color: var(--violet); letter-spacing: .09em; text-transform: uppercase; }
+h1, h2 { font-weight: 600; text-wrap: balance; }
+h1 { font-size: clamp(2.6rem, 5vw, 4.25rem); line-height: 1.065; letter-spacing: -.058em; }
+h2 { font-size: clamp(1.9rem, 3.25vw, 2.85rem); line-height: 1.1; letter-spacing: -.045em; }
+p { line-height: 1.65; color: var(--muted); }
+p a { color: var(--violet); text-decoration: underline; text-underline-offset: .2em; }
+.forest {
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto;
+  height: clamp(655px, 55vw, 815px);
+  background:
+    linear-gradient(180deg, #09090b50, transparent 21%, transparent 65%, var(--bg)),
+    linear-gradient(90deg, #09090bd9, #09090b90 35%, transparent 70%),
+    url('/bg/premier-hero-forest.webp') right top / auto 100% no-repeat;
+}
+@media (min-width: 1530px) {
+  .forest {
+    background-position: center, center, right calc(50vw - 765px) top;
+    mask-image: linear-gradient(90deg, black calc(50vw + 650px), transparent calc(50vw + 765px));
+  }
+}
+@media (max-width: 940px) {
+  .container { width: 91%; }
+  header { gap: 1.1rem; font-size: .825rem; }
+  nav { gap: 1.1rem; }
+  .demo { padding-inline: .8rem; }
+  .forest { height: 610px; }
+  footer { flex-direction: column; gap: .65rem; align-items: flex-start; padding-block: 1.5rem; }
+  footer nav { flex-wrap: wrap; row-gap: 0; }
+}
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; padding-block: 1.25rem .65rem; row-gap: .6rem; }
+  .brand { font-size: 1.35rem; gap: .5rem; }
+  .brand span { width: 2.25rem; height: 2.25rem; }
+  .brand svg { height: 1.55rem; }
+  header nav { order: 3; width: 100%; justify-content: space-between; gap: .25rem; }
+  .github svg { display: none; }
+  .forest { display: none; }
+}
+@media (max-width: 380px) {
+  header nav { font-size: .755rem; }
+}

@@ -1,0 +1,75 @@
+---
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import premierMarkSvg from "../assets/premier-mark.svg?raw";
+import "../styles/site.css";
+
+interface Props {
+  title: string;
+  description: string;
+  home?: boolean;
+}
+const { title, description, home } = Astro.props;
+const repo = "https://github.com/itz4blitz/premier";
+const nav = [
+  { href: "/docs/", label: "Docs" },
+  { href: "/compiler-examples/", label: "Compiler examples" },
+  { href: "/docs/benchmarks/", label: "Benchmarks" },
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#09090b" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={new URL(Astro.url.pathname, Astro.site)} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content="https://premier.dev/og-image.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Premier — Async TypeScript that never loses its place." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
+    {home && <link rel="preload" as="image" href="/bg/premier-hero-forest.webp" fetchpriority="high" />}
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  </head>
+  <body class:list={{ home }}>
+    <a href="#main" class="skip">Skip to content</a>
+    {home && <div class="forest" aria-hidden="true"></div>}
+    <header class="container">
+      <a class="brand" href="/" aria-label="Premier home">
+        <span aria-hidden="true" set:html={premierMarkSvg} />premier
+      </a>
+      <nav aria-label="Main">
+        {nav.map(({ href, label }) => (
+          <a href={href} aria-current={Astro.url.pathname === href ? "page" : undefined}>{label}</a>
+        ))}
+        <a href={repo} class="github">
+          <svg viewBox="0 0 16 16" width="19" height="19" aria-hidden="true" fill="currentColor"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.39v-1.5c-2.23.48-2.7-.95-2.7-.95-.36-.93-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.23 1.88.87 2.34.67.08-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.96 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.08-1.87 3.75-3.65 3.95.29.25.54.74.54 1.5v2.19c0 .22.15.46.55.38A8 8 0 0 0 8 0Z"/></svg>
+          GitHub
+        </a>
+      </nav>
+      <a class="demo" href="https://demo.premier.dev">Live playground <span aria-hidden="true">↗</span></a>
+    </header>
+    <main id="main" class="container"><slot /></main>
+    <footer class="container">
+      <span>Premier &nbsp; · &nbsp; MIT or Apache 2.0</span>
+      <nav aria-label="Footer">
+        <a href="/docs/">Documentation</a>
+        <a href="/docs/api-reference/">API reference</a>
+        <a href="/docs/faq/">FAQ</a>
+        <a href={repo + "/releases"}>Releases</a>
+        <a href={repo}>GitHub</a>
+      </nav>
+    </footer>
+  </body>
+</html>

@@ -3,14 +3,66 @@ title: Workflows
 description: How to write a premier.durable function, what each ctx operation does, how steps retry and fail, and which TypeScript the compiler accepts.
 ---
 
-A workflow is an `async` function passed to `premier.durable`. Each `await` of a `ctx` operation is a checkpoint: the runtime stores the function's live variables there, and that is where the function continues after a wait or a restart.
+Write an `async` function and mark the places it can pause with `ctx` operations. The Premier compiler turns it into a state machine. A checkpoint records where to continue and which local values the next part needs.
 
-Two consequences shape how you write one:
+| What you need | Use |
+| :--- | :--- |
+| Call an external service | A [step](#steps) with a key the service can deduplicate |
+| Change this cell's SQLite data | A [mutation](#local-data) that commits the write and its result together |
+| Pause until a deadline or a human decision | [`sleep` or `waitEvent`](#waiting) |
+| Run several operations at once | A [durable group](#fan-out) |
+| Start another cycle with a fresh frame | [`continueAsNew`](#continuing-with-a-new-input) |
 
-- **Side effects go in `ctx.step`.** A step's result is stored once. When the workflow continues, it reads the stored result and the step's function is not called again.
-- **Code between two checkpoints can run more than once.** If the process dies before the next checkpoint is stored, that stretch runs again from the previous one. Keep it free of side effects and of anything that gives a different answer the second time. `ctx.now()`, `ctx.random()` and `ctx.uuid()` exist for that reason.
+**A completed checkpoint survives a restart.** If the process dies *before* the next checkpoint commits, that stretch of code can run again. Keep side effects in steps and use `ctx.now()`, `ctx.random()` and `ctx.uuid()` for time and randomness in the workflow body.
 
 ## The shape the compiler accepts
+
+```ts title="src/approval.cell.ts"
+import { premier, type DurableContext } from "@premierdev/core";
+
+export const approval = premier.durable(
+  { name: "approval" },
+  async (ctx: DurableContext, input: { orderId: string }) => {
+    const requestedAt = await ctx.now();
+    const decision = await ctx.waitEvent<{ approved: boolean }>(
+      "review", "manager-approval", { timeout: "7d" },
+    );
+    return { orderId: input.orderId, requestedAt, approved: decision.approved };
+  },
+);
+```
+
+Here `"approval"` is the name passed to `premier.start`. The checkpoint label is `"review"`. To wake it, [deliver an event](/docs/calling-from-your-app) with `eventName: "manager-approval"` to the same execution. The stored `requestedAt` survives even if the cell restarts before approval.
+
+In a project with the [Premier CLI](/docs/api-reference#premierdevcli) installed, inspect the checkpoints before you run anything.
+
+```bash
+npx premier check src/approval.cell.ts
+npx premier inspect src/approval.cell.ts
+```
+
+The inspection shows two checkpoints. The event wait keeps just the original input and the recorded time.
+
+```text
+checkpoints  2
+  0  Now        "now_0"   resumes at 1, keeps input
+  1  WaitEvent  "review"  resumes at 2, keeps input, requestedAt
+```
+
+To serve this workflow, [compile it and register the generated export](/docs/deploy#2-the-worker-and-the-cell) with the cell.
+
+### Declaration rules
+
+- The declaration must be `const Name = premier.durable(config, handler)` or `export const Name = ...`, with the handler written inline as an `async` arrow function or function expression taking `(ctx, input)`.
+- `config.name` must be a string literal written in the call. A variable, a computed value or a config object passed by name triggers `PREMIER_E104`.
+- The first parameter can have any name, but it cannot be destructured (`PREMIER_E107`).
+- `export default`, a handler passed by reference, an alias of `premier` and `premier.durable.fn` trigger `PREMIER_E104`.
+- Move nested `function`, `class` and `enum` declarations to module level (`PREMIER_E106`). Arrow functions and function expressions are fine. See [Functions inside a handler](#functions-inside-a-handler).
+- The compiler reserves `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg`, `$cctx` and `arguments` in a handler (`PREMIER_E114`). Nested callbacks can use private parameters or locals with these names except `$f` at any depth and `$c` inside compensation handlers.
+
+### A recurring workflow
+
+This example assumes a payment adapter in `./lib.ts` and an existing `invoices(id, at)` table in a cell that allows raw SQL. Each cycle charges the customer once the provider accepts the request key, records the invoice locally and sleeps for 30 days.
 
 ```ts title="src/billing.cell.ts"
 import { premier, type DurableContext } from "@premierdev/core";
@@ -24,10 +76,10 @@ export const billingCycle = premier.durable(
 
     await ctx.step("charge", ({ idempotencyKey }) => chargeCustomer(sub.customerId, sub.cents, idempotencyKey));
 
-    // Runs in the same transaction as the checkpoint
+    // The write and its recoverable result commit together
     await ctx.mutate(
       "record-invoice",
-      (db, row) => db.run("INSERT INTO invoices (id, at) VALUES (?, ?)", [row.id, row.at]),
+      (db, row) => { db.run("INSERT INTO invoices (id, at) VALUES (?, ?)", [row.id, row.at]); },
       { id: invoiceId, at: chargedAt },
     );
 
@@ -37,21 +89,22 @@ export const billingCycle = premier.durable(
 );
 ```
 
-- The declaration must be `const Name = premier.durable(config, handler)` or `export const Name = ...`, with the handler written inline as an `async` arrow function or function expression taking `(ctx, input)`.
-- `config.name` is the name you start the workflow by. It must be a string literal written in the call: `{ name: "billing-cycle" }`. A variable, a computed value or a config object passed by name is refused with `PREMIER_E104`.
-- The first parameter can have any name, but it cannot be destructured (`PREMIER_E107`).
-- `export default`, a handler passed by reference, an alias of `premier` and `premier.durable.fn` are refused with `PREMIER_E104`.
-- `function`, `class` and `enum` declarations cannot be written inside the handler (`PREMIER_E106`). Declare them at module level. Arrow functions and function expressions are fine: see [Functions inside a handler](#functions-inside-a-handler).
-- The names `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg` and `$cctx`, and `arguments`, cannot be used in a handler (`PREMIER_E114`), except as private parameters or locals inside a nested callback (`$f` is reserved at every depth, and `$c` is reserved inside compensation handlers). Every other name is free, including `constructor` and `toString`.
+A committed charge and an invoice insert are two separate operations. If the insert fails and a charge must be reversed, give the charge step a [compensation](/docs/sagas).
 
-The compiler writes a complete TypeScript module: your imports and module-level helpers are carried over, and the workflow becomes a state machine object. Write it to a `.ts`, `.mts` or `.tsx` file (`premier compile in.cell.ts -o out.compiled.ts`). Relative imports (including template-literal and `+`-prefixed dynamic `import()` paths) are rebased to the output directory; fully computed dynamic imports, `new URL(..., import.meta.url)`, and `import.meta.resolve(...)` resolve against the compiled output file. The `premier` command also compiles `.js`, `.mjs` and `.jsx` files; the output is TypeScript either way.
+### Compiler output
+
+`premier compile in.cell.ts -o out.compiled.ts` writes a TypeScript module containing your imports, module-level helpers and the compiled state machine. The compiler also accepts JavaScript source files (`.js`, `.mjs`, `.jsx`). Write the output to `.ts`, `.mts` or `.tsx`.
+
+Relative imports, including dynamic imports with a static template or concatenated prefix, are rebased to the output directory. Fully computed dynamic imports, `new URL(..., import.meta.url)` and `import.meta.resolve(...)` resolve against the compiled output file.
 
 ## Operations
 
 | Operation | What it does |
 | :--- | :--- |
 | `await ctx.step(label, fn)` or `await ctx.step(label, { run, ... })` | Runs `fn` and stores its result. |
-| `await ctx.mutate(label, (db, args) => value, args?)` | Runs synchronous SQL against the cell's SQLite database in the transaction that stores the checkpoint. Applied exactly once. |
+| `await ctx.mutate(label, (db, args) => value, args?)` | Commits synchronous SQL and a recoverable result together. A retry after commit skips the write. |
+| `await ctx.mutateBatch(label, ops)` | Commits multiple local writes together. |
+| `await ctx.query(label, fn, ...args)`, `await ctx.queryLive(fn, ...args)` | Read a repository with or without a recorded result. See [local data](#local-data). |
 | `await ctx.sleep(label, duration)` | Waits. Duration is milliseconds or `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
 | `await ctx.waitEvent<T>(label, eventName, { timeout? })` | Waits for an event delivered with `premier.deliverEvent`. Its payload is the result. |
 | `await ctx.now()` | The current time in milliseconds, recorded once. |
@@ -77,6 +130,7 @@ const charge = await ctx.step("charge", {
   run: ({ idempotencyKey, signal }) =>
     payments.charge(order.cents, { reference: paymentRef, idempotencyKey, signal }),
   retry: { maxAttempts: 4, backoffMs: 500 },
+  compensateOnAmbiguousTimeout: true,
   compensate: (receipt, undo) =>
     receipt === undefined
       ? payments.refundByReference(paymentRef, undo.idempotencyKey)
@@ -86,10 +140,11 @@ const charge = await ctx.step("charge", {
 
 The imported `payments` adapter sends a unique merchant reference with the charge. The workflow creates that reference before the request so the compensation can use it even if the receipt is lost. If Premier cannot store the receipt, the compensation receives `undefined` and `undo.resultUnavailable` is true. The helper `refundByReference` looks up the charge by the original reference. Both refund paths use the compensation's own key to deduplicate refund attempts.
 
-- `run` receives `{ idempotencyKey, attempt, signal, secret }`. The key is derived from the execution and the step's position, and is the same on every attempt. Pass it to the API you call.
+- `run` receives `{ idempotencyKey, attempt, signal, secret, traceparent }`. The attempt number starts at 1 and the trace header is optional. The key is derived from the execution and the step's position, and is the same on every attempt. Pass it to the API you call.
 - `retry.maxAttempts` is the total number of attempts. The default is 1: no retry.
 - `retry.backoffMs` is a fixed wait between attempts. It survives restarts, including inside a branch. Without it, attempts follow each other immediately.
-- `idempotencyKey` replaces the derived key that `run` receives. It does not merge two steps into one.
+- `idempotencyKey` replaces the derived key that `run` receives. It does not merge two steps into one. Give each distinct write a distinct key.
+- `idempotent: true` allows the runtime to skip the initial pending record for a root step without compensation. Reserve this for operations that are safe to repeat, such as reads. It does not deduplicate provider calls.
 - Pass `signal` to an API that supports cancellation. A winning race or a failing group can request cancellation while a request is in flight. An abort cannot undo an effect the provider has already accepted.
 - Set `compensateOnAmbiguousTimeout: true` if an ambiguous timeout or abort should register compensation even when `run` throws. The provider lookup must also handle a request that never took effect.
 
@@ -97,9 +152,32 @@ How a step ends:
 
 - **It returns.** The result is stored, in the same transaction as its compensation. The result must be a value the codec can store. If it is not, the step fails once with a `CdeError` and is not run again, because its function already ran. Its compensation is still registered, with no result to give it: see [Undo and rollback](/docs/sagas#writing-compensations).
 - **It throws on its last attempt.** The error is stored and the step is final: when the workflow reaches it again it gets the same error and the function does not run.
-- **The process dies while it runs.** Nothing was stored, so after the restart the function runs again with the same idempotency key. A step runs at least once, not exactly once.
+- **The process dies before the result commits.** The provider may already have accepted the request. A repeat attempt receives the same key. [Inject a crash after the provider returns](/docs/testing#crash-points) to check your adapter.
 
 Return new values from a step and assign them in the workflow. The compiler reports `PREMIER_E231` when a step assigns to or mutates a workflow variable. The runtime also checks for changes to the workflow frame and fails the step with `PREMIER_E221` if it detects one.
+
+## Local data
+
+Use `ctx.mutate` for a synchronous local write. Premier commits the write and a recoverable result together, so a crash before the next checkpoint does not repeat the write. A thrown error rolls back the transaction. Keep external requests out of the callback. For a local write and a later notification, a configured outbox lets the same transaction enqueue work for a dispatcher.
+
+If the cell uses application migrations or repositories, put SQL in a repository. Define the schema with `premier.migrations.define` and the methods with `premier.repo(name, { queries, mutations })`. Register `migrations` and `repositories` on the cell and in [tests](/docs/testing#createtestruntimeoptions).
+
+Given a registered `orders` repository with synchronous `getById`, `markShipped` and `log` methods, the workflow can keep the original read across a wait and check the current value after the writes.
+
+```ts
+const before = await ctx.query("read-order", orders.queries.getById, input.id);
+await ctx.sleep("dispatch-window", "1h");
+
+await ctx.mutateBatch("ship-and-log", [
+  { fn: orders.mutations.markShipped, args: input.id },
+  { fn: orders.mutations.log, args: { orderId: input.id, note: "dispatched" } },
+]);
+
+const after = await ctx.queryLive(orders.queries.getById, input.id);
+return { before: before?.status, after: after?.status };
+```
+
+`query` records the value at the checkpoint. Choose `queryLive` for a fresh read, for example when polling. If the second mutation throws, neither mutation commits. See [repository diagnostics](/docs/errors#repositories-and-migrations) for SQL and tenant checks.
 
 ## Errors
 
@@ -114,7 +192,7 @@ export const DeclinedError = premier.error("DeclinedError");
 
 // in the workflow
 try {
-  await ctx.step("charge", () => chargeOrThrowDeclined(order));
+  await ctx.step("charge", ({ idempotencyKey }) => chargeOrThrowDeclined(order, idempotencyKey));
 } catch (err) {
   if (err instanceof DeclinedError) return { declined: true };
   throw err;
@@ -129,7 +207,25 @@ An error that leaves the workflow starts the rollback and the execution ends `FA
 
 `ctx.sleep` and `ctx.waitEvent` park the caller until the timer fires, the event arrives or the wait times out. Other branches can keep running.
 
-`ctx.waitEvent` with a `timeout` throws an `Error` with code `PREMIER_E_WAIT_TIMEOUT` into the workflow when the time passes. You can catch it. An event delivered before the workflow reaches the wait is kept and consumed when it gets there.
+An event delivered before its wait can be consumed when the workflow reaches it. Repeating the same delivery with a new RPC key can queue another event. Give each logical delivery a [stable key](/docs/calling-from-your-app#idempotency-keys).
+
+A timeout throws `PREMIER_E_WAIT_TIMEOUT`. In the approval example, an uncaught timeout fails the workflow. To make expiry an ordinary outcome, handle only that code and rethrow anything else.
+
+```ts
+try {
+  const decision = await ctx.waitEvent<{ approved: boolean }>(
+    "review", "manager-approval", { timeout: "7d" },
+  );
+  return decision.approved ? "approved" : "declined";
+} catch (error) {
+  if (error instanceof Error && "code" in error && error.code === "PREMIER_E_WAIT_TIMEOUT") {
+    return "expired";
+  }
+  throw error;
+}
+```
+
+Returning `"expired"` completes the workflow. If expiry should release an earlier hold through rollback, let the timeout escape instead. [Test the deadline without waiting seven days](/docs/testing#a-test-with-a-wait-and-a-cold-start).
 
 ## Fan-out
 
@@ -182,6 +278,12 @@ const prices = await ctx.retry(
 
 For an external write, use the step's own `retry` option to preserve its idempotency key. Wrapping a step that relies on this key in `ctx.retry` triggers `PREMIER_E222`. Call `ctx.continueAsNew` only after leaving the group. A branch cannot replace the whole workflow (`PREMIER_E110`).
 
+## Continuing with a new input
+
+Use `return ctx.continueAsNew(nextInput)` to begin another generation under the same execution ID. Only the new input carries your workflow data forward. A status call reports the new `activeGeneration`. Put the handoff after any group has finished.
+
+By default, pending compensations block the handoff with `PREMIER_E_PENDING_COMPENSATIONS`. If the previous cycle's work should now be permanent, explicitly pass `{ commitCompensations: true }`. A failure in the new generation cannot undo that earlier work. Avoid an unconditional handoff loop with no work or wait between generations.
+
 ## Control flow
 
 Ordinary TypeScript works around the operations: `if`/`else`, `?:`, `&&`, `||`, `??`, `for`, `for..of`, `while`, `do..while`, `switch`, `break`, `continue`, labels, destructuring, and `try`/`catch`/`finally`.
@@ -207,7 +309,7 @@ The compiler checks workflow code and can follow imported types across local mod
 - **`PREMIER_E202`**: the workflow captures a mutable module-level binding, or mutates a module-level `const`.
 - **`PREMIER_E301`**: a secret value is held across a wait.
 
-See [Error codes](/docs/errors) for the full list.
+See [Error codes](/docs/errors) for diagnostic details and suggested fixes.
 
 ## When a turn itself fails
 

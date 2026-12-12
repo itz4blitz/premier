@@ -3,30 +3,37 @@ title: Where Does It Run?
 description: The DoStorageAdapter storage boundary, Cloudflare Durable Objects, and local Node tests.
 ---
 
-Compiled workflows are plain TypeScript state machines, and `@premierdev/runtime` persists through a minimal `DoStorageAdapter` interface (SQLite + KV + single alarm). Ships with **Cloudflare Durable Objects** for production and **Node `node:sqlite`** for local tests. Your app can run anywhere and call Premier over signed HTTP.
+Your application can stay where it runs today. Its server calls a Premier Worker over signed HTTP. The Worker routes each call to a cell. **Cloudflare Durable Objects** are the supported production host. **Node 24+** runs the local test harness.
 
 ## Local tests: Node
 
-`@premierdev/testing` implements `DoStorageAdapter` on in-memory `node:sqlite` with a simulated clock. No cloud account required.
+`@premierdev/testing` implements `DoStorageAdapter` on in-memory `node:sqlite` with a simulated clock. After compiling the [quickstart project](/docs/quickstart/), try this with its simulated providers. You can discard the runtime and resume against the same in-memory database without a cloud account. Closing the process loses the test database.
 
 ```ts title="test/local.test.ts"
 import { createTestRuntime } from "@premierdev/testing";
-import { onboarding } from "../src/generated/onboarding.compiled.ts";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
 
-const rt = await createTestRuntime();
-const handle = await rt.start(onboarding, { userId: "u_1", email: "dev@example.com" });
-await rt.clock.advance("14d");
-await handle.result();
-rt.close();
+const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "local-test-only" } });
+try {
+  const refund = await rt.start(RefundAgent, {
+    orderId: "ord_42", amountCents: 2500, reason: "Late",
+  });
+  await rt.clock.advance("2d");
+  await rt.simulateEviction(refund);
+  await rt.deliverEvent(refund, "manager-approval", { approved: true });
+  console.log(await refund.result()); // status: refunded
+} finally {
+  rt.close();
+}
 ```
 
 ## Production: Cloudflare Durable Objects
 
-`createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. While a workflow waits, nothing stays in memory.
+`createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. A parked workflow can resume after eviction. Other executions in the same cell can still make progress while it waits.
 
 ## Calling from your app
 
-Keep your frontend, API, and database wherever they live. Call Premier from your server over signed HTTP with `@premierdev/client` and `@premierdev/runtime/crypto` (a pure WebCrypto subpath export with zero Node built-ins):
+Use `@premierdev/client` and the WebCrypto signing helper on your server. A start call returns a snapshot after the first turn. Reuse its cell and execution ID when you deliver the approval.
 
 ```ts title="server-side code in your app"
 import { createPremierClient } from "@premierdev/client";
@@ -47,8 +54,11 @@ const workflows = createPremierClient({
 
 await workflows.call(
   "premier.start",
-  [{ executionId: "checkout:ord_42", workflow: "checkout", input: { orderId: "ord_42" } }],
-  { idempotencyKey: "checkout:ord_42" },
+  [{
+    executionId: "refund:ord_42", workflow: "refund-agent",
+    input: { orderId: "ord_42", amountCents: 2500, reason: "Late" },
+  }],
+  { idempotencyKey: "refund:ord_42:start" },
 );
 ```
 
@@ -70,14 +80,16 @@ export interface DoStorageAdapter {
   get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
   setAlarm(tsMs: number): void;
+  deleteAlarm?(): void;
+  flushAlarms?(): Promise<void>;
   transactionSync<T>(fn: () => T): T;
 }
 ```
 
-Any host that provides SQLite with synchronous transactions, single-writer routing per cell key, and a wake timer can implement `DoStorageAdapter`.
+A custom host must preserve SQLite semantics, synchronous transactions, durable KV and one writer per cell key. Persist wake-ups across process restarts and route each alarm to the correct cell. If alarm writes are asynchronous, use `flushAlarms` to wait for them in order. Exercise cold starts, interrupted writes and upgrades before relying on a custom adapter.
 
 | Host | Adapter | Storage | Isolation | Timer |
 | :--- | :--- | :--- | :--- | :--- |
 | Cloudflare Durable Objects | Built-in (`createWorkerdStorageAdapter`) | DO SQLite + KV | Durable Object key | DO alarm |
 | Node (tests) | Built-in (`@premierdev/testing`) | In-memory `node:sqlite` | Single process | Simulated clock |
-| Other hosts (Postgres, AWS, Fly) | Custom `DoStorageAdapter` | Host-provided | Host-provided | Host-provided |
+| Other hosts | You implement `DoStorageAdapter` | SQLite + KV | Per-cell routing | Durable scheduler |

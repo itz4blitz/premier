@@ -21,22 +21,31 @@ const EXAMPLES: Example[] = [
   {
     id: "refund",
     title: "Refund workflow",
-    blurb: "Two steps around a wait for a manager. Compiles to a state machine with one case per checkpoint.",
+    blurb: "The payment adapter supplies hold, release and capture. Find the saved hold in the generated frame, then follow the switch to the approval decision.",
     expect: "ok",
     source: `import { premier } from "@premierdev/core";
-import { stripe } from "./lib.ts";
+import { payments } from "./payments.ts";
 
-export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id: string; cents: number }) => {
-  const key = ctx.secret("STRIPE_KEY");
-  const hold = await ctx.step("hold", {
-    run: ({ secret }) => stripe.hold(secret(key), req.id, req.cents),
-    compensate: (h, { secret }) => stripe.release(secret(key), h.id),
-  });
-  const decision = await ctx.waitEvent<{ approved: boolean }>("approve", "manager-approval", { timeout: "7d" });
-  if (!decision.approved) throw new Error("declined");
-  await ctx.step("capture", ({ secret }) => stripe.capture(secret(key), hold.id));
-  return { ok: true, holdId: hold.id };
-});
+export const Refund = premier.durable(
+  { name: "refund" },
+  async (ctx, order: { id: string }) => {
+    const hold = await ctx.step("hold", {
+      run: ({ idempotencyKey }) =>
+        payments.hold(order.id, idempotencyKey),
+      compensate: (receipt, { idempotencyKey }) =>
+        payments.release(order.id, receipt?.id, idempotencyKey),
+    });
+
+    const decision = await ctx.waitEvent<{ approved: boolean }>(
+      "approve", "manager-approval", { timeout: "7d" },
+    );
+    if (!decision.approved) throw new Error("Declined");
+
+    return await ctx.step("capture", ({ idempotencyKey }) =>
+      payments.capture(hold.id, idempotencyKey),
+    );
+  },
+);
 `,
   },
   {
@@ -86,11 +95,11 @@ export const BadSql = premier.durable({ name: "bad-sql" }, async (ctx) => {
   {
     id: "wait-in-branch",
     title: "Sleep inside ctx.all",
-    blurb: "Branches of ctx.all, ctx.race and ctx.map cannot sleep or wait for an event.",
-    expect: "PREMIER_E110",
+    blurb: "A timer and a step run as separate branches. The join waits for both, even across a restart.",
+    expect: "ok",
     source: `import { premier } from "@premierdev/core";
 
-export const BadBranch = premier.durable({ name: "bad-branch" }, async (ctx) => {
+export const ParallelWait = premier.durable({ name: "parallel-wait" }, async (ctx) => {
   await ctx.all([ctx.sleep("nap", "1m"), ctx.step("work", () => 1)]);
   return true;
 });
@@ -147,7 +156,7 @@ fs.rmSync(tmp, { recursive: true, force: true });
 
 const json = JSON.stringify({ generatedBy: "apps/docs/scripts/generate-playground.ts", examples }, null, 2) + "\n";
 if (process.argv.includes("--check")) {
-  if (!fs.existsSync(outFile) || fs.readFileSync(outFile, "utf8") !== json) {
+  if (!fs.existsSync(outFile) || fs.readFileSync(outFile, "utf8").replaceAll("\r\n", "\n") !== json) {
     console.error("src/data/playground.json is stale: run node apps/docs/scripts/generate-playground.ts");
     process.exit(1);
   }

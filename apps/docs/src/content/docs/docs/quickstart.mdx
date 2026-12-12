@@ -1,13 +1,13 @@
 ---
 title: Quickstart
-description: Scaffold, compile, and test a durable Premier workflow in under a minute.
+description: Start a refund, simulate a worker restart and verify the original payment hold survives approval.
 ---
 
-import { Steps, FileTree } from "@astrojs/starlight/components";
+import { Steps, FileTree, LinkCard } from "@astrojs/starlight/components";
 
-Requires Node 24+.
+Run a refund workflow on **Node.js 24 or newer**. The workflow places a hold with a simulated provider and waits up to seven days for approval. The test restarts the worker during the wait and verifies that only one hold was placed. You don’t need a cloud account, credentials or real money.
 
-The commands below fetch the published starter. A source checkout can contain newer features. To validate the local packages and starter together, run `pnpm smoke:pack` from the repository root after building the native compiler and language server.
+## Run it locally
 
 <Steps>
 
@@ -17,7 +17,12 @@ The commands below fetch the published starter. A source checkout can contain ne
    npx create-premier my-app
    cd my-app
    npm install
+   npm test
    ```
+
+   The test command builds the workflow and runs it against local SQLite. Look for **zero failures**. The 0.1.2 starter tests approval after restart, decline, a lost receipt and three timed-out provider responses. The 0.1.1 starter has the first three tests.
+
+   If you’re working from a source checkout, these commands still fetch the published starter. To exercise the checkout itself, build the native compiler and language server and run `pnpm smoke:pack` from the repository root.
 
    <FileTree>
    - my-app/
@@ -34,7 +39,9 @@ The commands below fetch the published starter. A source checkout can contain ne
 
 2. **Inspect the workflow**
 
-   `src/refund.cell.ts` places a hold, waits up to 7 days for approval, and releases the hold if declined:
+   Open `src/refund.cell.ts`. The step label `hold-funds` identifies the operation. The wait label `await-mgr` marks the checkpoint. Your server sends the **event name** `manager-approval` to continue the workflow.
+
+   This listing matches the 0.1.2 starter. If the manager declines or the wait times out, the workflow throws and the compensation releases the hold.
 
    ```ts title="src/refund.cell.ts"
    import { premier } from "@premierdev/core";
@@ -85,15 +92,11 @@ The commands below fetch the published starter. A source checkout can contain ne
    npm run compile
    ```
 
-   `check` validates determinism and secret isolation. In a scaffolded project, `npm run compile` and `npm run build` both run `premier build`. The build reads `premier.config.ts`, writes the state machine to `.premier/generated/RefundCell.compiled.ts` and generates the [Cloudflare config](/docs/deploy). See the [compiler examples](/compiler-examples) for generated output, or try workflows in the [live playground](https://demo.premier.dev).
+   `check` flags unsupported operations and known sources of nondeterminism or secret leaks. In a scaffolded project, `npm run compile` and `npm run build` both run `premier build`. The build reads `premier.config.ts`, writes the state machine to `.premier/generated/RefundCell.compiled.ts` and generates the [Cloudflare config](/docs/deploy). See the [compiler examples](/compiler-examples) for generated output, or try workflows in the [live playground](https://demo.premier.dev).
 
-4. **Run the tests**
+4. **Check what the restart proved**
 
-   ```bash title="terminal"
-   npm test
-   ```
-
-   Tests run locally on `node:sqlite` with a simulated clock and cold-eviction helper:
+   The first test advances two days, discards the in-memory runtime and delivers the approval. The assertions check that capture used the first hold’s receipt. You can run it again with `npm test`.
 
    ```ts title="test/refund.test.ts"
    import assert from "node:assert/strict";
@@ -124,6 +127,25 @@ The commands below fetch the published starter. A source checkout can contain ne
 
 </Steps>
 
+## Try a different outcome
+
+In a copy of the first test, change the order ID and execution ID, then replace the approval and the assertions after it with the following lines. Six more days take the simulated clock past the seven-day deadline.
+
+```ts title="test/refund.test.ts · timeout variant"
+await rt.clock.advance("6d");
+await assert.rejects(refund.result(), { code: "PREMIER_E_WAIT_TIMEOUT" });
+assert.equal(hold.mock.callCount(), 1);
+assert.equal(capture.mock.callCount(), 0);
+```
+
+Run `npm test` again. The timeout is now the expected result. See [testing](/docs/testing/) for a complete timeout test.
+
+## Connect your server
+
+<LinkCard title="Send a signed refund request" href="/docs/calling-from-your-app/#try-the-refund-starter" description="Run a local Worker, start the workflow over HTTP and deliver an approval from a second terminal." />
+
 The starter simulates a payment provider. It derives the same demo receipt from the original request key after a restart. Before processing real payments, connect a provider that persists the transaction, deduplicates retries and lets you look up a missing receipt by that key.
+
+When you’re ready for Cloudflare, follow [Deploy](/docs/deploy/). The 0.1.2 starter uses `npm run deploy:first` to initialize the deployment lock once, then `npm run deploy` to check it on later releases.
 
 [Migrate one background job](/docs/migrating-a-job/) to practice a lost response and a restart, or continue with [Workflows](/docs/workflows), [How It Works](/docs/architecture) and [Deploy](/docs/deploy).

@@ -1,0 +1,17 @@
+---
+title: Page not found
+template: splash
+description: Find a Premier guide, check an API or return to the homepage.
+editUrl: false
+---
+
+import { LinkCard, CardGrid } from "@astrojs/starlight/components";
+
+This address doesn’t match a page. Search the docs above or choose a starting point.
+
+<CardGrid>
+  <LinkCard title="Documentation" href="/docs/" description="Find a guide or look up an API." />
+  <LinkCard title="Quickstart" href="/docs/quickstart/" description="Run a refund workflow on your machine." />
+</CardGrid>
+
+[Return to the Premier homepage](/)

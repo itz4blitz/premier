@@ -1,0 +1,39 @@
+---
+title: Premier documentation
+description: Build a durable TypeScript workflow, test it across a restart and deploy it to a SQLite-backed cell.
+tableOfContents: false
+---
+
+import { LinkCard, CardGrid } from "@astrojs/starlight/components";
+import DocsIntro from "../../../components/DocsIntro.astro";
+
+<DocsIntro />
+
+<CardGrid>
+  <LinkCard title="Run the starter" href="/docs/quickstart/" description="Test a refund across a restart with Node.js 24+. The payment provider runs locally." />
+  <LinkCard title="Try the playground" href="https://demo.premier.dev" description="Start a workflow in your browser and see what happens when the worker disappears." />
+</CardGrid>
+
+## Build your first workflow
+
+1. [Follow an example](/docs/what-is-premier/) to see what gets stored between steps. [Compare the approach](/docs/why-premier/) with a job queue or replay engine.
+2. [Move an existing job](/docs/migrating-a-job/) or [choose a recipe](/docs/recipes/). Put external writes in named steps and pass the step key to your provider.
+3. [Send a signed request](/docs/calling-from-your-app/#try-the-refund-starter) to start a refund, deliver an approval and check the result.
+4. [Simulate a restart](/docs/testing/) and [test rollback](/docs/sagas/). Count the external writes as well as checking the final result.
+
+## Get ready to deploy
+
+<CardGrid>
+  <LinkCard title="Choose a host" href="/docs/where-it-runs/" description="Compare the Node test harness, Cloudflare Durable Objects and custom storage adapters." />
+  <LinkCard title="Protect a cell" href="/docs/security/" description="Keep credentials out of checkpoints and verify requests at the boundary." />
+  <LinkCard title="Deploy a change" href="/docs/deploy/" description="Check whether the new build can resume executions that are already waiting." />
+  <LinkCard title="Operate in production" href="/docs/production-operations/" description="Inspect blocked executions, manage retention and plan a recovery." />
+</CardGrid>
+
+## Look something up
+
+- [Workflow syntax](/docs/workflows/), [timers, limits and AI](/docs/primitives/) and the [API reference](/docs/api-reference/)
+- [Compiler output](/compiler-examples/), [error codes](/docs/errors/) and the [glossary](/docs/glossary/)
+- [How checkpoints work](/docs/architecture/), [measured performance](/docs/benchmarks/) and [frequent questions](/docs/faq/)
+
+For release-specific changes, use the [release notes](https://github.com/itz4blitz/premier/releases). The [design decisions](https://github.com/itz4blitz/premier/tree/main/docs/adr) also describe proposals and work in progress.

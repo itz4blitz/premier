@@ -16,7 +16,7 @@ export const premierDarkTheme = {
   tokenColors: [
     {
       scope: ["comment", "punctuation.definition.comment"],
-      settings: { foreground: "#64748b", fontStyle: "italic" },
+      settings: { foreground: "#8d98ae", fontStyle: "italic" },
     },
     {
       scope: ["keyword", "storage.type", "storage.modifier", "keyword.control"],
@@ -56,9 +56,18 @@ export const premierDarkTheme = {
     },
     {
       scope: ["punctuation", "meta.brace"],
-      settings: { foreground: "#71717a" },
+      settings: { foreground: "#9393a0" },
     },
   ],
+};
+
+// Astro's Code component prefers settings over tokenColors when both are provided.
+// Expressive Code uses the full theme above for the Starlight pages.
+export const exampleTheme = {
+  name: premierDarkTheme.name,
+  type: premierDarkTheme.type,
+  colors: premierDarkTheme.colors,
+  tokenColors: premierDarkTheme.tokenColors,
 };
 
 export const premierLightTheme = {

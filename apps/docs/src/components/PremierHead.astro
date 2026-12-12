@@ -1,39 +1,16 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Custom Starlight Head override: native Astro ClientRouter View Transitions + pre-paint hard-load flag
+// Starlight initializes Pagefind on DOMContentLoaded. Keep full document navigation.
 import Default from "@astrojs/starlight/components/Head.astro";
-import { ClientRouter } from "astro:transitions";
+
+const route = Astro.locals.starlightRoute;
+// Cloudflare serves 404.html at the missing URL. It has no canonical /404/ route.
+if (route.id === "404") {
+  route.head = route.head.filter(({ attrs }) => attrs?.rel !== "canonical" && attrs?.property !== "og:url");
+}
 ---
 
 <Default {...Astro.props}><slot /></Default>
-<ClientRouter />
-
-<script is:inline>
-  (function () {
-    if (window.__premierBooted) return;
-    window.__premierBooted = true;
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    document.documentElement.classList.add("pm-loading");
-    var dismissed = false;
-    function dismiss() {
-      if (dismissed) return;
-      dismissed = true;
-      requestAnimationFrame(function () {
-        setTimeout(function () {
-          var splash = document.getElementById("pm-splash");
-          if (splash) splash.classList.add("done");
-          document.documentElement.classList.remove("pm-loading");
-          setTimeout(function () {
-            if (splash) splash.remove();
-          }, 340);
-        }, 180);
-      });
-    }
-    if (document.readyState === "loading") {
-      window.addEventListener("DOMContentLoaded", dismiss, { once: true });
-    } else {
-      dismiss();
-    }
-    setTimeout(dismiss, 900);
-  })();
-</script>
+{route.id === "404" && <meta name="robots" content="noindex" />}
+<meta name="color-scheme" content="dark light" />
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Premier documentation index" />

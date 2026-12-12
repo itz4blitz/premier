@@ -204,7 +204,7 @@ Each cell is a single Durable Object: one SQLite database, one single-threaded a
 
 ### R2 checkpoint spillover
 
-SQLite rows in Cloudflare Durable Objects have size limits, and large workflow payloads bloat SQLite storage. Configure `r2Bucket` on `createPremierCellClass` to spill checkpoints exceeding `spilloverThresholdBytes` (default `1_000_000` bytes) to R2 while storing only a CDE Tag `40966` pointer (`{ key, sha256, bytes }`) in SQLite:
+SQLite rows in Cloudflare Durable Objects have size limits, and large workflow payloads bloat SQLite storage. Configure `r2Bucket` on `createPremierCellClass` to spill checkpoints exceeding `spilloverThresholdBytes` (default `524_288` bytes after compression) to R2 while storing only a CDE Tag `40966` pointer (`{ key, sha256, bytes }`) in SQLite:
 
 ```ts title="src/worker.ts"
 export const ReportCell = createPremierCellClass({
@@ -212,8 +212,8 @@ export const ReportCell = createPremierCellClass({
   rpcKeyRing,
   r2Bucket: (env) => env.PREMIER_SPILLOVER as R2Bucket,
   r2Prefix: "reports/",            // default: "premier/<cell id>/"
-  spilloverThresholdBytes: 512_000, // default: 1_000_000 (1 MB)
-  maxSpilloverBytes: 16 * 1024 * 1024, // default: 16 MiB
+  spilloverThresholdBytes: 512 * 1024, // 512 KiB after compression (default)
+  maxSpilloverBytes: 4 * 1024 * 1024, // 4 MiB (default)
 });
 ```
 

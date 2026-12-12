@@ -1,870 +1,147 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// premier.dev: landing page with one transparent fox illustration as the hero mark
-import { Code } from "astro:components";
-import { ClientRouter } from "astro:transitions";
-import premierMarkSvg from "../assets/premier-mark.svg?raw";
-import { premierDarkTheme } from "../styles/premier-theme";
+import SiteShell from "../components/SiteShell.astro";
+import CopyButton from "../components/CopyButton.astro";
+import RefundWalkthrough from "../components/RefundWalkthrough.astro";
+import ResumeChart from "../components/ResumeChart.astro";
 
-const codeTheme = {
-  name: premierDarkTheme.name,
-  type: premierDarkTheme.type,
-  colors: {
-    ...premierDarkTheme.colors,
-    "editor.background": "transparent",
-  },
-  tokenColors: premierDarkTheme.tokenColors,
-};
-
-const tabs = [
+const guides = [
   {
-    id: "onboarding",
-    label: "onboarding.cell.ts",
-    lang: "ts" as const,
-    code: `import { premier, type DurableContext } from "@premierdev/core";
-import { sendEmail } from "./lib/mailer.ts";
-import { hasCreatedProject } from "./lib/projects.ts";
-
-// One function instead of a cron job plus an onboarding_step column
-export const onboarding = premier.durable(
-  { name: "onboarding" },
-  async (ctx: DurableContext, user: { id: string; email: string }) => {
-    await ctx.step("welcome", ({ idempotencyKey }) => sendEmail(user.email, "welcome", idempotencyKey));
-
-    // The state is saved and an alarm is set. Three days later the function continues here.
-    await ctx.sleep("day-3", "3d");
-
-    const active = await ctx.step("check", () => hasCreatedProject(user.id));
-    if (!active) {
-      await ctx.step("nudge", ({ idempotencyKey }) => sendEmail(user.email, "setup-nudge", idempotencyKey));
-    }
-
-    await ctx.sleep("trial-end", "11d");
-    await ctx.step("upgrade", ({ idempotencyKey }) => sendEmail(user.email, "trial-ending", idempotencyKey));
-    return { nudged: !active, completed: true };
-  },
-);`,
+    title: "Move a job off the queue",
+    body: "Replace a poller and a status column with one function. Drop a provider response and verify the retry uses the same key.",
+    label: "Migrate a job", slug: "migrating-a-job",
+    icon: "M3 5h9M3 12h6M3 19h9M13 12h8m-4-4 4 4-4 4",
   },
   {
-    id: "checkout",
-    label: "checkout.cell.ts",
-    lang: "ts" as const,
-    code: `import { premier, type DurableContext } from "@premierdev/core";
-import { stripe } from "./lib/payments.ts";
-import { inventory } from "./lib/inventory.ts";
-import { carrier } from "./lib/shipping.ts";
-
-export const checkout = premier.durable(
-  { name: "checkout" },
-  async (ctx: DurableContext, order: { id: string; sku: string; cents: number }) => {
-    const stripeKey = ctx.secret("STRIPE_KEY");
-
-    const hold = await ctx.step("hold-card", {
-      run: ({ secret, idempotencyKey }) =>
-        stripe.hold(secret(stripeKey), order.id, order.cents, idempotencyKey),
-      compensate: (h, { secret, idempotencyKey }) =>
-        stripe.releaseForOrder(secret(stripeKey), order.id, h?.id, idempotencyKey),
-    });
-
-    const stock = await ctx.step("reserve-item", {
-      run: ({ idempotencyKey }) => inventory.reserve(order.id, order.sku, idempotencyKey),
-      compensate: (s, { idempotencyKey }) =>
-        inventory.releaseForOrder(order.id, s?.reservationId, idempotencyKey),
-    });
-
-    // If shipping fails, the inventory reservation and then the card hold are released
-    await ctx.step("ship", ({ idempotencyKey }) =>
-      carrier.createLabel(order.id, stock.reservationId, idempotencyKey));
-    await ctx.step("capture", ({ secret, idempotencyKey }) =>
-      stripe.capture(secret(stripeKey), hold.id, idempotencyKey));
-  },
-);`,
+    title: "Undo a partial checkout",
+    body: "Pair a reservation with a release. If a later step fails, Premier runs the compensations you registered in reverse order.",
+    label: "Write a compensation", slug: "sagas",
+    icon: "M4 10a8 8 0 1 1 2 8M4 4v6h6",
   },
   {
-    id: "client",
-    label: "app/api/signup/route.ts",
-    lang: "ts" as const,
-    code: `import { createPremierClient } from "@premierdev/client";
-import { signRpcRequest } from "@premierdev/runtime";
-
-// Any server that can send an HTTP POST can call a cell. Every request must be signed.
-const premier = createPremierClient({
-  baseUrl: process.env.PREMIER_URL!,
-  headers: (req) =>
-    signRpcRequest({
-      ...req,
-      cellId: "default",
-      kid: "k1",
-      secret: process.env.PREMIER_RPC_KEY!,
-      tsMs: Date.now(),
-      nonce: crypto.randomUUID(),
-    }),
-});
-
-export async function POST(req: Request) {
-  const { id, email } = await req.json();
-
-  // Returns after the first turn: the workflow has reached its first wait, not its end
-  await premier.call(
-    "premier.start",
-    [{ executionId: \`onboard:\${id}\`, workflow: "onboarding", input: { id, email } }],
-    { idempotencyKey: \`onboard:\${id}\` },
-  );
-
-  return Response.json({ started: true });
-}`,
-  },
-  {
-    id: "test",
-    label: "onboarding.test.ts",
-    lang: "ts" as const,
-    code: `import test from "node:test";
-import assert from "node:assert/strict";
-import { createTestRuntime } from "@premierdev/testing";
-import { onboarding } from "../src/generated/onboarding.compiled.ts";
-
-// Runs in Node on node:sqlite with a simulated clock. No Cloudflare account.
-test("14-day onboarding survives a cold start", async () => {
-  const rt = await createTestRuntime();
-
-  const handle = await rt.start(onboarding, { id: "u_1", email: "dev@co.io" });
-  await rt.simulateEviction(handle); // cold start: everything in memory is gone
-  await rt.clock.advance("3d");
-  await rt.clock.advance("11d");
-
-  const result = (await handle.result()) as { completed: boolean };
-  assert.equal(result.completed, true);
-  rt.close();
-});`,
+    title: "Ship while work is waiting",
+    body: "Check whether a new build can read saved checkpoints. Keep the previous workflow available until older runs finish.",
+    label: "Check a deployment", slug: "deploy",
+    icon: "M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5",
   },
 ];
 ---
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>premier: Replay-Free Durable Execution for TypeScript</title>
-    <meta
-      name="description"
-      content="Replay-free durable execution for TypeScript. Compile async workflows to SQLite state machines and resume with zero replay."
-    />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta property="og:title" content="premier: Replay-Free Durable Execution for TypeScript" />
-    <meta
-      property="og:description"
-      content="Replay-free durable execution for TypeScript. Compile async workflows to SQLite state machines and resume with zero replay."
-    />
-    <meta property="og:image" content="https://premier.dev/og-image.jpg" />
-    <meta property="og:image:width" content="1200" />
-    <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Premier — Async TypeScript that never loses its place." />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="premier: Replay-Free Durable Execution for TypeScript" />
-    <meta
-      name="twitter:description"
-      content="Replay-free durable execution for TypeScript. Compile async workflows to SQLite state machines and resume with zero replay."
-    />
-    <meta name="twitter:image" content="https://premier.dev/og-image.jpg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
-    />
-    <ClientRouter />
-    <script is:inline>
-      (function () {
-        if (window.__premierBooted) return;
-        window.__premierBooted = true;
-        if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        document.documentElement.classList.add("pm-loading");
-        var dismissed = false;
-        function dismiss() {
-          if (dismissed) return;
-          dismissed = true;
-          requestAnimationFrame(function () {
-            setTimeout(function () {
-              var s = document.getElementById("pm-home-splash");
-              if (s) s.classList.add("done");
-              document.documentElement.classList.remove("pm-loading");
-              setTimeout(function () { if (s) s.remove(); }, 340);
-            }, 180);
-          });
-        }
-        if (document.readyState === "loading") {
-          window.addEventListener("DOMContentLoaded", dismiss, { once: true });
-        } else {
-          dismiss();
-        }
-        setTimeout(dismiss, 900);
-      })();
-    </script>
-    <style>
-      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-      :root {
-        --bg: #09090b;
-        --surface: #0e0e13;
-        --fg: #f4f4f5;
-        --muted: #9898a3;
-        --dim: #5c5c68;
-        --rule: rgba(255, 255, 255, 0.07);
-        --accent: #7c6bff;
-        --accent-bright: #a799ff;
-        --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
-      html, body {
-        background: var(--bg);
-        color: var(--fg);
-        font-family: var(--sans);
-        -webkit-font-smoothing: antialiased;
-        text-rendering: optimizeLegibility;
-        overflow-x: clip;
-      }
-      a { color: inherit; text-decoration: none; }
-
-      .edge-line {
-        position: fixed;
-        inset: 0 0 auto 0;
-        height: 1px;
-        pointer-events: none;
-        background: linear-gradient(90deg, transparent 10%, rgba(167, 139, 250, 0.45) 38%, rgba(52, 211, 153, 0.35) 62%, transparent 90%);
-        z-index: 3;
-      }
-
-      /* Full-viewport fixed living hand-drawn forest & grounded fox background */
-      .page-bg {
-        position: fixed;
-        inset: 0;
-        width: 100vw;
-        height: 100dvh;
-        z-index: 0;
-        pointer-events: none;
-        overflow: hidden;
-        background: #09090b;
-      }
-      .page-bg-art {
-        position: absolute;
-        inset: 0;
-        background-color: #09090b;
-        background-image: url('/bg/premier-hero-forest.webp?v=3');
-        background-repeat: no-repeat;
-        background-position: right bottom;
-        background-size: auto 100%;
-        transform-origin: right bottom;
-        will-change: transform;
-        animation: worldDrift 32s ease-in-out infinite alternate;
-      }
-      .page-bg-aurora {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        background:
-          radial-gradient(ellipse 42% 34% at 82% 16%, rgba(124, 107, 255, 0.22) 0%, rgba(52, 211, 153, 0.1) 50%, transparent 78%),
-          radial-gradient(circle 190px at 73% 72%, rgba(251, 191, 36, 0.2) 0%, transparent 72%);
-        mix-blend-mode: screen;
-        animation: auroraPulse 9s ease-in-out infinite alternate;
-      }
-      .world-fireflies {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        pointer-events: none;
-      }
-      @keyframes worldDrift {
-        0% { transform: scale(1) translate3d(0px, 0px, 0); }
-        100% { transform: scale(1.03) translate3d(-6px, -4px, 0); }
-      }
-      @keyframes auroraPulse {
-        0% { opacity: 0.55; transform: translate3d(0px, 0px, 0); }
-        100% { opacity: 1; transform: translate3d(-6px, 4px, 0); }
-      }
-
-      .wrap {
-        position: relative;
-        z-index: 2;
-        max-width: 1080px;
-        margin: 0 auto;
-        padding: 0 32px;
-      }
-
-      header {
-        padding: 32px 0 64px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        font-size: 14px;
-      }
-      .wordmark {
-        display: inline-flex;
-        align-items: center;
-        gap: 12px;
-        font-weight: 600;
-        font-size: 24px;
-        letter-spacing: -0.03em;
-        color: var(--fg);
-      }
-      .wordmark-icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 48px;
-        height: 48px;
-        border-radius: 11px;
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(124, 107, 255, 0.14));
-        border: 1px solid rgba(167, 139, 250, 0.28);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        flex-shrink: 0;
-      }
-      .wordmark-icon :global(svg) { height: 32px; width: auto; max-width: 100%; display: block; }
-      nav {
-        display: flex;
-        gap: 28px;
-        color: var(--muted);
-      }
-      nav a { transition: color 0.15s; }
-      nav a:hover { color: var(--fg); }
-
-      /* Hero: left editorial copy framing the grounded fox & forest on the right */
-      .hero {
-        display: block;
-        max-width: 540px;
-        padding: 40px 0 84px;
-      }
-      h1 {
-        font-size: clamp(34px, 4.4vw, 50px);
-        font-weight: 600;
-        letter-spacing: -0.04em;
-        line-height: 1.08;
-        margin-bottom: 18px;
-        color: var(--fg);
-      }
-      .eyebrow {
-        display: inline-block;
-        font-family: var(--mono);
-        font-size: 12px;
-        letter-spacing: 0.04em;
-        color: var(--accent-bright);
-        margin-bottom: 12px;
-      }
-      .lead {
-        font-size: 16.5px;
-        line-height: 1.65;
-        color: var(--muted);
-        max-width: 500px;
-        margin-bottom: 32px;
-      }
-      .cta-row {
-        display: flex;
-        align-items: center;
-        gap: 14px;
-        flex-wrap: wrap;
-      }
-      .primary-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        height: 40px;
-        padding: 0 18px;
-        border-radius: 8px;
-        background: var(--accent);
-        color: #ffffff;
-        font-size: 14px;
-        font-weight: 500;
-        transition: background 0.15s, transform 0.15s;
-      }
-      .primary-btn:hover {
-        background: #8b7cff;
-        transform: translateY(-1px);
-      }
-      .install {
-        height: 40px;
-        padding: 0 14px;
-        border-radius: 8px;
-        background: rgba(255, 255, 255, 0.025);
-        border: 1px solid var(--rule);
-        font-family: var(--mono);
-        font-size: 13px;
-        color: var(--fg);
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 10px;
-        transition: border-color 0.15s;
-      }
-      .install:hover { border-color: rgba(124, 107, 255, 0.45); }
-      .install .p { color: var(--dim); user-select: none; }
-      .install-note { margin-top: 16px; font-size: 13px; color: var(--muted); max-width: 440px; }
-      .install-note a { color: #d4d4dc; text-decoration: underline; text-underline-offset: 3px; }
-      .install-note a:hover { color: #ffffff; }
-
-      /* Single flush interactive Shiki code showcase */
-      .showcase {
-        margin-bottom: 72px;
-        border-radius: 12px;
-        background: rgba(13, 13, 19, 0.84);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
-        border: 1px solid rgba(255, 255, 255, 0.09);
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-        overflow: hidden;
-      }
-      .tabbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0 16px;
-        background: #111117;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-        overflow-x: auto;
-      }
-      .tabs { display: flex; gap: 4px; }
-      .tab {
-        background: none;
-        border: none;
-        border-bottom: 2px solid transparent;
-        padding: 12px 14px 10px;
-        font-family: var(--mono);
-        font-size: 12.5px;
-        color: var(--dim);
-        cursor: pointer;
-        white-space: nowrap;
-        transition: color 0.15s, border-color 0.15s;
-      }
-      .tab:hover { color: var(--muted); }
-      .tab.active {
-        color: var(--fg);
-        border-bottom-color: var(--accent);
-      }
-      .play-link {
-        font-size: 12.5px;
-        color: var(--accent-bright);
-        white-space: nowrap;
-        padding-left: 12px;
-      }
-      .play-link:hover { text-decoration: underline; }
-      .panel { display: none; }
-      .panel.active { display: block; }
-      .panel :global(pre.astro-code) {
-        margin: 0;
-        padding: 22px 24px;
-        background: transparent !important;
-        overflow-x: auto;
-        font-family: var(--mono);
-        font-size: 13px;
-        line-height: 1.7;
-      }
-
-      /* Frosted obsidian panels so scrolling pillars stay sharp over the living forest */
-      .pillars {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 20px;
-        margin-bottom: 72px;
-      }
-      .pillar {
-        padding: 22px 24px;
-        border-radius: 12px;
-        background: rgba(13, 13, 19, 0.84);
-        backdrop-filter: blur(14px);
-        -webkit-backdrop-filter: blur(14px);
-        border: 1px solid rgba(255, 255, 255, 0.09);
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-      }
-      .pillar h2 {
-        font-size: 17px;
-        font-weight: 600;
-        letter-spacing: -0.02em;
-        margin-bottom: 10px;
-        color: var(--fg);
-      }
-      .pillar p {
-        font-size: 14.5px;
-        line-height: 1.65;
-        color: var(--muted);
-        margin-bottom: 12px;
-      }
-      .pillar code {
-        font-family: var(--mono);
-        font-size: 0.88em;
-        color: #c4b5fd;
-      }
-      .pillar a {
-        font-size: 13.5px;
-        font-weight: 500;
-        color: var(--accent-bright);
-      }
-      .pillar a:hover { opacity: 0.8; }
-
-      footer {
-        padding: 26px 0 56px;
-        border-top: 1px solid rgba(255, 255, 255, 0.1);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 12px;
-        font-size: 13.5px;
-        color: var(--muted);
-        text-shadow: 0 1px 10px rgba(9, 9, 11, 0.95);
-      }
-      footer a {
-        color: var(--accent-bright);
-        font-weight: 500;
-        transition: color 0.15s;
-      }
-      footer a:hover { color: #ffffff; }
-      .flinks { display: flex; flex-wrap: wrap; gap: 22px; }
-
-      .hero > div,
-      .showcase,
-      .pillar {
-        min-width: 0;
-      }
-
-      @media (max-width: 760px) {
-        .wrap { padding: 0 18px; }
-        .page-bg-art { background-position: 84% bottom; background-size: cover; opacity: 0.55; }
-        header {
-          padding: 18px 0 24px;
-          flex-wrap: wrap;
-          gap: 14px;
-        }
-        nav {
-          width: 100%;
-          gap: 18px;
-          font-size: 13.5px;
-          overflow-x: auto;
-          scrollbar-width: none;
-          -webkit-overflow-scrolling: touch;
-          padding-bottom: 2px;
-        }
-        nav::-webkit-scrollbar { display: none; }
-        nav a { white-space: nowrap; flex-shrink: 0; }
-
-        .hero {
-          padding: 12px 0 56px;
-        }
-        h1 {
-          font-size: clamp(30px, 8.6vw, 38px);
-          line-height: 1.08;
-        }
-        .lead {
-          font-size: 15px;
-          line-height: 1.6;
-          margin-bottom: 24px;
-        }
-        .cta-row { gap: 10px; }
-        .primary-btn,
-        .install {
-          height: 44px;
-          font-size: 13.5px;
-        }
-
-        .showcase { margin-bottom: 48px; }
-        .tabbar {
-          padding: 0 10px;
-          scrollbar-width: none;
-          -webkit-overflow-scrolling: touch;
-        }
-        .tabbar::-webkit-scrollbar { display: none; }
-        .tab {
-          padding: 11px 10px 9px;
-          font-size: 12px;
-        }
-        .play-link { display: none; }
-        .panel :global(pre.astro-code) {
-          padding: 14px 16px;
-          font-size: 12px;
-          line-height: 1.6;
-          -webkit-overflow-scrolling: touch;
-        }
-
-        .pillars {
-          grid-template-columns: 1fr;
-          gap: 28px;
-          margin-bottom: 52px;
-        }
-        footer {
-          padding: 20px 0 40px;
-          flex-direction: column;
-          gap: 14px;
-        }
-        .flinks {
-          flex-wrap: wrap;
-          gap: 12px 18px;
-        }
-      }
-
-      /* Clean hard-load logo curtain + smooth page entrance */
-      .pm-home-splash {
-        position: fixed;
-        inset: 0;
-        z-index: 9999;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        background: #09090b;
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
-      }
-      html.pm-loading .pm-home-splash { opacity: 1; pointer-events: auto; }
-      html.pm-loading .wrap { opacity: 0; }
-      .pm-home-splash.done { opacity: 0; pointer-events: none; }
-      .pm-home-splash-mark {
-        width: 58px;
-        height: 58px;
-        transform: scale(0.92);
-        transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
-      }
-      html.pm-loading .pm-home-splash-mark { transform: scale(1); }
-      .pm-home-splash.done .pm-home-splash-mark { transform: scale(1.04); }
-      .pm-home-splash-mark :global(svg) { width: 100%; height: 100%; }
-
-      @keyframes homeFadeIn {
-        from { opacity: 0; transform: translateY(6px); }
-        to { opacity: 1; transform: translateY(0); }
-      }
-      main { animation: homeFadeIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) both; }
-      ::view-transition-old(root) { animation: 140ms ease-out both pm-vt-out; }
-      ::view-transition-new(root) { animation: 220ms cubic-bezier(0.16, 1, 0.3, 1) both pm-vt-in; }
-      @keyframes pm-vt-out { from { opacity: 1; } to { opacity: 0; } }
-      @keyframes pm-vt-in { from { opacity: 0; } to { opacity: 1; } }
-      @media (prefers-reduced-motion: reduce) {
-        .pm-home-splash, main, .page-bg-art, .page-bg-aurora, ::view-transition-old(root), ::view-transition-new(root) {
-          animation: none !important;
-          transition: none !important;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <div id="pm-home-splash" class="pm-home-splash" aria-hidden="true">
-      <div class="pm-home-splash-mark" set:html={premierMarkSvg} />
+<SiteShell home title="Premier — Durable workflows in TypeScript"
+  description="Write long-running workflows as async TypeScript. Premier compiles them into SQLite-backed state machines that resume from a checkpoint without replaying completed steps.">
+  <section class="hero">
+    <p class="eyebrow">
+      <svg width="37" height="12" viewBox="0 0 37 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <path d="M5 6h11m5 0h11"/><circle cx="3" cy="6" r="2.1"/><circle cx="18.5" cy="6" r="2.1"/><circle cx="34" cy="6" r="2.3" fill="currentColor"/>
+      </svg>
+      Replay-free durable workflows
+    </p>
+    <h1>Async TypeScript that <span>never loses its place.</span></h1>
+    <p class="lead">Write a multi-day workflow as one async function. Premier saves progress in SQLite and resumes at the last checkpoint, even after a restart.</p>
+    <div class="actions">
+      <a class="button" href="/docs/quickstart/">Get started <span aria-hidden="true">→</span></a>
+      <CopyButton command="npx create-premier my-app" label="Copy create-premier command" />
     </div>
-    <div class="page-bg" aria-hidden="true">
-      <div class="page-bg-art"></div>
-      <div class="page-bg-aurora"></div>
-      <canvas id="world-fireflies" class="world-fireflies"></canvas>
-    </div>
-    <div class="edge-line" aria-hidden="true"></div>
-
-    <div class="wrap">
-      <header>
-        <a class="wordmark" href="/">
-          <span class="wordmark-icon" aria-hidden="true" set:html={premierMarkSvg} />
-          <span>premier</span>
+    <p class="requirements">Node.js 24+ <span>·</span> Run locally without a cloud account</p>
+  </section>
+  <RefundWalkthrough />
+  <section class="guides">
+    <p class="eyebrow">Practical guides</p>
+    <h2>What happens when work gets interrupted?</h2>
+    <div class="columns">
+      {guides.map(guide => (
+        <a class="guide" href={`/docs/${guide.slug}/`}>
+          <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d={guide.icon} />
+          </svg>
+          <h3>{guide.title}</h3>
+          <p>{guide.body}</p>
+          <span class="more">{guide.label} <span aria-hidden="true">→</span></span>
         </a>
-        <nav>
-          <a href="/docs/what-is-premier">Docs</a>
-          <a href="/docs/benchmarks">Benchmarks</a>
-          <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Playground</a>
-          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
-        </nav>
-      </header>
-
-      <main>
-        <section class="hero">
-          <span class="eyebrow">Replay-Free Durable TypeScript</span>
-          <h1>Async TypeScript that never loses its place.</h1>
-          <p class="lead">
-            Write multi-day jobs, checkouts, and approval flows as plain async TypeScript.
-            Premier saves live variables to SQLite, resumes at the last checkpoint, and
-            runs your compensations in reverse order if the workflow fails.
-          </p>
-          <div class="cta-row">
-            <a class="primary-btn" href="/docs/quickstart">Get started &rarr;</a>
-            <a class="install" href="/docs/quickstart">
-              <span class="p">$</span>
-              <span>npx create-premier my-app</span>
-            </a>
-          </div>
-          <p class="install-note">
-            <a href="https://demo.premier.dev" target="_blank" rel="noreferrer">Open live playground &rarr;</a>
-            &nbsp;&middot;&nbsp;
-            <a href="/docs/benchmarks">See benchmarks</a>
-          </p>
-        </section>
-
-        <section class="showcase" aria-label="Code examples">
-          <div class="tabbar">
-            <div class="tabs" role="tablist">
-              {tabs.map((t, i) => (
-                <button
-                  type="button"
-                  role="tab"
-                  class={`tab ${i === 0 ? "active" : ""}`}
-                  data-tab={t.id}
-                  aria-selected={i === 0 ? "true" : "false"}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-            <a class="play-link" href="/compiler-examples">Compiler examples &rarr;</a>
-          </div>
-          {tabs.map((t, i) => (
-            <div class={`panel ${i === 0 ? "active" : ""}`} data-panel={t.id}>
-              <Code code={t.code} lang={t.lang} theme={codeTheme} />
-            </div>
-          ))}
-        </section>
-
-        <section class="pillars" aria-label="Core capabilities">
-          <div class="pillar">
-            <h2>Resumes from a checkpoint, without replay.</h2>
-            <p>
-              Replay-based engines wake a workflow by running it again from the top against
-              a recorded history. Premier compiles the function into a state machine and
-              stores its live variables at each checkpoint, so a wake-up continues from there.
-            </p>
-            <a href="/docs/why-premier">Why Premier? &rarr;</a>
-          </div>
-          <div class="pillar">
-            <h2>Undo when a later step fails.</h2>
-            <p>
-              Put a <code>compensate</code> function next to a step. If the workflow later
-              fails or is cancelled, the compensations of the finished steps run in reverse
-              order. The rollback is stored, so it continues after a restart.
-            </p>
-            <a href="/docs/sagas">Undo &amp; Rollback &rarr;</a>
-          </div>
-          <div class="pillar">
-            <h2>Called from the app you already have.</h2>
-            <p>
-              Your server starts workflows and delivers events with signed HTTP requests
-              through <code>@premierdev/client</code>. Premier keeps its own state in the cell's
-              SQLite database and does not touch your application database.
-            </p>
-            <a href="/docs/recipes">Recipes &rarr;</a>
-          </div>
-          <div class="pillar">
-            <h2>Provider-agnostic core. Runs on Cloudflare Durable Objects.</h2>
-            <p>
-              The compiler emits plain TypeScript and the runtime persists through a minimal
-              <code>DoStorageAdapter</code> interface. Ships with Cloudflare Durable Objects
-              for production and <code>node:sqlite</code> for instant local tests.
-            </p>
-            <a href="/docs/where-it-runs">Where Does It Run? &rarr;</a>
-          </div>
-        </section>
-      </main>
-
-      <footer>
-        <span>Replay-free durable TypeScript &middot; MIT / Apache-2.0</span>
-        <div class="flinks">
-          <a href="/docs/what-is-premier">What is Premier?</a>
-          <a href="/docs/why-premier">Why Premier?</a>
-          <a href="/docs/where-it-runs">Where It Runs</a>
-          <a href="/docs/faq">FAQ</a>
-          <a href="https://github.com/itz4blitz/premier" target="_blank" rel="noreferrer">GitHub</a>
-        </div>
-      </footer>
+      ))}
     </div>
-
-    <script>
-      function bindHome() {
-        const tabBtns = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
-        const panels = document.querySelectorAll<HTMLElement>('[data-panel]');
-        tabBtns.forEach((btn) => {
-          if (btn.dataset.bound === '1') return;
-          btn.dataset.bound = '1';
-          btn.addEventListener('click', () => {
-            const id = btn.getAttribute('data-tab');
-            tabBtns.forEach((b) => {
-              const on = b.getAttribute('data-tab') === id;
-              b.classList.toggle('active', on);
-              b.setAttribute('aria-selected', on ? 'true' : 'false');
-            });
-            panels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-panel') === id));
-          });
-        });
-
-        const canvas = document.getElementById('world-fireflies') as HTMLCanvasElement | null;
-        if (
-          canvas &&
-          canvas.dataset.bound !== '1' &&
-          !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-        ) {
-          canvas.dataset.bound = '1';
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            const palette = [
-              { r: 251, g: 191, b: 36 },  // warm lantern amber
-              { r: 249, g: 115, b: 22 },  // copper ember
-              { r: 167, g: 139, b: 250 }, // violet aurora
-              { r: 52, g: 211, b: 153 },  // emerald aurora
-            ];
-            let w = 0;
-            let h = 0;
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            const resize = () => {
-              w = window.innerWidth;
-              h = window.innerHeight;
-              canvas.width = Math.floor(w * dpr);
-              canvas.height = Math.floor(h * dpr);
-              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            };
-            resize();
-
-            const count = 28;
-            const sparks = Array.from({ length: count }, (_, i) => {
-              const c = palette[i % palette.length];
-              return {
-                x: w * (0.34 + Math.random() * 0.64),
-                y: h * (0.25 + Math.random() * 0.72),
-                r: 0.9 + Math.random() * 1.5,
-                vy: -(0.08 + Math.random() * 0.2),
-                vx: (Math.random() - 0.5) * 0.12,
-                phase: Math.random() * Math.PI * 2,
-                speed: 0.014 + Math.random() * 0.02,
-                c,
-              };
-            });
-
-            let rafId = 0;
-            const draw = () => {
-              ctx.clearRect(0, 0, w, h);
-              for (const s of sparks) {
-                s.phase += s.speed;
-                s.y += s.vy;
-                s.x += s.vx + Math.sin(s.phase) * 0.14;
-                if (s.y < h * 0.08) {
-                  s.y = h * (0.78 + Math.random() * 0.2);
-                  s.x = w * (0.36 + Math.random() * 0.62);
-                }
-                const alpha = 0.2 + (Math.sin(s.phase * 1.5) * 0.5 + 0.5) * 0.65;
-                const glow = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r * 5);
-                glow.addColorStop(0, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${alpha.toFixed(3)})`);
-                glow.addColorStop(0.45, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, ${(alpha * 0.3).toFixed(3)})`);
-                glow.addColorStop(1, `rgba(${s.c.r}, ${s.c.g}, ${s.c.b}, 0)`);
-                ctx.fillStyle = glow;
-                ctx.beginPath();
-                ctx.arc(s.x, s.y, s.r * 5, 0, Math.PI * 2);
-                ctx.fill();
-
-                ctx.fillStyle = `rgba(255, 252, 244, ${(alpha * 0.85).toFixed(3)})`;
-                ctx.beginPath();
-                ctx.arc(s.x, s.y, s.r * 0.6, 0, Math.PI * 2);
-                ctx.fill();
-              }
-              rafId = requestAnimationFrame(draw);
-            };
-            rafId = requestAnimationFrame(draw);
-
-            window.addEventListener('resize', resize, { passive: true });
-            document.addEventListener('astro:before-swap', () => {
-              cancelAnimationFrame(rafId);
-              window.removeEventListener('resize', resize);
-            }, { once: true });
-          }
-        }
-      }
-      bindHome();
-      document.addEventListener('astro:page-load', bindHome);
-    </script>
-  </body>
-</html>
+  </section>
+  <section class="measure">
+    <div>
+      <p class="eyebrow">Cold starts</p>
+      <h2>Resume from the saved line.</h2>
+      <p>Premier’s compiler records where the workflow paused and which variables it still needs. On wake, the runtime loads that checkpoint and skips the completed steps.</p>
+      <p>In this local test, the replay baseline starts faster for short histories. Premier’s median resume time stays under a millisecond across all five samples.</p>
+      <a class="more" href="/docs/benchmarks/">See the data and methodology <span aria-hidden="true">→</span></a>
+    </div>
+    <ResumeChart />
+  </section>
+  <section class="start">
+    <div>
+      <h2>Keep your app where it runs.</h2>
+      <p>Call workflows from your server over signed HTTP. Test with Node’s built-in SQLite, then deploy to Cloudflare Durable Objects or bring your own storage adapter.</p>
+    </div>
+    <div class="links">
+      <a class="button" href="/docs/calling-from-your-app/">Connect your app <span aria-hidden="true">→</span></a>
+      <a class="more" href="/docs/where-it-runs/">Explore runtime options <span aria-hidden="true">→</span></a>
+    </div>
+  </section>
+</SiteShell>
+<style>
+  .hero { padding: clamp(4.4rem, 6.3vw, 6.4rem) 0 clamp(5rem, 7.3vw, 7.5rem); }
+  .hero .eyebrow { display: flex; align-items: center; gap: .8rem; }
+  .hero svg { color: var(--mint); }
+  h1 { margin-block: 1.2rem 1.35rem; max-width: 11.3em; }
+  h1 span { display: block; color: #c4baff; background: linear-gradient(105deg, #e4deff, #aa9aff 85%); background-clip: text; -webkit-text-fill-color: transparent; }
+  .lead { max-width: min(32rem, 55%); font-size: clamp(1.02rem, 1.4vw, 1.17rem); line-height: 1.6; color: #c8cad8; }
+  .actions { display: flex; gap: .85rem; flex-wrap: wrap; margin-top: 2rem; }
+  .requirements { margin-top: 1rem; color: #adafbe; font-size: .815rem; }
+  .requirements span { margin-inline: .35em; }
+  .guides, .measure, .start { margin-top: clamp(4rem, 8vw, 7.5rem); }
+  .eyebrow + h2 { margin-top: .9rem; }
+  .columns { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(1.5rem, 4vw, 4rem); margin-top: 2.75rem; }
+  .guide { display: flex; align-items: flex-start; flex-direction: column; padding-top: 1.6rem; border-top: 1px solid var(--border); }
+  .guide svg { color: var(--violet); }
+  .guide:hover { border-color: var(--violet); }
+  .guide:hover .more { color: white; }
+  h3 { font-size: clamp(1.15rem, 1.6vw, 1.35rem); margin-block: 1.25rem .6rem; font-weight: 550; letter-spacing: -.028em; }
+  .guide p { flex: 1; font-size: .97rem; }
+  .more { margin-top: 1.4rem; }
+  .measure, .start { display: grid; grid-template-columns: 1fr 1.22fr; gap: 7%; align-items: center; }
+  h2 ~ p { margin-top: 1.1rem; max-width: 37rem; }
+  .start { grid-template-columns: 1fr auto; padding: clamp(1.6rem, 4vw, 3.65rem); border: 1px solid var(--border); border-radius: 1rem; background: linear-gradient(120deg, #1d1a34, #0d101b 85%); }
+  .links .more { margin: 1.1rem auto 0; }
+  @media (max-width: 960px) {
+    .hero { padding-block: 4rem 5rem; }
+    .measure { grid-template-columns: 1fr 1fr; gap: 2rem; }
+  }
+  @media (max-width: 760px) {
+    .hero {
+      --scene: clamp(410px, 97vw, 545px);
+      position: relative;
+      padding-block: 2.1rem calc(var(--scene) * .59);
+    }
+    .hero::before {
+      content: "";
+      pointer-events: none;
+      position: absolute;
+      z-index: -1;
+      height: var(--scene);
+      inset-inline: -4.945%;
+      bottom: calc(var(--scene) * -.16);
+      background:
+        linear-gradient(180deg, var(--bg), #09090b99 20%, transparent 42%, transparent 72%, var(--bg) 85%),
+        url('/bg/premier-hero-forest.webp') right top / auto 100% no-repeat;
+    }
+    .hero .eyebrow { font-size: .68rem; gap: .55rem; }
+    h1 { font-size: clamp(1.88rem, 8.8vw, 3.5rem); margin-block: .95rem 1.1rem; }
+    .lead { max-width: 32rem; font-size: 1rem; }
+    .actions { margin-top: 1.45rem; gap: .7rem; }
+    .requirements { font-size: .76rem; margin-top: .8rem; }
+    .columns, .measure, .start { grid-template-columns: 1fr; gap: 2rem; }
+    .links { width: fit-content; }
+    .columns { margin-top: 1.6rem; }
+    h3 { margin-top: .85rem; }
+    .more { margin-top: .9rem; }
+  }
+  @media (max-width: 520px) {
+    .actions { flex-direction: column; align-items: flex-start; }
+    .button, .actions :global(copy-text), .actions :global(button) { width: 100%; }
+    .requirements { text-align: center; }
+  }
+  @media (forced-colors: active) { h1 span { -webkit-text-fill-color: currentColor; } }
+</style>

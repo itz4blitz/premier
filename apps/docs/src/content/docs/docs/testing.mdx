@@ -3,36 +3,57 @@ title: Testing
 description: Run compiled workflows in Node with a simulated clock, simulated cold starts and injected crashes, using @premierdev/testing.
 ---
 
-`@premierdev/testing` runs the real runtime in a Node process on an in-memory `node:sqlite` database. Time is a clock you advance by hand, so a seven-day wait takes one call. Nothing in it talks to Cloudflare.
+Test the **compiled** workflow on Node 24 or newer. `@premierdev/testing` runs Premier against an in-memory SQLite database with a clock you control. The harness needs no Cloudflare account. Step callbacks still run your code, so use test adapters for external services.
+
+| Question | Test technique |
+| :--- | :--- |
+| Does a deadline still fire after a restart? | [Evict the runtime and advance the clock](#a-test-with-a-wait-and-a-cold-start) |
+| Could a lost receipt create a duplicate payment? | [Crash after the provider returns](#crash-points) and inspect the keys it received |
+| Do failures change the final outcome? | [Compare crash schedules](#verifycrashsafety) with a baseline |
+| Does the cell accept a signed request? | [Construct the cell in Node](#a-stand-in-for-durable-object-state) |
 
 ## A test with a wait and a cold start
 
-```ts title="test/refund.test.ts"
+In the [refund starter](/docs/quickstart), save this as a new test file. Its payment and risk adapters are local stubs. Check both the workflow error and what happened to the hold.
+
+```ts title="test/timeout.test.ts"
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createTestRuntime } from "@premierdev/testing";
 import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
+import { stripe } from "../src/lib.ts";
 
-test("the refund fails when nobody approves within seven days", async () => {
-  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+test("a missed deadline releases the hold after a cold start", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "test" } });
+  t.after(() => rt.close());
+  const release = t.mock.method(stripe, "release");
+  const capture = t.mock.method(stripe, "capture");
 
   const refund = await rt.start(RefundAgent, { orderId: "ord_9", amountCents: 2500, reason: "Arrived late" });
-  await rt.simulateEviction(refund); // cold start: a new runtime on the same storage
+  assert.equal(refund.status()?.waitKind, "WaitEvent");
+  await rt.simulateEviction(refund);
 
   await rt.clock.advance("7d");
-  await rt.clock.advance("1s");
 
-  await assert.rejects(() => refund.result(), /Timeout waiting for event/);
+  await assert.rejects(refund.result(), { code: "PREMIER_E_WAIT_TIMEOUT" });
   assert.equal(refund.status()?.status, "FAILED");
-  rt.close();
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(capture.mock.callCount(), 0);
 });
 ```
 
-You test the compiled module, so run `premier compile` first. The scaffolded project's `compile` script does that.
+Build first so the generated module exists. The starter's `npm test` script names its original test file explicitly. Run new files with Node's test runner.
+
+```bash
+npm run build
+node --test test/timeout.test.ts
+```
+
+The test passes when the workflow **fails** with the expected timeout and releases exactly one hold. To test approval instead, deliver `await rt.deliverEvent(refund, "manager-approval", { approved: true })` before the deadline and check that capture ran once and release never ran.
 
 ## `createTestRuntime(options)`
 
-All options are optional:
+Call `createTestRuntime()` for the defaults, or pass an options object.
 
 | Option | Meaning |
 | :--- | :--- |
@@ -40,25 +61,29 @@ All options are optional:
 | `mockAi` | Outputs for `durableGenerate`, by label. A value, or a function that returns one |
 | `handlers` | Compensation handlers by name, for hand-written workflow objects. Compiled workflows carry their own |
 | `clockStartMs` | Where the simulated clock starts |
-| `maxBudgetNanos` | AI budget per execution |
+| `maxBudgetNanos`, `maxGenBudgetNanos` | AI budget per execution or per generation |
+| `migrations`, `repositories`, `tenantId` | Exercise the same [local schema and queries](/docs/workflows#local-data) as the cell |
+| `blobStore`, `spilloverThresholdBytes`, `maxSpilloverBytes` | Exercise checkpoint spillover with an [in-memory blob store](/docs/api-reference#premierdevruntimespillover) |
+| `onLifecycleEvent`, `lifecycleEvents` | Observe failures or all lifecycle events |
+| `upgradeLenses` | Register the same state transformations as a deployment |
 
-It returns:
+The returned test runtime exposes these methods and properties.
 
 | Member | What it does |
 | :--- | :--- |
 | `start(workflow, input, { executionId? })` | Starts an execution, runs its first turn, returns a handle |
 | `clock.now()`, `clock.advance(duration)` | Reads the clock; moves it forward and fires every alarm that comes due |
-| `deliverEvent(handle, eventName, payload, schema?)` | Delivers an event and runs the next turn. `schema` is an optional Standard Schema validator for the payload |
+| `deliverEvent(handle, eventName, payload, schema?)` | Validates the payload if a Standard Schema is supplied. Resolves to `true` when it woke the execution and drove a turn. An event queued before its wait can return `false`. |
 | `cancel(handle)` | Requests cancellation and runs the rollback |
-| `simulateEviction(handle)` | Replaces the runtime with a new one on the same storage, as after a cold start, and continues. The old runtime can no longer write: a `ctx.all` branch it still had in flight commits nothing |
+| `simulateEviction(handle?)` | Replaces the runtime on the same storage. Resumes **all** runnable executions in the cell. In-flight branches on the old runtime can no longer commit. |
 | `setCrashHook(point, fn)` | Runs `fn` at a crash point. Throw from it to simulate the process dying there |
-| `metrics(handle)` | `{ wakeCount, intermediateAlarmPolls, sqlQueries, kv }` |
+| `metrics(handle)` | `wakeCount` belongs to this execution. `intermediateAlarmPolls`, `sqlQueries` and `kv` describe the cell. |
 | `runtime`, `storage` | The `PremierCellRuntime` and the storage, for assertions on rows |
 | `close()` | Closes the database. `await using` works too |
 
 A handle has `executionId`, `status()` (the execution snapshot) and `result()`. `result()` resolves with the return value of a `COMPLETED` execution and rejects otherwise: with the workflow's error when it `FAILED`, and with an error when it is cancelled or still waiting.
 
-Durations are a number of milliseconds or a string such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`.
+Advance by milliseconds or a duration such as `"500ms"`, `"30s"`, `"5m"`, `"2h"` or `"7d"`. You can also advance to an ISO timestamp after the current simulated time. Set `clockStartMs` when a test depends on a specific date.
 
 ## Crash points
 
@@ -79,44 +104,69 @@ Durations are a number of milliseconds or a string such as `"500ms"`, `"30s"`, `
 
 The hook must throw an error whose `code` is `"INJECTED_CRASH"`. The harness treats that as the process dying; any other error is treated as a real failure. Between the hook firing and `simulateEviction`, the runtime that crashed is still the live one.
 
+Consider a provider that accepted a hold just before Premier crashed. Append this test to `test/timeout.test.ts` and run the same command.
+
 ```ts
-rt.setCrashHook("after-run:hold-funds", () => {
-  throw Object.assign(new Error("simulated crash"), { code: "INJECTED_CRASH" });
+test("a repeated hold uses the original provider key", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "test" } });
+  t.after(() => rt.close());
+  const hold = t.mock.method(stripe, "hold");
+
+  let crashed = false;
+  rt.setCrashHook("after-run:hold-funds", () => {
+    crashed = true;
+    throw Object.assign(new Error("lost receipt"), { code: "INJECTED_CRASH" });
+  });
+  const refund = await rt.start(RefundAgent, {
+    orderId: "ord_10", amountCents: 2500, reason: "Arrived late",
+  });
+  assert.equal(crashed, true);
+  assert.equal(hold.mock.callCount(), 1);
+
+  await rt.simulateEviction(refund);
+  assert.equal(hold.mock.callCount(), 2);
+  const keys = hold.mock.calls.map((call) => call.arguments[3]);
+  assert.ok(keys[0]);
+  assert.equal(keys[1], keys[0]);
+  assert.equal(refund.status()?.waitKind, "WaitEvent");
 });
 ```
 
-A crash at `after-run` is the interesting one: the step's function ran, but its result was not stored, so after the restart the function runs a second time with the same `idempotencyKey`. That is why a step that calls an external API should pass the key along.
+The adapter received **two calls with one key**. Only the payment service can enforce one hold for that key. For a real integration, also assert the number of distinct holds in a test ledger.
 
 ## `verifyCrashSafety`
 
 `verifyCrashSafety` runs a workflow once without crashes to capture a golden baseline, then once per crash point (`before-step`, `after-run`, and `after-step`) for each step label. Each run crashes there, cold-starts via `simulateEviction`, and continues. It throws if any crash schedule ends with a different status or a different result than the baseline.
 
-```ts title="test/crash.test.ts"
-import { verifyCrashSafety } from "@premierdev/testing";
+Use the starter's approved path to cover both `hold-funds` and `capture`. Save this file and run `node --test test/crash.test.ts` after the build.
 
-const report = await verifyCrashSafety({
-  workflow: Checkout,
-  input: { orderId: "ord_42", amountCents: 5000 },
-  // stepLabels is optional: omitted, labels are discovered automatically from the compiled workflow
-  secrets: { STRIPE_KEY: "sk_test_example" },
-  onResetSideEffects: () => fakeLedger.reset(),
-  // Optional hooks for workflows that wait on events or timers:
-  onParked: async (rt, executionId) => {
-    const st = rt.runtime.getExecutionState(executionId);
-    if (st?.waitKind === "WaitEvent") {
-      rt.runtime.deliverEvent(executionId, "manager-approval", { approved: true });
-      await rt.runtime.driveTurn(executionId);
-    }
-  },
-  autoAdvanceTimers: true,
+```ts title="test/crash.test.ts"
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { verifyCrashSafety } from "@premierdev/testing";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
+
+test("approval survives each step's crash points", async () => {
+  const report = await verifyCrashSafety({
+    workflow: RefundAgent,
+    input: { orderId: "ord_42", amountCents: 5000, reason: "Damaged" },
+    secrets: { STRIPE_KEY: "test" },
+    stepLabels: ["hold-funds", "capture"],
+    onParked: async (rt, executionId) => {
+      if (rt.runtime.getExecutionState(executionId)?.waitKind === "WaitEvent") {
+        await rt.deliverEvent({ executionId }, "manager-approval", { approved: true });
+      }
+    },
+  });
+  assert.equal(report.schedulesTested, 6); // two steps × three crash points
+  assert.equal((report.goldenResult as { status: string }).status, "refunded");
 });
-// report.schedulesTested: number of injected crash schedules that ran
-// report.goldenResult: return value (or recorded error) of the crash-free run
 ```
 
 How it works and its limits:
 
-- **Automatic `stepLabels` discovery.** When `stepLabels` is omitted, `verifyCrashSafety` discovers static `ctx.step` labels directly from the compiled workflow (including steps inside `ctx.all`, `ctx.race`, and `ctx.map`) and skips labels on untaken branches. If you pass `stepLabels` explicitly, any label that no step ran is refused with an error. Dynamic/computed labels must be listed in `stepLabels`.
+- **Select crash phases.** `crashPhases` replaces the default list. To include local commits and rollback, use `["before-step", "after-run", "after-step", "after-mutate", "after-comp"]`. Mutation and compensation points come from the baseline. Test a declined refund to reach its undo handler.
+- **Automatic label discovery.** When `stepLabels` is omitted, the harness discovers static step labels in the compiled workflow, including those inside groups. It skips labels on untaken branches. With the default phases, an explicit label that never runs fails the check. List computed labels explicitly.
 - **Sleeping and waiting workflows.** Pass `onParked(rt, executionId)` to deliver expected events when the execution parks, and/or `autoAdvanceTimers: true` to advance the simulated clock to the next due alarm. A workflow that remains parked after both hooks have run is refused with an error.
 - **Structural result comparison.** Final results (and recorded errors on `FAILED` baselines) are compared structurally with Node's `isDeepStrictEqual`, so `BigInt`, `Map`, `Set`, and `Date` values compare accurately by value.
 - **Side effects and schedule count.** `schedulesTested` counts only schedules whose crash was actually injected (a step that throws has no `after-run` point, so that schedule is not counted). `verifyCrashSafety` does not count external side effects: a step whose function ran twice still passes if the returned result matches. Assert call counts yourself with a fake reset in `onResetSideEffects`.
@@ -125,18 +175,40 @@ Other options: `mockAi` and `handlers`, as for `createTestRuntime`.
 
 ## A stand-in for Durable Object state
 
-`createMockCloudflareDoState(name = "default")` returns an object shaped like the `state` a Durable Object receives: in-memory storage, an `id`, `acceptWebSocket`, `getWebSockets` and `setWebSocketAutoResponse`. Use it to construct a class made by `createPremierCellClass` in a Node test:
+`createMockCloudflareDoState(name = "default")` supplies an in-memory database and a cell identity. To test the starter's signed route without sending network traffic, save this file and run `node --test test/cell.test.ts` after the build.
 
 ```ts title="test/cell.test.ts"
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { signRpcRequest } from "@premierdev/runtime/crypto";
 import { createMockCloudflareDoState } from "@premierdev/testing";
+import { RefundCell } from "../src/worker.ts";
 
-const state = createMockCloudflareDoState("default");
-const cell = new RefundCell(state, { PREMIER_RPC_KEY: "test-key", STRIPE_KEY: "sk_test_example" });
-const response = await cell.fetch(signedRequest);
+test("the cell accepts a signed status request", async (t) => {
+  const state = createMockCloudflareDoState("default");
+  t.after(() => state.close());
+  const secret = crypto.randomUUID();
+  const cell = new RefundCell(state, { PREMIER_RPC_KEY: secret });
+  const pathname = "/_premier/rpc";
+  const body = JSON.stringify([
+    { id: 1, method: "premier.status", args: { executionId: "missing" } },
+  ]);
+  const signature = await signRpcRequest({
+    method: "POST", pathname, body, cellId: "default", kid: "k1",
+    secret, tsMs: Date.now(), nonce: crypto.randomUUID(),
+  });
+  const response = await cell.fetch(new Request("https://test.invalid" + pathname, {
+    method: "POST", body, headers: { ...signature, "content-type": "application/json" },
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), [{ id: 1, ok: true, result: null }]);
+});
 ```
 
-It also models the WebSocket auto-response: after `state.setWebSocketAutoResponse({ request: "ping", response: "pong" })`, `state.deliverIncomingSocketMessage(ws, "ping")` answers on the socket, returns `false` and leaves `state.wakeCount` unchanged. This is a model of the platform's behaviour for unit tests, not the platform.
+The missing execution produces `null` inside a successful response. This checks the cell directly. Test Worker routing and real alarms in the target environment.
+
+The mock also models WebSocket auto-responses. After `state.setWebSocketAutoResponse({ request: "ping", response: "pong" })`, calling `state.deliverIncomingSocketMessage(ws, "ping")` answers on the socket, returns `false` and leaves `state.wakeCount` unchanged.
 
 ## What the numbers mean
 
-The repository's own vertical-slice test (`tests/e2e/vertical-slice/vs01-to-vs10.test.ts`) asserts that a flow with a simulated six-day wait, a cold start and an event finishes in under 20 ms of real time on the machine that runs it. That is a statement about the simulated clock and an in-memory database. It says nothing about latency on Cloudflare, which the project has not measured.
+A seven-day jump advances the test clock immediately. Elapsed wall time includes local runtime work and any real calls your adapters make. See [benchmarks](/docs/benchmarks) for the costs measured. Validate platform routing and alarms separately in your [deployment environment](/docs/deploy).

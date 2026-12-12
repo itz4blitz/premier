@@ -3,19 +3,19 @@ title: Glossary
 description: Core terms used across Premier's compiler, runtime, and storage model.
 ---
 
-- **Cell:** One Cloudflare Durable Object made by `createPremierCellClass`. It has its own SQLite database and one alarm, and can hold many executions. See [How it works](/docs/architecture).
-- **Channel** carries named messages over WebSockets. Clients can use `ActorSocketPool` from `@premierdev/client/channel` to share connections across subscriptions. See [WebSocket channels](/docs/primitives#websocket-channels-and-streams).
-- **Checkpoint:** A point in a workflow where its state is stored: every `await` of a `ctx` operation. Also the stored state itself.
-- **Compensation (`compensate`):** A function attached to a step that undoes it. Compensations of finished steps run newest first when the workflow fails or is cancelled. See [Undo and rollback](/docs/sagas).
-- **`continueAsNew`:** Ends a run and starts the same workflow again with a new input and an empty frame. See [Workflows](/docs/workflows).
-- **Execution:** One run of a workflow, identified by the `executionId` you chose. Its status is `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`.
-- **Frame:** What is stored at a checkpoint: a program counter and the variables that are still live.
-- **`Premier-CDE` (`@premierdev/cde`):** The deterministic CBOR codec used for everything the runtime stores. See [The codec](/docs/primitives#the-codec-premierdevcde).
-- **Replay hash:** A hash of a compiled workflow's checkpoint layout. Two builds with the same hash can resume each other's executions. See [Deploy](/docs/deploy).
-- **`SealedRef`:** A signed token made by `sealRef`. Its payload is readable; it is signed, not encrypted. See [Secrets and security](/docs/security).
-- **`SecretRef` (`ctx.secret`):** A reference to a secret by name. Safe to keep across a wait. The value is read inside a step with `secret(ref)`.
-- **Step (`ctx.step`):** A function whose result is stored once. It runs at least once.
-- **Turn:** One run of a workflow's state machine from where it was to its next wait or its end.
-- **`types.lock`:** Optional lock file format checked by `premier lock-verify`. Deploy compatibility uses `replayPlanHash`.
-- **`verifyCrashSafety`:** A test helper that crashes a workflow at three points around each step (discovering step labels automatically or using `stepLabels`) and compares the outcome structurally with a run without crashes. See [Testing](/docs/testing).
-- **Workflow (`premier.durable`):** An `async` function compiled into a state machine.
+- **Cell** — An isolated runtime and storage boundary that can host many executions. On Cloudflare, one Durable Object owns the SQLite database and alarm. See [How it works](/docs/architecture/).
+- **Channel** — Carries named messages over WebSockets. Clients can use `ActorSocketPool` from `@premierdev/client/channel` to share connections across subscriptions. See [WebSocket channels](/docs/primitives#websocket-channels-and-streams).
+- **Checkpoint** — A committed position from which a workflow can continue. Work after the last commit can repeat.
+- **Compensation (`compensate`)** — An undo handler registered with a step. During rollback the runtime tries registered handlers newest first. An undo may repeat, fail, or need to locate a missing receipt. See [Undo and rollback](/docs/sagas/).
+- **`continueAsNew`** — Starts a generation with fresh local state and new input under the same execution ID. See [Workflows](/docs/workflows).
+- **Execution** — One run of a workflow, identified by the `executionId` you chose. Its status is `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`.
+- **Frame** — What is stored at a checkpoint: a program counter and the variables that are still live.
+- **`Premier-CDE` (`@premierdev/cde`)** — The deterministic CBOR codec used for checkpoint values and recorded results. See [The codec](/docs/primitives#the-codec-premierdevcde).
+- **Replay hash (`replayPlanHash`)** — Identifies the compiled checkpoint layout, including known live types. Matching hashes cannot prove that provider calls or business rules behave the same. See [Deploy](/docs/deploy/).
+- **`SealedRef`** — A signed token made by `sealRef`. The signature protects integrity. Its payload remains readable. See [Secrets and security](/docs/security).
+- **`SecretRef` (`ctx.secret`)** — A reference to a secret by name. Safe to keep across a wait. The value is read inside a step with `secret(ref)`.
+- **Step (`ctx.step`)** — A named operation with a recorded outcome. The callback can repeat if it is interrupted before the result commits. Forward its `idempotencyKey` to external providers.
+- **Turn** — One run of a workflow's state machine from where it was to its next wait or its end.
+- **`types.lock`** — A project contract snapshot from `premier lock-gen`. `premier lock-verify` checks its integrity. With `typeOracle.strictLocks` enabled, `premier build` also requires the lock to match the configured cell entries. The starter’s `premier.deployment.lock.json` tracks a separate deployment baseline.
+- **`verifyCrashSafety`** — A test helper that compares the final status and result or error with a baseline run after injecting crashes. Check remote effects separately. See [Testing](/docs/testing/).
+- **Workflow (`premier.durable`)** — An `async` function compiled into a state machine.

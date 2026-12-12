@@ -5,12 +5,38 @@ description: Common compiler diagnostics and runtime, RPC, client and codec erro
 
 Compiler diagnostics use three digits after `PREMIER_E`. Most runtime errors use a name after `PREMIER_E_`. Some checks, such as `PREMIER_E221`, also run during execution.
 
+| What happened? | Where to look |
+| :--- | :--- |
+| A file won't compile | [Compiler diagnostics](#compiler-diagnostics) or [repository checks](#repositories-and-migrations) |
+| A command refuses a deploy | [Contract checks](#contract-checks) |
+| A request failed before you got a snapshot | [RPC responses](#the-rpc-route) and [client errors](#the-client) |
+| A workflow is `FAILED` or `BLOCKED` | [Execution status](#how-an-execution-ended-or-stopped) and the snapshot's `error.cause` |
+| A call timed out after a write | [Find out whether it ran](#recovering-a-lost-response) before retrying |
+
+## Recovering a lost response
+
+A network timeout tells you that the client stopped waiting. The server may already have accepted the request.
+
+1. Read [`premier.status`](/docs/api-reference#cell-methods) on the same cell with the original `executionId`. Omit the status call's idempotency key so you get a fresh snapshot.
+2. If a built-in write had an idempotency key, retry **the same method and arguments with the same key**. Sign the new HTTP request with a fresh timestamp and nonce. A cached start receipt can describe an earlier wait, so check status again for the latest state.
+3. If a custom method returns `PREMIER_E_RPC_OUTCOME_UNKNOWN`, reconcile with the service it called before sending another write. A new key could create a duplicate.
+
+See [idempotency keys](/docs/calling-from-your-app#idempotency-keys) and [a test for lost receipts](/docs/testing#crash-points).
+
 ## Common fixes
 
+Move network requests inside steps. Use a deterministic ID for the workflow and return plain data the [codec](/docs/primitives#the-codec-premierdevcde) can store. Throw on a failed HTTP status so an error page cannot become a successful checkpoint.
+
 ```ts title="PREMIER_E101 and PREMIER_E243"
-// Replace crypto.randomUUID() and a direct await fetch() in the workflow.
-const id = ctx.uuid();
-const res = await ctx.step("charge", () => fetch("https://api.example.com/charges").then((r) => r.json()));
+const requestId = ctx.uuid();
+const quote = await ctx.step("quote", async ({ signal }) => {
+  const res = await fetch("https://api.example.com/quote", {
+    headers: { "x-request-id": requestId },
+    signal,
+  });
+  if (!res.ok) throw new Error(`Quote failed with HTTP ${res.status}`);
+  return res.json();
+});
 ```
 
 ```ts title="PREMIER_E231"
@@ -23,14 +49,14 @@ items = await ctx.step("add", () => [...items, "a"]);
 // Await operations where you create them. The map callback returns the operation directly.
 const a = await ctx.step("a", () => loadA());
 const [b, c] = await ctx.all([ctx.step("b", () => loadB()), ctx.step("c", () => loadC())]);
-await ctx.map(items, (item) => ctx.step("send", () => send(item)));
+await ctx.map(items, (item) => ctx.step("send", ({ idempotencyKey }) => send(item, idempotencyKey)));
 ```
 
 The [compiler examples](/compiler-examples) show the exact output of the compiler for several of these.
 
 ## Compiler diagnostics
 
-`premier check`, `premier compile` and the language server report the same list. Each diagnostic has a position and, in most cases, a suggested fix. `check` and `compile` exit 1 when there is at least one.
+Run `npx premier check src/refund.cell.ts` from the [starter](/docs/quickstart). Add `--json` for machine-readable diagnostics with zero-based positions. Check the reported expression and suggested fix first. Some codes identify more than one unsupported pattern.
 
 ### Things the compiler cannot compile
 
@@ -73,11 +99,40 @@ Some checks follow imported types across local files. Others inspect only the cu
 | `PREMIER_E231` | A step assigns to, updates, deletes from or mutates a variable of the workflow. |
 | `PREMIER_E240` | `eval` or `new Function`. |
 | `PREMIER_E241` | `with`. |
+| `PREMIER_E242` | A generator was passed to `premier.durable`. Use a regular `async` handler. |
 | `PREMIER_E243` | `Date.now()`, `new Date()`, `Math.random()` or `crypto.randomUUID()` in a workflow body. |
 | `PREMIER_E301` | A secret value, or something else that cannot be stored, is live across a wait, enters a `catch` or `finally`, is captured by a compensation, or is returned from a step. |
 | `PREMIER_E303` | Constant SQL that touches `_premier_*`, `__cf_*` or `sqlite_*` tables, or a use of `ctx.storage.sql`. |
 | `PREMIER_E304` | TypeScript `private` or `protected` on a class that extends `RpcTarget`. |
-| `PREMIER_E506` | Constant SQL in a `ctx.mutate` callback that is not a single `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `CREATE TABLE`, `CREATE INDEX` or `DROP INDEX`. |
+| `PREMIER_E305` | An incoming RPC stub or callback escapes its method. Duplicate the stub with `.dup()` only if you need to retain it. |
+| `PREMIER_E306` | An RPC lacks an explicit auth policy or exposes a private value type. Declare the policy and return a wire-safe response. |
+
+### Repositories and migrations
+
+Start with the migration that creates the table and the [repository method](/docs/workflows#local-data) that uses it. The compiler checks the declared schema, SQL and tenant scope together.
+
+| Code | Fix |
+| :--- | :--- |
+| `PREMIER_E504` | Remove `async` and promises from repository handlers. Move network calls into a separate step. |
+| `PREMIER_E505` | A query writes data. Move the write into a mutation. |
+| `PREMIER_E506` | Check SQL syntax and statement kind. In a raw `ctx.mutate` callback, issue one allowed statement per call. See [SQL checks](/docs/security#5-sql-checks). |
+| `PREMIER_E507` | The analyzer cannot verify the module, import or repository call. Follow the diagnostic at the source location. Use static imports and direct references to declared methods. |
+| `PREMIER_E508` | Check the table, column or alias against the migration schema. Qualify ambiguous columns. |
+| `PREMIER_E509` | Scope each tenant-bound query and write to the host's `ctx.tenantId`, including subqueries. Do not overwrite the tenant column. |
+| `PREMIER_E510` | Remove the unsupported Drizzle operation. Premier already wraps the mutation in a transaction. |
+| `PREMIER_E512` | Number migrations consecutively starting at 1. |
+| `PREMIER_E514` | Align the Drizzle table and column names with the physical schema in your migrations. |
+| `PREMIER_E515` | The statement exceeds a SQLite limit. Reduce the column count or the number of bound parameters as indicated. |
+
+### Contract checks
+
+When comparing `types.lock` files, run `premier lock-diff <new> --diff <old>`. Add `--db` for database changes and `--security` for security checks. Keep the previous lockfile as the baseline while you [review the upgrade](/docs/deploy#5-changing-a-workflow-while-executions-wait).
+
+| Code | Next step |
+| :--- | :--- |
+| `PREMIER_E402` | Inspect the changed replay plan or stored frame. Register and test a forward upgrade lens, or keep the old version available for existing runs. |
+| `PREMIER_E403` | Resolve a conflicting or incompatible contract. Check the symbol in the diagnostic and preserve the old contract until its consumers have migrated. |
+| `PREMIER_E404` | A database change would break a supported version. Keep the old shape available while switching reads and writes, then remove it once those versions have drained. |
 
 ## Run-time codes
 
@@ -87,12 +142,17 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 
 | Code | Meaning |
 | :--- | :--- |
+| `PREMIER_E_INVALID_DURATION` | Supply a finite, nonnegative number of milliseconds or a duration like `"30s"` or `"7d"`. |
 | `PREMIER_E_WAIT_TIMEOUT` | A `ctx.waitEvent` timeout passed. Thrown into the workflow; you can catch it. |
 | `PREMIER_E221` | A step changed the workflow's variables in place. Return the new value from the step. |
 | `PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH` | A branch tried to replace the entire execution. Move `ctx.continueAsNew` after the group. |
 | `PREMIER_E_MAP_INVALID` | Supply an array and a callback. If specified, `concurrency` must be finite and at least 1, and `onError` must be `"fail-fast"` or `"collect"`. |
 | `PREMIER_E_STEP_RETRY_INVALID` | Check the step retry options or `ctx.retry` policy. Use at least one attempt, nonnegative delays, a multiplier of at least 1 and jitter between 0 and 1. |
 | `PREMIER_E_AI_BUDGET_EXCEEDED` | A `durableGenerate` reservation would take the execution over its AI budget. |
+| `PREMIER_E_AI_SCHEMA_MISMATCH` | Model output failed schema validation. Check the provider response shape and the schema supplied to `durableGenerate`. |
+| `PREMIER_E_REPO_NOT_FOUND` | Register the repository on the host and in tests. |
+| `PREMIER_E_INTERNAL_TABLE_ACCESS` | The SQL names an internal table. Use [the inspection API](/docs/api-reference#cell-methods) to examine execution data. |
+| `PREMIER_E517` | A strict cell refused raw SQL. Use registered repository methods for application data. |
 | `PREMIER_E_UNCOMPILED_COMPENSATION` | A step was given a compensation function that the compiler did not lift. |
 | `PREMIER_E_UNCOMPILED_FRAME` | A `ctx` operation was awaited in code that was not compiled. |
 | `PREMIER_E_OP_NOT_AWAITED` | The runtime found a dropped operation, a non-operation in a group list, or a `map` or `retry` callback that returned something other than a durable operation. |
@@ -105,11 +165,14 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 
 | Code | Status | Meaning |
 | :--- | :--- | :--- |
-| `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | A compensation threw or its handler was missing. The original error is the `cause`. |
-| `PREMIER_E_COMPENSATION_HANDLER_MISSING` | | The reason recorded on a compensation whose handler no longer exists. |
+| `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | One or more undo operations exhausted retries or hit a permanent failure. Inspect the failed rows. The original failure is the `cause`. |
+| `PREMIER_E_COMPENSATION_HANDLER_MISSING` | Undo failed | Restore the handler expected by the recorded compensation. |
+| `PREMIER_E_COMPENSATION_POISONED` | Undo failed | Attempts repeatedly started without finishing. Reconcile the provider's state before retrying. |
 | `PREMIER_E_TURN_FAILED` | `FAILED` | A turn failed eight times in a row for a reason outside the workflow. The last error is the `cause`. |
 | `PREMIER_E_VERSION_MISMATCH` | `BLOCKED` | The deployed build cannot resume what an earlier build stored. Nothing ran. |
 | `PREMIER_E_WORKFLOW_NOT_REGISTERED` | `BLOCKED` | The cell has no workflow with the execution's name. Nothing ran. |
+
+For `FAILED` rollbacks, [inspect the compensations](/docs/api-reference#cell-methods), fix the underlying issue, then retry failed undos with `premier.retryCompensations` through an authorized admin client. For `BLOCKED` runs, [restore a compatible workflow](/docs/deploy#5-changing-a-workflow-while-executions-wait) before resuming.
 
 ### Starting a cell
 
@@ -117,6 +180,8 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | :--- | :--- |
 | `PREMIER_E_SCHEMA_NEWER` | The database was written by a newer build than the one running. |
 | `PREMIER_E_SCHEMA_WATERMARK` | The stored schema version is not readable. |
+| `PREMIER_E_JURISDICTION_MISMATCH` | The workflow jurisdiction differs from the target cell. Check routing and both declarations. |
+| `PREMIER_E_INVALID_UPGRADE_LENS` | Check the workflow, source and target replay hashes. Remove self-references, duplicate mappings and cycles. |
 | `PREMIER_E_WS_ATTACHMENT_LIMIT` | A WebSocket attachment passed to `acceptChannelSocket` is larger than 1536 bytes. |
 
 ### The RPC route
@@ -128,9 +193,10 @@ A request that fails authentication gets status 401 and `{ error: { code, messag
 | `PREMIER_E_RPC_AUTH_REQUIRED` | The cell has no key ring. |
 | `PREMIER_E_RPC_AUTH_MISSING` | A signature header is missing. |
 | `PREMIER_E_RPC_AUTH_EXPIRED` | The timestamp is outside the 60-second window. |
-| `PREMIER_E_RPC_AUTH_KID` | Unknown key id. |
+| `PREMIER_E_RPC_AUTH_KID` | Check the key ID against the signing key ring on the Worker and cell. |
+| `PREMIER_E_RPC_AUTH_NONCE` | The nonce exceeds 256 characters. Use a fresh UUID per HTTP request. |
 | `PREMIER_E_RPC_AUTH_SIG` | The signature does not match this request and this cell. |
-| `PREMIER_E_RPC_REPLAY` | The nonce was already used. |
+| `PREMIER_E_RPC_REPLAY` | The nonce was already used. [Sign each attempt](/docs/security#3-signed-rpc-requests) again while keeping the call’s idempotency key. |
 | `PREMIER_E_RPC_AUTH` | The request could not be verified for another reason. |
 
 Other failures:
@@ -140,25 +206,32 @@ Other failures:
 | `PREMIER_E_RPC_CONTENT_TYPE` | 415 | The `Content-Type` header is not `application/json` or `application/premier-cde`. |
 | `PREMIER_E_RPC_BODY_TOO_LARGE` | 413 | The body is larger than `maxRpcBodyBytes` (default 1 MiB). It is not read in full. |
 | `PREMIER_E_FORBIDDEN` | 403 / per call | The `authorize` callback returned non-`true` or threw. HTTP 403 when every call in the batch is refused. |
-| `PREMIER_E_RPC_BODY` | 400 | The body is not an array of calls. |
-| `PREMIER_E_RPC_BATCH_TOO_LARGE` | 400 | The request carries more than 100 calls. None of them ran. |
+| `PREMIER_E_RPC_BODY` | 400 | Check the batch array and give each call its own string or numeric ID. |
+| `PREMIER_E_RPC_DEPTH` | 400 | The payload exceeds the configured `rpcLimits.maxJsonDepth`. Flatten deeply nested inputs. |
+| `PREMIER_E_RPC_BATCH_TOO_LARGE` | 400 | The batch exceeds `rpcLimits.maxBatchCalls` (default 100). No calls ran. |
 | `PREMIER_E_RPC_RESPONSE` | 500 | Every call ran, but the response as a whole could not be encoded. |
 | `PREMIER_E_RPC_METHOD` | per call | Unknown method. |
-| `PREMIER_E_RPC_ARGS` | per call | A required argument is missing or not a string, or `idempotencyKey` is not a non-empty string. |
+| `PREMIER_E_RPC_ARGS` | per call | Check required arguments. Use a nonempty idempotency key of at most 256 characters. Avoid `..`, slashes, backslashes and NUL in execution IDs. |
+| `PREMIER_E_PIPELINE_REF` | per call | Reference an earlier call in the same batch and check its result path. |
+| `PREMIER_E_PIPELINE_UPSTREAM` | per call | A dependency failed. Resolve that failure before retrying the dependent operation. |
 | `PREMIER_E_RPC_IDEMPOTENCY_KEY_REUSED` | per call | The `idempotencyKey` was already used for a different method or different arguments. The call did not run. |
 | `PREMIER_E_RPC_OUTCOME_UNKNOWN` | per call | A custom RPC method with an `idempotencyKey` was cut off by a cell eviction before its outcome was stored; it is not re-run. |
 | `PREMIER_E_UNKNOWN_WORKFLOW` | per call | `premier.start` names a workflow the cell does not have. |
 | `PREMIER_E_EXECUTION_EXISTS` | per call | `premier.start` with an execution id that already exists in the cell. |
 | `PREMIER_E_EXECUTION_NOT_FOUND` | per call | `premier.deliverEvent` for an execution id the cell does not have. |
+| `PREMIER_E_INVALID_EVENT` | per call | Use a nonempty event name up to 256 characters. |
+| `PREMIER_E_EVENT_QUEUE_FULL` | per call | The execution reached its pending event limit (default 1,000). Check names and consumption before sending more. |
 | `PREMIER_E_RPC_RESULT` | per call | The method ran, but its result could not be sent back. |
 
 ### The client
 
-`@premierdev/client` rejects with a `PremierRpcError`. Besides the codes above, which it passes through, it uses:
+For a `PremierRpcError`, inspect `code`, `status`, `issues` and any `correlationId`. A per-call failure can arrive in an HTTP 200 batch. Network failures can also surface as ordinary fetch errors.
 
 | Code | Meaning |
 | :--- | :--- |
-| `PREMIER_E_VALIDATION` | `inputSchema` or `outputSchema` rejected the value. `issues` has the details. |
+| `PREMIER_E_VALIDATION` | `inputSchema` rejected the argument before dispatch (400). Check `issues`. |
+| `PREMIER_E_SCHEMA_OUTPUT` | `outputSchema` rejected a response (502). Check `issues`. The method may have already taken effect. |
+| `PREMIER_E_TIMEOUT` | An attempt exceeded `timeoutMs` (408). Follow [lost-response recovery](#recovering-a-lost-response). |
 | `PREMIER_E_ABORTED` | The `signal` aborted the call. |
 | `PREMIER_E_RPC_ARGS` | More than one argument, or an argument that cannot be sent as JSON. |
 | `PREMIER_E_HTTP` | The server answered with an error status and no code. |

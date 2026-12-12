@@ -1,19 +1,42 @@
 ---
 title: Migrate one background job
-description: Move a ticket workflow to Premier, test a lost response, and drain the old queue safely.
+description: Move a queue consumer to a durable workflow and prove that two provider calls create just one support ticket.
 ---
 
-Start with a job that has a stable business ID and an observable outcome. In this example a queue consumer opens a support ticket for an order. Another process reports when the ticket closes. The two processes can be days apart.
+A queue consumer opens a support ticket for an order. A webhook reports the resolution days later. The difficult case is a crash **after the provider created the ticket but before the worker saved its ID**.
+
+You can reproduce that crash locally. By the end of this guide you'll see two requests, one ticket and one completed workflow, even after another restart during the wait.
 
 ## Decide who owns each job
 
-Keep a durable routing record for each tenant and order. Assign the record to one engine before dispatch. Give the job a stable execution ID such as `ticket-42` inside that tenant's cell. On redelivery, look up the original execution. A random new ID would also create a new set of step keys.
+Assign each tenant and order to one engine in a durable routing record before dispatch. Keep active jobs on their original engine. Premier cannot import a running process, a workflow history or a suspended stack from another engine.
 
-Leave existing jobs on their original engine. Premier cannot import a running process, a workflow history or a suspended stack from another engine.
+| Identifier | Example | What to reuse |
+| --- | --- | --- |
+| Execution ID | `ticket-42` | The same job in the same cell, including callbacks |
+| RPC idempotency key | `ticket-42:start` | Retries of that specific [signed start request](/docs/calling-from-your-app/#idempotency-keys) |
+| Step idempotency key | `idempotencyKey` from `ctx.step` | Every attempt to create this ticket at the provider |
+
+On redelivery, look up the original execution. A random new execution ID would create a new set of default step keys.
 
 ## Put the provider call inside a step
 
-Follow the [quickstart](/docs/quickstart/) to create a project. The provider adapter in `src/provider.ts` must export an async `openTicket(orderId: string, key: string): Promise<string>`. Send the key as the provider's idempotency key and return the ticket ID. Keep credentials inside the adapter or resolve a secret handle inside the step.
+Start in the [quickstart project](/docs/quickstart/) after `npm test`. This exercise adds two source files and a test alongside the refund example. You can leave its Worker configuration alone.
+
+First, simulate a provider in a separate module. The map stands in for the provider's database. It stays alive when the test replaces Premier's runtime.
+
+```ts title="src/provider.ts"
+export const keys: string[] = [];
+export const tickets = new Map<string, string>();
+
+export async function openTicket(orderId: string, key: string): Promise<string> {
+  keys.push(key);
+  if (!tickets.has(key)) tickets.set(key, "ticket-" + orderId);
+  return tickets.get(key)!;
+}
+```
+
+Forward the key to the provider from inside `ctx.step`. The returned ticket ID has to survive the wait for the webhook.
 
 ```ts title="src/ticket.cell.ts"
 import { premier } from "@premierdev/core";
@@ -31,18 +54,60 @@ export const TicketJob = premier.durable({ name: "ticket" }, async (ctx, input: 
 });
 ```
 
-Use this file as the cell's `entry` in `premier.config.ts`, run `npx premier build` and register the compiled export in the cell's `workflows`. Route completion callbacks to the owning engine and execution. Verify the sender, tenant, ticket ID and payload at ingress. Keep callbacks until their delivery is acknowledged. Decide how to reconcile a timeout with an open ticket.
-
 ## Prove what happens on retry
 
-A provider may create the ticket just before the cell loses power. Premier can then retry the call with the same key. Verify that your provider returns the original ticket for that key throughout the retry window. If it cannot, reconcile by a unique business reference before retrying an ambiguous request. For a shared provider account, scope keys to the tenant and cell.
+The [crash hook](/docs/testing/#crash-points) fires after `openTicket` returns and before Premier records its result. A second eviction happens once Premier has saved the result and is waiting for the webhook.
 
-Use the [test runtime](/docs/testing/) to exercise both sides of the commit.
+```ts title="test/ticket.test.ts"
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createTestRuntime } from "@premierdev/testing";
+import { TicketJob } from "../.premier/generated/TicketCell.compiled.ts";
+import { keys, tickets } from "../src/provider.ts";
 
-1. Set a crash hook at `after-run:open`. Start the job and simulate eviction. Expect two calls with the same key and one ticket.
-2. Simulate another eviction while the job waits. Deliver `ticket-closed` with a resolution. Expect the original ticket ID and no additional call.
-3. Test timeout and late callback handling against the actual adapter before cutover. A compensation is another external operation that needs its own idempotency key. It cannot retract an email or undo an ambiguous external outcome automatically.
+test("two attempts open one ticket", async (t) => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  rt.setCrashHook("after-run:open", () => {
+    throw Object.assign(new Error("lost response"), { code: "INJECTED_CRASH" });
+  });
+
+  const job = await rt.start(TicketJob, { orderId: "42" }, { executionId: "ticket-42" });
+  assert.equal(keys.length, 1);
+
+  await rt.simulateEviction(job);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0]);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(tickets.size, 1);
+  assert.equal(job.status()?.waitKind, "WaitEvent");
+
+  await rt.simulateEviction(job);
+  await rt.deliverEvent(job, "ticket-closed", { resolution: "shipped" });
+  assert.deepEqual(await job.result(), { ticketId: "ticket-42", resolution: "shipped" });
+  assert.equal(keys.length, 2);
+});
+```
+
+The starter's `npm test` script targets the refund file. Compile the new module and run its test directly, repeating these commands after edits.
+
+```bash title="Terminal in my-app"
+npx premier check src/ticket.cell.ts
+npx premier compile src/ticket.cell.ts -o .premier/generated/TicketCell.compiled.ts
+node --test test/ticket.test.ts
+```
+
+Look for **`two attempts open one ticket`** and zero failures. To see why deduplication matters, temporarily add `key += ":" + keys.length;` after `keys.push(key);` in `src/provider.ts`. Run the test again. Both calls still arrive with the same key, but the provider creates two records and the size assertion fails. Remove the extra line before moving on.
+
+## Connect the real provider
+
+1. Replace the test map with a provider that persists each request key and returns the original ticket on retry. Scope keys to the tenant and cell when sharing a provider account. Check that its deduplication window covers your retry window. If it cannot guarantee this, reconcile by a unique business reference before retrying.
+2. Resolve credentials inside the step using a [secret handle](/docs/security/). Test timeouts and late callbacks with the actual adapter. Decide what to do if the seven-day wait expires with the ticket still open.
+3. [Configure the Worker](/docs/deploy/) to generate the ticket workflow on every build. For a new cell, add an entry for `./src/ticket.cell.ts` with class `TicketCell` and a matching binding. Export the class with `workflows: [TicketJob]` and route requests to that binding. A standalone `compile` command only generates the module.
+4. Verify the webhook sender, tenant, ticket ID and payload at ingress. Route `ticket-closed` to the owning engine and execution, and retain the callback until delivery is acknowledged. Use a distinct RPC key per event and reuse it on redelivery.
 
 ## Cut over and roll back
 
-Send a small set of new orders to Premier. Compare accepted jobs, unique provider records, outstanding waits and terminal outcomes by business ID. On a discrepancy, return **new** traffic to the old queue. Keep each existing job and its callbacks with the engine that owns it. Retain worker versions and credentials until waits, retries, compensations and outbox deliveries have drained. Check [deploy safety](/docs/deploy/) before changing compiled code with live executions.
+Send a small set of new orders to Premier. Compare accepted jobs, unique provider records, outstanding waits and terminal outcomes by business ID. If the totals diverge, return **new** traffic to the old queue and keep existing callbacks with their original engine.
+
+Keep the original code and credentials available until waits, retries, compensations and outbox deliveries have drained. Check [deploy safety](/docs/deploy/) before replacing compiled code. A [compensation](/docs/sagas/) is another external operation with its own key. It cannot resolve an ambiguous outcome on its own.

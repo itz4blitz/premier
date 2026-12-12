@@ -3,16 +3,26 @@ title: API Reference
 description: Exported functions, types, and CLI commands across @premierdev/* packages.
 ---
 
-Reference for the `@premierdev/*` packages (`v0.1.x`).
+Start with the part of Premier you need. The examples target the `0.1.2` packages.
+
+- **Declare a workflow** with [`premier.durable`](#premierdevcore) and [`DurableContext`](#durablecontext). [Workflow guide](/docs/workflows/)
+- **Start a run or deliver an event** with [`createPremierClient`](#premierdevclient) and [cell methods](#cell-methods). [Signed requests](/docs/calling-from-your-app/)
+- **Host a cell** with [`createPremierCellClass`](#cloudflare) or [`PremierCellRuntime`](#the-runtime-itself). [Deploy](/docs/deploy/)
+- **Reproduce a crash locally** with [`createTestRuntime` and `verifyCrashSafety`](#premierdevtesting). [Testing](/docs/testing/)
+- **Check a deployment** with [`premier inspect --diff`](#premierdevcli). [Upgrade a waiting workflow](/docs/deploy/#5-changing-a-workflow-while-executions-wait)
 
 ## `@premierdev/core`
 
 ```ts
 import { premier, type DurableContext } from "@premierdev/core";
 
-export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableContext, input: { id: string }) => {
-  // ...
-});
+export const reminder = premier.durable(
+  { name: "reminder" },
+  async (ctx: DurableContext, input: { ticket: string }) => {
+    await ctx.sleep("tomorrow", "1d");
+    return { ticket: input.ticket, due: true };
+  },
+);
 ```
 
 | Export | What it is |
@@ -21,6 +31,10 @@ export const MyFlow = premier.durable({ name: "my-flow" }, async (ctx: DurableCo
 | `premier.upgrade(config, lens)` | Defines a synchronous forward transformation of stored workflow slots. Register it with `createPremierCellClass({ workflows, upgradeLenses })` or `runtime.registerUpgradeLens`. |
 | `premier.schedule(config)` | Declares a cron or interval schedule. Activate it with `runtime.schedules.forTenant(definition, tenantId).upsert(id)`. |
 | `premier.limiter(config)` | Declares a rate, concurrency or fair-queue limit. Bind it with `runtime.limiters.bind(definition, tenantId, entityKey)`. |
+| `premier.repo(name, definition)` | Defines named queries and mutations for the cell's database. See [repository operations](/docs/workflows#local-data). |
+| `premier.migrations.define(...)`, `premier.migrations.fromDrizzle(...)` | Define application schema migrations or import a Drizzle migration history. |
+| `premier.schema<T>(descriptor?)` | Creates a Standard Schema. With no explicit descriptor, the compiler needs to generate one from the type. |
+| `premier.mcp(config)` | Describes a tool server. Configure the handler separately on the Worker or cell. |
 | `premier.error(name, code = name)` | Returns an `Error` subclass with that `code`. Stored errors with a registered code are rebuilt as instances of it. |
 | `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security). |
 | `DurableContext`, `DurableStepContext`, `DurablePromise`, `MutateDb` | Types. |
@@ -33,25 +47,31 @@ For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerH
 | Method | Signature | Notes |
 | :--- | :--- | :--- |
 | `step` | `step<T>(label, fn: (stepCtx) => T \| Promise<T>)` | Runs `fn`, stores the result. |
-| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey? })` | `retry` is `{ maxAttempts?, backoffMs? }`. `compensate` is `(result, { secret, idempotencyKey, resultUnavailable? }) => unknown`. No timeout option. |
-| `mutate` | `mutate<T, A>(label, fn: (db: MutateDb, args: A) => T, args?: A)` | `fn` runs synchronously inside the checkpoint transaction. `MutateDb` is `{ exec, run, get, all }`. `args` in the callback has the type of the third argument. |
-| `sleep` | `sleep(label, duration: string \| number)` | Milliseconds, or `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
-| `waitEvent` | `waitEvent<T>(label, eventName, { timeout? })` | Throws `PREMIER_E_WAIT_TIMEOUT` on timeout. |
+| `step` | `step<T>(label, { run, compensate?, retry?, idempotencyKey?, idempotent?, compensateOnAmbiguousTimeout? })` | `retry` takes `maxAttempts` and `backoffMs`. See [step options](/docs/workflows#steps). |
+| `mutate` | `mutate(label, (db, args) => value, args?)` or `mutate(label, mutation, ...args)` | Synchronous write in the checkpoint transaction. `MutateDb` has `exec`, `run`, `get`, `all` and optional `enqueueOutbox`. |
+| `mutateBatch` | `mutateBatch(label, [{ fn, args? }, ...])` | A single transaction for the whole batch. |
+| `query` | `query(label, queryFn, ...args)` | Records a repository read. |
+| `queryLive` | `queryLive(queryFn, ...args)` | Reads current data without a cached result. |
+| `sleep` | `sleep(label, duration, { jitterPct? }?)` | Milliseconds, or strings such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
+| `waitEvent` | `waitEvent<T>(label, eventName, { timeout? }?)` | Resolves with the payload. A timeout throws `PREMIER_E_WAIT_TIMEOUT`. |
 | `now` | `now(): DurablePromise<number>` | Awaited. Recorded once. |
 | `random` | `random(): number` | Not awaited. |
 | `uuid` | `uuid(): string` | Not awaited. |
 | `secret` | `secret(keyName): SecretRef` | Not awaited. |
-| `all` | `all<T>(ops): DurablePromise<T[]>` | |
-| `race` | `race<T>(ops): DurablePromise<T>` | Waits for every branch. |
-| `map` | `map<T, R>(items, fn: (item, index) => DurablePromise<R>, { concurrency? })` | Default concurrency is 4. |
-| `onRollback` | `onRollback(label, fn?, args?): void` | Not awaited. |
-| `continueAsNew` | `continueAsNew(nextInput): DurablePromise<never>` | |
+| `all` | `all<T>(ops)` | Values in input order. A failure cancels siblings. |
+| `allSettled` | `allSettled<T>(ops)` | One fulfilled or rejected outcome per operation, in input order. |
+| `race` | `race<T>(ops)` | First settlement, success or failure. Cancels the losers. |
+| `any` | `any<T>(ops)` | First success. Throws `AggregateError` if every branch fails. |
+| `map` | `map(items, (item, index) => op, options?)` | Defaults to four active branches and `onError: "fail-fast"`. Set `onError: "collect"` for settled outcomes. |
+| `retry` | `retry(policy, (attempt) => op)` | New branch per attempt. The policy requires `maxAttempts`. See [fan-out](/docs/workflows#fan-out). |
+| `onRollback` | `onRollback(label, fn?, args?): void` | Registers an undo. Without `fn`, the runtime looks for a handler named `onRollback:<label>`. |
+| `continueAsNew` | `continueAsNew(nextInput, options?): DurablePromise<never>` | Starts a fresh generation. See [handoff options](/docs/workflows#continuing-with-a-new-input). |
 
-The behaviour of each is on the [Workflows](/docs/workflows) page.
+Await the durable operations directly or compose them using [groups](/docs/workflows#fan-out). Call `random`, `uuid`, `secret` and `onRollback` synchronously.
 
 ### `DurableStepContext`
 
-What a step's `run` function receives:
+A step’s `run` function receives these fields.
 
 - `idempotencyKey: string`
 - `attempt: number`, starting at 1
@@ -59,35 +79,86 @@ What a step's `run` function receives:
 - `secret(ref: SecretRef): Secret<string>`
 - `traceparent?: string` — W3C `traceparent` header of the execution, ready to attach to outbound `fetch` requests
 
+### `CompensationContext`
+
+A step's `compensate(result, ctx)` receives `T | undefined`. An `onRollback` callback receives its registered arguments and the same context type.
+
+- `ctx.idempotencyKey` identifies the undo. It stays stable across retries. Keep the original request's lookup key separately.
+- `ctx.resultUnavailable` is `true` when no receipt was stored. [Reconcile the original request](/docs/sagas#writing-compensations) before reversing it.
+- `ctx.secret(ref)` resolves a secret. `ctx.storage` provides access to application tables, subject to the cell's SQL restrictions.
+
 ## `@premierdev/client`
 
-```ts
-import { createPremierClient, PremierRpcError } from "@premierdev/client";
+Given a configured [signed client](/docs/calling-from-your-app), read the current execution with a fresh status call.
 
-const client = createPremierClient({ baseUrl, headers, fetch, batching });
-const result = await client.call<T>(method, [input], { idempotencyKey, signal, inputSchema, outputSchema });
+```ts
+import type { ExecutionSnapshot } from "@premierdev/runtime";
+
+const snapshot = await client.call<ExecutionSnapshot | null>(
+  "premier.status",
+  [{ executionId: "refund:ord_1" }],
+);
+if (snapshot?.status === "FAILED") console.error(snapshot.error?.code);
 ```
 
-- `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call, pipe }`. Use [`pipe` for dependent calls in one batch](/docs/calling-from-your-app#client-details).
+- `createPremierClient({ baseUrl?, headers?, fetch?, batching?, maxBatchCalls?, maxBodyBytes?, timeoutMs?, retry? })` returns `{ call, pipe }`. Use [`pipe` for dependent calls in one batch](/docs/calling-from-your-app#client-details).
 - For WebSocket subscriptions, import `ActorSocketPool` from `@premierdev/client/channel`. For streaming procedures, import `createStreamClient` from `@premierdev/client/stream`.
 - `headers` is a record, or a function of `{ method: "POST", pathname, body }` that returns one, possibly as a promise. Use it to sign requests with `signRpcRequest` from `@premierdev/runtime/crypto`.
 - `call(method, args, options)`: `args` is an array with at most one element.
-- `PremierRpcError` has `code`, `status` and `issues`.
+- The client batches up to 100 calls and 1 MiB by default. Match `maxBatchCalls` and `maxBodyBytes` to the server's limits.
+- Retries are off by default. `retry: { maxAttempts: 3 }` allows up to three attempts on transient failures. Give each write a stable key and sign each HTTP attempt with a fresh nonce.
+- `PremierRpcError` carries `code`, `status`, `issues` and an optional `correlationId`. See [client errors](/docs/errors#the-client).
 - `validateStandardSchema` and the type `StandardSchemaV1` are exported for the schema options.
 
-Methods a cell answers: `"premier.start"` with `{ executionId, workflow, input }`, `"premier.deliverEvent"` with `{ executionId, eventName, payload }`, `"premier.cancel"` with `{ executionId, force? }`, `"premier.status"` with `{ executionId }`, optional admin methods (`"premier.list"`, `"premier.inspect"`, `"premier.prune"`, `"premier.retryCompensations"`) when `enableAdminMethods: true` is set on `createPremierCellClass`, and whatever you pass as `methods`. See [Calling from your app](/docs/calling-from-your-app).
+### Cell methods
+
+Pass each argument object as the only element of the array in `client.call(method, [argument], options?)`. For writes, pass `{ idempotencyKey }` as the **third** argument.
+
+| Method | Argument | What to expect |
+| :--- | :--- | :--- |
+| `premier.start` | `{ executionId, workflow, input }` | Returns a snapshot after the first turn. `workflow` is the durable name, such as `"refund-agent"`. |
+| `premier.deliverEvent` | `{ executionId, eventName, payload }` | Delivers the event and drives the execution. A waiting run may finish or reach another wait. |
+| `premier.status` | `{ executionId }` | Reads the current snapshot or `null` for an unknown execution. Omit the key to avoid a cached answer. |
+| `premier.cancel` | `{ executionId, force? }` | Requests cancellation and drives the unwind. A `finally` block may still wait. See [cancellation](/docs/sagas#cancellation). |
+
+The following methods require `enableAdminMethods: true`. Restrict them with `authorize` because they can expose data or change other executions in the same cell.
+
+| Method | Argument | Effect |
+| :--- | :--- | :--- |
+| `premier.list` | `{ status?, limit?, cursor? }` | Returns up to 100 rows by default. Pass the last row's `executionId` as `cursor` for the next page. |
+| `premier.inspect` | `{ executionId }` | Reads execution details, including steps and compensations. |
+| `premier.prune` | `{ olderThanMs }` | Deletes eligible terminal executions older than an **epoch timestamp** in milliseconds. Returns `{ pruned }`. |
+| `premier.retryCompensations` | `{ executionId }` | Resets failed compensations and drives rollback. [Check the failure first](/docs/sagas#failure-during-a-rollback). |
+
+### Optional Cap’n Web batches
+
+`@premierdev/client/capnweb` exports `createCapnWebHandler` and `capnWebMethod`. Install `capnweb@^0.13.1` in your app and mount the handler on a separate POST route. See the [Worker and browser example](https://github.com/itz4blitz/premier/blob/main/packages/client/README.md#capn-web-http-batches).
+
+The browser authenticates to your app. Authorize each operation and validate its arguments and result. Keep the signing key on the Worker, which still calls the cell through signed Premier RPC. Earlier writes in a batch may commit before a later call fails. Give each write its own stable key.
 
 ## `@premierdev/runtime`
 
 ### Cloudflare
 
-| Export | Signature |
-| :--- | :--- |
-| `createPremierCellClass` | `(options: { workflows, rpcKeyRing?, rpcPath?, authorize?, cors?, enableAdminMethods?, retentionMs?, blobStore?, r2Bucket?, r2Prefix?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents?, maxRpcBodyBytes?, dangerouslyAllowUnauthenticatedRpc?, secrets?, secretNames?, onTimer?, maxBudgetNanos?, methods?, clock? })` returns a Durable Object class. `authorize` receives `{ cellId, method, keyId, request, args, executionId, workflow }` and must return `true` (otherwise refuses with `PREMIER_E_FORBIDDEN`). `enableAdminMethods: true` adds `premier.list`, `premier.inspect`, `premier.prune`, and `premier.retryCompensations`. `retentionMs` defaults to 30 days (`0` disables auto-pruning). Instances have `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel`. |
-| `createPremierWorkerHandler` | `({ cellBindingName, resolveCellKey?, rpcKeyRing?, rpcPath?, cors?, allowUnauthenticatedPaths?, onRequest?, dangerouslyAllowUnauthenticatedRpc?, maxRpcBodyBytes?, clock? })` returns `{ fetch(request, env) }`. Fails closed by default: RPC requests require valid `rpcKeyRing` signatures (`401` otherwise) and `application/json` or `application/premier-cde` `Content-Type` (`415` otherwise), and non-RPC paths return `404` unless handled by `onRequest` or `allowUnauthenticatedPaths: true`. `dangerouslyAllowUnauthenticatedRpc: true` disables Worker auth checks on all paths and cells. |
-| `createWorkerdStorageAdapter` | Wraps a Durable Object's storage as a `DoStorageAdapter`. The cell class calls it for you. |
+The Worker verifies requests and routes them to a cell. The cell owns the database and runs the compiled workflows. Start with the [Worker and cell setup](/docs/deploy#2-the-worker-and-the-cell).
 
-See [Deploy](/docs/deploy) and [Production Operations](/docs/production-operations) for full option details.
+| Factory | Required options | Returns |
+| :--- | :--- | :--- |
+| `createPremierWorkerHandler(options)` | `cellBindingName` | A Worker with `fetch(request, env)` |
+| `createPremierCellClass(options)` | `workflows`, an array of compiled workflows | A Durable Object class with `fetch`, `alarm`, `runtime`, `storage`, `acceptChannelSocket` and `publishChannel` |
+| `createWorkerdStorageAdapter(storage)` | Durable Object storage | A `DoStorageAdapter`. The cell class creates one for you. |
+
+Set `rpcKeyRing` on **both** factories for [signed RPC](/docs/security#3-signed-rpc-requests). Without a key ring, RPC returns 401 by default. `dangerouslyAllowUnauthenticatedRpc` bypasses authentication only on the layer where you set it.
+
+| Configuration | Where to set it |
+| :--- | :--- |
+| Request handling | Both factories take `rpcPath` (default `/_premier/rpc`), `maxRpcBodyBytes` (default 1 MiB), `cors` and `clock`. Send JSON or `application/premier-cde`. |
+| Routing | The Worker takes `resolveCellKey`, `resolveJurisdiction` and `onRequest`. By default it uses the `x-premier-cell` header or `"default"`. Unhandled non-RPC paths return 404 unless you enable `allowUnauthenticatedPaths`. |
+| Access | The cell's `authorize({ cellId, method, keyId, request, args, executionId, workflow })` must return `true` to allow a call. The cell also takes `secretNames`, `secrets`, `rpcLimits`, `methods` and `enableAdminMethods`. |
+| Persistence | The cell takes `migrations`, `repositories`, `upgradeLenses`, `blobStore` or `r2Bucket`, `r2Prefix`, `spilloverThresholdBytes` and `maxSpilloverBytes`. `retentionMs` defaults to 30 days. Set it to `0` to disable automatic pruning. |
+| Operations | Configure `onLifecycleEvent`, `lifecycleEvents`, `onTimer`, `maxBudgetNanos` and `maxGenBudgetNanos` on the cell. See [production operations](/docs/production-operations). |
+
+Import `PremierWorkerHandlerOptions` and `PremierCellClassOptions` from `@premierdev/runtime` for the full option types.
 
 ### `@premierdev/runtime/crypto` (pure WebCrypto, zero Node built-ins)
 
@@ -114,13 +185,15 @@ Checkpoint spillover helpers (also re-exported from `@premierdev/runtime`):
 
 | Export | Signature |
 | :--- | :--- |
-| `createR2BlobStore` | `(bucket: R2BucketLike, opts?: { prefix?: string }): CheckpointBlobStore` |
-| `createInMemoryBlobStore` | `(): CheckpointBlobStore & { keys(): string[]; readonly size: number }` |
-| `spillIfNeeded` | `(blob, store, { executionId, thresholdBytes, keyPrefix?, onBeforePut? }): Promise<Uint8Array>` |
-| `hydrateIfSpilled` | `(blob, store, maxSpilloverBytes, expectedKeyPrefix?): Promise<Uint8Array>` |
+| `createR2BlobStore` | `(bucket: R2BucketLike, opts?: { prefix?: string, writeOnce?: boolean }): CheckpointBlobStore` |
+| `createInMemoryBlobStore` | `(): CheckpointBlobStore & { keys(): string[]; readonly size: number; putCount: number }` |
+| `spillIfNeeded` | `(blob, store, options): Promise<Uint8Array>`. Requires `executionId` and `thresholdBytes`. Options include `compress`, `encryption`, `dedup` and `onBeforePut`. |
+| `hydrateIfSpilled` | `(blob, store, maxSpilloverBytes, expectedKeyPrefix?, encryption?, reserve?): Promise<Uint8Array>` |
 | `extractSpilloverKey` | `(blob, expectedKeyPrefix?): string \| null` |
 | `isSpilloverPointer` / `assertValidExecutionId` | Fast header check for Tag `40966` pointers; execution ID path-safety validator |
-| Constants & types | `SPILLOVER_TAG` (`40966`), `DEFAULT_SPILLOVER_THRESHOLD_BYTES` (`1_000_000`), `DEFAULT_MAX_SPILLOVER_BYTES` (`16 * 1024 * 1024`), `CheckpointBlobStore`, `R2BucketLike`, `SpilloverRef` |
+| Constants & types | `SPILLOVER_TAG` (`40966`), `CheckpointBlobStore`, `R2BucketLike`, `SpilloverRef`, `SpilloverEncryptionContext` |
+
+With a blob store configured, the default spillover threshold is 512 KiB (`DEFAULT_SPILLOVER_THRESHOLD_BYTES`). The default raw size threshold and maximum spillover size are each 4 MiB (`DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES` and `DEFAULT_MAX_SPILLOVER_BYTES`). See [storage and retention](/docs/production-operations#r2-checkpoint-spillover).
 
 ### `@premierdev/runtime/otel`
 
@@ -136,6 +209,21 @@ OpenTelemetry observer and W3C Trace Context helpers (zero SDK dependency; struc
 
 See [Production Operations](/docs/production-operations#1-observability--opentelemetry).
 
+### Other runtime modules
+
+Import these subpaths directly when your application needs the corresponding integration.
+
+| Import from | Selected exports |
+| :--- | :--- |
+| `@premierdev/runtime/repo` | `createPremierDrizzleAdapter`, `RepositoryRegistry` for [local data](/docs/workflows#local-data) |
+| `@premierdev/runtime/mcp` | `compileMcpCatalog`, `searchMcpCatalog`, `createPremierMcpHandler` |
+| `@premierdev/runtime/security` | `deriveTenantDoKey`, `authorizeMethodCall`, `verifyEdgeWebhook` |
+| `@premierdev/runtime/replay` | `ReplayRecorder`, `ReplayInterceptor`, `diffReplayTapes` for optional diagnostic recordings. Ordinary resumes use stored checkpoints. |
+| `@premierdev/runtime/dr` | `TenantKeyRegistry`, `verifyErasureCertificate`, `reconcilePostRestoreFromReplays` |
+| `@premierdev/runtime/metering` | `TenantMeteringEngine`, `computeTenantCogsNanos`, `serializeUsageDelta` |
+
+See also [WebSocket channels and streams](/docs/primitives#websocket-channels-and-streams).
+
 ### Cron and rate limiting
 
 | Export | Signature |
@@ -150,21 +238,45 @@ These functions perform the calculations. The runtime's `schedules` and `limiter
 
 `PremierCellRuntime` is what the cell class and the test harness wrap. You need it only for custom RPC methods, custom `DoStorageAdapter` hosts, and assertions in tests.
 
-- `new PremierCellRuntime({ storage, clock, secrets?, handlers?, mockAi?, maxBudgetNanos?, strictPurity?, maxConcurrentAlarmTurns?, maxStepsPerTurn?, maxCompensationAttempts?, compensationBackoffMs?, maxPendingEvents?, retentionMs?, blobStore?, spilloverThresholdBytes?, maxSpilloverBytes?, onLifecycleEvent?, lifecycleEvents? })`
-- `register(workflow, opts?)`, `registerVersion(workflow)`, `startExecution(executionId, workflow, input, opts?)`, `driveTurn(executionId)`, `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId, opts?)`, `retryFailedCompensations(executionId)`, `getExecutionState(executionId)`, `getExecutionStateAsync(executionId)`, `listExecutions(opts?)`, `inspectExecution(executionId)`, `pruneTerminalExecutions(olderThanMs, limit?)`, `pruneTerminalExecutionsAsync(olderThanMs, limit?)`, `alarm()`, `syncAlarm()`, `flushAlarms()`
+Construct it with `new PremierCellRuntime({ storage, clock, ...options })`. Import `PremierCellRuntimeOptions` for the available limits, storage, lifecycle and integration settings.
+
+| Task | Methods |
+| :--- | :--- |
+| Load builds | `register(workflow, opts?)`, `registerVersion(workflow)`, `registerUpgradeLens(lens)` |
+| Run work | `startExecution(executionId, workflow, input, opts?)`, then `await driveTurn(executionId)` |
+| Signal work | `deliverEvent(executionId, eventName, payload)`, `requestCancel(executionId, opts?)`, `retryFailedCompensations(executionId)` |
+| Read state | `getExecutionState(executionId)`, `getExecutionStateAsync(executionId)`, `listExecutions(opts?)`, `inspectExecution(executionId)` |
+| Prune | `pruneTerminalExecutions(olderThanMs, limit?)`, `pruneTerminalExecutionsAsync(olderThanMs, limit?)` |
+| Drive alarms | `alarm()`, `syncAlarm()`, `flushAlarms()` |
 
 Also exported: `parseDurationMs`, `registerCompiledWorkflow`, `SingleAlarmMultiplexer`, the schema constants (`RUNTIME_CORE_DDL`, `MIGRATIONS`, `SCHEMA_VERSION`, `ensureRuntimeSchema`), and the types `CompiledWorkflow`, `ExecutionSnapshot`, `PremierLifecycleEvent`, `PremierLifecycleEventType`, `CheckpointBlobStore`, and `DoStorageAdapter`.
 
 `ExecutionSnapshot` is `{ executionId, durableName, status, activeGeneration, wakeCount, result, error, pc, waitKind, wakeAtMs }`.
 
+### Reading an execution snapshot
+
+| Status | Next action |
+| :--- | :--- |
+| `RUNNING` | Check `waitKind` and `wakeAtMs`. A workflow waiting for an event or timer is still running. `Join` means the root is waiting on branches. |
+| `COMPLETED` | Read `result`. |
+| `FAILED` | Inspect `error.code` and `error.cause`. Check for [failed compensations](/docs/sagas#failure-during-a-rollback) before repeating a write. |
+| `CANCELLED` | The execution ended after cancellation. |
+| `BLOCKED` | Check the [deployment compatibility](/docs/deploy#5-changing-a-workflow-while-executions-wait) of the registered workflow and the stored build. |
+
 ## `@premierdev/ai`
 
 ```ts
-durableGenerate<T>(ctx, label, {
-  prompt?, model?, schema?, maxCostNanos?: bigint,
-  provider?: (options) => Promise<{ output?: T; costNanos?: bigint } | T>,
-}): DurablePromise<T>
+import { durableGenerate } from "@premierdev/ai";
+
+// In a workflow, with your own provider adapter
+const risk = await durableGenerate<{ score: number }>(ctx, "risk", {
+  prompt: "Assess the return request",
+  maxCostNanos: 500_000_000n,
+  provider: riskModel,
+});
 ```
+
+`durableGenerate<T>(ctx, label, options?)` returns a `DurablePromise<T>`. Options include `prompt`, `model`, `schema`, `maxCostNanos` and `provider`. The provider can resolve to `T` or `{ output, costNanos }`. If it omits the cost, the runtime keeps the reservation against the budget.
 
 `provider` makes the model call. Without it, or a `mockAi` entry in tests, the call fails. If you supply a Standard Schema, the runtime validates the result before storing it. See [AI calls](/docs/primitives#ai-calls-durablegenerate).
 
@@ -180,15 +292,15 @@ durableGenerate<T>(ctx, label, {
 
 ## `@premierdev/testing`
 
-- `createTestRuntime({ secrets?, mockAi?, handlers?, clockStartMs?, maxBudgetNanos? })`
-- `verifyCrashSafety({ workflow, input, stepLabels?, secrets?, mockAi?, handlers?, onResetSideEffects?, onParked?, autoAdvanceTimers? }): Promise<{ schedulesTested, goldenResult }>`. Without `stepLabels` it takes them from the compiled workflow. For a workflow that waits, `onParked(rt, executionId)` can deliver the event and `autoAdvanceTimers: true` moves the virtual clock to the next timer.
+- [`createTestRuntime(options?)`](/docs/testing#createtestruntimeoptions) returns a promise for a runtime with a manual clock, crash hooks and eviction simulation.
+- [`verifyCrashSafety({ workflow, input, ...options })`](/docs/testing#verifycrashsafety) compares crash schedules with a baseline and returns `Promise<{ schedulesTested, goldenResult }>`. Set `crashPhases` to include committed mutations or compensations.
 - `createMockCloudflareDoState(name = "default")`
 
 See [Testing](/docs/testing).
 
 ## `@premierdev/cli`
 
-The `premier` command wraps the compiler binary:
+Use the CLI installed in your project. For example, run `npx premier inspect src/refund.cell.ts` in the [starter](/docs/quickstart).
 
 ```bash
 premier check <file>                     # report diagnostics
@@ -205,14 +317,17 @@ premier lsp                              # start the Premier language server ove
 premier --version                        # also -v
 ```
 
-- `premier inspect <file>` prints, for each workflow, its replay hash, its bundle hash and one line per checkpoint: position, kind, label, where it resumes and which variables it keeps. A file the compiler refuses prints its diagnostics and no listing.
+- `premier check` and `premier compile` accept multiple files. Add `--strict` to reject unknown or `any` types that prevent static checks. With an output file, `compile --sourcemap` writes a companion `.map`.
+- `premier inspect <file>` prints replay and bundle hashes and one line per checkpoint with its position, kind, label, resume position and live variables. See [an annotated example](/docs/workflows#the-shape-the-compiler-accepts).
 - `<file>` can be a `.ts`, `.js`, `.mjs` or `.jsx` file. The compiled module is always TypeScript.
-- Compiler commands with `--json` return `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. Positions are zero-based. For `inspect`, the variables each checkpoint keeps are in `data.functions[].checkpoints[].live_slots`.
+- For one file, compiler commands with `--json` return `{ schemaVersion, command, ok, exitCode, durationMs, data, diagnostics }`. A multi-file check returns an array. Positions are zero-based. For `inspect`, the variables each checkpoint keeps are in `data.functions[].checkpoints[].live_slots`.
 - `premier build` and `premier doctor` read `premier.config.ts` by default. Both accept `--config <path>` and `--cwd <directory>`. The scaffold's `dev` and `deploy` scripts call the Cloudflare CLI after a successful build.
+- `premier lock-diff <new> --diff <old>` compares contract snapshots. Add `--db` and `--security` for the [database and security checks](/docs/errors#contract-checks).
+- The 0.1.2 CLI adds `premier build --deployment-lock init`, `check` and `candidate` to create, verify or preview a deployment baseline. The 0.1.1 starter runs a plain build. See [deployment compatibility](/docs/deploy#4-run-and-deploy).
 - `premier doctor --json` returns a `premier.doctor.v1` report with individual checks. `--live` also queries the probe endpoints configured by `PREMIER_DOCTOR_LIVE_URL` and optionally authenticated with `PREMIER_DOCTOR_TOKEN`. Adding `--probe-write` to `--live` writes and deletes a test record.
 - A successful command exits 0. Compiler diagnostics and usage errors typically exit 1 or 2. Build and doctor can also exit 3 for compatibility failures or 4 for security failures.
 
-The same from code:
+### Calling the CLI from TypeScript
 
 - `checkFile(file)`, `compileFile(file, out?)`, `inspectFile(file, previous?)` return the JSON envelope. `compileFile`'s `data` is a `CompileResult`. They throw when the compiler cannot be run, when it dies (a signal, an exit status other than 0, 1 or 2, or no result printed), or when it prints more than 64 MiB for one file. The message names the binary, its exit status and what to do.
 - `runCompiler(args, bin?)` runs the binary and returns `{ ok, exitCode, stdout, stderr }` with both streams captured. It throws in the same cases.

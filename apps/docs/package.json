@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "astro dev --port 4321",
-    "build": "astro build",
+    "build": "astro build && node scripts/check-site.ts",
+    "test": "node scripts/generate-playground.ts --check && node --test scripts/refund.test.ts",
     "preview": "astro preview --port 4321",
-    "cf:deploy": "astro build && node ./node_modules/wrangler/bin/cf-wrangler.js build && cf deploy --prebuilt"
+    "cf:deploy": "pnpm run build && node ./node_modules/wrangler/bin/cf-wrangler.js build && cf deploy --prebuilt"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.37.0",

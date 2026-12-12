@@ -1,12 +1,61 @@
 ---
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Custom Starlight Footer: clean default Previous/Next nav + body-mounted hard-load logo splash curtain
 import Default from "@astrojs/starlight/components/Footer.astro";
-import premierMarkSvg from "../assets/premier-mark.svg?raw";
+
+const { entry, hasSidebar } = Astro.locals.starlightRoute;
+const file = entry.filePath?.replaceAll("\\", "/").match(/(?:^|\/)(src\/content\/docs\/.+\.mdx?)$/)?.[1];
 ---
 
-<div id="pm-splash" class="pm-splash" aria-hidden="true">
-  <div class="pm-splash-mark" set:html={premierMarkSvg} />
+<div data-pagefind-ignore>
+  <Default {...Astro.props}><slot /></Default>
+  {hasSidebar && (
+    <nav class="doc-links print:hidden" aria-label="Documentation links">
+      <a href="/docs/">All docs</a>
+      {file && <a href={"https://github.com/itz4blitz/premier/blob/main/apps/docs/" + file}>View source</a>}
+      <a href="#_top">Back to top <span aria-hidden="true">↑</span></a>
+    </nav>
+  )}
 </div>
 
-<Default {...Astro.props}><slot /></Default>
+<script>
+  // Native table semantics are preserved. Only add a keyboard stop when scrolling is possible.
+  const tables = document.querySelectorAll<HTMLTableElement>(".sl-markdown-content table");
+  if (tables.length && "ResizeObserver" in window) {
+    const observer = new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        if (target.scrollWidth > target.clientWidth) target.setAttribute("tabindex", "0");
+        else target.removeAttribute("tabindex");
+      }
+    });
+    for (const table of tables) observer.observe(table);
+  }
+</script>
+
+<style>
+  .doc-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 1rem;
+    margin-top: 1.5rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    padding-block: 0.75rem;
+    font-size: var(--sl-text-sm);
+  }
+
+  a {
+    color: var(--sl-color-gray-3);
+    padding-block: 0.5rem;
+    text-decoration: none;
+  }
+
+  a:last-child {
+    margin-inline-start: auto;
+  }
+
+  a:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+</style>

@@ -10,7 +10,7 @@ export default defineConfig({
     domains: ["premier.dev", "www.premier.dev"],
     assets: {
       htmlHandling: "drop-trailing-slash",
-      notFoundHandling: "none",
+      notFoundHandling: "404-page",
     },
     observability: {
       enabled: true,
