@@ -102,6 +102,7 @@ jobs:
           git diff --exit-code -- apps/demo/src/generated
           pnpm --filter @premierdev/demo typecheck
           pnpm --filter @premierdev/demo test
+          node apps/demo/test/drill.ts 2 8
       - uses: ./.github/actions/rust
         if: matrix.suite == 'Distribution' && runner.os == 'Linux'
       - name: Compile and run demo templates using the WebAssembly compiler

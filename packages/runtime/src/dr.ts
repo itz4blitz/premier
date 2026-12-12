@@ -4,6 +4,7 @@
 // 4-step fenced physical scrub, and ML-DSA-65 (NIST FIPS 204) signed RFC 8785 JCS Erasure Certificates.
 // Pure Web APIs only (runs identically on Cloudflare Workers / workerd and Node 24+).
 
+import { toBase64Url, fromBase64Url as decodeBase64Url } from "./base64url.ts";
 import type { DoStorageAdapter } from "./schema.ts";
 import { beginPurge, count, incomplete, purgeInventory, PURGE_DDL } from "./dr-purge.ts";
 export { RestoreCoordinator, type RestoreProvider, type RestoreReview, type RecoveryOptions } from "./dr-recovery.ts";
@@ -30,15 +31,7 @@ function drErr(code: string, message: string, httpStatus?: number, retryable?: b
 }
 
 function toBytes(input: string | Uint8Array): Uint8Array<ArrayBuffer> {
-  if (typeof input === "string") {
-    const enc = TE.encode(input);
-    const out = new Uint8Array(new ArrayBuffer(enc.byteLength));
-    out.set(enc);
-    return out;
-  }
-  const out = new Uint8Array(new ArrayBuffer(input.byteLength));
-  out.set(input);
-  return out;
+  return typeof input === "string" ? TE.encode(input) : new Uint8Array(input);
 }
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -59,21 +52,9 @@ function uint32Be(n: number): Uint8Array<ArrayBuffer> {
   return new Uint8Array(buf);
 }
 
-function toBase64Url(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
 function fromBase64Url(s: string): Uint8Array<ArrayBuffer> {
-  if (!/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) {
-    throw drErr("PREMIER_E_DR_FORMAT", "Invalid base64url encoding");
-  }
-  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
-  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  try { return decodeBase64Url(s); }
+  catch { throw drErr("PREMIER_E_DR_FORMAT", "Invalid base64url encoding"); }
 }
 
 function assertNonEmptyId(val: unknown, label: string): string {
@@ -568,16 +549,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     const ts = assertFiniteMs(nowMs, "nowMs");
     const floorMs = Math.max(KEY_ROTATION_RETENTION_FLOOR_MS, assertFiniteMs(retentionMs, "retentionMs"));
 
-    const row = this.#storage.get(
-      `SELECT state, active_key_version FROM _premier_tkr_tenants WHERE tenant_id = ?`,
-      [tenantId],
-    );
-    if (!row) throw drErr("PREMIER_E_TENANT_NOT_FOUND", `Tenant "${tenantId}" not found`, 404);
-    if (row.state !== "ACTIVE") {
-      throw drErr("PREMIER_E_TENANT_SHREDDED", `Tenant "${tenantId}" is ${String(row.state)}`, 410);
-    }
-
-    const prevVer = Number(row.active_key_version);
+    const prevVer = this.#activeVersion(tenantId);
     const nextVer = prevVer + 1;
     const retainUntilMs = ts + floorMs;
     const newSalt = new Uint8Array(new ArrayBuffer(32));
@@ -603,6 +575,13 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     return { previousVersion: prevVer, activeKeyVersion: nextVer, retainUntilMs };
   }
 
+  #activeVersion(tenantId: string): number {
+    const t = this.#storage.get("SELECT state, active_key_version FROM _premier_tkr_tenants WHERE tenant_id = ?", [tenantId]);
+    if (!t) throw drErr("PREMIER_E_TENANT_NOT_FOUND", `Tenant "${tenantId}" not found`, 404);
+    if (t.state !== "ACTIVE") throw drErr("PREMIER_E_TENANT_SHREDDED", `Tenant "${tenantId}" is ${String(t.state)}`, 410);
+    return Number(t.active_key_version);
+  }
+
   /** Record a Cell's attested minimum active `kid` across `_premier_blob_refs` + local AEAD tables (ADR-0025 §2.1). */
   attestCellMinActiveKid(tenantId: string, cellId: string, minActiveKid: number, nowMs: number = Date.now(),
     fence?: { restoreId: string; activeKeyVersion: number }): void {
@@ -612,10 +591,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
       throw drErr("PREMIER_E_DR_KEY_VERSION", "minActiveKid must be a positive integer");
     }
     const ts = assertFiniteMs(nowMs, "nowMs");
-    const t = this.#storage.get(`SELECT state, active_key_version FROM _premier_tkr_tenants WHERE tenant_id = ?`, [tenantId]);
-    if (!t) throw drErr("PREMIER_E_TENANT_NOT_FOUND", `Tenant "${tenantId}" not found`, 404);
-    if (t.state !== "ACTIVE") throw drErr("PREMIER_E_TENANT_SHREDDED", `Tenant "${tenantId}" is ${String(t.state)}`, 410);
-    const activeVer = Number(t.active_key_version);
+    const activeVer = this.#activeVersion(tenantId);
     if (fence) {
       const latest = this.#storage.get(
         `SELECT restore_id, applied_at_ms FROM _premier_tkr_restore_intents
@@ -660,14 +636,9 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     }
     const ts = assertFiniteMs(nowMs, "nowMs");
 
-    const t = this.#storage.get(
-      `SELECT state, active_key_version FROM _premier_tkr_tenants WHERE tenant_id = ?`,
-      [tenantId],
-    );
-    if (!t) throw drErr("PREMIER_E_TENANT_NOT_FOUND", `Tenant "${tenantId}" not found`, 404);
-    if (t.state !== "ACTIVE") throw drErr("PREMIER_E_TENANT_SHREDDED", `Tenant "${tenantId}" is ${String(t.state)}`, 410);
-    if (version >= Number(t.active_key_version)) {
-      throw drErr("PREMIER_E_KEY_RETIREMENT_BLOCKED", `Cannot retire active/future key version ${version} (active=${String(t.active_key_version)})`);
+    const active = this.#activeVersion(tenantId);
+    if (version >= active) {
+      throw drErr("PREMIER_E_KEY_RETIREMENT_BLOCKED", `Cannot retire active/future key version ${version} (active=${active})`);
     }
 
     const kv = this.#storage.get(
@@ -747,7 +718,11 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     this.#broadcastEvict(tenantId);
   }
 
-  /** Record a PITR restore intent BEFORE arming `onNextSessionRestoreBookmark` (ADR-0025 §2.1). */
+  /**
+   * Record a PITR restore intent before arming the provider (ADR-0025 §2.1).
+   * Retry the same ID and inputs after a lost reply. Each distinct restore
+   * must advance the cell's epoch reservation, even when superseding a request.
+   */
   armRestoreIntent(opts: {
     tenantId: string;
     cellId: string;
@@ -773,8 +748,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
       throw drErr("PREMIER_E_TENANT_SHREDDED", `Cannot restore shredded tenant "${opts.tenantId}"`, 410);
     }
 
-    let storedRow: Record<string, unknown> | undefined;
-    this.#storage.transactionSync(() => {
+    return this.#storage.transactionSync(() => {
       const existing = this.#storage.get(
         `SELECT restore_id, target_ts, bookmark, pre_restore_boot_epoch, created_at_ms, applied_at_ms
          FROM _premier_tkr_restore_intents
@@ -787,15 +761,20 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
             Number(existing.pre_restore_boot_epoch) !== opts.preRestoreBootEpoch) {
           throw drErr("PREMIER_E_DR_INVALID_INPUT", "Restore ID already identifies a different restore");
         }
-        storedRow = existing;
-        return;
+        return restoreFromRow(opts.tenantId, opts.cellId, existing);
       }
       // The timestamp also orders acknowledgements. Two arms can arrive within a
       // millisecond, and the caller's wall clock can lag the prior request.
       const latest = this.#storage.get(
-        `SELECT MAX(created_at_ms) AS at FROM _premier_tkr_restore_intents WHERE tenant_id = ? AND cell_id = ?`,
+        `SELECT MAX(created_at_ms) AS at, MAX(pre_restore_boot_epoch) AS prior_epoch
+         FROM _premier_tkr_restore_intents WHERE tenant_id = ? AND cell_id = ?`,
         [opts.tenantId, opts.cellId],
       );
+      // A second rewind of the same image must never mint the first rewind's
+      // callback tokens. Only the registry retains this history across rewinds.
+      if (latest?.prior_epoch != null && opts.preRestoreBootEpoch <= Number(latest.prior_epoch)) {
+        throw drErr("FENCING_TOKEN_STALE", "A new restore must advance the previously reserved boot epoch", 409);
+      }
       const createdAt = Math.max(nowMs, Number(latest?.at ?? -1) + 1);
       if (!Number.isSafeInteger(createdAt)) throw drErr("PREMIER_E_DR_INVALID_INPUT", "Invalid restore timestamp");
       // Pin cell attestation at min_active_kid = 0 (instead of DELETE!) so retireKeyVersion & shredTenant
@@ -812,23 +791,12 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
          VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
         [opts.tenantId, opts.cellId, opts.restoreId, targetTs, opts.bookmark, opts.preRestoreBootEpoch, createdAt],
       );
-      storedRow = this.#storage.get(
-        `SELECT restore_id, target_ts, bookmark, pre_restore_boot_epoch, created_at_ms, applied_at_ms
-         FROM _premier_tkr_restore_intents
-         WHERE tenant_id = ? AND cell_id = ? AND restore_id = ?`,
-        [opts.tenantId, opts.cellId, opts.restoreId],
-      );
+      return {
+        tenantId: opts.tenantId, cellId: opts.cellId, restoreId: opts.restoreId,
+        targetTs, bookmark: opts.bookmark, preRestoreBootEpoch: opts.preRestoreBootEpoch,
+        createdAtMs: createdAt, appliedAtMs: null,
+      };
     });
-    return {
-      restoreId: String(storedRow!.restore_id),
-      tenantId: opts.tenantId,
-      cellId: opts.cellId,
-      targetTs: Number(storedRow!.target_ts),
-      bookmark: String(storedRow!.bookmark),
-      preRestoreBootEpoch: Number(storedRow!.pre_restore_boot_epoch),
-      createdAtMs: Number(storedRow!.created_at_ms),
-      appliedAtMs: storedRow!.applied_at_ms != null ? Number(storedRow!.applied_at_ms) : null,
-    };
   }
 
   /** Single cold-boot RPC returning tenant state, active + DECRYPT_ONLY key versions, and any unapplied restore intent. */
@@ -878,18 +846,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
        ORDER BY created_at_ms DESC, restore_id DESC LIMIT 1`,
       [tenantId, cellId],
     );
-    const pendingRestore: RestoreIntent | null = pendingRow
-      ? {
-          restoreId: String(pendingRow.restore_id),
-          tenantId,
-          cellId,
-          targetTs: Number(pendingRow.target_ts),
-          bookmark: String(pendingRow.bookmark),
-          preRestoreBootEpoch: Number(pendingRow.pre_restore_boot_epoch),
-          createdAtMs: Number(pendingRow.created_at_ms),
-          appliedAtMs: pendingRow.applied_at_ms == null ? null : Number(pendingRow.applied_at_ms),
-        }
-      : null;
+    const pendingRestore = pendingRow ? restoreFromRow(tenantId, cellId, pendingRow) : null;
 
     return {
       tenantId, tenantState, jurisdiction, activeKeyVersion, keyVersions,
@@ -1547,4 +1504,12 @@ export function reconcilePostRestoreFromReplays(
       reason: "Quarantined outbox row requires operator reconciliation or DLQ transfer",
     };
   });
+}
+
+function restoreFromRow(tenantId: string, cellId: string, row: Record<string, unknown>): RestoreIntent {
+  return {
+    tenantId, cellId, restoreId: String(row.restore_id), targetTs: Number(row.target_ts),
+    bookmark: String(row.bookmark), preRestoreBootEpoch: Number(row.pre_restore_boot_epoch),
+    createdAtMs: Number(row.created_at_ms), appliedAtMs: row.applied_at_ms == null ? null : Number(row.applied_at_ms),
+  };
 }

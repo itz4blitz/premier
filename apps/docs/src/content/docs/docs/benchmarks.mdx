@@ -1,6 +1,6 @@
 ---
 title: Benchmarks
-description: Local measurements of cold-eviction resume latency, backward-liveness frame pruning and build-time deploy checks.
+description: Hosted approval latency on SQLite Durable Objects, local cold-eviction resume measurements, frame pruning and build-time deploy checks.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
@@ -36,6 +36,22 @@ The chart measures a pure final step after an untimed event. Premier 0.1.5 adds 
 These are separate local measurements on Windows x64, Node 24.22.2 and a Ryzen 9 5900X, with five warmups and 35 trials per cell. At ten steps the replay script was faster in three of the four runs. A real provider call adds its own latency. Use the ordinary driver as the starting point for workflows with timers, recovery or external effects.
 
 Run `node benchmarks/run.ts --resume-controls` to write `target/benchmarks/resume-controls.json`. The [harness](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts) checks the output against replay, the consumed event and the step receipts after timing.
+
+## Hosted approvals under load
+
+During 0.1.6 development, one Windows client scheduled **3,000 approvals in five minutes** against a disposable Cloudflare Worker. One SQLite Durable Object handled half the starts. Seven others shared the rest. Every third decision declined the approval, and every eleventh event carried a 32 KiB field.
+
+| Interval at 10 starts per second | Median | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Client scheduling delay | 5.9 ms | 13.7 ms | 14.8 ms |
+| Start and park | 136.2 ms | 216.8 ms | 253.4 ms |
+| Resume and inspect | 96.8 ms | 129.5 ms | 160.0 ms |
+| Receipt lookup within resume | 26 ms | 40 ms | 46 ms |
+| Scheduled start through completion | 241.2 ms | 331.7 ms | 407.2 ms |
+
+The client immediately sent the decision when the workflow parked. The resume request includes network time, database inspection and a synthetic provider lookup in another Durable Object. The lookup is already counted in the resume time. The busy cell’s p95 resume was 135 ms. The seven quieter cells ranged from 109 to 130 ms.
+
+All 2,000 approvals and 1,000 declines produced the expected receipts and compensation order. These results describe one traffic mix and region pairing. Use the [hosted drill](https://github.com/itz4blitz/premier/blob/main/benchmarks/hosted.md) and [per-cell data](https://github.com/itz4blitz/premier/blob/main/benchmarks/hosted-10.json) to plan a test with your own provider and arrival rate.
 
 ## Test environment
 

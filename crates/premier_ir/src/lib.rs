@@ -1704,6 +1704,16 @@ fn splice(
     }
     .visit_expression(expr);
 
+    splice_span(source, base_span, replaced, hits, ts_strips)
+}
+
+fn splice_span(
+    source: &str,
+    base_span: Span,
+    replaced: Vec<Replaced>,
+    hits: Vec<(Span, String, String)>,
+    ts_strips: Vec<(Span, &'static str)>,
+) -> Lowered {
     // `replaced` goes first so the stable sort applies a spliced sub-expression before the
     // identifier hits inside it, which are then skipped as overlapping.
     let mut edits = replaced;
@@ -1808,6 +1818,8 @@ impl<'a> Visit<'a> for TsAssertionStripper<'a> {
 type Capture = (String, String, Option<SymbolId>);
 
 struct FreeSlotCollector<'a> {
+    /// Bindings declared in a synchronous region stay lexical inside its native JS.
+    native_scope: Option<Span>,
     scoping: &'a Scoping,
     sym_to_slot: &'a FxHashMap<SymbolId, String>,
     /// Set while collecting inside a compensation handler that is being lifted out of the frame
@@ -1851,6 +1863,7 @@ impl<'a> FreeSlotCollector<'a> {
         cells: &'a FxHashSet<SymbolId>,
     ) -> Self {
         Self {
+            native_scope: None,
             scoping,
             sym_to_slot,
             cells,
@@ -1928,6 +1941,12 @@ impl<'a> FreeSlotCollector<'a> {
             return None;
         }
         let sym = reference.symbol_id()?;
+        if let Some(scope) = self.native_scope {
+            let decl = self.scoping.symbol_span(sym);
+            if scope.start <= decl.start && decl.end <= scope.end {
+                return None;
+            }
+        }
         let slot = self.sym_to_slot.get(&sym).cloned();
         let cell = if self.cells.contains(&sym) { ".v" } else { "" };
         let Some((lifted, ctx)) = self.lift else {
@@ -2396,6 +2415,85 @@ impl<'a> Visit<'a> for BranchOpFinder<'_> {
             self.found.push((call.span, name.to_owned(), label));
         }
         walk::walk_call_expression(self, call);
+    }
+}
+
+/// A native iterator must never escape the invocation that created it. Keep operations,
+/// closure conversion, function-scoped declarations and nonlocal jumps on the CFG path.
+struct NativeIteration<'s> {
+    ctx: OpCtx<'s>,
+    needs_cfg: bool,
+    returns: bool,
+    bindings: Vec<(SymbolId, String)>,
+    continues: Vec<Span>,
+}
+
+impl<'s> NativeIteration<'s> {
+    fn new(ctx: OpCtx<'s>) -> Self {
+        Self {
+            ctx,
+            needs_cfg: false,
+            returns: false,
+            bindings: Vec::new(),
+            continues: Vec::new(),
+        }
+    }
+}
+
+impl<'a> Visit<'a> for NativeIteration<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.needs_cfg |=
+            durable_call_name_loose(call, self.ctx).is_some() || call.type_arguments.is_some();
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if let Some(sym) = id.symbol_id.get() {
+            self.bindings.push((sym, id.name.to_string()));
+        } else {
+            self.needs_cfg = true;
+        }
+    }
+
+    fn visit_statement(&mut self, stmt: &Statement<'a>) {
+        match stmt {
+            Statement::BlockStatement(_)
+            | Statement::IfStatement(_)
+            | Statement::ExpressionStatement(_)
+            | Statement::EmptyStatement(_)
+            | Statement::ThrowStatement(_)
+            | Statement::VariableDeclaration(_) => {}
+            Statement::BreakStatement(b) if b.label.is_none() => {}
+            Statement::ContinueStatement(c) if c.label.is_none() => self.continues.push(c.span),
+            Statement::ReturnStatement(_) => self.returns = true,
+            _ => self.needs_cfg = true,
+        }
+        walk::walk_statement(self, stmt);
+    }
+
+    fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'a>) {
+        self.needs_cfg |= !matches!(
+            decl.kind,
+            VariableDeclarationKind::Const | VariableDeclarationKind::Let
+        );
+        walk::walk_variable_declaration(self, decl);
+    }
+
+    fn visit_expression(&mut self, expr: &Expression<'a>) {
+        self.needs_cfg |= matches!(
+            expr,
+            Expression::AwaitExpression(_)
+                | Expression::ArrowFunctionExpression(_)
+                | Expression::FunctionExpression(_)
+                | Expression::ClassExpression(_)
+        );
+        if !self.needs_cfg {
+            walk::walk_expression(self, expr);
+        }
+    }
+
+    fn visit_function(&mut self, _: &oxc_ast::ast::Function<'a>, _: ScopeFlags) {
+        self.needs_cfg = true;
     }
 }
 
@@ -4405,6 +4503,66 @@ impl<'a> CfgBuilder<'a> {
         }
     }
 
+    /// Let JS interleave next(), default expressions and nested getters. A separate
+    /// projection step publishes the resulting lexical bindings to the durable frame.
+    fn native_array_pattern(&mut self, pat: &BindingPattern<'_>, rhs_slot: &str) -> bool {
+        let mut scan = NativeIteration::new(self.op_ctx);
+        scan.visit_binding_pattern(pat);
+        if scan.needs_cfg
+            || scan
+                .bindings
+                .iter()
+                .any(|(sym, _)| !self.sym_to_slot.contains_key(sym))
+        {
+            return false;
+        }
+        let mut collector = FreeSlotCollector {
+            native_scope: Some(pat.span()),
+            ..FreeSlotCollector::new(self.scoping, &self.sym_to_slot, &self.loops.cells)
+        };
+        collector.visit_binding_pattern(pat);
+        let mut strips = Vec::new();
+        TsAssertionStripper {
+            source: self.source,
+            strips: &mut strips,
+        }
+        .visit_binding_pattern(pat);
+        let (pattern, mut used_slots) =
+            splice_span(self.source, pat.span(), vec![], collector.hits, strips);
+        used_slots.push(rhs_slot.to_owned());
+        let values = scan
+            .bindings
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let result = self.alloc_temp("arr");
+        self.blocks[self.current_pc]
+            .instrs
+            .push(CfgInstr::BindSlot {
+                slot: result.clone(),
+                expr_js: format!(
+                    "(() => {{ let {pattern} = $f.s.{rhs_slot}; return [{values}]; }})()"
+                ),
+                used_slots,
+            });
+        for (idx, (sym, _)) in scan.bindings.into_iter().enumerate() {
+            let value = format!("$f.s.{result}[{idx}]");
+            self.blocks[self.current_pc]
+                .instrs
+                .push(CfgInstr::BindSlot {
+                    slot: self.sym_to_slot[&sym].clone(),
+                    expr_js: if self.loops.cells.contains(&sym) {
+                        format!("{{ v: {value} }}")
+                    } else {
+                        value
+                    },
+                    used_slots: vec![result.clone()],
+                });
+        }
+        true
+    }
+
     fn lower_binding_pattern(&mut self, pat: &BindingPattern<'_>, rhs_slot: &str) {
         match pat {
             BindingPattern::BindingIdentifier(id) => {
@@ -4554,7 +4712,6 @@ impl<'a> CfgBuilder<'a> {
                 }
             }
             BindingPattern::ArrayPattern(arr) => {
-                let arr_slot = self.alloc_temp("arr");
                 // Let JS advance and close an iterator exactly as far as a flat
                 // binding requires. Elisions skip reads and rest produces a dense array.
                 // Nested/default bindings can suspend and still need the source in the frame.
@@ -4564,26 +4721,34 @@ impl<'a> CfgBuilder<'a> {
                         None | Some(BindingPattern::BindingIdentifier(_))
                     )
                 });
+                if !flat && self.native_array_pattern(pat, rhs_slot) {
+                    return;
+                }
+                let arr_slot = self.alloc_temp("arr");
+                // A default can suspend, but a generator cannot be serialized. Snapshot
+                // only the requested prefix in that case, leaving ordinary arrays live
+                // so a default can still mutate an element before it is read.
+                let mut pattern = String::new();
+                let mut values = String::new();
+                for (idx, elem) in arr.elements.iter().enumerate() {
+                    if elem.as_binding_pattern().is_some() {
+                        let name = format!("v{idx}");
+                        pattern.push_str(&name);
+                        values.push_str(&name);
+                    }
+                    pattern.push(',');
+                    values.push(',');
+                }
+                if arr.rest.is_some() {
+                    pattern.push_str("...tail");
+                    values.push_str(if flat { "tail" } else { "...tail" });
+                }
+                let extract = format!("(([{pattern}]: any) => [{values}])");
                 let source = if flat {
-                    let mut pattern = String::new();
-                    let mut values = String::new();
-                    for (idx, elem) in arr.elements.iter().enumerate() {
-                        if elem.as_binding_pattern().is_some() {
-                            let name = format!("v{idx}");
-                            pattern.push_str(&name);
-                            values.push_str(&name);
-                        }
-                        pattern.push(',');
-                        values.push(',');
-                    }
-                    if arr.rest.is_some() {
-                        pattern.push_str("...tail");
-                        values.push_str("tail");
-                    }
-                    format!("(([{pattern}]: any) => [{values}])($f.s.{rhs_slot})")
+                    format!("{extract}($f.s.{rhs_slot})")
                 } else {
                     format!(
-                        "((v: unknown) => (Array.isArray(v) ? v : [...(v as Iterable<unknown>)]))($f.s.{rhs_slot})"
+                        "((v: unknown) => (Array.isArray(v) ? v : {extract}(v)))($f.s.{rhs_slot})"
                     )
                 };
                 self.blocks[self.current_pc]
@@ -4812,6 +4977,84 @@ impl<'a> CfgBuilder<'a> {
             };
         }
         self.current_terminated = true;
+    }
+
+    /// In a synchronous loop the JS engine owns IteratorClose, including break,
+    /// return and throw. Only references outside the loop need frame slots.
+    fn native_for_of(&mut self, fo: &oxc_ast::ast::ForOfStatement<'_>) -> bool {
+        if fo.r#await
+            || !self.pending_labels.is_empty()
+            || !matches!(
+                fo.left,
+                oxc_ast::ast::ForStatementLeft::VariableDeclaration(_)
+                    | oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(_)
+            )
+        {
+            return false;
+        }
+        let mut scan = NativeIteration::new(self.op_ctx);
+        scan.visit_for_of_statement(fo);
+        if scan.needs_cfg {
+            return false;
+        }
+        let mut collector = FreeSlotCollector {
+            native_scope: Some(fo.span),
+            ..FreeSlotCollector::new(self.scoping, &self.sym_to_slot, &self.loops.cells)
+        };
+        collector.visit_for_of_statement(fo);
+        let mut strips = Vec::new();
+        TsAssertionStripper {
+            source: self.source,
+            strips: &mut strips,
+        }
+        .visit_for_of_statement(fo);
+        // Keep the loop counter used in later step keys identical to CFG back-edges.
+        let span = fo.body.span();
+        let bump = "$f.$loop = ($f.$loop || 0) + 1;";
+        let mut edits = vec![
+            (Span::new(span.start, span.start), "{".into(), vec![]),
+            (
+                Span::new(span.end, span.end),
+                format!("\n;{bump}}}"),
+                vec![],
+            ),
+        ];
+        for jump in scan.continues {
+            edits.push((jump, format!("{{ {bump} continue; }}"), vec![]));
+        }
+        let (body, used_slots) = splice_span(self.source, fo.span, edits, collector.hits, strips);
+        if !scan.returns {
+            self.blocks[self.current_pc]
+                .instrs
+                .push(CfgInstr::ExecExpr {
+                    expr_js: format!("(() => {{ {body}\n}})()"),
+                    used_slots,
+                });
+            return true;
+        }
+        // The private frame is an unreachable return value, so it distinguishes
+        // fallthrough from an explicit `return undefined` without a user-visible tag.
+        let slot = self.alloc_temp("ret");
+        self.blocks[self.current_pc]
+            .instrs
+            .push(CfgInstr::BindSlot {
+                slot: slot.clone(),
+                expr_js: format!("(() => {{ {body}\nreturn $f; }})()"),
+                used_slots,
+            });
+        let ret_pc = self.new_block();
+        let next_pc = self.new_block();
+        self.blocks[self.current_pc].term = CfgTerminator::Branch {
+            cond_js: format!("$f.s.{slot} !== $f"),
+            used_slots: vec![slot.clone()],
+            then_pc: ret_pc,
+            else_pc: next_pc,
+        };
+        self.current_pc = ret_pc;
+        self.lower_exit(0, ExitDest::Return(Some(slot)), false);
+        self.current_pc = next_pc;
+        self.current_terminated = false;
+        true
     }
 
     fn lower_stmt(&mut self, stmt: &Statement<'_>) {
@@ -5097,9 +5340,10 @@ impl<'a> CfgBuilder<'a> {
                 self.current_terminated = false;
             }
             Statement::ForOfStatement(fo) => {
-                // Materialize iterable into CDE-safe array + integer cursor (zero JS Iterator in frame!)
-                let labels = std::mem::take(&mut self.pending_labels);
                 self.set_pos(fo.span);
+                if self.native_for_of(fo) { return; }
+                // A loop that can suspend needs a serializable array and integer cursor.
+                let labels = std::mem::take(&mut self.pending_labels);
                 let items_slot = self.alloc_temp("it");
                 let idx_slot = self.alloc_temp("idx");
                 let (rhs_js, rhs_used) = self.lower_expr_to_js(&fo.right);
