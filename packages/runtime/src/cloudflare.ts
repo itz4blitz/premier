@@ -1015,9 +1015,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         this.storage.run(`DELETE FROM _premier_channel_tickets WHERE expires_at_ms <= ?`, [now]);
         this.storage.run(`DELETE FROM _premier_revoked_sessions WHERE expires_at_ms <= ?`, [now]);
       });
-      const retentionMs = opts.retentionMs ?? DEFAULT_RETENTION_MS;
-      // flushAlarms below also waits for the pruned executions' spilled blobs to be deleted.
-      if (retentionMs > 0) this.runtime.pruneTerminalExecutions?.(now - retentionMs);
+      // The runtime alarm applies retention once, when due. Also flush its spill deletions.
       await this.runtime.flushAlarms?.();
     }
 

@@ -1071,10 +1071,12 @@ const DUE_SQL = `${DUE_TIMED_SQL}
 
 // A terminal root can still owe a detached refund or an operator redrive.
 // Keep alarm scheduling and deletion on exactly the same eligibility predicate.
-const PRUNABLE_EXECUTION_SQL = `e.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+const RETENTION_TERMINAL_SQL = `e.status IN ('COMPLETED', 'FAILED', 'CANCELLED')`;
+const PRUNABLE_EXECUTION_SQL = `${RETENTION_TERMINAL_SQL}
   AND NOT EXISTS (
     SELECT 1 FROM _premier_compensations c WHERE c.execution_id = e.execution_id
-      AND (c.status = 'LOSER' OR (c.status = 'FAILED' AND c.generation = e.active_generation))
+      AND (c.status = 'LOSER' OR (c.generation = e.active_generation
+        AND (c.status = 'FAILED' OR (c.status = 'PENDING' AND e.status = 'FAILED'))))
   )`;
 
 const MAX_CONCURRENT_BLOB_DELETES = 16;
@@ -3447,8 +3449,8 @@ export class PremierCellRuntime {
   }
 
   /**
-   * Resets `FAILED` compensations of `executionId` back to `PENDING` (with `attempts = 0`) and returns the execution
-   * to `COMPENSATING` so operators can redrive dead-lettered rollbacks. Returns how many compensations were reset.
+   * Return the execution to COMPENSATING so operators can redrive a dead-lettered rollback.
+   * A storage failure can exhaust the turn budget before an undo even leaves PENDING.
    */
   retryFailedCompensations(executionId: string): number {
     this.#assertResumeId(executionId);
@@ -3459,7 +3461,8 @@ export class PremierCellRuntime {
       if (!exec) throw coded("PREMIER_E_EXECUTION_NOT_FOUND", `Execution not found: ${executionId}`);
       const activeGen = Number(exec.active_generation ?? 1);
       const cnt = Number(
-        this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND generation = ? AND status = 'FAILED'`, [executionId, activeGen])?.cnt ?? 0,
+        this.storage.get(`SELECT COUNT(*) AS cnt FROM _premier_compensations WHERE execution_id = ? AND generation = ?
+          AND (status = 'FAILED' OR (status = 'PENDING' AND ? = 'FAILED'))`, [executionId, activeGen, exec.status])?.cnt ?? 0,
       );
       if (cnt === 0) return;
       reset = cnt;
@@ -3895,6 +3898,15 @@ export class PremierCellRuntime {
     return state.retry = now + 5_000;
   }
 
+  // Keep ordinary recovery independent of the undo table while no terminal work is old enough.
+  // Once the first deadline arrives, only eligible rows can reschedule GC.
+  #firstRetentionDeadline(): number | null {
+    const oldest = this.storage.get(
+      `SELECT MIN(updated_at_ms) AS t FROM _premier_executions e WHERE ${RETENTION_TERMINAL_SQL}`,
+    )?.t;
+    return oldest == null ? null : Number(oldest) + this.retentionMs + 1;
+  }
+
   #writeNextAlarm(): void {
     const next = this.storage.get(`SELECT MIN(t) AS t FROM (${DUE_TIMED_SQL} UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)`, [
       Number.MAX_SAFE_INTEGER,
@@ -3927,13 +3939,14 @@ export class PremierCellRuntime {
     let at: number | null = hasReady || hasInterrupted ? now : next == null ? null : Number(next);
     if (next != null && at !== null) at = Math.min(at, Number(next));
     if (this.retentionMs > 0) {
-      const oldest = this.storage.get(
-        `SELECT MIN(updated_at_ms) AS t FROM _premier_executions e WHERE ${PRUNABLE_EXECUTION_SQL}`,
-      )?.t;
-      if (oldest != null) {
-        const gcAt = Number(oldest) + this.retentionMs + 1;
-        at = at === null ? gcAt : Math.min(at, gcAt);
+      let gcAt = this.#firstRetentionDeadline();
+      if (gcAt !== null && gcAt <= now) {
+        const oldest = this.storage.get(
+          `SELECT MIN(updated_at_ms) AS t FROM _premier_executions e WHERE ${PRUNABLE_EXECUTION_SQL}`,
+        )?.t;
+        gcAt = oldest == null ? null : Number(oldest) + this.retentionMs + 1;
       }
+      if (gcAt !== null) at = at === null ? gcAt : Math.min(at, gcAt);
     }
     if (this.blobStore) {
       const orphan = this.storage.get(
@@ -4215,7 +4228,12 @@ export class PremierCellRuntime {
         }
       }
     }
-    if (this.retentionMs > 0) this.pruneTerminalExecutions(this.clock.now() - this.retentionMs);
+    if (this.retentionMs > 0) {
+      const now = this.clock.now();
+      const due = this.#firstRetentionDeadline();
+      if (due !== null && due <= now) this.pruneTerminalExecutions(now - this.retentionMs);
+      else this.pruneChannelLog(now - this.retentionMs);
+    }
     const reapRes = await this.reapGenerationsChunk(REAP_CHUNK_LIMIT);
     driven += reapRes.compactedGenerations > 0 ? reapRes.compactedGenerations : reapRes.deletedRows > 0 ? 1 : 0;
     progressed += reapRes.deletedRows + reapRes.compactedGenerations;

@@ -14,7 +14,7 @@ export async function GET() {
     "",
     "- Site build for Premier " + version + ". Check the installed version before using release-specific APIs.",
     "- Use Node.js 24.22+ (24.x) or 26.12+ (26.x). Run `npx create-premier my-app`, then `cd my-app`, `npm install` and `npm test`.",
-    "- Use @premierdev/testing for local Node SQLite tests. The built-in deployment target is Cloudflare Durable Objects. Other hosts require a DoStorageAdapter.",
+    "- Use @premierdev/testing for local Node SQLite tests. Run cells on Cloudflare Durable Objects or self-hosted workerd. Other hosts require a DoStorageAdapter.",
     "- [Overview](https://premier.dev/docs/)",
     "- [Complete documentation in one file](https://premier.dev/llms-full.txt)",
     "- [Live playground](https://demo.premier.dev/)",

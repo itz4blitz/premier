@@ -192,6 +192,20 @@ test("alarm: a turn that keeps failing is retried with a growing, capped delay, 
       assert.deepEqual(log, variant === "rollback runs" ? ["refund:p1"] : []);
       assert.deepEqual(state.rows(`SELECT status FROM _premier_compensations`).map((r) => r.status), [variant === "rollback runs" ? "EXECUTED" : "PENDING"]);
       assert.ok(state.alarmAtMs != null && state.alarmAtMs > clock.nowMs, "it is over: only the future 30-day retention GC alarm remains");
+      if (variant === "rollback fails too") {
+        // Storage comes back. A retention wake must preserve the unapplied refund for an operator.
+        broken = /never/;
+        const next = cellOf(state, clock, [mod.Flaky]);
+        const retention = state.alarmAtMs!;
+        assert.deepEqual(await fireAlarms(state, next, clock, retention), [retention]);
+        assert.equal(state.alarmAtMs, null);
+        assert.equal(execRow(state, "e"), "FAILED");
+        assert.equal(next.runtime.retryFailedCompensations("e"), 1);
+        await next.runtime.driveTurn("e");
+        assert.deepEqual(log, ["refund:p1"]);
+        assert.equal(next.runtime.retryFailedCompensations("e"), 0);
+        assert.equal(next.runtime.pruneTerminalExecutions(clock.nowMs + 1), 1);
+      }
     }
   } finally {
     console.error = realError;
