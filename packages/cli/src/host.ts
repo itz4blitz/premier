@@ -45,6 +45,9 @@ export async function bundleHost(
       if (!file.endsWith("wrangler.jsonc")) staged.write(file, contents);
     });
   const wrangler = JSON.parse(generated.artifact.content.replace(/^\/\/[^\n]*\n/, ""));
+  // The resolver walks the filesystem from resolveDir for package and relative imports.
+  // A cold build has staged the modules, but their final parent may not exist yet.
+  fs.mkdirSync(path.join(cwd, ".premier", "generated"), { recursive: true });
   const esbuild = createRequire(import.meta.url)(resolveTool(cwd, "esbuild")) as typeof import("esbuild");
   const entry = JSON.stringify(path.resolve(cwd, config.entrypoint ?? "worker.ts").replaceAll("\\", "/"));
   const bundle = await esbuild.build({

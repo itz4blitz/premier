@@ -15,10 +15,12 @@ test("premier build --target self-host and native workerd persist a SQLite cell 
   fs.mkdirSync(path.join(cwd, "dist/client"), {recursive:true});
   fs.writeFileSync(path.join(cwd, "dist/client/app.js"), "hello");
   fs.writeFileSync(path.join(cwd,"premier.config.json"), JSON.stringify({appId:"smoke",assets:{directory:"dist/client"},entrypoint:"./worker.ts",cells:[{className:"Counter",binding:"COUNTERS",entry:"./counter.cell.ts"}]}));
+  fs.writeFileSync(path.join(cwd, "lib.ts"), "export const answer = 17;");
   fs.writeFileSync(path.join(cwd,"counter.cell.ts"), `
+    import { answer } from "./lib.ts";
     export const Probe = premier.durable({ name: "stage-probe" }, async (ctx) => {
       await ctx.sleep("wait", "1h");
-      return 17;
+      return answer;
     });
   `);
   fs.writeFileSync(path.join(cwd,"worker.ts"),`
