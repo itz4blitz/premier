@@ -6,7 +6,7 @@ description: Local measurements of cold-eviction resume latency, backward-livene
 import { Aside } from "@astrojs/starlight/components";
 import ResumeChart from "../../../components/ResumeChart.astro";
 
-These measurements come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
+The main chart and tables come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.4/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
 
 <Aside type="note" title="About the replay baseline">
 These measurements compare two local implementations on the same machine. The baseline reruns the same uncompiled workflow from the top and uses recorded results for completed steps. Neither side includes network latency or a remote orchestrator. The results describe this harness only. [Read the benchmark code](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts) or [download the sample data](https://github.com/itz4blitz/premier/blob/main/benchmarks/results.json).
@@ -21,6 +21,21 @@ The horizontal axis counts **steps completed by one workflow before it paused**.
 After 10 steps, Premier resumed in **0.143 ms** at the median and the local replay script took **0.152 ms**. The gap was only 9 microseconds. After 500 steps the medians were **0.144 ms** and **0.990 ms**. These times exclude earlier steps, time spent waiting for the event, and network calls.
 
 For a short job with a tight latency budget, include the restart cost in your own tests. Measure end-to-end time and tail latency with representative payloads and concurrency before estimating capacity or cost.
+
+### What changes on the ordinary driver?
+
+The chart measures a pure final step after an untimed event. Premier 0.1.5 adds a control that runs the same compiled workflow with its optional final-step evaluator disabled. It also measures each path after clearing the SQLite statement cache. The database stays open in all four runs.
+
+| 0.1.5 resume path | Statements | 10 steps, median | 500 steps, median | SQL calls |
+| --- | --- | ---: | ---: | ---: |
+| Pure final step | Reused | 0.133 ms | 0.175 ms | 9 |
+| Pure final step | Cleared | 0.398 ms | 0.393 ms | 9 |
+| Ordinary driver | Reused | 0.974 ms | 0.964 ms | 39 |
+| Ordinary driver | Cleared | 1.616 ms | 1.417 ms | 39 |
+
+These are separate local measurements on Windows x64, Node 24.22.2 and a Ryzen 9 5900X, with five warmups and 35 trials per cell. At ten steps the replay script was faster in three of the four runs. A real provider call adds its own latency. Use the ordinary driver as the starting point for workflows with timers, recovery or external effects.
+
+Run `node benchmarks/run.ts --resume-controls` to write `target/benchmarks/resume-controls.json`. The [harness](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts) checks the output against replay, the consumed event and the step receipts after timing.
 
 ## Test environment
 

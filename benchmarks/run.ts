@@ -381,7 +381,9 @@ interface ResumeBenchmarkRow {
   speedupP95: number;
 }
 
-async function runBenchmark1(workDir: string): Promise<{
+type ResumeControl = { driver: "terminal" | "ordinary"; cache: "reused" | "cleared" };
+
+async function runBenchmark1(workDir: string, control?: ResumeControl): Promise<{
   warmupTrials: number;
   measuredTrials: number;
   compileMs: number;
@@ -397,6 +399,10 @@ async function runBenchmark1(workDir: string): Promise<{
     "StepChain",
   );
 
+  // Keep the same compiled program, checkpoint, inputs and delivery API. Omitting
+  // the optional evaluator routes the final step through the general driver.
+  if (control) assert.ok(compiled.terminalSteps, "the step chain must have a terminal evaluator");
+  const workflow = control?.driver === "ordinary" ? { ...compiled, terminalSteps: undefined } : compiled;
   const rows: ResumeBenchmarkRow[] = [];
 
   for (const steps of STEP_COUNTS) {
@@ -410,7 +416,7 @@ async function runBenchmark1(workDir: string): Promise<{
     for (let t = 0; t < WARMUP + TRIALS; t++) {
       // --- Premier (shipped compiler + runtime + simulateEviction) ---
       const rt = await createTestRuntime();
-      const h = await rt.start(compiled, { steps });
+      const h = await rt.start(workflow, { steps });
       assert.equal(h.status()?.waitKind, "WaitEvent");
 
       if (t === WARMUP) {
@@ -421,6 +427,8 @@ async function runBenchmark1(workDir: string): Promise<{
         frameBytesAtPark = Number(fibRow?.bytes ?? 0);
       }
 
+      // exec invalidates the adapter's prepared statements without changing any rows.
+      if (control?.cache === "cleared") rt.storage.exec("SELECT 1");
       const sqlBefore = rt.storage.sqlLog.length;
       const pStart = performance.now();
       await rt.simulateEviction(h);
@@ -429,6 +437,10 @@ async function runBenchmark1(workDir: string): Promise<{
       const sqlAfter = rt.storage.sqlLog.length;
 
       const pResult = await h.result<{ steps: number; total: number }>();
+      if (control) {
+        assert.equal(rt.storage.get("SELECT COUNT(*) AS n FROM _premier_events WHERE consumed = 1")?.n, 1);
+        assert.equal(rt.storage.get("SELECT COUNT(*) AS n FROM _premier_steps WHERE runs = 1 AND attempts = 1")?.n, steps + 1);
+      }
       rt.close();
 
       // --- Event-Sourced Replay Baseline (in-process SQLite reference model) ---
@@ -874,6 +886,25 @@ async function main(): Promise<void> {
   prepareWorkspaceDir(workDir);
 
   try {
+    if (process.argv.includes("--resume-controls")) {
+      const runs = [];
+      for (const driver of ["terminal", "ordinary"] as const) {
+        for (const cache of ["reused", "cleared"] as const) {
+          const run = await runBenchmark1(workDir, { driver, cache });
+          runs.push({ driver, cache, ...run });
+          console.log(driver, cache);
+          console.table(run.rows.map(({ steps, premier, replayBaseline }) => ({
+            steps, p50Ms: premier.p50Ms, p95Ms: premier.p95Ms, p99Ms: premier.p99Ms,
+            sqlCalls: premier.sqlQueriesOnResume, replayP50Ms: replayBaseline.p50Ms,
+          })));
+        }
+      }
+      const out = path.join(ROOT, "target", "benchmarks", "resume-controls.json");
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, JSON.stringify({ environment: envInfo, runs }, null, 2) + "\n");
+      console.log(`Wrote ${path.relative(ROOT, out)}`);
+      return;
+    }
     // Benchmark 1
     console.log("1. Cold-Eviction Resume Latency (Premier vs Local SQLite Event-Sourced Replay)");
     console.log("   Note: Replay baseline is an in-process node:sqlite reference model with zero network/gRPC overhead");

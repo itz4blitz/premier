@@ -50,6 +50,26 @@ test("cancelling the parent handle unwinds every parked child exactly once befor
   assert.equal(new Set(records.map(r => r.key)).size, 5, "shared labels have distinct effect keys");
 });
 
+test("a cancelled branch can receive its final cleanup event after eviction", async t => {
+  const { rt, handle, values, restart } = await run(t, `
+    const child = premier.durable.fn("child", async (ctx) => {
+      try { await ctx.waitEvent("block", "go"); }
+      finally {
+        const message = await ctx.waitEvent("finish", "cleanup");
+        await ctx.step("record", ({ idempotencyKey }) => note(message, idempotencyKey));
+      }
+    });
+    export const Flow = premier.durable({ name: "cancel-event" }, async ctx => {
+      await ctx.all([child(ctx)]);
+    });`);
+  await rt.cancel(handle);
+  assert.equal(handle.status()?.status, "RUNNING");
+  await restart();
+  await rt.deliverEvent(handle, "cleanup", "finished");
+  assert.equal(handle.status()?.status, "CANCELLED");
+  assert.deepEqual(values(), ["finished"]);
+});
+
 test("a race winner releases the parked loser without reviving it on the old alarm", async t => {
   const { handle, values, restart } = await run(t, child + `
     export const Flow = premier.durable({ name: "race-cleanup" }, async ctx => {

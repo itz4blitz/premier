@@ -19,6 +19,34 @@ const durable = (body: string) => `${prelude}
   });
 `;
 
+test("object rest after resume reads excluded getters once and uses JS numeric keys", async () => {
+  await assertSameAsNative(durable(`
+    await ctx.step("start", () => 1);
+    let hits = 0;
+    const { x, 1e-7: small, ...rest } = { get x() { return ++hits; }, 1e-7: 4, y: 2 };
+    return [x, hits, small, Object.keys(rest), rest.y];
+  `), { n: 1 });
+});
+
+test("object bindings reject nullish values before computing properties after resume", async () => {
+  await assertSameAsNative(durable(`
+    await ctx.step("start", () => 1);
+    try { const {} = null as any; } catch { trace.push("empty"); }
+    try { const { ...rest } = undefined as any; trace.push(String(rest)); } catch { trace.push("rest"); }
+    return trace;
+  `), { n: 1 });
+});
+
+test("array bindings stop at the last requested element and densify sparse rest values", async () => {
+  await assertSameAsNative(durable(`
+    await ctx.step("start", () => 1);
+    const it = new Set([1, 2, 3]).values();
+    const [first] = it;
+    const [head, ...rest] = [4, , 6];
+    return [first, it.next().value, head, 0 in rest, rest[1]];
+  `), { n: 1 });
+});
+
 test("await: call arguments keep left-to-right order and run once", async () => {
   const native = await assertSameAsNative(
     durable(`

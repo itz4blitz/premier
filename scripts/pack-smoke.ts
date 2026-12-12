@@ -196,6 +196,10 @@ sh(app, "pnpm run compile");
 assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "RefundCell.compiled.ts")), "compile wrote the compiled module");
 sh(app, "pnpm run build");
 assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "cloudflare.config.ts")), "build wrote the deployed configuration");
+sh(app, "pnpm exec premier build --deployment-lock init");
+sh(app, "pnpm exec premier build --deployment-lock check");
+const lock = readJson(path.join(app, "premier.deployment.lock.json"));
+assert.ok(lock.sources["cloudflare.config.ts"], "starter tracks the config used by cf deploy");
 sh(app, "pnpm run doctor");
 // With the real cf installed, so cloudflare.config.ts is checked against its types too.
 sh(app, "pnpm run typecheck");

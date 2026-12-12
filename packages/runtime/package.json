@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/runtime",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Runs compiled Premier workflows on Cloudflare Durable Objects with SQLite storage.",
   "license": "MIT OR Apache-2.0",
   "repository": {

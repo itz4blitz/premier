@@ -428,6 +428,32 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
     r2Map.PREMIER_BUNDLES_FEDRAMP = { bucketName: config.bundles.fedrampBucket, jurisdiction: "fedramp" };
   }
 
+  // All resources share a Worker environment, including implicit bindings.
+  const names = new Set<string>();
+  const invalid = (detail: string): never => {
+    throw Object.assign(new Error(`PREMIER_E_CONFIG: ${detail}`), { code: "PREMIER_E_CONFIG", exitCode: 2 });
+  };
+  const claim = (name: string, kind: string) => {
+    if (!JS_IDENT.test(name) || name === "__proto__") invalid(`${kind} binding ${JSON.stringify(name)} is not a valid Worker identifier`);
+    if (names.has(name)) invalid(`Duplicate binding ${JSON.stringify(name)} in the Worker environment`);
+    names.add(name);
+  };
+  if (assets) claim("ASSETS", "assets");
+  for (const cell of cells) claim(cell.binding, "cell");
+  for (const name of Object.keys(r2Map)) claim(name, "R2");
+  for (const name of Object.keys(vars)) claim(name, "var");
+  const resource = (name: string, kind: string, value: string) => {
+    claim(name, kind);
+    if (typeof value !== "string" || !value.trim()) invalid(`Missing resource identifier for ${kind} binding ${name}`);
+    return value;
+  };
+  const kv = Object.entries(config.bindings?.kv ?? {}).map(([binding, v]) =>
+    ({ binding, id: resource(binding, "KV", v?.id) }));
+  const databases = Object.entries(config.bindings?.d1 ?? {}).map(([binding, v]) =>
+    ({ binding, database_id: resource(binding, "D1", v?.databaseId) }));
+  const producers = Object.entries(config.bindings?.queues ?? {}).map(([binding, v]) =>
+    ({ binding, queue: resource(binding, "queue", v?.queue) }));
+
   if (tool === "wrangler") {
     const wrangler: Record<string, unknown> = {
       $schema: "node_modules/wrangler/config-schema.json",
@@ -459,6 +485,9 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
         ...(cfg.jurisdiction ? { jurisdiction: cfg.jurisdiction } : {}),
       }));
     }
+    if (kv.length) wrangler.kv_namespaces = kv;
+    if (databases.length) wrangler.d1_databases = databases;
+    if (producers.length) wrangler.queues = { producers };
     if (Object.keys(vars).length > 0) wrangler.vars = vars;
     if (containers.length > 0) {
       wrangler.containers = containers.map((c) => ({
@@ -484,24 +513,15 @@ export function synthesizeProjectConfig(config: PremierConfig, synthOpts: Synthe
     );
   }
   for (const [binding, r2] of Object.entries(r2Map)) {
-    if (!JS_IDENT.test(binding)) {
-      throw Object.assign(new Error(`PREMIER_E_CONFIG: R2 binding ${JSON.stringify(binding)} is not a JS identifier`), {
-        code: "PREMIER_E_CONFIG",
-        exitCode: 2,
-      });
-    }
     const r2Arg = r2.jurisdiction
       ? `{ name: ${JSON.stringify(r2.bucketName)}, jurisdiction: ${JSON.stringify(r2.jurisdiction)} }`
       : `{ name: ${JSON.stringify(r2.bucketName)} }`;
     envLines.push(`      ${binding}: bindings.r2(${r2Arg}),`);
   }
+  for (const { binding, id } of kv) envLines.push(`      ${binding}: bindings.kv({ id: ${JSON.stringify(id)} }),`);
+  for (const { binding, database_id } of databases) envLines.push(`      ${binding}: bindings.d1({ id: ${JSON.stringify(database_id)} }),`);
+  for (const { binding, queue } of producers) envLines.push(`      ${binding}: bindings.queue({ name: ${JSON.stringify(queue)} }),`);
   for (const [k, v] of Object.entries(vars)) {
-    if (!JS_IDENT.test(k)) {
-      throw Object.assign(new Error(`PREMIER_E_CONFIG: var ${JSON.stringify(k)} is not a JS identifier`), {
-        code: "PREMIER_E_CONFIG",
-        exitCode: 2,
-      });
-    }
     envLines.push(`      ${k}: bindings.text(${JSON.stringify(v)}),`);
   }
 

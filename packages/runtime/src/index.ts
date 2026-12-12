@@ -99,7 +99,6 @@ import {
   DEFAULT_MAX_SPILLOVER_BYTES,
   DEFAULT_SPILLOVER_RAW_THRESHOLD_BYTES,
   DEFAULT_SPILLOVER_THRESHOLD_BYTES,
-  SPILLOVER_TAG,
   assertValidExecutionId,
   constantTimeEqual,
   extractSpilloverKey,
@@ -319,6 +318,22 @@ export interface ExecutionSnapshot {
   wakeAtMs: number | null;
 }
 
+/** Keep the result encoded until the caller chooses synchronous or budgeted hydration. */
+interface StoredSnapshot extends ExecutionSnapshot {
+  result: ArrayLike<number> | undefined;
+}
+
+function frameReads(executionId: string) {
+  return { executionId, closed: false, releases: [] as Array<() => void>, pending: new Set<Promise<unknown>>() };
+}
+
+function releaseReads(reads: ReturnType<typeof frameReads>) {
+  // A detached race loser completing later observes the closed scope and releases its own read.
+  reads.closed = true;
+  for (let i = 0; i < reads.releases.length; i++) reads.releases[i]();
+  reads.releases.length = 0;
+}
+
 interface TurnToken {
   readonly turnId: symbol;
   closed: boolean;
@@ -380,8 +395,8 @@ const syncInflateBounded = (buf: Uint8Array, maxBytes: number): Uint8Array => {
   }
 };
 
-const decodeSafe = (blob: ArrayLike<number>, maxBytes?: number): unknown =>
-  cdeDecode(new Uint8Array(blob), "STORAGE_LOCAL", {
+const decodeSafe = (blob: ArrayLike<number> | ArrayBuffer, maxBytes?: number): unknown =>
+  cdeDecode(blob instanceof Uint8Array ? blob : new Uint8Array(blob), "STORAGE_LOCAL", {
     resolveError: reviveError,
     inflateRaw: syncInflateBounded,
     maxBytes,
@@ -522,8 +537,8 @@ type OpResult = {
   parked: boolean;
   /** Earliest wake timestamp when a child branch parked on a timer/timeout/retry (null = untimed WaitEvent). */
   wakeAtMs?: number | null;
-  /** True when a child became due/deliverable between branch park and root Join commit, so #driveTurn re-enters immediately. */
-  reenterJoin?: boolean;
+  /** Work became ready while the checkpoint was being prepared. Reload the committed frame immediately. */
+  reenter?: boolean;
   /** True when a failing root combinator's child WaitEvent rows should release their consumed events atomically on #unwind. */
   releaseChildEventsOnUnwind?: boolean;
   threw?: boolean;
@@ -534,8 +549,8 @@ type OpResult = {
   inTx?: () => unknown;
   /** With `inTx` (ctx.mutate): where the effect's result is recorded when the frame must spill after the transaction. */
   stepWhere?: unknown[];
-  /** With `inTx` (an event already buffered): the value `inTx` will return, so the frame can be stored before the transaction. */
-  preview?: { value: unknown };
+  /** The buffered event supplying value, to consume only when the frame commits. */
+  eventSeq?: number;
 };
 
 /** Shorter secret values are not tracked: they would match ordinary text. */
@@ -1275,12 +1290,7 @@ export class PremierCellRuntime {
   /** Decoded-heap bytes currently leased by each execution's active turn (distinguishes self-overflow from multi-DO contention). */
   readonly #execLeaseBytes = new Map<string, number>();
   /** Keep replayed values charged until the frame using them parks, checkpoints or fails. */
-  #reads?: AsyncLocalStorage<{
-    executionId: string;
-    closed: boolean;
-    releases: Array<() => void>;
-    pending: Set<Promise<unknown>>;
-  }>;
+  #reads?: AsyncLocalStorage<ReturnType<typeof frameReads>>;
   get #frameReads() {
     return this.#reads ??= new AsyncLocalStorage();
   }
@@ -1885,7 +1895,7 @@ export class PremierCellRuntime {
     if (selfHeld + need > this.memoryLeaseTable.maxPerDoBytes || selfHeld + need > this.memoryLeaseTable.maxIsolateBytes) {
       throw coded(
         "PREMIER_E_MEMORY_LIMIT_EXCEEDED",
-        `execution "${executionId}" decoded heap estimate (${selfHeld + need} B) exceeds hard memory cap (DO ${this.memoryLeaseTable.maxPerDoBytes} B, isolate ${this.memoryLeaseTable.maxIsolateBytes} B)`,
+        `execution "${executionId}" needs ~${selfHeld + need} B (DO limit ${this.memoryLeaseTable.maxPerDoBytes} B, isolate limit ${this.memoryLeaseTable.maxIsolateBytes} B)`,
       );
     }
     const rawRelease = this.memoryLeaseTable.acquireLease(this.doId, this.instanceEpoch, need, this.clock.now());
@@ -3847,35 +3857,45 @@ export class PremierCellRuntime {
 
   /** `getExecutionState`, with a spilled result read back from the blob store. */
   async getExecutionStateAsync(executionId: string): Promise<ExecutionSnapshot | null> {
-    return this.#hydrateState(this.getExecutionState(executionId));
+    return this.#hydrateState(this.#readSnapshot(executionId));
   }
 
-  async #hydrateState(state: ExecutionSnapshot | null): Promise<ExecutionSnapshot | null> {
-    if (!state) return null;
-    const row = this.storage.get(`SELECT result_cde FROM _premier_executions WHERE execution_id = ?`, [state.executionId]);
-    if (!row?.result_cde) return state;
-    const raw = row.result_cde as ArrayLike<number>;
-    if (tagOf(state.result)?.[0] !== SPILLOVER_TAG && !isDeflatedEnvelope(raw)) return state;
-    return { ...state, result: await this.#load(state.executionId, raw) };
+  async #hydrateState(snapshot: StoredSnapshot | null): Promise<ExecutionSnapshot | null> {
+    if (!snapshot?.result) return snapshot;
+    const raw = snapshot.result;
+    const result = isSpilloverPointer(raw) || isDeflatedEnvelope(raw)
+      ? await this.#load(snapshot.executionId, raw)
+      : decodeSafe(raw);
+    return { ...snapshot, result };
   }
 
   getExecutionState(executionId: string): ExecutionSnapshot | null {
-    const row = this.storage.get(`SELECT * FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+    const snapshot = this.#readSnapshot(executionId);
+    return snapshot?.result ? { ...snapshot, result: decodeSafe(snapshot.result) } : snapshot;
+  }
+
+  #readSnapshot(executionId: string): StoredSnapshot | null {
+    const row = this.storage.get(
+      `SELECT e.durable_name, e.status, e.active_generation, e.wake_count, e.result_cde, e.error_cde,
+              f.pc, f.wait_kind, f.wake_at_ms
+       FROM _premier_executions e LEFT JOIN _premier_fibers f ON f.execution_id = e.execution_id AND f.fiber_id = 'root'
+       WHERE e.execution_id = ?`,
+      [executionId],
+    );
     if (!row) return null;
-    const fib = this.storage.get(`SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
     return {
-      executionId: String(row.execution_id),
+      executionId,
       durableName: String(row.durable_name),
       status: String(row.status),
       activeGeneration: Number(row.active_generation),
       wakeCount: Number(row.wake_count),
-      result: row.result_cde ? decodeSafe(row.result_cde as ArrayLike<number>) : undefined,
+      result: (row.result_cde as ArrayLike<number> | null) ?? undefined,
       error: row.error_cde
         ? (decodeSafe(row.error_cde as ArrayLike<number>) as ExecutionSnapshot["error"])
         : undefined,
-      pc: Number(fib?.pc ?? 0),
-      waitKind: (fib?.wait_kind as string | null) ?? null,
-      wakeAtMs: fib?.wake_at_ms != null ? Number(fib.wake_at_ms) : null,
+      pc: Number(row.pc ?? 0),
+      waitKind: (row.wait_kind as string | null) ?? null,
+      wakeAtMs: row.wake_at_ms != null ? Number(row.wake_at_ms) : null,
     };
   }
 
@@ -4718,15 +4738,13 @@ export class PremierCellRuntime {
     return cur?.status === "CANCELLING" || cur?.pending_comp === "CANCEL";
   }
 
-  /** Write a wait's resume value into the frame and make the fiber READY. Call inside the transaction that consumed the value's source. */
-  #resume(executionId: string, frame: CompiledFrame, value: unknown, slotsBlob?: Uint8Array): void {
-    if (frame.$resSlot) {
-      frame.s[frame.$resSlot] = value;
-      frame.$resSlot = null;
-    }
-    this.storage.run(
-      `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = NULL, wait_label = NULL, wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-      [slotsBlob ?? this.#encFor(executionId, frame.s, "checkpoint"), executionId],
+  /** Commit the prepared checkpoint unless cancellation won during storage. */
+  #resume(executionId: string, slotsBlob: Uint8Array): boolean {
+    return !!this.storage.get(
+      `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = NULL, wait_label = NULL,
+       wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'
+       AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL' RETURNING pc`,
+      [slotsBlob, executionId],
     );
   }
 
@@ -4764,7 +4782,7 @@ export class PremierCellRuntime {
    * A turn. State or a return value that no checkpoint can hold would fail every later turn the same way, so it ends
    * the execution instead: whatever the failed write was part of is rolled back with it, and the rollback runs.
    */
-  async #driveTurn(executionId: string, info: { yielded: boolean; keepRetryAt: boolean }, signal: AbortSignal): Promise<ExecutionSnapshot | null> {
+  async #driveTurn(executionId: string, info: { yielded: boolean; keepRetryAt: boolean }, signal: AbortSignal): Promise<StoredSnapshot | null> {
     while (true) {
       try {
         return await this.#turn(executionId, info, signal);
@@ -4785,7 +4803,7 @@ export class PremierCellRuntime {
     }
   }
 
-  async #turn(executionId: string, info: { yielded: boolean; keepRetryAt: boolean }, signal: AbortSignal): Promise<ExecutionSnapshot | null> {
+  async #turn(executionId: string, info: { yielded: boolean; keepRetryAt: boolean }, signal: AbortSignal): Promise<StoredSnapshot | null> {
     // A turn cut off between a block and its flush leaves nothing behind: that block runs again from its checkpoint.
     this.#deferredRollbacks.delete(executionId);
     const turnSecrets = new Set<string>();
@@ -4814,7 +4832,7 @@ export class PremierCellRuntime {
         if (done && exec && replayHashOf(done) === (exec.replay_plan_hash ?? replayHashOf(done))) {
           await this.#runCompensations(executionId, done, `status = 'LOSER'`, [], new Set());
         }
-        return this.getExecutionState(executionId);
+        return this.#readSnapshot(executionId);
       }
       this.#turnMeta.set(executionId, {
         workflow: String(exec.durable_name),
@@ -4826,7 +4844,7 @@ export class PremierCellRuntime {
       if (++stepsInTurn > this.maxStepsPerTurn) {
         this.storage.run(`UPDATE _premier_executions SET retry_at_ms = ? WHERE execution_id = ? AND status = 'RUNNING'`, [this.clock.now(), executionId]);
         info.yielded = true;
-        return this.getExecutionState(executionId);
+        return this.#readSnapshot(executionId);
       }
       const root = this.#workflowFor(exec);
       if (!root) {
@@ -4837,7 +4855,7 @@ export class PremierCellRuntime {
           "PREMIER_E_WORKFLOW_NOT_REGISTERED",
           `execution "${executionId}" belongs to workflow "${String(exec.durable_name)}", which the build now loaded does not have. Nothing was run or changed; it continues when a build with that workflow is loaded again.`,
         );
-        return this.getExecutionState(executionId);
+        return this.#readSnapshot(executionId);
       }
       let wf: CompiledWorkflow = root;
       const upgradeStatus = await this.#tryUpgradeFrame(executionId, exec, fib, wf);
@@ -4845,19 +4863,19 @@ export class PremierCellRuntime {
         stepsInTurn--;
         continue;
       }
-      if (upgradeStatus === "failed") return this.getExecutionState(executionId);
-      if (!this.#frameLayoutMatches(executionId, exec, wf)) return this.getExecutionState(executionId);
+      if (upgradeStatus === "failed") return this.#readSnapshot(executionId);
+      if (!this.#frameLayoutMatches(executionId, exec, wf)) return this.#readSnapshot(executionId);
 
       // Before the frame is read: a rollback needs only the compensation rows, and it is what a frame that cannot be read ends in.
       if (fib.status === "COMPENSATING") {
         if (exec.retry_at_ms != null && Number(exec.retry_at_ms) > this.clock.now()) {
           info.keepRetryAt = true;
-          return this.getExecutionState(executionId);
+          return this.#readSnapshot(executionId);
         }
         const backedOff = await this.#rollback(executionId, wf, decodeSafe(fib.unwind_cde as ArrayLike<number>) as Unwind);
         if (backedOff) {
           info.keepRetryAt = true;
-          return this.getExecutionState(executionId);
+          return this.#readSnapshot(executionId);
         }
         continue;
       }
@@ -4870,7 +4888,7 @@ export class PremierCellRuntime {
           "PREMIER_E_JURISDICTION_MISMATCH",
           `execution "${executionId}" belongs to jurisdiction "${String(exec.jurisdiction)}", which does not match this cell's jurisdiction "${this.jurisdiction}"`,
         );
-        return this.getExecutionState(executionId);
+        return this.#readSnapshot(executionId);
       }
 
       // A detached loser can outlive its winner's turn. Its rollback must not depend
@@ -4899,36 +4917,13 @@ export class PremierCellRuntime {
         continue;
       }
 
-      let slotsRaw: Uint8Array;
-      let releaseSlotsLease: () => void;
+      const reads = frameReads(executionId);
       try {
-        ({ raw: slotsRaw, release: releaseSlotsLease } = await this.#hydrate(executionId, fib.slots_cde as ArrayLike<number>));
-      } catch (err) {
-        if (codeOf(err) === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
-          const e = err as Error & { code: string };
-          const recorded: RecordedError = { name: e.name, code: e.code, message: e.message };
-          this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
-          this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: e.code, error: recorded });
-          continue;
-        }
-        throw err;
-      }
-      const reads = { executionId, closed: false, releases: [] as Array<() => void>, pending: new Set<Promise<unknown>>() };
-      try {
+      const { raw: slotsRaw, release } = await this.#hydrate(executionId, fib.slots_cde as ArrayLike<number>);
+      rtIdxPush(reads.releases, release);
       const slots = this.#dec(slotsRaw) as Record<string, unknown>;
-      let pendingCompRaw: PendingComp | null;
-      try {
-        pendingCompRaw = await this.#frameReads.run(reads, () => this.#decodePendingComp(executionId, fib!.pending_comp));
-      } catch (err) {
-        if (codeOf(err) === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
-          const e = err as Error & { code: string };
-          const recorded: RecordedError = { name: e.name, code: e.code, message: e.message };
-          this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
-          this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: e.code, error: recorded });
-          continue;
-        }
-        throw err;
-      }
+      const pendingCompRaw = fib.pending_comp == null ? null
+        : await this.#frameReads.run(reads, () => this.#decodePendingComp(executionId, fib!.pending_comp));
       const frame: CompiledFrame = {
         $pc: Number(fib.pc),
         $loop: Number(fib.loop_iter),
@@ -4953,11 +4948,11 @@ export class PremierCellRuntime {
       // Every unwind move is written to storage and the loop carries on from there, so an eviction resumes it.
       if (fib.status === "CANCELLING" || fib.pending_comp === "CANCEL") {
         if (root.functions && fib.wait_kind === "Join") {
-          const cleanup = await this.#drainCalls(executionId, root, activeGen, "root.");
+          const cleanup = await this.#frameReads.run(reads, () => this.#drainCalls(executionId, root, activeGen, "root."));
           if (cleanup) {
             this.storage.run("UPDATE _premier_fibers SET status='WAITING', wake_at_ms=? WHERE execution_id=? AND fiber_id='root'",
               [cleanup.wakeAtMs ?? null, executionId]);
-            return this.getExecutionState(executionId);
+            return this.#readSnapshot(executionId);
           }
         }
         // ADR-0014: clear any cancelled/parked child fibers before unwinding so timers and spilled waitEvent blobs are released.
@@ -4994,23 +4989,10 @@ export class PremierCellRuntime {
         const eventName = String(fib.wait_event);
         const capLocked = fib.wait_event_token_hash != null;
         // A capability-gated WaitEvent fiber MUST NOT consume any event until its own evt_cap_ token has been verified & cleared!
-        const peek = capLocked ? undefined : this.#nextEvent(executionId, eventName, activeGen, "root");
-        const resumed = peek && (await this.#resumeBlob(executionId, frame, decodeSafe(peek.payload_cde as ArrayLike<number>)));
-        let racedCancel = false;
-        const consumed = capLocked
-          ? false
-          : this.storage.transactionSync(() => {
-              if (this.#isCancelling(executionId)) {
-                racedCancel = true;
-                return false;
-              }
-              const ev = this.#takeEvent(executionId, eventName, activeGen, "root");
-              if (ev) this.#resume(executionId, frame, ev.payload, resumed || undefined);
-              return !!ev;
-            });
-        if (racedCancel) continue;
-        if (!consumed) {
-          if (fib.wake_at_ms == null || this.clock.now() < Number(fib.wake_at_ms)) return this.getExecutionState(executionId);
+        const peek = capLocked ? undefined : this.#nextEvent(executionId, eventName, activeGen, "root", reads);
+        if (!peek) {
+          if (this.#isCancelling(executionId)) continue;
+          if (fib.wake_at_ms == null || this.clock.now() < Number(fib.wake_at_ms)) return this.#readSnapshot(executionId);
           // Clear any stale capability hash on timeout so a subsequent waitEvent after catch{} is not locked!
           this.storage.run(
             `UPDATE _premier_fibers SET wait_event_token_hash = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
@@ -5020,38 +5002,29 @@ export class PremierCellRuntime {
           await this.#unwind(executionId, wf, frame, { t: 2, error: err });
           continue;
         }
+        const resumed = await this.#resumeBlob(executionId, frame, peek.payload);
+        const consumed = this.storage.transactionSync(() => {
+          if (!this.#resume(executionId, resumed)) return false;
+          this.#consumeEvent(peek.eventSeq);
+          return true;
+        });
+        if (!consumed) continue;
         this.maybeCrash(`after-wake:${String(fib.wait_label)}`);
       } else if (fib.status === "WAITING" && fib.wait_kind === "Join") {
         // ADR-0014: parent parked in a combinator join (all/allSettled/race/any/map/retry). Wake when any child timer/retry
         // is due or any waiting child fiber has a matching unconsumed event; keep wait_kind='Join' until writeFrame/#unwind so
         // both alarm and deliverEvent wake paths behave identically and circuit breakers never double-count across a crash.
         const wakeAt = fib.wake_at_ms != null ? Number(fib.wake_at_ms) : null;
-        if (!this.#hasDueChild(executionId, activeGen, wakeAt)) return this.getExecutionState(executionId);
-        let racedCancel = false;
-        this.storage.transactionSync(() => {
-          if (this.#isCancelling(executionId)) {
-            racedCancel = true;
-            return;
-          }
-          this.storage.run(
-            `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
-            [executionId],
-          );
-        });
-        if (racedCancel) continue;
+        if (!this.#hasDueChild(executionId, activeGen, wakeAt)) return this.#readSnapshot(executionId);
+        if (!this.storage.get(
+          `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'
+           AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL' RETURNING pc`, [executionId],
+        )) continue;
       } else if (fib.status === "WAITING") {
         // Sleep, or the backoff before a step's next attempt.
-        if (fib.wake_at_ms != null && this.clock.now() < Number(fib.wake_at_ms)) return this.getExecutionState(executionId);
+        if (fib.wake_at_ms != null && this.clock.now() < Number(fib.wake_at_ms)) return this.#readSnapshot(executionId);
         const resumed = await this.#resumeBlob(executionId, frame, undefined);
-        let racedCancel = false;
-        this.storage.transactionSync(() => {
-          if (this.#isCancelling(executionId)) {
-            racedCancel = true;
-            return;
-          }
-          this.#resume(executionId, frame, undefined, resumed);
-        });
-        if (racedCancel) continue;
+        if (!this.#resume(executionId, resumed)) continue;
         this.maybeCrash(`after-wake:${String(fib.wait_label)}`);
       }
 
@@ -5162,7 +5135,7 @@ export class PremierCellRuntime {
           });
           if (racedCancel) continue;
           this.#execReplayRecorders.delete(executionId);
-          return this.getExecutionState(executionId);
+          return this.#readSnapshot(executionId);
         }
         if (comp && comp.t === 2 && typeof comp.target === "number") {
           frame.$pc = comp.target;
@@ -5193,7 +5166,7 @@ export class PremierCellRuntime {
         continue;
       }
 
-      const handleBreakerOrMemLimit = async (err: unknown): Promise<boolean> => {
+      const handleSpillBreaker = async (err: unknown): Promise<boolean> => {
         const c = codeOf(err);
         if (c === "PREMIER_E_CIRCUIT_BREAKER_SPILL") {
           const breaker = err as Error & { code: string };
@@ -5203,13 +5176,6 @@ export class PremierCellRuntime {
             error: { name: breaker.name, message: breaker.message, code: breaker.code },
           });
           await this.#unwind(executionId, wf, frame, { t: 2, error: breaker });
-          return true;
-        }
-        if (c === "PREMIER_E_MEMORY_LIMIT_EXCEEDED") {
-          const memErr = err as Error & { code: string };
-          const recorded: RecordedError = { name: memErr.name, code: memErr.code, message: memErr.message };
-          this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded)));
-          this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: memErr.code, error: recorded });
           return true;
         }
         return false;
@@ -5226,7 +5192,7 @@ export class PremierCellRuntime {
           resultBlob = await this.#store(executionId, outcome.value, "workflow return");
           slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
         } catch (err) {
-          if (await handleBreakerOrMemLimit(err)) continue;
+          if (await handleSpillBreaker(err)) continue;
           throw err;
         }
         let racedCancel = false;
@@ -5246,7 +5212,7 @@ export class PremierCellRuntime {
         });
         if (racedCancel) continue;
         this.#execReplayRecorders.delete(executionId);
-        return this.getExecutionState(executionId);
+        return this.#readSnapshot(executionId);
       }
 
       if (outcome.kind === "CONTINUE_AS_NEW") {
@@ -5258,7 +5224,7 @@ export class PremierCellRuntime {
         try {
           canRes = await this.#continueAsNew(executionId, wf, frame, activeGen, outcome.input, outcome.opts);
         } catch (err) {
-          if (await handleBreakerOrMemLimit(err)) continue;
+          if (await handleSpillBreaker(err)) continue;
           throw err;
         }
         if (!canRes.ok) {
@@ -5313,7 +5279,16 @@ export class PremierCellRuntime {
             reads.closed = true;
             await Promise.allSettled(reads.pending);
           }
-          if (await handleBreakerOrMemLimit(err)) continue;
+          if (!isRetryReentry && codeOf(err) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") {
+            // The suspension was charged, but admission interrupted it before it could park.
+            // Preserve the same reentry marker as a normal backoff, including across eviction.
+            const join = ["all", "allSettled", "race", "any", "map", "retry"].includes(op.kind);
+            this.storage.run(
+              `UPDATE _premier_fibers SET wait_kind = ? WHERE execution_id = ? AND fiber_id = 'root' AND status = 'READY' AND wait_kind IS NULL`,
+              [join ? "Join" : "Retry", executionId],
+            );
+          }
+          if (await handleSpillBreaker(err)) continue;
           throw err;
         } finally {
           // Ensure `frame.s` is restored to `orig` even if a detached `ctx.race` loser is still pending.
@@ -5324,8 +5299,8 @@ export class PremierCellRuntime {
             this.#stepShadows.delete(frame);
           }
         }
-        if (suspendResult.parked) return this.getExecutionState(executionId);
-        if (suspendResult.reenterJoin) continue;
+        if (suspendResult.parked) return this.#readSnapshot(executionId);
+        if (suspendResult.reenter) continue;
         if (suspendResult.continuedAsNew) continue;
         if (suspendResult.threw) {
           await this.#unwind(executionId, wf, frame, { t: 2, error: suspendResult.error }, suspendResult.releaseChildEventsOnUnwind === true);
@@ -5334,13 +5309,13 @@ export class PremierCellRuntime {
         let compEncoded: string | null;
         let value = suspendResult.value;
         let inTxFailed: { error: unknown } | undefined;
-        const known = !suspendResult.inTx || suspendResult.preview;
+        const { eventSeq } = suspendResult;
         let slotsBlob: Uint8Array | undefined;
         try {
-          compEncoded = await this.#encodePendingComp(executionId, frame.$comp);
-          slotsBlob = known ? await this.#resumeBlob(executionId, frame, suspendResult.preview ? suspendResult.preview.value : value) : undefined;
+          compEncoded = frame.$comp ? await this.#encodePendingComp(executionId, frame.$comp) : null;
+          slotsBlob = suspendResult.inTx ? undefined : await this.#resumeBlob(executionId, frame, value);
         } catch (err) {
-          if (await handleBreakerOrMemLimit(err)) continue;
+          if (await handleSpillBreaker(err)) continue;
           throw err;
         }
         const writeFrame = (blob: Uint8Array): void => {
@@ -5354,8 +5329,10 @@ export class PremierCellRuntime {
         };
         let spillAfter: Uint8Array | undefined;
         let spillStepVal: Uint8Array | undefined;
+        if (eventSeq != null && this.#isCancelling(executionId)) continue;
         try {
           this.storage.transactionSync(() => {
+            if (eventSeq != null) this.#consumeEvent(eventSeq);
             if (suspendResult.inTx) {
               try {
                 value = suspendResult.inTx();
@@ -5394,7 +5371,7 @@ export class PremierCellRuntime {
           });
         } catch (err) {
           if (!inTxFailed) throw err;
-          if (await handleBreakerOrMemLimit(inTxFailed.error)) continue;
+          if (await handleSpillBreaker(inTxFailed.error)) continue;
           // ADR-0017 §2.4 Two-Tier Rollback Semantics:
           // Tier 2 (transient storage error): transactionSync already rolled back; do NOT journal -> retry/backoff retries cleanly.
           if (isTransientStorageError(inTxFailed.error)) throw inTxFailed.error;
@@ -5425,14 +5402,17 @@ export class PremierCellRuntime {
             writeFrame(spilled);
           });
         }
-        if (suspendResult.inTx) this.maybeCrash(`after-${op.kind === "mutate" || op.kind === "mutateBatch" ? "mutate" : "wake"}:${String((op.payload as { label?: unknown }).label)}`);
+        if (suspendResult.inTx || eventSeq != null) this.maybeCrash(`after-${eventSeq != null ? "wake" : "mutate"}:${String((op.payload as { label?: unknown }).label)}`);
       }
+      } catch (err) {
+        if (codeOf(err) !== "PREMIER_E_MEMORY_LIMIT_EXCEEDED") throw err;
+        const e = err as Error & { code: string };
+        const recorded: RecordedError = { name: e.name, code: e.code, message: e.message };
+        // No parent checkpoint accepted this join. Return any sibling events with the rollback.
+        this.storage.transactionSync(() => this.#startRollback(executionId, failedWith(recorded), true));
+        this.#emit("dead_letter", executionId, { reason: "memory_limit_exceeded", code: e.code, error: recorded });
       } finally {
-        // A detached race loser completing later observes the closed scope and releases its own read.
-        reads.closed = true;
-        for (let i = 0; i < reads.releases.length; i++) reads.releases[i]();
-        reads.releases.length = 0;
-        releaseSlotsLease();
+        releaseReads(reads);
       }
     }
     } finally {
@@ -5718,22 +5698,28 @@ export class PremierCellRuntime {
     return committed;
   }
 
-  #nextEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root"): Record<string, unknown> | undefined {
-    return this.storage.get(
+  // Events are inline, uncompressed encodeSafe values. Charge the decoded value
+  // through the checkpoint, including when a sibling in a join is still running.
+  #nextEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root", reads = this.#frameReads.getStore()) {
+    const row = this.storage.get(
       `SELECT event_seq, payload_cde FROM _premier_events
        WHERE execution_id = ? AND event_key = ? AND consumed = 0 AND visible_gen <= ?
          AND (target_fiber_id IS NULL OR target_fiber_id = ?)
-       ORDER BY CASE WHEN target_fiber_id = ? THEN 0 ELSE 1 END, event_seq ASC LIMIT 1`,
-      [executionId, eventName, activeGen, fiberId, fiberId],
+       ORDER BY target_fiber_id DESC, event_seq LIMIT 1`,
+      [executionId, eventName, activeGen, fiberId],
     );
+    if (!row) return;
+    if (!reads || reads.closed || reads.executionId !== executionId) throw new Error("Event read outside active frame");
+    const raw = row.payload_cde as Uint8Array | ArrayBuffer;
+    rtIdxPush(reads.releases, this.#acquireMemoryLease(executionId, raw.byteLength));
+    return { eventSeq: Number(row.event_seq), payload: decodeSafe(raw) };
   }
 
-  /** Consume the oldest buffered event of that name, if any. The caller's transaction must also store the payload. */
-  #takeEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root"): { eventSeq: number; payload: unknown } | null {
-    const row = this.#nextEvent(executionId, eventName, activeGen, fiberId);
-    if (!row) return null;
-    this.storage.run(`UPDATE _premier_events SET consumed = 1 WHERE event_seq = ?`, [row.event_seq]);
-    return { eventSeq: Number(row.event_seq), payload: decodeSafe(row.payload_cde as ArrayLike<number>) };
+  /** Commit the exact event used to prepare the checkpoint, in the same transaction. */
+  #consumeEvent(seq: number): void {
+    if (!this.storage.get(`UPDATE _premier_events SET consumed = 1 WHERE event_seq = ? AND consumed = 0 RETURNING event_seq`, [seq])) {
+      throw new Error("Event no longer available at checkpoint");
+    }
   }
 
   #hasDueChild(executionId: string, activeGen: number, wakeAtMs: number | null): boolean {
@@ -5822,7 +5808,7 @@ export class PremierCellRuntime {
       );
     });
     if (racedCancel) return { parked: false, threw: true, error: new Error("Cancelled") };
-    if (reenter) return { parked: false, reenterJoin: true };
+    if (reenter) return { parked: false, reenter: true };
     return { parked: true, wakeAtMs };
   }
 
@@ -6228,8 +6214,9 @@ export class PremierCellRuntime {
         if (existing?.wait_event_token_hash == null) {
           this.storage.transactionSync(() => {
             if (branchAbortSignal?.aborted) return;
-            taken = this.#takeEvent(executionId, eventName, activeGen, fiberId);
+            taken = this.#nextEvent(executionId, eventName, activeGen, fiberId) ?? null;
             if (!taken) return;
+            this.#consumeEvent(taken.eventSeq);
             rawVal = this.#encFor(executionId, taken.payload, `waitEvent("${eventName}")`);
             if (existing) {
               this.storage.run(
@@ -6291,11 +6278,8 @@ export class PremierCellRuntime {
         return { parked: true, wakeAtMs: wakeAt };
       }
 
-      if (this.#nextEvent(executionId, eventName, activeGen)) {
-        // Only this turn consumes the execution's events, so the one peeked at is the one taken.
-        const peek = this.#nextEvent(executionId, eventName, activeGen)!;
-        return { parked: false, inTx: () => this.#takeEvent(executionId, eventName, activeGen)?.payload, preview: { value: decodeSafe(peek.payload_cde as ArrayLike<number>) } };
-      }
+      const peek = this.#nextEvent(executionId, eventName, activeGen);
+      if (peek) return { parked: false, eventSeq: peek.eventSeq, value: peek.payload };
       let wakeAt: number | null = null;
       try {
         // `timeout: 0` is a timeout too: it fires on the next turn unless the event is already there.
@@ -6317,19 +6301,22 @@ export class PremierCellRuntime {
           // Cache pressure or an unsupported hint cannot prevent the wait from committing.
         }
       }
-      let racedCancel = false;
-      this.storage.transactionSync(() => {
-        if (this.#isCancelling(executionId)) {
-          racedCancel = true;
-          return;
-        }
-        this.storage.run(
-          `UPDATE _premier_fibers SET status = 'WAITING', pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'WaitEvent', wait_label = ?, wait_event = ?, wake_at_ms = ?, wait_event_token_hash = NULL, pending_comp = ?, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-          [frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label, payload.eventName, wakeAt, compEncoded, slotsBlob, executionId],
-        );
-      });
-      if (racedCancel) return { parked: false, threw: true, error: new Error("Cancelled") };
-      return { parked: true };
+      // Delivery during the asynchronous checkpoint write only buffered the event.
+      // Decide whether to park in the same statement that makes the wait visible.
+      const saved = this.storage.get(
+        `UPDATE _premier_fibers SET status = CASE WHEN EXISTS (
+           SELECT 1 FROM _premier_events WHERE execution_id = ? AND event_key = ? AND consumed = 0
+             AND visible_gen <= ? AND (target_fiber_id IS NULL OR target_fiber_id = 'root')
+         ) THEN 'READY' ELSE 'WAITING' END,
+         pc = ?, loop_iter = ?, rng_seq = ?, res_slot = ?, wait_kind = 'WaitEvent', wait_label = ?, wait_event = ?,
+         wake_at_ms = ?, wait_event_token_hash = NULL, pending_comp = ?, slots_cde = ?
+         WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'
+         RETURNING status`,
+        [executionId, eventName, activeGen, frame.$pc, frame.$loop, frame.$rng, frame.$resSlot, payload.label,
+          eventName, wakeAt, compEncoded, slotsBlob, executionId],
+      );
+      if (!saved) return { parked: false, threw: true, error: new Error("Cancelled") };
+      return saved.status === "READY" ? { parked: false, reenter: true } : { parked: true };
     }
 
     if (kind === "query" || kind === "queryLive") {
@@ -8276,10 +8263,12 @@ export class PremierCellRuntime {
       let release!: () => void;
       this.#activeComps.set(ck, new Promise<void>((r) => (release = r)));
       let retryAttempt = 0;
+      const reads = frameReads(executionId);
       try {
         // A transient failure returns the attempt count (> 0) so we either retry immediately or schedule exponential backoff.
-        retryAttempt = await this.#runCompensation(executionId, wf, row, activeSecrets, secret, raceWhere);
+        retryAttempt = await this.#frameReads.run(reads, () => this.#runCompensation(executionId, wf, row, activeSecrets, secret, raceWhere));
       } finally {
+        releaseReads(reads);
         this.#activeComps.delete(ck);
         release();
       }
@@ -8311,6 +8300,20 @@ export class PremierCellRuntime {
     const attempts = poisoned ? prior : prior + 1;
     let failure: RecordedError | undefined;
     let permanent = false;
+    // Admission can be deferred without spending an attempt. Once the handler starts,
+    // its errors (even one with the same code) follow the normal retry policy.
+    let arg: unknown;
+    let captures: Record<string, unknown> | undefined;
+    let inputFailure: { error: unknown } | undefined;
+    if (!poisoned) {
+      try {
+        arg = await this.#load(executionId, row.args_cde as ArrayLike<number>);
+        if (row.captures_cde != null) captures = await this.#load(executionId, row.captures_cde as ArrayLike<number>) as Record<string, unknown>;
+      } catch (error) {
+        if (isFatalTurnAbort(error) || codeOf(error) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") throw error;
+        inputFailure = { error };
+      }
+    }
     // Counted before it runs, so one that keeps killing the process still reaches its limit.
     if (!poisoned) this.storage.transactionSync(() => this.storage.run(`UPDATE _premier_compensations SET attempts = ? WHERE comp_seq = ?`, [attempts, row.comp_seq]));
     const t0 = performance.now();
@@ -8320,6 +8323,7 @@ export class PremierCellRuntime {
         permanent = true;
         throw coded("PREMIER_E_COMPENSATION_POISONED", `${label} was started ${prior} times without finishing`);
       }
+      if (inputFailure) throw inputFailure.error;
       const forbidCompSql = (): never => {
         throw coded(
           "PREMIER_E517",
@@ -8337,12 +8341,11 @@ export class PremierCellRuntime {
       const cctx = { secret, storage: compStorage,
         idempotencyKey: this.#providerKey("comp", executionId, String(row.fiber_id), String(row.comp_key ?? row.comp_seq)),
         ...(row.no_result ? { resultUnavailable: true } : {}) };
-      const arg = await this.#load(executionId, row.args_cde as ArrayLike<number>);
       if (row.captures_cde != null) {
         const owner = name.startsWith("fn:") ? wf.functions?.find(f => f.compensations && Object.hasOwn(f.compensations, name)) : wf;
         const fn = owner?.compensations && Object.hasOwn(owner.compensations, name) ? owner.compensations[name] : undefined;
         if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `workflow "${wf.name}" has no compiled compensation "${name}"`);
-        await fn((await this.#load(executionId, row.captures_cde as ArrayLike<number>)) as Record<string, unknown>, arg, cctx);
+        await fn(captures!, arg, cctx);
       } else {
         const fn = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
         if (typeof fn !== "function") throw coded("PREMIER_E_COMPENSATION_HANDLER_MISSING", `no handler "${name}" is registered with the runtime`);

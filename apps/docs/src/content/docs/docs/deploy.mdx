@@ -25,6 +25,19 @@ export default {
 - `binding` is the environment variable the Worker uses to reach the cell. Pass the same name to `createPremierWorkerHandler`.
 - Commit `premier.do-migrations.lock.json` after the first build. It records Durable Object class history so later builds can reject accidental changes to past migrations.
 
+To connect existing Cloudflare resources, add the following fields to the project config. Replace each sample ID or name with the resource you want the Worker to use.
+
+```ts
+selfHostPortable: false,
+bindings: {
+  kv: { CACHE: { id: "your-kv-namespace-id" } },
+  d1: { CATALOG: { databaseId: "your-database-id" } },
+  queues: { ORDERS: { queue: "new-orders" } },
+},
+```
+
+Both deployment formats create queue producer bindings. Configure consumers separately. Each Worker binding needs a unique name, including cell bindings, generated bucket names and `ASSETS` when serving static files. The portability check in `premier doctor` flags KV and queue dependencies unless you set `selfHostPortable: false`.
+
 For an existing project that manages its own Cloudflare config, `premier compile <file> -o <output.ts>` compiles a workflow independently. The `emitCloudflareConfig` helper from `@premierdev/cli` can generate a standalone config. For legacy Wrangler projects, setting `deploy.tool` to `"wrangler"` makes `premier build` write `.premier/generated/wrangler.jsonc`. Point Wrangler at that file and replace the scaffold's `cf` scripts when switching tools.
 
 ## 2. The Worker and the cell
@@ -153,7 +166,9 @@ premier inspect src/refund.cell.ts --diff previous/refund.cell.ts
 
 It exits 1 when the new build cannot resume the old one's executions, and lists the checkpoints that changed. From a build script, `checkDeploy(file, previous)` in `@premierdev/cli` returns `{ compatible, changes }`.
 
-Run this comparison explicitly to explain differences. The starter's deployment check separately compares Worker and cell identities, actual compiled plan and bundle hashes, and content hashes for the Worker entry, cell entries and local dependencies reported by the compiler. It deliberately stops even a change to a provider implementation with the same frame layout. It cannot inspect external providers, deployed registrations, every transitive dependency or environment settings. Calling `cf deploy` directly bypasses the check.
+Run this comparison explicitly to explain differences. The starter's deployment check separately compares Worker and cell identities, compiled plan and bundle hashes, and content hashes for the Worker entry, cell entries and local dependencies reported by the compiler. It also tracks the root `cloudflare.config.ts` and the `wrangler.config.ts` that selects the static asset directory when present. If your existing lock omits either file in use, review a candidate before deploying the upgrade.
+
+The check catches a change to a provider implementation with the same frame layout. It cannot inspect external providers, deployed registrations, every transitive dependency or environment settings. Calling `cf deploy` directly bypasses the check.
 
 For a planned upgrade, run `npx premier build --deployment-lock candidate`. Review `.premier/generated/premier.deployment.lock.json` against the deployed copy. The review command writes a local build and leaves the root baseline intact. Check the contract, exercise an old execution on the new Worker and address any incompatible plans. Only then copy the reviewed candidate over the project-root lock, commit it and run `npm run deploy`. A lock file records a reviewed build. Keep the release artifact and deployment history to establish which build is live.
 

@@ -5,11 +5,55 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDoctor } from "../src/doctor.ts";
-import { synthesizeProjectConfig } from "../src/config.ts";
+import { synthesizeProjectConfig, type PremierBindingsConfig, type PremierConfig } from "../src/config.ts";
 
 const projectRoot = mkdtempSync(join(tmpdir(), "premier-doctor-"));
 test.after(() => rmSync(projectRoot, { recursive: true, force: true }));
 const config = { appId: "orders" };
+
+test("both deployment formats preserve named KV, D1 and queue producer bindings", () => {
+  const bindings = {
+    kv: { CACHE: { id: "kv-id" } },
+    d1: { CATALOG: { databaseId: "db-id" } },
+    queues: { ORDERS: { queue: "new-orders" } },
+  };
+  const cf = synthesizeProjectConfig({ ...config, bindings }).content;
+  assert.match(cf, /CACHE: bindings\.kv\(\{ id: "kv-id" \}\)/);
+  assert.match(cf, /CATALOG: bindings\.d1\(\{ id: "db-id" \}\)/);
+  assert.match(cf, /ORDERS: bindings\.queue\(\{ name: "new-orders" \}\)/);
+  const output = synthesizeProjectConfig({ ...config, bindings, deploy: { tool: "wrangler" } }).content;
+  const wrangler = JSON.parse(output.slice(output.indexOf("{")));
+  assert.deepEqual(wrangler.kv_namespaces, [{ binding: "CACHE", id: "kv-id" }]);
+  assert.deepEqual(wrangler.d1_databases, [{ binding: "CATALOG", database_id: "db-id" }]);
+  assert.deepEqual(wrangler.queues.producers, [{ binding: "ORDERS", queue: "new-orders" }]);
+});
+
+for (const tool of ["cf", "wrangler"] as const) {
+  test(`${tool} rejects duplicate environment names, including generated bindings`, () => {
+    const cell = { className: "Orders", binding: "ORDERS" };
+    const collisions: Partial<PremierConfig>[] = [
+      { cells: [cell, { className: "Other", binding: "ORDERS" }] },
+      { cells: [cell], bindings: { vars: { ORDERS: "test" } } },
+      { assets: { directory: "dist" }, bindings: { r2: { ASSETS: { bucketName: "shop" } } } },
+      { blobs: { bucket: "shop" }, bindings: { vars: { PREMIER_BLOBS: "test" } } },
+      { cells: [cell], bindings: { queues: { ORDERS: { queue: "shop" } } } },
+    ];
+    for (const extra of collisions) {
+      assert.throws(() => synthesizeProjectConfig({ ...config, ...extra, deploy: { tool } }), {
+        code: "PREMIER_E_CONFIG", message: /duplicate binding/i,
+      });
+    }
+  });
+  test(`${tool} rejects missing resource identifiers and invalid binding names`, () => {
+    const invalid: PremierBindingsConfig[] = [
+      { kv: { CACHE: { id: "  " } } }, { d1: { DB: { databaseId: "" } } },
+      { queues: { JOBS: { queue: "" } } }, { kv: { "invalid-name": { id: "id" } } },
+    ];
+    for (const bindings of invalid) {
+      assert.throws(() => synthesizeProjectConfig({ ...config, bindings, deploy: { tool } }), { code: "PREMIER_E_CONFIG" });
+    }
+  });
+}
 
 test("a server-only starter inherits build settings and reports unused components as skipped", async () => {
   const report = await runDoctor({ projectRoot, config });

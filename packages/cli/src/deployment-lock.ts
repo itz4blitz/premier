@@ -53,6 +53,16 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
       });
     },
     finish(staged: ReturnType<typeof stageBuild>, artifact: SynthesizedArtifact) {
+      // cf loads both root modules. The assets driver can be part of this
+      // build, so hash the pending output before looking at the previous build.
+      if (artifact.tool === "cf") {
+        for (const name of ["cloudflare.config.ts", "wrangler.config.ts"]) {
+          const file = path.join(root, name);
+          const pending = staged.stagedFile(file);
+          if (pending) files.set(name, digest(fs.readFileSync(pending, "utf8")));
+          else if (fs.existsSync(file)) track(name);
+        }
+      }
       const manifest = {
         schemaVersion: "premier.deployment.v1", appId: config.appId, entrypoint, cells,
         // Hash the final output after transforms. Never copy binding values into the lock.
@@ -73,6 +83,7 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
       if (!isDeepStrictEqual(prior, manifest)) {
         const previous = (prior as { sources?: Record<string, string> } | null)?.sources;
         const changed = [...files].filter(([file, hash]) => previous?.[file] !== hash).map(([file]) => file);
+        for (const file of Object.keys(previous ?? {})) if (!files.has(file)) changed.push(file);
         const reason = changed.length ? `Changed sources: ${changed.join(", ")}.` : "Check the generated deployment config, cell mapping and compiled workflow versions.";
         fail(`Deployment differs from ${filename}. ${reason} Run premier build --deployment-lock candidate for review. Retain previous workflows and adapters or drain existing runs before replacing the lock.`);
       }

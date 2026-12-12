@@ -3,53 +3,12 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { WorkerdDoStorageLike } from "../../../packages/runtime/src/index.ts";
+import { createLocalWorkerdStorage } from "../../../examples/ai-approval-agent/src/local-storage.ts";
 import { RefundCell } from "../../../examples/ai-approval-agent/src/worker.ts";
-
-function createSimWorkerdStorage(): WorkerdDoStorageLike {
-  const db = new DatabaseSync(":memory:");
-  const kvMap = new Map<string, unknown>();
-  let txDepth = 0;
-  return {
-    sql: {
-      exec(query: string, ...bindings: unknown[]) {
-        const stmt = db.prepare(query);
-        if (/^\s*(SELECT|WITH)/i.test(query)) {
-          const rows = stmt.all(...(bindings as SQLInputValue[])) as Record<string, unknown>[];
-          return { toArray: () => rows.map((r) => ({ ...r })) };
-        }
-        stmt.run(...(bindings as SQLInputValue[]));
-        return { toArray: () => [] };
-      },
-    },
-    kv: {
-      get: (k) => kvMap.get(k),
-      put: (k, v) => { kvMap.set(k, v); },
-      delete: (k) => { kvMap.delete(k); },
-    },
-    setAlarm: () => {},
-    transactionSync<T>(fn: () => T): T {
-      if (txDepth > 0) return fn();
-      txDepth++;
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const res = fn();
-        db.exec("COMMIT");
-        return res;
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      } finally {
-        txDepth--;
-      }
-    },
-  };
-}
 
 test("Hero Demo RefundCell (workerd DO adapter): Start -> Evict -> Approve completes with zero replay", async () => {
   const cell = new RefundCell({
-    storage: createSimWorkerdStorage(),
+    storage: createLocalWorkerdStorage(),
     blockConcurrencyWhile: async (fn) => await fn(),
   });
 
@@ -90,7 +49,7 @@ test("Hero Demo RefundCell (workerd DO adapter): Start -> Evict -> Approve compl
 
 test("Hero Demo RefundCell (workerd DO adapter): Start -> Evict -> Decline runs LIFO Saga rollback cleanly", async () => {
   const cell = new RefundCell({
-    storage: createSimWorkerdStorage(),
+    storage: createLocalWorkerdStorage(),
     blockConcurrencyWhile: async (fn) => await fn(),
   });
 
@@ -101,7 +60,8 @@ test("Hero Demo RefundCell (workerd DO adapter): Start -> Evict -> Decline runs 
       body: JSON.stringify({ orderId: "ord_888", amountCents: 89000, reason: "Suspicious claim" }),
     }),
   );
-  const s1 = (await rStart.json()) as { executionId: string };
+  const s1 = (await rStart.json()) as { executionId: string; state: { waitKind: string } };
+  assert.equal(s1.state.waitKind, "WaitEvent");
 
   await cell.fetch(
     new Request("https://premier.dev/api/refund/evict", {

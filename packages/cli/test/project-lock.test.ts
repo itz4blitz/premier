@@ -163,6 +163,56 @@ test("deployment lock rejects a bucket-only change without publishing or exposin
   assert.equal(readFileSync(join(root, lock), "utf8"), baseline);
 });
 
+test("deployment lock checks the starter's root Cloudflare config before deploy", t => {
+  const root = mkdtempSync(join(tmpdir(), "premier-cf-lock-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "premier.config.json"), JSON.stringify({
+    appId: "shop", cells: [{ className: "Orders", binding: "ORDERS", entry: "order.ts" }],
+  }));
+  writeFileSync(join(root, "worker.ts"), "export {};");
+  writeFileSync(join(root, "order.ts"), 'export const Order = premier.durable({ name: "order" }, async (ctx) => { await ctx.sleep("wait", "1s"); return 1; });');
+  const wrapper = join(root, "cloudflare.config.ts");
+  const original = 'export { default } from "./.premier/generated/cloudflare.config.ts";\n';
+  const build = (mode = "check") => run(root, "build", "--deployment-lock", mode);
+  writeFileSync(wrapper, original);
+  assert.equal(build("init").ok, true);
+  assert.equal(build().ok, true);
+  writeFileSync(wrapper, 'export { default } from "./other.ts";');
+  assert.equal(build().exitCode, 3);
+  rmSync(wrapper);
+  const missing = build();
+  assert.equal(missing.exitCode, 3);
+  assert.match(missing.diagnostics[0].message, /cloudflare\.config\.ts/);
+  writeFileSync(wrapper, original.replaceAll("\n", "\r\n"));
+  assert.equal(build().ok, true);
+});
+
+test("the deployment lock compares the staged static asset directory before publishing the driver", t => {
+  const root = mkdtempSync(join(tmpdir(), "premier-assets-lock-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const configure = (directory: string) => writeFileSync(join(root, "premier.config.json"), JSON.stringify({
+    appId: "shop", assets: { directory }, cells: [{ className: "Orders", binding: "ORDERS", entry: "order.ts" }],
+  }));
+  writeFileSync(join(root, "worker.ts"), "export {};");
+  writeFileSync(join(root, "order.ts"), 'export const Order = premier.durable({ name: "order" }, async (ctx) => { await ctx.sleep("wait", "1s"); return 1; });');
+  const build = (mode = "check") => run(root, "build", "--deployment-lock", mode);
+  configure("dist/client");
+  assert.equal(build("init").ok, true);
+  assert.equal(build().ok, true);
+  const driver = join(root, "wrangler.config.ts");
+  const prior = readFileSync(driver, "utf8");
+  configure("dist/other");
+  const check = build();
+  assert.equal(check.exitCode, 3);
+  assert.match(check.diagnostics[0].message, /wrangler\.config\.ts/);
+  assert.equal(readFileSync(driver, "utf8"), prior);
+  assert.equal(build("candidate").ok, true);
+  assert.equal(build().exitCode, 3);
+  const lock = "premier.deployment.lock.json";
+  writeFileSync(join(root, lock), readFileSync(join(root, ".premier/generated", lock)));
+  assert.equal(build().ok, true);
+});
+
 test("deployment builds keep a reviewed baseline across local builds, provider edits and cell remapping", t => {
   const root = mkdtempSync(join(tmpdir(), "premier-deploy-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
