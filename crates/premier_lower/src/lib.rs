@@ -73,9 +73,21 @@ pub fn lower_cfg_module(module: &CfgModule, out_path: Option<&str>) -> LoweredMo
         }
     };
     let mut fn_metas = Vec::with_capacity(module.functions.len());
+    let helpers = module
+        .functions
+        .iter()
+        .filter(|f| f.argument_slots.is_some())
+        .map(|f| format!("{}.$frame", f.export_name))
+        .collect::<Vec<_>>()
+        .join(", ");
     for (i, f) in module.functions.iter().enumerate() {
         passthrough(&mut js, &mut marks, i);
-        emit_function(f, &mut js, &mut marks);
+        emit_function(f, &helpers, &mut js, &mut marks);
+        // This list drives the public Worker registry and deployment lock.
+        // A helper is reachable through the root, never an RPC entry point.
+        if f.argument_slots.is_some() {
+            continue;
+        }
         fn_metas.push(LoweredFunctionMeta {
             export_name: f.export_name.clone(),
             durable_name: f.durable_name.clone(),
@@ -530,7 +542,7 @@ fn source_map(filename: &str, out_path: Option<&str>, js: &str, marks: &[SourceM
     map.to_string()
 }
 
-fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>) {
+fn emit_function(f: &CfgFunction, helpers: &str, out: &mut String, marks: &mut Vec<SourceMark>) {
     marks.push((out.len(), None, false));
     let ex_json = serde_json::to_string(&f.ex_table).unwrap();
     // Without each checkpoint's live slots: with n checkpoints those lists add up to n * n names,
@@ -569,16 +581,37 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
     let export = if f.exported { "export " } else { "" };
     // Handler-local types must be visible to `compensations` as well as `step`, so they are
     // declared in an IIFE around the whole object.
+    let opener = if f.argument_slots.is_some() {
+        let name = serde_json::to_string(&f.durable_name).unwrap();
+        format!(
+            "Object.freeze(Object.assign(($ctx: any, ...$args: any[]): any => $ctx.$call({name}, $args), {{ $kind: \"premier.compiled.fn\" as const, $frame: Object.freeze({{"
+        )
+    } else {
+        "Object.freeze({".to_owned()
+    };
     if f.local_types.is_empty() {
-        let _ = writeln!(out, "\n{export}const {} = Object.freeze({{", f.export_name);
+        let _ = writeln!(out, "\n{export}const {} = {opener}", f.export_name);
     } else {
         let _ = writeln!(out, "\n{export}const {} = (() => {{", f.export_name);
         for ty in &f.local_types {
             let _ = writeln!(out, "  {ty}");
         }
-        let _ = writeln!(out, "  return Object.freeze({{");
+        let _ = writeln!(out, "  return {opener}");
     }
     let _ = writeln!(out, "  $kind: \"premier.compiled\" as const,");
+    if let Some(args) = &f.argument_slots {
+        let _ = writeln!(
+            out,
+            "  argumentSlots: {},",
+            serde_json::to_string(args).unwrap()
+        );
+    } else if !helpers.is_empty() {
+        // Lazily resolved so helpers may be declared after the caller.
+        let _ = writeln!(
+            out,
+            "  get functions(): readonly any[] {{ return [{helpers}]; }},"
+        );
+    }
     let _ = writeln!(
         out,
         "  name: {},",
@@ -821,7 +854,11 @@ fn emit_function(f: &CfgFunction, out: &mut String, marks: &mut Vec<SourceMark>)
     }
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "  }},");
-    let _ = writeln!(out, "}});");
+    if f.argument_slots.is_some() {
+        let _ = writeln!(out, "}}) }}));");
+    } else {
+        let _ = writeln!(out, "}});");
+    }
     if !f.local_types.is_empty() {
         let _ = writeln!(out, "}})();");
     }

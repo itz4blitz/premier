@@ -185,7 +185,7 @@ test("check: every diagnostic compile gives, check gives too", async () => {
   const cases: Record<string, string> = {
     E104: `export default premier.durable({ name: "w" }, async (ctx) => 1);`,
     "E104 (no durable)": `export const answer = 42;`,
-    E105: handler(`const o = { v: 1 }; o.v ||= await ctx.step("a", () => 2); return o.v;`),
+    E105: handler(`const o = { v: 1 }; o[await ctx.step("a", () => "v")]++; return o.v;`),
     E106: handler(`function helper() { return 1; } return helper();`),
     E107: `export const W = premier.durable({ name: "w" }, async ({ step }) => { return await step("a", () => 1); });`,
     E301: handler(`const fmt = () => 1; for (const id of req.ids) { req.n = fmt(); await ctx.sleep("p", "1s"); } return 1;`),

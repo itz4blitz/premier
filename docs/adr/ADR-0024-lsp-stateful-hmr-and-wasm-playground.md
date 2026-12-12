@@ -1,6 +1,8 @@
 # ADR-0024: Developer Tooling - `premier lsp`, Stateful `premier dev` HMR & Browser WASM Playground
 
-> **Partial.** The editor service follows unsaved imports and offers selected quick fixes. [Vite](../../packages/vite/test/build.test.ts) tracks compiled cell dependencies. The playground uses generated examples. State-preserving hot replacement and an in-browser WASM compiler remain open. [Language server overlays](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implementation in 0.1.3.** [Vite tests](../../packages/vite/test/app.test.ts) cover helper edits, durable plan changes and restart with sleeping SQLite executions. Changed plans retain immutable bundles under `.premier/state/v3` with a default limit of eight. A host can supply `isVersionActive` for pruning. Automatic reset, Class B migration and workerd loader integration remain separate work. The [language service](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) follows unsaved dependencies.
+>
+> On [demo.premier.dev](https://demo.premier.dev/), **Local compiler** runs the [Rust compiler in WebAssembly](../../crates/premier_wasm/src/lib.rs) in a dedicated browser Worker. It checks edits, lowers the module, compares `types.lock` with the original template and encodes the example input as a `PC01` entry frame. The [packaged Worker test](../../apps/demo/test/wasm.test.ts) enforces the 1,800 KiB Brotli budget for the compiler, its Worker and the HTML shell. Monaco supplies TypeScript diagnostics and JavaScript emit separately from the Rust project oracle. Live runs execute only the deployed templates. The proposed browser SQLite sandbox, combined TypeScript oracle and browser crash simulation below remain design goals.
 
 - **Status:** Proposed (v3 - Developer Tooling Specification)
 - **Date:** 2026-12-09

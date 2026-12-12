@@ -161,6 +161,14 @@ export function validatePremierConfig(config: PremierConfig): void {
     );
   }
   const baseline = config.typeOracle?.previousLock;
+  if (config.typeOracle !== undefined && (!config.typeOracle || typeof config.typeOracle !== "object" ||
+      Array.isArray(config.typeOracle) ||
+      (config.typeOracle.mode !== undefined && !["tsrs", "tsgo-ipc"].includes(config.typeOracle.mode)) ||
+      (config.typeOracle.tsconfig !== undefined && (typeof config.typeOracle.tsconfig !== "string" || !config.typeOracle.tsconfig.trim())))) {
+    throw Object.assign(new Error("PREMIER_E_CONFIG: typeOracle requires mode tsrs or tsgo-ipc and an optional tsconfig path"), {
+      code: "PREMIER_E_CONFIG", exitCode: 2,
+    });
+  }
   if (config.assets) {
     const { directory, fallback, routes } = config.assets;
     const parts = typeof directory === "string" ? directory.replace(/^\.\//, "").split("/") : [];

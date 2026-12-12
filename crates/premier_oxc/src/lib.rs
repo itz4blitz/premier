@@ -135,6 +135,7 @@ pub fn is_context_method(name: &str) -> bool {
 /// durable operation. Without `scoping` (no semantic pass) only the name is compared.
 #[derive(Clone, Copy)]
 pub struct OpCtx<'s> {
+    pub helpers: &'s [SymbolId],
     pub name: &'s str,
     /// The parameter's symbol; `None` when the handler declares no parameter (then only an
     /// unresolved global `ctx` matches).
@@ -153,6 +154,7 @@ impl<'s> OpCtx<'s> {
     pub fn named(name: &'s str) -> Self {
         Self {
             name,
+            helpers: &[],
             sym: None,
             scoping: None,
         }
@@ -196,6 +198,19 @@ pub fn durable_call_name<'b>(call: &'b CallExpression<'_>, ctx: OpCtx<'_>) -> Op
         Expression::StaticMemberExpression(m) => {
             let name = m.property.name.as_str();
             (ctx.is_ctx_expr(&m.object) && DURABLE_CTX_OPS.contains(&name)).then_some(name)
+        }
+        Expression::Identifier(id)
+            if ctx
+                .scoping
+                .and_then(|s| symbol_of(s, id))
+                .is_some_and(|sym| ctx.helpers.contains(&sym))
+                && call
+                    .arguments
+                    .first()
+                    .and_then(Argument::as_expression)
+                    .is_some_and(|arg| ctx.is_ctx_expr(arg.get_inner_expression())) =>
+        {
+            Some("call")
         }
         Expression::Identifier(id) => ctx.is_free_op(id).then_some(id.name.as_str()),
         _ => None,
@@ -261,6 +276,27 @@ pub fn is_premier_durable_call(call: &CallExpression<'_>, scoping: Option<&Scopi
             if m.property.name == "fn" && is_durable(&m.object))
 }
 
+/// Collect declarations before visiting any body, including mutually recursive calls.
+pub fn durable_helpers(program: &Program<'_>, scoping: &Scoping) -> Vec<SymbolId> {
+    program.body.iter().filter_map(|stmt| {
+        let vd = match stmt {
+            Statement::ExportDeclaration(exp) => match &exp.declaration {
+                Declaration::VariableDeclaration(vd) => vd,
+                _ => return None,
+            },
+            Statement::VariableDeclaration(vd) => vd,
+            _ => return None,
+        };
+        let [decl] = vd.declarations.as_slice() else { return None };
+        let BindingPattern::BindingIdentifier(id) = &decl.id else { return None };
+        let Some(Expression::CallExpression(call)) = &decl.init else { return None };
+        if is_premier_durable_call(call, Some(scoping))
+            && matches!(&call.callee, Expression::StaticMemberExpression(m) if m.property.name == "fn") {
+            id.symbol_id.get()
+        } else { None }
+    }).collect()
+}
+
 /// The handler's context parameter (`ctx` when it declares none), or the span of the parameter
 /// when it is destructured and so has no name to recognise `ctx.step(...)` by.
 pub fn durable_ctx<'b>(
@@ -274,11 +310,13 @@ pub fn durable_ctx<'b>(
     });
     match params.and_then(|p| p.items.first()).map(|p| &p.pattern) {
         None => Ok(OpCtx {
+            helpers: &[],
             name: "ctx",
             sym: None,
             scoping,
         }),
         Some(BindingPattern::BindingIdentifier(id)) => Ok(OpCtx {
+            helpers: &[],
             name: id.name.as_str(),
             sym: id.symbol_id.get(),
             scoping,
@@ -683,6 +721,7 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
     };
     aliases.visit_program(&ret.program);
 
+    let helpers = durable_helpers(&ret.program, scoping);
     let mut visitor = Tier1Visitor {
         source,
         line_index: &line_index,
@@ -698,6 +737,7 @@ pub fn check_typescript_source(filename: &str, source: &str) -> CheckResult {
         reported_uncompiled_fn_spans: HashSet::new(),
         durable_functions_found: 0,
         ctx: OpCtx {
+            helpers: &helpers,
             name: "ctx",
             sym: None,
             scoping: Some(scoping),
@@ -2043,7 +2083,10 @@ impl<'a> Visit<'a> for Tier1Visitor<'a> {
             self.durable_depth += 1;
             let saved_locals = std::mem::take(&mut self.durable_local_symbols);
             let saved_ctx = match durable_ctx(call, Some(self.scoping)) {
-                Ok(ctx) => std::mem::replace(&mut self.ctx, ctx),
+                Ok(mut ctx) => {
+                    ctx.helpers = self.ctx.helpers;
+                    std::mem::replace(&mut self.ctx, ctx)
+                }
                 Err(span) => {
                     self.push_error(
                         "PREMIER_E107",

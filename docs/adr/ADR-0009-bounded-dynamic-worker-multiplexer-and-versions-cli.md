@@ -1,6 +1,6 @@
 # ADR-0009: Tiered Dynamic Worker Multiplexer, Version-Sharded Offload, ML-DSA-65 Manifests & `premier versions` CLI
 
-> **Partial.** The runtime tracks bundle references, fences draining builds and verifies signed archives before bounded Worker loading. The [versions CLI](../../packages/cli/test/versions.test.ts) inspects and manages a local SQLite inventory. Hosts supply regional archives, loaders, overflow executors and cross-cell reconciliation. The CLI checks one inventory. [Version inventory and loader](../../packages/runtime/test/versions.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implemented for SQLite inventories and host-supplied loaders.** The runtime tracks bundle references, fences draining builds and verifies signed archives before bounded Worker loading. The [versions CLI](../../packages/cli/test/versions.test.ts) manages one or more SQLite cells. Hosts supply regional archives, loaders and overflow executors. [Multi-cell retirement and reconciliation](../../packages/cli/test/version-fleet.test.ts) · [Version inventory and loader](../../packages/runtime/test/versions.test.ts)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09
@@ -52,6 +52,20 @@ Because durable functions NEVER touch `ctx.storage.sql` directly, the state-owni
    - Exceeding per-turn bridge call/byte/wall caps or crashing 3 consecutive times marks the execution `QUARANTINED` (stopping infinite retry storms).
 
 ### 2.3 Durable `0→1` / `1→0` Version-Presence Transitions & `premier versions` CLI (v3)
+
+Use the same complete cell list throughout a retirement. Each `--db` names one existing SQLite cell accessible to the operator. The CLI cannot discover omitted hosts or infer their state. A remote host can run these commands where its databases are mounted.
+
+```sh
+premier versions ls --db west.sqlite --db east.sqlite --json
+premier versions reconcile --db west.sqlite --db east.sqlite --timeout-ms 5000
+premier versions drain "$HASH" --db west.sqlite --db east.sqlite
+premier versions inspect "$HASH" --db west.sqlite --db east.sqlite --json
+premier versions prune "$HASH" --db west.sqlite --db east.sqlite
+```
+
+Listing and inspection are read-only. JSON reports include per-cell presence and sequence numbers, aggregate references, incomplete or mixed states and the latest retirement deadline. Reconciliation restores tracking against current references and queues corrected edges for cells with reporting configured. It does not dispatch the outbox. A drain fences every selected cell, including cells where that version had never run.
+
+Mutations acquire SQLite locks in canonical path order and validate all selected cells before the first commit. A missing, timed-out or paused cell aborts the change. SQLite files have independent journals. If a commit fails after another cell committed, reconcile the full set and repeat the operation. Do not use a successful local prune as proof that unlisted cells have retired.
 
 - **Crash- & 7-Day-Hibernation-Proof Version Accounting (Zero Per-Step SQLite Writes, v5):** RAM-only version counts break `draining → retired` if a Cell sleeps for 7 days and gets evicted from RAM before reporting! Instead, Premier tracks live bundle references lazily in DO RAM initialized from SQLite across **`_premier_fibers UNION _premier_compensations UNION _premier_outbox`** (plus **`UNION _premier_schedules WHERE bundle_hash IS NOT NULL`** for any version-pinned deferred/debounce/throttle rows; recurring `premier.schedule` crons always dispatch on Tier A latest!), and writes a monotonic `(cell_id, bundle_hash, present: 0 | 1, seq)` record into `_premier_outbox` **ONLY on `0 → 1` and `1 → 0` transitions** inside the same `transactionSync`!
   - Cost: **0 extra SQLite writes** during normal execution; **100% durable** across DO evictions, crashes, and multi-week hibernations!

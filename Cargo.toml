@@ -9,10 +9,12 @@ members = [
   "crates/premier_lock",
   "crates/premier_lsp",
   "crates/premier_compiler_cli",
+  "crates/premier_wasm",
+  "crates/premier_napi",
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT OR Apache-2.0"
@@ -44,3 +46,11 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 strip = "symbols"
+
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -437,19 +437,25 @@ export function coerceErrorCause(
   return go(err, depth);
 }
 
-function durable<I, O>(
+function workflow<I, O>(
   config: { name: string; jurisdiction?: "global" | "eu" | "fedramp" },
   handler: (ctx: DurableContext, input: I) => Promise<O>,
 ) {
   return Object.freeze({ $kind: "premier.durable" as const, config, handler });
 }
 
-durable.fn = function durableFn<A extends unknown[], O>(
+function durableFn<A extends unknown[], O>(
   name: string,
   handler: (ctx: DurableContext, ...args: A) => Promise<O>,
 ) {
-  return Object.freeze({ $kind: "premier.durable.fn" as const, name, handler });
-};
+  const call = (_ctx: DurableContext, ..._args: A): DurablePromise<O> => {
+    throw new PremierUncompiledFrameError(`Compile durable function "${name}" before calling it`);
+  };
+  Object.defineProperty(call, "name", { value: name });
+  return Object.freeze(Object.assign(call, { $kind: "premier.durable.fn" as const, handler }));
+}
+
+const durable = /* @__PURE__ */ Object.assign(workflow, { fn: durableFn });
 
 export type ScheduleOverlapPolicy = "skip" | "bufferOne" | "cancelOther" | "allowAll";
 export type ScheduleDstGapPolicy = "shiftForward" | "skip";

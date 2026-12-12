@@ -25,6 +25,7 @@ runs:
         rustup default stable
         echo "compiler=target/$TRIPLE/release/premier-compile$EXE" >> "$GITHUB_OUTPUT"
         echo "lsp=target/$TRIPLE/release/premier-lsp$EXE" >> "$GITHUB_OUTPUT"
+        echo "addon=target/$TRIPLE/release/premier-native.node" >> "$GITHUB_OUTPUT"
 
     # psm and stacker compile assembly through musl's GCC wrapper.
     - name: Install the C compiler for musl
@@ -47,6 +48,26 @@ runs:
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
       run: cargo build --release --locked -p premier_compiler_cli -p premier_lsp --target "$TRIPLE"
+
+    - name: Build the Node-API library for the same architecture
+      shell: bash
+      env:
+        TRIPLE: ${{ inputs.rust }}
+        ADDON: ${{ steps.toolchain.outputs.addon }}
+      run: |
+        case "$TRIPLE" in
+          *-linux-musl)
+            # Node loads a shared library. Keep musl linkage confined to the static CLIs.
+            unset TARGET_CC
+            TRIPLE="${TRIPLE%-musl}-gnu"
+            library=libpremier_napi.so ;;
+          *-windows-msvc) library=premier_napi.dll ;;
+          *-apple-darwin) library=libpremier_napi.dylib ;;
+          *) exit 1 ;;
+        esac
+        cargo build --release --locked -p premier_napi --target "$TRIPLE"
+        cp "target/$TRIPLE/release/$library" "$ADDON"
+        test -s "$ADDON"
 
     - name: Check both binaries and their C runtime linkage
       shell: bash
@@ -93,5 +114,6 @@ runs:
         path: |
           ${{ steps.toolchain.outputs.compiler }}
           ${{ steps.toolchain.outputs.lsp }}
+          ${{ steps.toolchain.outputs.addon }}
         compression-level: 1
         if-no-files-found: error

@@ -65,8 +65,9 @@ Run `npx premier check src/refund.cell.ts` from the [starter](/docs/quickstart/)
 | `PREMIER_E101` | The workflow awaited a raw promise, an unknown method or an expression the compiler cannot lower to a durable operation. Move ordinary asynchronous work into `ctx.step`. Use [durable groups](/docs/workflows/#fan-out) such as `ctx.allSettled` and `ctx.any` for concurrent work. |
 | `PREMIER_E102` | A durable operation was called inside a step, mutation or compensation callback. Move the operation into the workflow body or a separate branch. |
 | `PREMIER_E103` | The file has a syntax error. |
-| `PREMIER_E104` | A use of `premier.durable` that is not compiled: `export default`, a handler passed by reference, an alias, `premier.durable.fn`, or a config whose `name` is not a string literal written in the call. Also reported when a file has no workflow at all. |
-| `PREMIER_E105` | An `await` of an operation in a position that is not supported: after `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, or an un-awaited `return ctx.step(...)` inside `try`. Also an operation in a `ctx.all([...])` list that would be made before a later entry awaits another one. Fix: await the value into a `const` first. |
+| `PREMIER_E104` | Declare a workflow or [durable function](/docs/workflows/#durable-functions) with a top-level `const`, a literal name and an inline handler. Avoid default exports and aliases. Also reported for a file without a durable declaration. |
+| `PREMIER_E105` | Unsupported suspension behind `?.`, in `x[await k]++`, in a tagged template or an un-awaited `return ctx.step(...)` inside `try`. An operation in a `ctx.all([...])` list also cannot be held across a later await. Await the value into a `const` first. |
+| `PREMIER_E_STACK_DEPTH` | The workflow and its active durable helpers exceeded 64 frames. Use a loop for repeated work. |
 | `PREMIER_E106` | A statement that is not supported in a handler: a nested function, class or enum declaration, an unusual `for..of` target, a stray `break` or `continue`. |
 | `PREMIER_E107` | The context parameter is destructured. |
 | `PREMIER_E108` | The handler is nested too deeply to compile. |

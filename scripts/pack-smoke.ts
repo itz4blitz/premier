@@ -28,7 +28,7 @@ const tarballsOut = process.argv.includes("--tarballs") ? process.argv[process.a
 assert.ok(!process.argv.includes("--tarballs") || tarballsOut, "--tarballs needs a directory");
 
 const compilerBinary = resolveCompilerBinary();
-const lspBinary = resolveLspBinary(); // cargo build -p premier_compiler_cli -p premier_lsp
+const lspBinary = resolveLspBinary(); // cargo build -p premier_compiler_cli -p premier_lsp -p premier_napi
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "premier-pack-smoke-"));
 const posix = (p: string) => p.replaceAll("\\", "/");
 console.log(`Working in ${tmp} (left in place if a step fails)`);
@@ -36,7 +36,7 @@ console.log(`Working in ${tmp} (left in place if a step fails)`);
 // What the installed packages see: no compiler from the environment, so it can only come from the platform package.
 const env: NodeJS.ProcessEnv = { ...process.env };
 // Nor a registry credential: these installs fetch third-party packages and run workerd's install script.
-for (const name of ["PREMIER_COMPILE_BIN", "PREMIER_LSP_BIN", "CARGO_TARGET_DIR", "NODE_TEST_CONTEXT", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
+for (const name of ["PREMIER_NATIVE_BIN", "PREMIER_COMPILE_BIN", "PREMIER_LSP_BIN", "CARGO_TARGET_DIR", "NODE_TEST_CONTEXT", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
 
 function sh(cwd: string, command: string): string {
   console.log(`\n$ ${command}   (in ${path.relative(tmp, cwd) || path.basename(cwd)})`);
@@ -72,6 +72,10 @@ for (const target of PACKAGE_TARGETS) {
     for (const rel of ["LICENSE-MIT", "LICENSE-APACHE", "scripts/pack-licences.ts"]) fs.cpSync(path.join(ROOT, rel), path.join(stage, rel));
     const binDir = HOST === "win32-arm64" ? path.join(staged, "arm64") : staged;
     fs.mkdirSync(binDir, { recursive: true });
+    const lib = process.platform === "win32" ? "premier_napi.dll" : process.platform === "darwin" ? "libpremier_napi.dylib" : "libpremier_napi.so";
+    const built = path.join(path.dirname(compilerBinary), lib);
+    const addon = fs.existsSync(built) ? built : path.join(path.dirname(compilerBinary), "premier-native.node");
+    fs.copyFileSync(addon, path.join(binDir, "premier-native.node"));
     for (const [from, name] of [[compilerBinary, binaryName(process.platform)], [lspBinary, lspBinaryName(process.platform)]]) {
       fs.copyFileSync(from, path.join(binDir, name));
       fs.chmodSync(path.join(binDir, name), 0o755);
@@ -145,7 +149,8 @@ for (const [name, target] of Object.entries(${JSON.stringify(entries)})) {
   assert.ok(count > 0, name + " has no runtime exports");
   console.log(name, count, "exports");
 }
-const { resolveCompilerBinary, resolveLspBinary } = await import("@premierdev/cli");
+const { createCompilerSession, resolveCompilerBinary, resolveLspBinary } = await import("@premierdev/cli");
+assert.ok(createCompilerSession(), "packaged Node-API addon unavailable");
 console.log("compiler:", resolveCompilerBinary());
 console.log("lsp:", resolveLspBinary());
 

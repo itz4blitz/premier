@@ -28,6 +28,20 @@ struct CliEnvelope {
     diagnostics: Value,
 }
 
+fn semantic_errors(
+    oracle: &premier_analyzer::ProjectTypeOracle,
+    file: &str,
+) -> Option<(i32, Value)> {
+    match oracle.semantic_diagnostics(std::path::Path::new(file)) {
+        Ok(diagnostics) if diagnostics.is_empty() => None,
+        Ok(diagnostics) => Some((1, Value::Array(diagnostics))),
+        Err(error) => Some((
+            2,
+            json!([{"code":"PREMIER_E_TYPE_ORACLE","message":error.to_string()}]),
+        )),
+    }
+}
+
 fn emit(
     cmd: &str,
     ok: bool,
@@ -228,18 +242,29 @@ fn run() -> ExitCode {
                     );
                 }
             };
-            let cfg = if parsed_opts.strict {
-                let oracle =
-                    premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+            let cfg = if parsed_opts.strict || env::var_os("PREMIER_TSGO_PROJECT").is_some() {
+                let oracle = premier_analyzer::ProjectTypeOracle::for_compiler();
                 oracle.set_overlay(target, &source);
-                premier_ir::build_cfg_module_with_oracle(
+                let cfg = premier_ir::build_cfg_module_with_oracle(
                     target,
                     &source,
                     &oracle,
                     premier_analyzer::EffectCheckOptions {
-                        strict_unknown: true,
+                        strict_unknown: parsed_opts.strict,
                     },
-                )
+                );
+                if let Some((code, diagnostics)) = semantic_errors(&oracle, target) {
+                    return emit(
+                        cmd,
+                        false,
+                        code,
+                        start,
+                        json!({"file": target}),
+                        diagnostics,
+                        as_json,
+                    );
+                }
+                cfg
             } else {
                 build_cfg_module(target, &source)
             };
@@ -302,8 +327,7 @@ fn run() -> ExitCode {
                     );
                 }
             };
-            let oracle =
-                premier_analyzer::ProjectTypeOracle::new(premier_analyzer::OracleMode::Strict);
+            let oracle = premier_analyzer::ProjectTypeOracle::for_compiler();
             oracle.set_overlay(target, &source);
             let cfg = premier_ir::build_cfg_module_with_oracle(
                 target,
@@ -321,6 +345,17 @@ fn run() -> ExitCode {
             } else {
                 Vec::new()
             };
+            if let Some((code, diagnostics)) = semantic_errors(&oracle, target) {
+                return emit(
+                    cmd,
+                    false,
+                    code,
+                    start,
+                    json!({"file": target, "dependencies": dependencies}),
+                    diagnostics,
+                    as_json,
+                );
+            }
             if !cfg.diagnostics.is_empty() {
                 return emit(
                     cmd,
@@ -655,7 +690,13 @@ fn run() -> ExitCode {
                     }
                 }
             }
-            match generate_lockfile(&sources) {
+            let generated = if env::var_os("PREMIER_TSGO_PROJECT").is_some() {
+                let oracle = premier_analyzer::ProjectTypeOracle::for_compiler();
+                premier_lock::generate_lockfile_with_oracle(&sources, Some(&oracle))
+            } else {
+                generate_lockfile(&sources)
+            };
+            match generated {
                 Ok(generated) => {
                     if !generated.diagnostics.is_empty() {
                         return emit(

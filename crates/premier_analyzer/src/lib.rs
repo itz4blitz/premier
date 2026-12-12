@@ -107,7 +107,9 @@ pub fn analyze_typescript_with_oracle(
     let semantic_ret = SemanticBuilder::new().build(&ret.program);
     let line_index = LineIndex::new(source);
 
+    let helpers = premier_oxc::durable_helpers(&ret.program, semantic_ret.semantic.scoping());
     let mut finder = DurableBodyFinder {
+        helpers: &helpers,
         file: Some(file),
         oracle: Some(oracle),
         source,
@@ -220,6 +222,7 @@ pub fn non_storable_bindings_with_oracle(
 }
 
 struct DurableBodyFinder<'a> {
+    helpers: &'a [oxc_semantic::SymbolId],
     file: Option<&'a Path>,
     oracle: Option<&'a ProjectTypeOracle>,
     source: &'a str,
@@ -261,9 +264,10 @@ impl<'a> Visit<'a> for DurableBodyFinder<'a> {
         if is_premier_durable_call(call, Some(self.scoping)) {
             // A destructured context parameter is refused by Tier 1 (E107); without a name there
             // is nothing to tell a durable await from a raw one.
-            let Ok(ctx) = durable_ctx(call, Some(self.scoping)) else {
+            let Ok(mut ctx) = durable_ctx(call, Some(self.scoping)) else {
                 return;
             };
+            ctx.helpers = self.helpers;
             for arg in &call.arguments {
                 match arg {
                     Argument::ArrowFunctionExpression(arrow) => match &arrow.body {

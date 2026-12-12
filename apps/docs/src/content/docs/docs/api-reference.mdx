@@ -3,7 +3,7 @@ title: API Reference
 description: Exported functions, types, and CLI commands across @premierdev/* packages.
 ---
 
-Start with the part of Premier you need. The examples target the `0.1.2` packages.
+Start with the part of Premier you need. The examples target the `0.1.3` packages.
 
 - **Connect an application** with [typed client and SSR adapters](/docs/adapters/) and [session and identity policies](/docs/auth/).
 - **Add a cell service** for [webhook delivery](/docs/webhooks/), [uploads](/docs/uploads/) or [tenant search](/docs/search/). Each guide lists the bindings your host supplies.
@@ -44,7 +44,9 @@ export const reminder = premier.durable(
 | `DurableContext`, `DurableStepContext`, `DurablePromise`, `MutateDb` | Types. |
 | `PremierUncompiledFrameError` | Thrown, with code `PREMIER_E_UNCOMPILED_FRAME`, when a `ctx` operation is awaited in code that was not compiled. |
 
-For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerHandler`](/docs/deploy/#2-the-worker-and-the-cell). The compiler refuses `premier.durable.fn`.
+For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerHandler`](/docs/deploy/#2-the-worker-and-the-cell).
+
+Use [`premier.durable.fn(name, handler)`](/docs/workflows/#durable-functions) for a helper that can pause. Define it in the workflow module and pass the caller's context first. Register the workflow with the cell. Its compiler output already includes the helper table.
 
 ### `DurableContext`
 

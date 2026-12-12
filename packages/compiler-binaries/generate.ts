@@ -30,8 +30,8 @@ export function platformPackageFiles(): Record<string, string> {
     const [os, cpu] = target.split("-");
     const name = `@premierdev/compiler-${target}`;
     const cpus = os === "win32" ? ["x64", "arm64"] : [cpu];
-    const binaries = [binaryName(os), lspBinaryName(os)];
-    const description = `The Premier compiler and language server binaries for ${os} ${cpus.join(" and ")}. Installed by @premierdev/cli.`;
+    const binaries = [binaryName(os), lspBinaryName(os), "premier-native.node"];
+    const description = `The Premier compiler, language server and Node-API addon for ${os} ${cpus.join(" and ")}. Installed by @premierdev/cli.`;
     const manifest = {
       name,
       version,
@@ -41,7 +41,7 @@ export function platformPackageFiles(): Record<string, string> {
       homepage: "https://premier.dev",
       os: [os],
       cpu: cpus,
-      // No "libc": the release workflow links the Linux binaries statically against musl, so one runs on glibc and on Alpine.
+      // No "libc": the static compiler and LSP also serve systems without glibc.
       files: [...binaries, ...(os === "win32" ? binaries.map((file) => `arm64/${file}`) : []), "LICENSE-MIT", "LICENSE-APACHE"],
       // The licence texts are copied in for the pack and removed after it, as in every other package.
       scripts: { prepack: "node ../../../scripts/pack-licences.ts", postpack: "node ../../../scripts/pack-licences.ts --remove" },

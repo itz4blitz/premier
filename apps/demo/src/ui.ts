@@ -2,6 +2,7 @@
 // Full-viewport (100dvh, zero-scroll) realistic app + live Cloudflare DO X-Ray workbench for demo.premier.dev.
 
 import { CORE_DTS, TEMPLATES } from "./generated/playground.ts";
+import { COMPILER_PANEL } from "./compiler-panel.ts";
 
 const PREMIER_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="30 11 68 106" fill="none" role="img" aria-label="Premier">
   <defs>
@@ -818,6 +819,29 @@ export function renderDemoHtml(): string {
       overflow: auto;
     }
 
+    .compiler-panel {
+      display: grid;
+      grid-template-rows: auto auto minmax(0, 1fr);
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .compiler-panel .frame-strip { flex-wrap: wrap; }
+    .compiler-panel select {
+      font: inherit;
+      color: var(--text);
+      background: var(--bg-bar);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 3px;
+    }
+    .compiler-note {
+      margin: 8px 14px 0;
+      color: var(--text-2);
+      font-size: 12px;
+    }
+    .compiler-error { color: #fda4af; }
+    .compiler-magic { color: #c4b5fd; font-weight: 700; }
+
     .frame-grid {
       display: grid;
       grid-template-rows: auto minmax(0, 1fr) auto;
@@ -1070,7 +1094,7 @@ export function renderDemoHtml(): string {
           <div class="subbar">
             <span id="codeTitle">src/approval.cell.ts — compiled to switch($f.$pc)</span>
             <span class="subbar-right">
-              <span class="dirty" id="dirtyBadge" hidden title="Edits stay in this browser. Runs still execute the deployed, compiled template until the in-browser compiler lands.">● modified · runs use the deployed template</span>
+              <span class="dirty" id="dirtyBadge" hidden title="Edits compile in this browser. Live runs use the deployed template.">● modified · runs use the deployed template</span>
               <button class="status-btn" id="btnReset" type="button" hidden>Reset</button>
               <span id="execIdLabel" style="color:var(--text-3);">connecting to DO…</span>
             </span>
@@ -1085,6 +1109,7 @@ export function renderDemoHtml(): string {
         <div class="sql-pane">
           <div class="tabs" id="sqlTabs">
             <button class="tab active" data-tab="frame" type="button">Checkpoint Frame</button>
+            <button class="tab" data-tab="compiler" type="button">Local compiler</button>
             <button class="tab" data-tab="steps" type="button">_premier_steps <span class="tab-cnt" id="cntSteps">0</span></button>
             <button class="tab" data-tab="compensations" type="button">_premier_compensations <span class="tab-cnt" id="cntComps">0</span></button>
             <button class="tab" data-tab="fibers" type="button">_premier_fibers <span class="tab-cnt" id="cntFibers">0</span></button>
@@ -1093,6 +1118,23 @@ export function renderDemoHtml(): string {
             <button class="tab" data-tab="api" type="button">API</button>
           </div>
           <div class="sql-body" id="sqlBody"></div>
+          <div class="compiler-panel" id="compilerPanel" hidden>
+            <div class="frame-strip">
+              <select id="compilerView" aria-label="Compiler output" disabled>
+                <option value="ir">Checkpoint IR</option>
+                <option value="ts">Lowered TypeScript</option>
+                <option value="js">JavaScript</option>
+                <option value="map">Source map</option>
+                <option value="diff">types.lock changes</option>
+                <option value="lock">types.lock</option>
+                <option value="frames">PC01 entry frames</option>
+              </select>
+              <span id="compilerStatus" role="status"></span>
+              <button type="button" class="status-btn" id="compilerRetry" hidden>Retry</button>
+            </div>
+            <p class="compiler-note">WebAssembly compiles your edits locally. Live runs always use the deployed template.</p>
+            <pre class="json-pre" id="compilerOutput" tabindex="0"></pre>
+          </div>
         </div>
       </section>
     </main>
@@ -1686,6 +1728,8 @@ export function renderDemoHtml(): string {
       return loadStored("pm_edit_" + mode) ?? TEMPLATES[mode];
     }
 
+    ${COMPILER_PANEL}
+
     // Which checkpoint each line belongs to, found by label so markers follow the code while it is edited.
     function analyze(text) {
       const out = text.split("\\n").map((t) => ({ t }));
@@ -1731,6 +1775,7 @@ export function renderDemoHtml(): string {
       const text = sourceOf(state.mode);
       const lines = analyze(text);
       const dirty = text !== TEMPLATES[state.mode];
+      if (dirty || compiler.key !== null) requestCompilation();
       $("codeTitle").textContent = "src/" + FILES[state.mode] + " — compiled to switch($f.$pc)";
       $("dirtyBadge").hidden = !dirty;
       $("btnReset").hidden = !dirty;
@@ -1742,7 +1787,7 @@ export function renderDemoHtml(): string {
         const tagCss = [];
         let parkedLine = 0;
         lines.forEach((line, i) => {
-          const st = lineState(line, snap, ins, steps, comps);
+          const st = dirty ? null : lineState(line, snap, ins, steps, comps);
           if (!st) return;
           if (st.cls === "parked") parkedLine = i + 1;
           const end = model.getLineMaxColumn(i + 1);
@@ -1764,7 +1809,7 @@ export function renderDemoHtml(): string {
         // Open each run at the workflow (not its input types), then follow it to wherever it parks.
         const run = state.mode + ":" + (snap?.executionId || "");
         const key = run + ":" + parkedLine;
-        if (key !== state.revealKey) {
+        if (!dirty && key !== state.revealKey) {
           if (parkedLine) state.editor.revealLineInCenter(parkedLine);
           else if (!state.revealKey.startsWith(run + ":")) state.editor.revealLineNearTop(lines.findIndex((l) => l.t.startsWith("export const")) + 1);
         }
@@ -1773,7 +1818,7 @@ export function renderDemoHtml(): string {
       }
 
       $("codeView").innerHTML = lines.map((line, i) => {
-        const st = lineState(line, snap, ins, steps, comps);
+        const st = dirty ? null : lineState(line, snap, ins, steps, comps);
         const glyph = st ? { done: "✓", parked: "▶", unwound: "↩" }[st.cls] : "";
         return '<div class="code-line' + (st ? ' st-' + st.cls : '') + '">' +
           '<span class="gutter">' + glyph + '</span>' +
@@ -1790,7 +1835,7 @@ export function renderDemoHtml(): string {
         module: tsx.ModuleKind.ESNext,
         moduleResolution: tsx.ModuleResolutionKind.NodeJs,
         strict: true,
-        noEmit: true,
+        noEmit: false,
         allowNonTsExtensions: true,
       });
       tsx.typescriptDefaults.setInlayHintsOptions({
@@ -1828,7 +1873,10 @@ export function renderDemoHtml(): string {
         model.onDidChangeContent(() => {
           const v = model.getValue();
           store("pm_edit_" + mode, v === TEMPLATES[mode] ? null : v);
-          if (mode === state.mode) renderCode();
+          if (mode === state.mode) {
+            if (v !== TEMPLATES[mode] && state.activeTab !== "compiler") setTab("compiler");
+            renderCode();
+          }
         });
         state.models[mode] = model;
       }
@@ -1925,6 +1973,12 @@ export function renderDemoHtml(): string {
       $("cntComps").textContent = String(tables?.compensations?.length ?? 0);
       $("cntFibers").textContent = String(tables?.fibers?.length ?? 0);
       $("cntTimers").textContent = String(tables?.timers?.length ?? 0);
+      $("compilerPanel").hidden = state.activeTab !== "compiler";
+      $("sqlBody").hidden = state.activeTab === "compiler";
+      if (state.activeTab === "compiler") {
+        requestCompilation();
+        return;
+      }
 
       if (state.activeTab === "log") {
         if (!state.logs.length) {

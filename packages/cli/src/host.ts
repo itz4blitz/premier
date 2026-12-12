@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once, type EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
 import type { stageBuild } from "./build-output.ts";
@@ -50,10 +51,15 @@ export async function bundleHost(
   fs.mkdirSync(path.join(cwd, ".premier", "generated"), { recursive: true });
   const esbuild = createRequire(import.meta.url)(resolveTool(cwd, "esbuild")) as typeof import("esbuild");
   const entry = JSON.stringify(path.resolve(cwd, config.entrypoint ?? "worker.ts").replaceAll("\\", "/"));
+  const fence = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "host-fence.ts" : "host-fence.js", import.meta.url));
+  const classes = [...new Set(compiledCells.map(cell => cell.className))].map((name, i) =>
+    "const c" + i + " = fenceCell(cells." + name + "); export { c" + i + " as " + name + " };");
   const bundle = await esbuild.build({
     stdin: {
       resolveDir: cwd, sourcefile: "premier-origin.js",
-      contents: `import app from ${entry};
+      contents: `import app, * as cells from ${entry};
+        import { fenceCell } from ${JSON.stringify(fence.replaceAll("\\", "/"))};
+        ${classes.join("\n")}
         export * from ${entry};
         export default { ...app, fetch(request, env, ctx) {
           const headers = new Headers(request.headers);
@@ -110,6 +116,8 @@ export interface HostOptions {
   clusterAddr?: string;
   clusterAdvertise?: string;
   s3Endpoint?: string;
+  /** For a local object-store emulator only. Never enabled by the CLI. */
+  allowLoopbackHttp?: boolean;
   binary?: string;
 }
 
@@ -125,10 +133,14 @@ function clusterOptions(opts: HostOptions) {
   };
   if (!clusterKeyFile || !clusterBucket || !/^(s3|gs):\/\/[a-z0-9.-]+(?:\/[\w./-]+)?$/.test(clusterBucket)
     || !privateAddress(clusterAddr) || !privateAddress(clusterAdvertise)) throw new Error("Cluster needs a bucket, a private key file and private IPv4:port addresses for both peer options");
-  if (s3Endpoint !== undefined && (!clusterBucket.startsWith("s3://") || !s3Endpoint.startsWith("https://") || new URL(s3Endpoint).origin!==s3Endpoint))
+  // Only a fully loopback cluster may use a local S3 emulator without TLS.
+  const loopback = opts.allowLoopbackHttp && clusterAddr!.startsWith("127.") && clusterAdvertise!.startsWith("127.") &&
+    /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(s3Endpoint ?? "");
+  if (s3Endpoint !== undefined && (!clusterBucket.startsWith("s3://") || (!loopback && !s3Endpoint.startsWith("https://")) || new URL(s3Endpoint).origin!==s3Endpoint))
     throw new Error("--s3-endpoint requires an S3 bucket and a bare HTTPS origin");
   const file=path.resolve(opts.cwd,clusterKeyFile);
-  if (!fs.statSync(file).isFile()) throw new Error("Expected a cluster key file");
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size < 32) throw new Error("Expected a cluster key file with at least 32 bytes");
   return {file, bucket:clusterBucket, addr:clusterAddr!, advertise:clusterAdvertise!, endpoint:s3Endpoint};
 }
 
@@ -154,6 +166,23 @@ export function hostEnvironment(cluster: ReturnType<typeof clusterOptions>, sour
   return env;
 }
 
+const members = new WeakMap<object, { cluster: string; dataDir: string }>();
+
+/** Drain a managed process only after its replacement has joined the same cluster.
+ * workerd owns peer selection and the per-object CAS. A peer may already own some cells. */
+export async function handoffHost(current: Awaited<ReturnType<typeof startHost>>, replacement: Awaited<ReturnType<typeof startHost>>) {
+  const source = members.get(current);
+  const target = members.get(replacement);
+  if (!source || !target || target.cluster !== source.cluster || target.dataDir === source.dataDir) {
+    throw new Error("Handoff requires a separate member of the same workerd cluster");
+  }
+  if (!await current.ready() || !await replacement.ready()) throw new Error("Both workerd hosts must be ready to hand off");
+  await current.close();
+  const { code, signal } = await current.closed;
+  if (code || (signal && signal !== "SIGTERM")) throw new Error("workerd failed during handoff");
+  if (!await replacement.ready()) throw new Error("Replacement workerd host left during handoff");
+}
+
 export async function startHost(opts: HostOptions) {
   const cluster=clusterOptions(opts);
   const port=opts.port ?? 8787;
@@ -172,6 +201,14 @@ export async function startHost(opts: HostOptions) {
   const env=hostEnvironment(cluster);
   const args=["serve","--experimental","--socket-addr","http=127.0.0.1:"+port,"--control-fd=1","--data-dir",dataDir];
   if (cluster) {
+    // Probe features instead of hard-coding a release number. The probe gets no credentials.
+    const help = spawnSync(binary, ["serve", "--help"], {
+      cwd: opts.cwd, env: hostEnvironment(undefined), windowsHide: true, encoding: "utf8", timeout: 5000,
+    });
+    const text = help.stdout + help.stderr;
+    if (help.status !== 0 || !["--cluster-addr", "--cluster-advertise", "--control-fd"].every(flag => text.includes(flag))) {
+      throw new Error("Cluster mode requires a workerd binary with --cluster-addr, --cluster-advertise and --control-fd. Check workerd serve --help or set --workerd to a compatible binary.");
+    }
     args.push("--cluster-addr",cluster.addr,"--cluster-advertise",cluster.advertise);
   }
   // Runtime secrets are never included in the built artifact or in process arguments.
@@ -181,14 +218,22 @@ export async function startHost(opts: HostOptions) {
     const file=path.join(temp,"wrangler.json");
     fs.copyFileSync(path.resolve(dir,config.main),path.join(temp,"worker.mjs"));
     if (digest(fs.readFileSync(path.join(temp,"worker.mjs")))!==hash) throw new Error("Bundle digest mismatch");
-    fs.writeFileSync(file,JSON.stringify({...config,main:"./worker.mjs",vars:{...config.vars,...opts.bindings}}),{mode:0o600});
+    const vars = { ...config.vars, ...opts.bindings };
+    if ("PREMIER_HOST_INSTANCE" in vars) throw new Error("PREMIER_HOST_INSTANCE is reserved by premier serve");
+    if (cluster) vars.PREMIER_HOST_INSTANCE = randomUUID();
+    fs.writeFileSync(file,JSON.stringify({...config,main:"./worker.mjs",vars}),{mode:0o600});
     const child=spawn(binary,[...args,file],{stdio:["ignore","pipe","pipe"],env,cwd:opts.cwd,windowsHide:true});
     const closed=once(child,"close").then(([code,signal]): {code:number|null; signal:NodeJS.Signals|null} => ({code,signal}));
     void closed.catch(()=>{});
     // A startup diagnostic may include the original config with runtime secrets.
     child.stderr.resume();
+    let stopping = false;
     const close=async()=>{
-      if (child.exitCode===null && !child.signalCode) child.kill("SIGTERM");
+      // A second SIGTERM skips workerd's drain and can interrupt the peer handoff.
+      if (!stopping && child.exitCode===null && !child.signalCode) {
+        stopping = true;
+        child.kill("SIGTERM");
+      }
       await closed.catch(()=>{});
     };
     try {
@@ -206,7 +251,24 @@ export async function startHost(opts: HostOptions) {
           } catch { /* only control protocol events indicate readiness */ }
         });
       });
-      return { origin, close, closed };
+      async function ready() {
+        if (stopping || child.exitCode !== null || child.signalCode) return false;
+        if (!cluster) return true;
+        try {
+          const res = await fetch("http://" + cluster.addr + "/ready", {
+            signal: AbortSignal.timeout(3000), redirect: "error",
+          });
+          await res.body?.cancel();
+          return res.ok;
+        } catch { return false; }
+      }
+      if (!await ready()) throw new Error("workerd failed cluster readiness. Check GET /ready on the private cluster address and verify bucket access.");
+      const host = Object.freeze({ origin, close, closed, ready });
+      if (cluster) members.set(host, {
+        cluster: digest(JSON.stringify([config.name, cluster.bucket, cluster.endpoint, digest(fs.readFileSync(cluster.file))])),
+        dataDir: fs.realpathSync.native(dataDir),
+      });
+      return host;
     } catch(e) {
       await close();
       throw e;

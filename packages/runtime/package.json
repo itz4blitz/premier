@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/runtime",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Runs compiled Premier workflows on Cloudflare Durable Objects with SQLite storage.",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -26,6 +26,7 @@
     "./dr": "./src/dr.ts",
     "./security": "./src/security.ts",
     "./uploads": "./src/uploads.ts",
+    "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
     "./search": "./src/search.ts",
     "./auth": "./src/auth.ts",
@@ -94,6 +95,10 @@
       "./uploads": {
         "types": "./dist/uploads.d.ts",
         "default": "./dist/uploads.js"
+      },
+      "./uploads/r2": {
+        "types": "./dist/uploads-r2.d.ts",
+        "default": "./dist/uploads-r2.js"
       },
       "./webhooks": {
         "types": "./dist/webhooks.d.ts",

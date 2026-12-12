@@ -2,6 +2,16 @@
 
 The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage and upgrade requirements for schema 16. The [ADR index](adr/README.md) separates current capabilities from proposed contracts.
 
+## Framework review for 0.1.3
+
+This revision keeps schema 16. A nested workflow stores its callers in the same checkpoint graph as its active locals. A parked stack needs the original compatible plan, including the module's helper table. Retain that build through a rollout. Test [nested returns and exceptions](../tests/e2e/runtime/durable-functions.test.ts) and [child cleanup](../tests/e2e/runtime/branch-cleanup.test.ts) before changing its helpers.
+
+The [native session](../packages/cli/test/native-session.test.ts) shares compiler work within a build. [Vite](../packages/vite/README.md) uses the session for multi-target builds and retains development versions. The optional [TypeScript checker](../tests/e2e/semantic/tsgo.test.ts) resolves package exports. The [browser compiler](../apps/demo/test/wasm.test.ts) runs locally on edited text. Only deployed templates can execute on the demo service.
+
+The [cluster host](../packages/cli/HOSTING.md) uses workerd ownership and fences stale writers. The [recovery coordinator](../packages/runtime/test/dr-recovery.test.ts) records provider receipts and retries unfinished work. The [fleet CLI](../packages/cli/test/version-fleet.test.ts) needs every relevant database path. Rehearse these operations against the target deployment before relying on a recovery deadline.
+
+Run `pnpm test:fuzz:extended` for the [stratified workload](../scripts/fuzz-differential.ts) and [negative cases](../scripts/fuzz-negative.ts). Use the [ADR index](adr/README.md) for the scope of each result.
+
 ## Framework review for 0.1.2
 
 Keep durable decisions in the cell, stream bytes through the Worker, and give external effects stable identities. Preserve this separation in every adapter. These tests exercise the interfaces that cross those boundaries.

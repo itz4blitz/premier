@@ -27,6 +27,12 @@ const BUFFERED_DUE = `SELECT s.active_run_id FROM _premier_schedules s
     AND (e.execution_id IS NULL OR e.status IN ('COMPLETED', 'FAILED', 'CANCELLED'))`;
 
 const LEASE_KIND = { ACTIVE: 0, WAITER: 1, GCRA: 2 } as const;
+const SCHEDULE_DEADLINE = "SELECT MIN(next_fire_ms) FROM _premier_schedules WHERE state = 1 AND next_fire_ms IS NOT NULL";
+const LEASE_DEADLINE = "SELECT MIN(expires_at_ms) FROM _premier_leases WHERE kind IN (0, 1)";
+/** Shared alarm snapshot. The caller binds the current clock for buffered fires. */
+export const FLOW_DEADLINES_SQL = `
+  CASE WHEN EXISTS (${BUFFERED_DUE}) THEN ? ELSE (${SCHEDULE_DEADLINE}) END AS scheduled,
+  (${LEASE_DEADLINE}) AS lease`;
 const GCRA_LEASE_ID = "__gcra__";
 const FQ_POOL_LEASE_ID = "__fq_pool__";
 const DEFAULT_INBOX_TTL_MS = 24 * 60 * 60 * 1000;
@@ -715,9 +721,9 @@ export class ScheduleEngine {
   }
 
   nextDueMs(): number | null {
-    if (this.#host.storage.get(`${BUFFERED_DUE} LIMIT 1`)) return this.#host.clock.now();
     const row = this.#host.storage.get(
-      `SELECT MIN(next_fire_ms) AS t FROM _premier_schedules WHERE state = 1 AND next_fire_ms IS NOT NULL`,
+      `SELECT CASE WHEN EXISTS (${BUFFERED_DUE}) THEN ? ELSE (${SCHEDULE_DEADLINE}) END AS t`,
+      [this.#host.clock.now()],
     );
     return row?.t != null ? Number(row.t) : null;
   }
@@ -1385,10 +1391,13 @@ export class LimiterEngine {
   }
 
   nextDueMs(): number | null {
-    const row = this.#host.storage.get(
-      `SELECT MIN(expires_at_ms) AS t FROM _premier_leases WHERE kind IN (0, 1)`,
-    );
-    let min = row?.t != null ? Number(row.t) : null;
+    const row = this.#host.storage.get(`SELECT (${LEASE_DEADLINE}) AS t`);
+    const soft = this.nextSoftFlushMs();
+    return row?.t == null ? soft : soft === null ? Number(row.t) : Math.min(Number(row.t), soft);
+  }
+
+  nextSoftFlushMs(): number | null {
+    let min: number | null = null;
     for (const entry of this.#softRates.values()) {
       if (entry.dirty) {
         const flushAt = entry.lastFlushedMs + SOFT_FLUSH_INTERVAL_MS;

@@ -13,7 +13,7 @@ assert.ok(directory && target, "Usage: node scripts/verify-platform-install.ts <
 assert.equal(process.platform + "-" + process.arch, target, "Run on the requested platform with a native Node binary");
 const root = mkdtempSync(path.join(os.tmpdir(), "premier-platform-"));
 const env = { ...process.env, npm_config_cache: path.join(root, "cache") } as NodeJS.ProcessEnv;
-for (const name of ["PREMIER_COMPILE_BIN", "PREMIER_LSP_BIN", "CARGO_TARGET_DIR", "NODE_PATH", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
+for (const name of ["PREMIER_NATIVE_BIN", "PREMIER_COMPILE_BIN", "PREMIER_LSP_BIN", "CARGO_TARGET_DIR", "NODE_PATH", "NPM_TOKEN", "NODE_AUTH_TOKEN"]) delete env[name];
 const modules = path.join(root, "node_modules");
 const app = path.join(root, "orders");
 const js = ["create-premier", "cli", "core", "cde", "runtime", "testing", "ai", "client"];
@@ -50,6 +50,21 @@ try {
   const reply = run(cli, ["lsp"], root, `Content-Length: ${Buffer.byteLength(init)}\r\n\r\n${init}`);
   assert.match(reply, /"name":"premier-lsp"/);
   run(path.join(modules, "create-premier/dist/bin.js"), ["orders"]);
+  writeFileSync(path.join(root, "compile.mjs"), `
+    import assert from "node:assert/strict";
+    import { readFileSync } from "node:fs";
+    import { createCompilerSession } from "@premierdev/cli";
+    const session = createCompilerSession();
+    assert.ok(session, "could not load the packaged Node-API addon");
+    const file = "orders/src/refund.cell.ts";
+    const source = readFileSync(file);
+    const result = session.compileSource(source, file, {sourceMap:true});
+    assert.ok(result.code.length > 0 && result.metadata.functions.length > 0);
+    assert.equal(JSON.parse(result.sourceMap).version, 3);
+    assert.equal(session.compileSource(source, file).code, result.code);
+    assert.equal(session.stats().hits, 1);
+  `);
+  run("compile.mjs", []);
   run(cli, ["check", "src/refund.cell.ts"], app);
   run(cli, ["build"], app);
   const tests = run("--test", ["test/refund.test.ts"], app);

@@ -5,6 +5,8 @@
 // Pure Web APIs only (runs identically on Cloudflare Workers / workerd and Node 24+).
 
 import type { DoStorageAdapter } from "./schema.ts";
+import { beginPurge, count, incomplete, purgeInventory, PURGE_DDL } from "./dr-purge.ts";
+export { RestoreCoordinator, type RestoreProvider, type RestoreReview, type RecoveryOptions } from "./dr-recovery.ts";
 import { importSigningPublicKey, sha256Hex } from "./crypto.ts";
 import { canonicalizeJcs, type ReplayRecord } from "./replay.ts";
 import { normalizeJurisdiction, type CheckpointBlobStore, type Jurisdiction } from "./spillover.ts";
@@ -380,6 +382,8 @@ export interface ShredCellTarget {
   readonly cellIdHex: string;
   enterShredFence(): Promise<unknown> | unknown;
   purgeAllData(): Promise<number> | number;
+  /** Optional independent postcondition. A non-zero count prevents certification. */
+  countRemainingRows?(): Promise<number> | number;
 }
 
 export interface Tier2SearchPurgeTarget {
@@ -484,6 +488,7 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
   constructor(storage: DoStorageAdapter) {
     this.#storage = storage;
     this.#storage.exec(TKR_DDL);
+    this.#storage.exec(PURGE_DDL);
   }
 
   /** Register an isolate key cache so rotations, retirements, and shreds broadcast `EVICT_TENANT_KEYS`. */
@@ -1025,6 +1030,14 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
       );
     }
 
+    const tenantIdSha256 = await sha256Hex(TE.encode(tenantId));
+    const existing = this.getErasureCertificate(tenantIdSha256);
+    if (existing) return existing;
+    const providedCells = [...(opts.cells ?? [])];
+    const keys = [...(opts.r2KeysToDelete ?? [])];
+    const { blobStore, tier2 } = opts;
+    if (keys.length && !blobStore) incomplete("Object purge requires a blob store");
+    const inventory = await purgeInventory(providedCells, keys, !!tier2);
     const t = this.#storage.get(
       `SELECT state, jurisdiction, key_fingerprint_sha256 FROM _premier_tkr_tenants WHERE tenant_id = ?`,
       [tenantId],
@@ -1048,7 +1061,12 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
             ),
           );
 
-    this.#storage.transactionSync(() => {
+    const progress = this.#storage.transactionSync(() => {
+      if (this.#storage.get("SELECT state FROM _premier_tkr_tenants WHERE tenant_id=?", [tenantId])?.state !== t.state ||
+          t.state === "SHREDDED" || JSON.stringify(saltRows) !== JSON.stringify(this.#storage.all(
+            "SELECT version, salt_b64u FROM _premier_tkr_key_versions WHERE tenant_id = ? ORDER BY version ASC", [tenantId],
+          ))) incomplete("Tenant or key inventory changed during purge preparation");
+      const progress = beginPurge(this.#storage, tenantId, inventory);
       this.#storage.run(
         `UPDATE _premier_tkr_tenants SET state = 'SHREDDING', erased_at_ms = COALESCE(erased_at_ms, ?), key_fingerprint_sha256 = ?, updated_at_ms = ?
          WHERE tenant_id = ?`,
@@ -1062,19 +1080,17 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
         `UPDATE _premier_tkr_subject_salts SET state = 'SHREDDED', salt_b64u = '', shredded_at_ms = COALESCE(shredded_at_ms, ?) WHERE tenant_id = ?`,
         [nowMs, tenantId],
       );
+      return progress;
     });
     this.#broadcastEvict(tenantId);
-    if (opts.tier2?.markTenantShredding) {
-      await opts.tier2.markTenantShredding(tenantId);
-    }
-    const cryptoShredDurationMs = Math.max(0, Math.round(performance.now() - shredStartMs));
+    const cryptoShredDurationMs = progress.duration(Math.max(0, Math.round(performance.now() - shredStartMs)));
+    await tier2?.markTenantShredding?.(tenantId);
 
     // 3. Step (b): Fence Cells (halt alarms & outbox -> 1->0 version drops -> purge SQLite) + delete R2 objects (bypassing gc_after)
     const attestedCells = this.#storage.all(
       `SELECT cell_id FROM _premier_tkr_cell_attestations WHERE tenant_id = ?`,
       [tenantId],
     );
-    const providedCells = opts.cells ?? [];
     if (attestedCells.length > 0) {
       const providedIds = new Set(providedCells.map((c) => c.cellId));
       const missingCells = attestedCells.map((r) => String(r.cell_id)).filter((id) => !providedIds.has(id));
@@ -1089,27 +1105,48 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     }
     let cellsPurged = 0;
     let rowsPurged = 0;
-    for (const cell of providedCells) {
-      await cell.enterShredFence();
-      rowsPurged += Number(await cell.purgeAllData());
+    for (const [i, cell] of providedCells.entries()) {
+      progress.fence();
+      // A completed cell already holds its SHREDDED tombstone. Reentering its
+      // fence would move it backwards to SHREDDING during a storage-only retry.
+      if (!progress.target(inventory[i]).done) await cell.enterShredFence();
+    }
+    for (const [i, cell] of providedCells.entries()) {
+      progress.fence();
+      const key = inventory[i];
+      const receipt = progress.target(key);
+      if (!receipt.done) progress.record(key, await cell.purgeAllData());
+      if (cell.countRemainingRows && count(await cell.countRemainingRows()) !== 0) {
+        progress.record(key, 0, false);
+        incomplete("Cell still contains tenant rows");
+      }
+      rowsPurged = count(rowsPurged + receipt.count);
       cellsPurged++;
     }
     let r2ObjectsDeleted = 0;
-    if (opts.blobStore && opts.r2KeysToDelete && opts.r2KeysToDelete.length > 0) {
-      for (const key of opts.r2KeysToDelete) {
-        await opts.blobStore.delete(key);
-        r2ObjectsDeleted++;
+    for (const [i, key] of keys.entries()) {
+      progress.fence();
+      const id = inventory[providedCells.length + i];
+      if (!progress.target(id).done) await blobStore!.delete(key);
+      if (await blobStore!.get(key) !== null) {
+        progress.record(id, 0, false);
+        incomplete("A deleted object is still readable");
       }
+      if (!progress.target(id).done) progress.record(id, 1);
+      r2ObjectsDeleted++;
     }
 
     // 4. Step (c): Fenced Tier-2 search purge retried until verified count == 0!
     let tier2VectorsDeleted = 0;
-    if (opts.tier2) {
+    if (tier2) {
       const maxRetries = Math.max(1, Math.min(20, Math.floor(opts.maxTier2Retries ?? 5)));
       let remaining = -1;
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        tier2VectorsDeleted += Number(await opts.tier2.deleteNamespace(tenantId));
-        remaining = Number(await opts.tier2.countNamespace(tenantId));
+        progress.fence();
+        if (!progress.target("search").done) progress.record("search", await tier2.deleteNamespace(tenantId), false);
+        remaining = count(await tier2.countNamespace(tenantId));
+        progress.record("search", 0, remaining === 0);
+        tier2VectorsDeleted = progress.target("search").count;
         if (remaining === 0) break;
       }
       if (remaining !== 0) {
@@ -1139,10 +1176,8 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     if (residualSalts !== 0) {
       throw drErr("PREMIER_E_SHRED_INCOMPLETE", `Residual key material (${residualSalts}) detected; refusing certificate`);
     }
-    this.#storage.run(`DELETE FROM _premier_tkr_cell_attestations WHERE tenant_id = ?`, [tenantId]);
 
     // 5. Step (d): Mark SHREDDED & emit ML-DSA-65 signed RFC 8785 JCS Erasure Certificate (ZERO PII!)
-    const tenantIdSha256 = await sha256Hex(TE.encode(tenantId));
     const payload: ErasureCertificatePayload = {
       schemaVersion: "premier.erasure.v1",
       tenantIdSha256,
@@ -1172,6 +1207,8 @@ export class TenantKeyRegistry implements TenantKeyRegistryClient {
     };
 
     this.#storage.transactionSync(() => {
+      progress.finish();
+      this.#storage.run("DELETE FROM _premier_tkr_cell_attestations WHERE tenant_id = ?", [tenantId]);
       this.#storage.run(
         `UPDATE _premier_tkr_tenants SET state = 'SHREDDED', updated_at_ms = ? WHERE tenant_id = ?`,
         [nowMs, tenantId],

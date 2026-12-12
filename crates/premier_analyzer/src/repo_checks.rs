@@ -26,6 +26,8 @@ use sqlparser::ast::{
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser as SqlParser;
 
+mod search;
+
 const MAX_BOUND_PARAMS: usize = 100;
 const MAX_SQL_BYTES: usize = 102_400;
 const MAX_COLUMNS_PER_TABLE: usize = 100;
@@ -35,6 +37,7 @@ const MAX_COLUMNS_PER_TABLE: usize = 100;
 pub struct SchemaCatalog {
     pub tables: HashMap<String, HashSet<String>>,
     pub views: HashMap<String, HashSet<String>>,
+    search_tables: HashMap<String, search::Table>,
 }
 
 /// Drizzle `sqliteTable("phys_table", { jsKey: text("phys_col") })` registry.
@@ -644,6 +647,7 @@ pub fn run_repo_checks(
         collect_allowed_repo_def_call_spans(program, scoping, &aliases);
     let repo_var_syms = collect_repo_var_syms(file, program, scoping, &aliases, &file_repo_exports);
     let durable_ctx_syms = collect_durable_ctx_syms(program);
+    search::check(program, scoping, &catalog, source, line_index, diagnostics);
     let has_any_repo_context =
         !catalog.tables.is_empty() || !repo_var_syms.is_empty() || !file_repo_exports.is_empty();
     check_forbidden_repo_imports(
@@ -2265,6 +2269,9 @@ fn apply_migration_ddl(
                         Some("Split wide tables or store secondary attributes in a JSON column"),
                     );
                 }
+                catalog
+                    .search_tables
+                    .insert(tbl.clone(), search::Table::from_ddl(&ct));
                 catalog.tables.insert(tbl, cols);
             }
             SqlStatement::AlterTable(at) => {
@@ -2272,6 +2279,9 @@ fn apply_migration_ddl(
                 for op in at.operations {
                     match op {
                         AlterTableOperation::AddColumn { column_def, .. } => {
+                            if let Some(table) = catalog.search_tables.get_mut(&tbl) {
+                                table.add(&column_def);
+                            }
                             let entry = catalog.tables.entry(tbl.clone()).or_default();
                             entry.insert(column_def.name.value.to_ascii_lowercase());
                             if entry.len() > MAX_COLUMNS_PER_TABLE
@@ -2296,6 +2306,9 @@ fn apply_migration_ddl(
                             if let Some(cols) = catalog.tables.get_mut(&tbl) {
                                 for c in column_names {
                                     cols.remove(&c.value.to_ascii_lowercase());
+                                    if let Some(table) = catalog.search_tables.get_mut(&tbl) {
+                                        table.remove(&c.value);
+                                    }
                                 }
                             }
                         }
@@ -2306,6 +2319,9 @@ fn apply_migration_ddl(
                             if let Some(cols) = catalog.tables.get_mut(&tbl) {
                                 cols.remove(&old_column_name.value.to_ascii_lowercase());
                                 cols.insert(new_column_name.value.to_ascii_lowercase());
+                                if let Some(table) = catalog.search_tables.get_mut(&tbl) {
+                                    table.rename(&old_column_name.value, &new_column_name.value);
+                                }
                             }
                         }
                         AlterTableOperation::RenameTable { table_name } => {
@@ -2331,6 +2347,9 @@ fn apply_migration_ddl(
                                 continue;
                             }
                             let new_tbl = object_name_last(new_name_obj);
+                            if let Some(table) = catalog.search_tables.remove(&tbl) {
+                                catalog.search_tables.insert(new_tbl.clone(), table);
+                            }
                             if let Some(cols) = catalog.tables.remove(&tbl) {
                                 catalog.tables.insert(new_tbl, cols);
                             }
@@ -2347,6 +2366,7 @@ fn apply_migration_ddl(
                     match object_type {
                         ObjectType::Table => {
                             catalog.tables.remove(&name);
+                            catalog.search_tables.remove(&name);
                         }
                         ObjectType::View => {
                             catalog.views.remove(&name);
@@ -2615,7 +2635,9 @@ fn check_forbidden_repo_imports(
                 }
                 if is_premier_package_specifier(spec) {
                     // Round-14/17 P0-1/P1-2: Reject non-canonical Premier imports (`@premierdev/core/dist/index.js`, spoofed `packages/core/src/index.ts`, etc.)!
-                    if !is_genuine_premier_specifier(spec, Some(file)) {
+                    if spec != "@premierdev/runtime/search"
+                        && !is_genuine_premier_specifier(spec, Some(file))
+                    {
                         push_diag(
                             diagnostics,
                             source,
@@ -8310,6 +8332,20 @@ fn check_sql_reserved_and_funcs(stmt: &SqlStatement) -> Result<(), (&'static str
             ControlFlow::Continue(())
         }
         fn pre_visit_expr(&mut self, expr: &SqlExpr) -> ControlFlow<()> {
+            if matches!(
+                expr,
+                SqlExpr::BinaryOp {
+                    op: BinaryOperator::Match,
+                    ..
+                }
+            ) || matches!(expr, SqlExpr::Function(f) if object_name_last(&f.name) == "match")
+            {
+                self.err = Some((
+                    "PREMIER_E518",
+                    "Raw MATCH bypasses the search sanitizer. Use a registered search index".into(),
+                ));
+                return ControlFlow::Break(());
+            }
             match expr {
                 SqlExpr::Identifier(id) if is_reserved_internal_ident(&id.value) => {
                     self.err = Some((

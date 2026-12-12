@@ -1,11 +1,19 @@
 # ADR-0003: Read-Only `TypeOracle` (`tsrs_api` / `tsgo` IPC) & Standalone Companion LSP (`premier lsp`)
 
-> **Partial.** The Rust oracle resolves local cross-file types. The language server checks unsaved edits and offers selected fixes. The optional Corsa bridge still lacks a production caller and parity tests against TypeScript. [Project oracle and editor diagnostics](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Implemented with a different default checker.** The in-process Rust oracle uses Oxc and supports unsaved editor overlays. For disk-backed projects the CLI can also query TypeScript 7 for unresolved boundary types, package exports and diagnostics. [Project oracle and editor diagnostics](../../tests/e2e/compiler/adr-0003-0004-oracle-effects-and-guard.test.ts) · [TypeScript 7 conformance](../../tests/e2e/semantic/tsgo.test.ts)
 
-- **Status:** Proposed
+- **Status:** Accepted with implementation amendments
 - **Date:** 2026-12-09
 - **Deciders:** Premier Compiler & DX Architecture
 - **Depends On:** [ADR-0002](ADR-0002-compiler-frontend-oxc-rolldown-vite8.md)
+
+### Implementation amendments
+
+The default `tsrs` configuration selects Premier's Rust implementation. It does not depend on the external `tsrs_api` crate. For a project with TypeScript 7 installed, use `typeOracle: { mode: "tsgo-ipc", tsconfig: "./tsconfig.json" }` in the Premier build config. Pass `--tsconfig ./tsconfig.json` to `premier check`, `premier compile` and `premier lock-gen` when invoking them directly. A strict build verifies its lock against the same checker configuration.
+
+The [adapter](../../packages/cli/src/tsgo-bridge.ts) uses Microsoft's `typescript/unstable/sync` API to open a native snapshot and translates Oxc byte spans into UTF-16 positions. The native client owns the MessagePack connection. Rust and the adapter exchange private JSON frames over stdio. A missing project, an unavailable checker or a failed semantic request stops the command. The CLI checks diagnostics on entry files. Use the project’s normal TypeScript build for diagnostics across every file.
+
+The [conformance suite](../../tests/e2e/semantic/tsgo.test.ts) pins TypeScript 7.0.2 separately from the workspace compiler and exercises a path alias, an exported declaration subpath, a re-export barrel, Unicode positions, a generic expression, lock drift and parity of generated code and replay hashes. The timing targets and additional transport options below are design goals.
 
 ---
 

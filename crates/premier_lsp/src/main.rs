@@ -612,7 +612,7 @@ mod tests {
             // Reported by the lowering, not by the analysis the server used to stop at.
             (
                 "PREMIER_E105",
-                r#"const o = { v: 1 }; o.v ||= await ctx.step("a", () => 2); return o.v;"#,
+                r#"const o = { v: 1 }; o[await ctx.step("a", () => "v")]++; return o.v;"#,
             ),
             (
                 "PREMIER_E301",

@@ -16,6 +16,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
+import { decode } from "../packages/cde/src/index.ts";
 import { compileSource, loadBatchModule, runCompiled, runNative, type Outcome } from "../tests/e2e/compiler/harness.ts";
 
 const arg = (name: string, fallback: number): number => {
@@ -47,6 +48,60 @@ interface Cx {
   breakable: boolean;
   /** Inside a `finally`: the compiler refuses a return, break or continue that leaves it (PREMIER_E231), so none is generated. */
   inFinally?: boolean;
+}
+
+// Every 20 seeds exercise each ADR-0012 stratum in its specified proportion.
+// Keep the random suffix so the generated state is observable in later code.
+function stratum(seed: number): { helpers?: string[]; body: string[] } {
+  const k = Math.abs(seed - 1) % 20;
+  const pattern = Math.floor(Math.abs(seed - 1) / 20);
+  if (k < 5) {
+    const flags = pattern % 8;
+    let body = [k === 0 ? "break outer;" : k === 1 ? "continue outer;" :
+      k === 2 ? "return a;" : 'throw new Error("probe");'];
+    for (let depth = 0; depth <= pattern % 3; depth++) {
+      const at = (bit: number) => flags & bit ? `await ctx.step("exit-${bit}-${depth}", () => ${depth});` : "";
+      body = ["try {", at(1), ...body, "} catch (problem) {", at(2),
+        k === 3 ? "throw problem;" : "b += 1;", "} finally {", at(4), "a += 1;", "}"];
+    }
+    return { body: ["outer: for (let turn = 0; turn < 2; turn++) {", ...body, "}"] };
+  }
+  if (k < 9) return { body: [
+    `const values = [${pattern % 7}, ${pattern % 3}];`,
+    "outer: for (const number of values) {",
+    "if (values.length === 2) values.push(1);",
+    "switch (number) {",
+    'case await ctx.step("case", () => 0): b++;',
+    'default: a += await ctx.step("fallthrough", () => number);',
+    'case 1: if (a % 2) continue outer; break;',
+    'case 2: break outer;',
+    "}", "}",
+  ] };
+  if (k < 13) return { body: [
+    `let holder = ${pattern % 2 === 0 ? "null" : "b"};`,
+    'holder ??= await ctx.step("rhs", () => a);',
+    'b += add(a++, add(await ctx.step("left", () => a), await ctx.step("right", () => holder)));',
+    'const [value = await ctx.step("default", () => b)] = a % 2 ? [] : [a];',
+    'c += value;',
+  ] };
+  if (k < 17) {
+    const depth = 2 + pattern % 3;
+    return { helpers: Array.from({ length: depth }, (_, i) => [
+      `const sub${i} = premier.durable.fn("sub${i}", async (ctx, x) => {`,
+      `  const y = await ctx.step("nested${i}", () => x + ${i});`,
+      i < depth - 1 ? `  try { return y + await sub${i + 1}(ctx, y); } finally { await ctx.sleep("finally${i}", 1); }` :
+        `  await ctx.waitEvent("park", "go"); if (y % ${k - 11}) throw new Error("cross"); return y;`,
+      "});",
+    ].join("\n")), body: [
+      'try { b = await sub0(ctx, a); } catch (failure) { t += failure.message; }',
+      'finally { await ctx.sleep("unwind", 1); }',
+    ] };
+  }
+  return {
+    helpers: ['class WireHandle { #token = "MUST_NOT_PERSIST"; value(n: number) { return n + this.#token.length; } }'],
+    body: ['const handle = new WireHandle();', 'const saved = handle.value(a);',
+      'await ctx.waitEvent("wire-cut", "go");', 'c = saved;'],
+  };
 }
 
 function genProgram(seed: number): string {
@@ -322,7 +377,9 @@ function genProgram(seed: number): string {
     return [];
   }
 
+  const prefix = stratum(seed);
   return [
+    ...(prefix.helpers ?? []),
     `export const rollbackTrace: string[] = [];`,
     `function T(s: string) { rollbackTrace.push(s); }`,
     `const add = (x: number, y: number) => x + y;`,
@@ -330,6 +387,7 @@ function genProgram(seed: number): string {
     `export const Fuzz = premier.durable({ name: "fuzz-${seed}" }, async (ctx, input) => {`,
     `  let a = input.n, b = 1, c = 0;`,
     `  let t = "";`,
+    ...indent(prefix.body),
     ...indent(block({ depth: 0, loops: [], breakable: false }, 7)),
     `  return { a, b, c, t };`,
     `});`,
@@ -365,7 +423,7 @@ function plusZero<T>(v: T): T {
 // What the native runs did, so the summary shows the programs were not all trivial.
 const tally = { returned: 0, threw: 0, rolledBack: 0, steps: 0 };
 
-type BatchResult = { code?: string; diagnostics: unknown[] };
+type BatchResult = { code?: string; diagnostics: unknown[]; wireSlots?: string[] };
 
 function compileBatch(start: number, count: number): BatchResult[] {
   // In the release job the CLI comes from a platform artifact and the batch driver is built locally.
@@ -382,6 +440,7 @@ async function check(seed: number, source: string, batch?: BatchResult): Promise
   const input = { n: seed % 10 };
   const events = { go: { v: 3 } };
   let mod: Awaited<ReturnType<typeof compileSource>>["mod"];
+  let expected = batch?.wireSlots;
   if (batch) {
     if (batch.diagnostics.length || !batch.code) return `batch compiler refused it: ${JSON.stringify(batch.diagnostics)}`;
     if ((seed - FIRST_SEED) % 64 === 0) {
@@ -393,26 +452,42 @@ async function check(seed: number, source: string, batch?: BatchResult): Promise
     const cli = await compileSource(source);
     if (!cli.envelope.ok) return `the compiler refused it: ${JSON.stringify(cli.envelope.diagnostics, null, 2)}`;
     mod = cli.mod;
+    const report = cli.envelope.data as { functions: { checkpoints: { label: string; live_slots: string[] }[] }[] };
+    expected = report.functions.flatMap(f => f.checkpoints).find(p => p.label === "wire-cut")?.live_slots;
   }
   if (!mod?.Fuzz) return "compiler did not emit Fuzz";
   const native = await traced(onNativeLoad => runNative(source, input, { events, onNativeLoad, exportName: "Fuzz", standalone: !!batch }));
   tally[native.ok ? "returned" : "threw"]++;
   tally.steps += native.steps.length;
   if (native.compensations.length > 0) tally.rolledBack++;
-  const rnd = mulberry32(seed ^ 0x9e3779b9);
-  const share = [0.2, 0.5, 1][seed % 3] as number;
   const runs: Array<[string, boolean | (() => boolean)]> = [
     ["no eviction", false],
-    [`a cold start after ${share * 100}% of checkpoints`, () => rnd() < share],
+    ["cold start at each step and wait", true],
   ];
   for (const [name, evict] of runs) {
+    const wire = Math.abs(seed - 1) % 20 >= 17;
+    let inspected = false;
     const compiled = await traced(observe => {
       observe(mod);
-      return runCompiled(mod.Fuzz!, input, { events, evict });
+      const onWait = (label: string, bytes: Uint8Array) => {
+        if (label !== "wire-cut") return;
+        const slots = decode(bytes, "STORAGE_LOCAL") as Record<string, unknown>;
+        // The IR also names pending-return temporaries from reachable finally
+        // blocks. Only these bindings have been initialized at this first wait.
+        const defined = ["input", "a", "b", "c", "t", "handle", "saved"];
+        const live = expected?.filter(name => defined.includes(name));
+        if (!expected || Buffer.from(bytes).includes("MUST_NOT_PERSIST") || "handle" in slots ||
+            !isDeepStrictEqual(Object.keys(slots).sort(), live?.sort())) {
+          throw new Error(`Frame mismatch: ${Object.keys(slots)} vs ${live}`);
+        }
+        inspected = true;
+      };
+      return runCompiled(mod.Fuzz!, input, { events, evict, onWait: wire ? onWait : undefined });
     });
     if (!isDeepStrictEqual(compiled, native)) {
       return `compiled (${name}) differs from native\n  native:   ${JSON.stringify(native)}\n  compiled: ${JSON.stringify(compiled)}`;
     }
+    if (wire && !inspected) return "wire checkpoint was not inspected";
   }
   return null;
 }

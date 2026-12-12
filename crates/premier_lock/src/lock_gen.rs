@@ -1372,6 +1372,15 @@ fn collect_sql_strings_in_stmts(
 
 /// Generate a strictly canonical, schema-valid `types.lock` v1 document from TypeScript source files.
 pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, LockError> {
+    generate_lockfile_with_oracle(files, None)
+}
+
+/// For project builds, consume the same module graph and semantic snapshot as check/compile.
+/// Imported declaration files participate in type resolution, never as application entrypoints.
+pub fn generate_lockfile_with_oracle(
+    files: &[LockSourceFile],
+    oracle: Option<&premier_analyzer::ProjectTypeOracle>,
+) -> Result<GeneratedLockfile, LockError> {
     let mut arena = TypeArena::new();
     let mut types_reg: BTreeMap<String, Value> = BTreeMap::new();
     let mut reachable_roots: Vec<String> = Vec::new();
@@ -1386,14 +1395,47 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
     let mut diagnostics: Vec<Value> = Vec::new();
 
     // Sort files by normalized POSIX path for 100% deterministic output.
-    let mut sorted_files: Vec<LockSourceFile> = files
+    let mut entries: Vec<_> = files.iter().collect();
+    entries.sort_by_cached_key(|entry| normalize_posix_path(&entry.module_path));
+    let mut sorted_files: Vec<LockSourceFile> = entries
         .iter()
         .map(|f| LockSourceFile {
             module_path: normalize_posix_path(&f.module_path),
             source: f.source.clone(),
         })
         .collect();
-    sorted_files.sort_by(|a, b| a.module_path.cmp(&b.module_path));
+    let entry_count = sorted_files.len();
+    let mut disk_files = Vec::new();
+    let mut positions = HashMap::new();
+    if let Some(oracle) = oracle {
+        for (index, entry) in entries.iter().enumerate() {
+            let absolute = std::path::absolute(&entry.module_path)
+                .map_err(|err| LockError::TypeOracle(err.to_string()))?;
+            positions.insert(absolute.clone(), index);
+            disk_files.push(absolute);
+        }
+        let mut dependencies = std::collections::BTreeSet::new();
+        for path in &disk_files {
+            dependencies.extend(
+                oracle
+                    .indexed_dependencies(path)
+                    .map_err(|err| LockError::TypeOracle(err.to_string()))?,
+            );
+        }
+        for path in dependencies {
+            if positions.contains_key(&path) {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .map_err(|err| LockError::TypeOracle(err.to_string()))?;
+            positions.insert(path.clone(), sorted_files.len());
+            sorted_files.push(LockSourceFile {
+                module_path: path.to_string_lossy().into_owned(),
+                source,
+            });
+            disk_files.push(path);
+        }
+    }
 
     let register_type = |arena: &TypeArena,
                          tid: TypeId,
@@ -1505,15 +1547,26 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
         for stmt in &parsed.program.body {
             if let Statement::ImportDeclaration(imp) = stmt
                 && let Some(src) = imp.source.value.as_str()
-                && let Some(target_idx) = resolve_import_target(&sorted_files[idx].module_path, src)
                 && let Some(specifiers) = &imp.specifiers
             {
+                let target_idx = resolve_import_target(&sorted_files[idx].module_path, src);
                 for sp in specifiers {
                     if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named_sp) = sp
                     {
                         let imported = named_sp.imported.name().as_str();
                         let local = named_sp.local.name.as_str().to_owned();
-                        if let Some(&tid) = file_exports[target_idx].get(imported) {
+                        if let Some(oracle) = oracle
+                            && !src.starts_with("@premierdev/")
+                            && let Some(decl) = oracle
+                                .semantic_import(&disk_files[idx], named_sp.local.span)
+                                .map_err(|err| LockError::TypeOracle(err.to_string()))?
+                            && let Some(&origin) = positions.get(&decl.file)
+                            && let Some(&tid) = file_named[origin].get(&decl.name)
+                        {
+                            file_named[idx].entry(local).or_insert(tid);
+                        } else if let Some(target_idx) = target_idx
+                            && let Some(&tid) = file_exports[target_idx].get(imported)
+                        {
                             file_named[idx].entry(local).or_insert(tid);
                         }
                     }
@@ -1711,9 +1764,32 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
 
     let mut tl = TypeLowering::new(&mut arena);
 
-    for (file_idx, (file, parsed)) in sorted_files.iter().zip(parsed_files.iter()).enumerate() {
+    for (file_idx, (file, parsed)) in sorted_files
+        .iter()
+        .zip(parsed_files.iter())
+        .take(entry_count)
+        .enumerate()
+    {
         tl.named = file_named[file_idx].clone();
-        let cfg = build_cfg_module(&file.module_path, &file.source);
+        let cfg = if let Some(oracle) = oracle {
+            let cfg = premier_ir::build_cfg_module_with_oracle(
+                &disk_files[file_idx].to_string_lossy(),
+                &file.source,
+                oracle,
+                premier_analyzer::EffectCheckOptions {
+                    strict_unknown: true,
+                },
+            );
+            diagnostics.extend(
+                oracle
+                    .semantic_diagnostics(&disk_files[file_idx])
+                    .map_err(|err| LockError::TypeOracle(err.to_string()))?,
+            );
+            diagnostics.extend(cfg.diagnostics.iter().map(|d| json!(d)));
+            cfg
+        } else {
+            build_cfg_module(&file.module_path, &file.source)
+        };
         let mut has_cell = false;
         let semantic = SemanticBuilder::new().build(&parsed.program);
 
@@ -2135,7 +2211,7 @@ pub fn generate_lockfile(files: &[LockSourceFile]) -> Result<GeneratedLockfile, 
             for (idx, cp) in func.checkpoints.iter().enumerate() {
                 let kind_str = match cp.kind {
                     SuspendKind::Step | SuspendKind::Now | SuspendKind::DurableGenerate => "step",
-                    SuspendKind::Query | SuspendKind::QueryLive => "call",
+                    SuspendKind::Query | SuspendKind::QueryLive | SuspendKind::Call => "call",
                     SuspendKind::Mutate | SuspendKind::MutateBatch => "mutate",
                     SuspendKind::Sleep => "sleep",
                     SuspendKind::WaitEvent => "event",

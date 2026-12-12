@@ -56,7 +56,38 @@ const app = createAppRouter({
 
 Return the grant to its owner over HTTPS. Send the file as the raw body of `PUT grant.path` within five minutes. A concurrent writer gets 409. A completed retry returns the original ID. Poll `uploads.status(id, actor)` through a protected action. Once the state is `ACTIVE`, `uploads.signDownload(id, actor)` returns a signed path that supports GET, HEAD and a single byte range. Keep bearer URLs out of logs. Public policies permit immutable caching, so deletion cannot recall already cached copies.
 
-Proxy uploads check the byte count and file signature. Keep quarantine enabled when content needs a scanner. Above 100 MiB, and whenever you choose `direct: true`, provide a `presignStaging` callback. It must restrict writes to the supplied staging key, length, expiry and any SHA-256 condition. PUT to `grant.directUrl` and POST to `grant.path + "/complete"`. Promotion checks the staging ETag. For large copies use an `UploadStore` with a conditional server-side copy. Configure bucket lifecycle expiration for abandoned staging keys and incomplete multipart uploads. A direct grant can still write staging until expiry.
+Proxy uploads check the byte count and file signature. Keep quarantine enabled when content needs a scanner.
+
+## Upload directly to R2
+
+Above 100 MiB, or whenever you choose `direct: true`, the client uploads to a staging key. Configure the R2 binding and bucket-scoped S3 credentials for the same bucket and jurisdiction. Store credentials as Worker secrets. The following configuration replaces the earlier store setup.
+
+```ts
+import { createR2DirectUploads } from "@premierdev/runtime/uploads/r2";
+
+const direct = createR2DirectUploads({
+  bucket: env.UPLOADS,
+  bucketName: env.UPLOAD_BUCKET_NAME,
+  accountId: env.CLOUDFLARE_ACCOUNT_ID,
+  jurisdiction: scope.jurisdiction,
+  accessKeyId: env.R2_ACCESS_KEY_ID,
+  secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+});
+const uploads = new UploadService({
+  ...scope, runtime, ...direct, policies: [avatars],
+  scan: handle => scanner.isClean(handle.key),
+  onComplete: handle => queueMediaJobOnce(handle.id),
+});
+runtime.registerAlarmService(uploads);
+```
+
+Use `direct.store` for the edge handler too. Call `uploads.presign` with `direct: true` and optionally a lowercase hexadecimal `sha256`. Each signed PUT expires within five minutes. Browser clients need bucket CORS rules allowing PUT from the application origin, permitting the signed request headers and exposing `ETag`. Use fixed-size bodies so the browser supplies the signed Content-Length.
+
+1. For `grant.directUrl`, PUT the entire file with `grant.directHeaders`. POST to `grant.path + "/complete"` after the upload succeeds.
+2. For `grant.directParts`, slice the file in order using each part's `headers["content-length"]`. PUT each slice to its `url` with its signed headers. Collect one response ETag per part, in part order. POST JSON such as `{"etags":["first-etag","second-etag"]}` to the same completion path.
+3. Check the completion response before polling the upload status. The Worker checks the size, signature bytes and requested SHA-256, then promotes only the verified object version. The default part size is 64 MiB. Each ranged read is pinned to the inspected ETag. The adapter publishes the destination with a create-only precondition.
+
+Keep the alarm service registered on cold starts. It aborts abandoned staging sessions and removes temporary objects after expiry, including late writes after a successful upload. Configure R2 lifecycle rules to abort incomplete multipart uploads and expire staging objects as a backstop for interrupted requests. Keep permanent upload keys outside the expiration rule.
 
 ## Serve public files
 

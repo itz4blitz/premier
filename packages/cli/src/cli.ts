@@ -26,7 +26,8 @@ Commands:
   build [--config <path>]         Compile cells and emit cf or Wrangler config. Add --target self-host
                                   to bundle the Worker and SQLite cells for native workerd
   serve [--bundle dist]           Serve a self-host build on loopback with persistent state
-  versions <command> --db <file>  Inspect and manage workflow versions in a SQLite inventory
+  versions <command> --db <file>  Inspect and manage versions. Repeat --db for multiple cells.
+                                  Use reconcile to refresh presence and --timeout-ms for lock waits.
   replay <executionId>            Verify a recorded execution or compare two authenticated tapes
   doctor [--config <path>]        Run DOC-01..DOC-12 static & optional --live health checks (exit 4>3>2>1>0)
   inspect <file> [--diff <prev>]  Show checkpoints and hashes. With --diff, exit 1 when <file> cannot resume
@@ -47,6 +48,7 @@ Options:
   --probe-write  Enable active __premier_doctor_probe/ write canary in doctor --live
   --db           Enable Expand-and-Contract DB gate on lock-diff (PREMIER_E404 / PREMIER_W302)
   --security     Enable security gate on lock-diff (PREMIER_E301 / PREMIER_E306)
+  --tsconfig <path>  Use the project's TypeScript 7 checker for check, compile or lock-gen
   -h, --help     Show this help
   -v, --version  Print the version of @premierdev/cli
 
@@ -299,11 +301,13 @@ if (args[0] === "build") {
     const deployment = lockMode && deploymentLock(projectRoot, loaded.config, lockMode);
     const staged = stageBuild(projectRoot);
     const strictFlag = loaded.config.typeOracle?.strictLocks || deployment ? ["--strict"] : [];
+    const typeOracle = loaded.config.typeOracle;
+    const tsconfig = typeOracle?.mode === "tsgo-ipc" ? path.resolve(projectRoot, typeOracle.tsconfig ?? "tsconfig.json") : undefined;
     for (const cell of loaded.config.cells ?? []) {
       if (!cell.entry) continue;
       const entryAbs = path.resolve(projectRoot, cell.entry);
       const outAbs = path.resolve(projectRoot, ".premier/generated", `${cell.className}.compiled.ts`);
-      const res = runCompiler(["compile", entryAbs, "-o", staged.reserve(outAbs), "--json", ...strictFlag]);
+      const res = runCompiler(["compile", entryAbs, "-o", staged.reserve(outAbs), "--json", ...strictFlag], undefined, undefined, tsconfig);
       if (res.exitCode !== 0) {
         let diags: unknown[] = [];
         try {
@@ -369,9 +373,16 @@ if (args[0] === "build") {
 if (args[1] === undefined || args[1].startsWith("-")) usage(`${args[0]} needs a file.`);
 const files = [args[1]];
 const opts: string[] = [];
+let tsconfig: string | undefined;
 // The compiler ignores what it does not know, so `--diff` with no value, `--diff=<prev>` or `--dif <prev>` would print OK having compared nothing.
 for (let i = 2; i < args.length; i++) {
   const opt = args[i];
+  if (opt === "--tsconfig") {
+    if ((!MULTI_FILE.includes(args[0]) && args[0] !== "lock-gen") || tsconfig !== undefined) usage("--tsconfig is only accepted once for check, compile or lock-gen.");
+    tsconfig = args[++i];
+    if (!tsconfig || tsconfig.startsWith("-")) usage("--tsconfig needs a TypeScript project file.");
+    continue;
+  }
   if (!opt.startsWith("-") && (MULTI_FILE.includes(args[0]) || args[0] === "lock-gen")) {
     files.push(opt);
     continue;
@@ -406,7 +417,7 @@ if (opts.includes("--sourcemap") && !hasOut) usage("--sourcemap needs -o <out>: 
 
 // `lock-gen` passes all input files together in one invocation so cross-file types & registries merge into one types.lock.
 if (args[0] === "lock-gen") {
-  const res = runCompiler(["lock-gen", ...files, ...opts]);
+  const res = runCompiler(["lock-gen", ...files, ...opts], undefined, undefined, tsconfig);
   if (res.stdout) process.stdout.write(res.stdout);
   if (res.stderr) process.stderr.write(res.stderr);
   process.exit(res.exitCode);
@@ -451,7 +462,7 @@ function status(env: CompilerEnvelope): string {
 
 function run(): { exitCode: number; stdout: string; stderr: string } {
   if (files.length > 1) {
-    const results = files.map((file) => runCompiler([args[0], file, ...opts]));
+    const results = files.map((file) => runCompiler([args[0], file, ...opts], undefined, undefined, tsconfig));
     const exitCode = Math.max(...results.map((r) => r.exitCode));
     // Each run prints a whole JSON document, so several become one array; the plain status lines say which file they are for.
     if (opts.includes("--json")) {
@@ -459,6 +470,7 @@ function run(): { exitCode: number; stdout: string; stderr: string } {
     }
     return { exitCode, stdout: results.map((r) => r.stdout).join(""), stderr: results.map((r, i) => (r.stderr ? `${files[i]}: ${r.stderr}` : "")).join("") };
   }
+  if (tsconfig) return runCompiler([args[0], files[0], ...opts], undefined, undefined, tsconfig);
   if (args[0] !== "inspect" || args.includes("--json")) return runCompiler(args);
   // The compiler's own plain output for inspect is one status line; the checkpoints and hashes are in its JSON.
   // One run gives both.

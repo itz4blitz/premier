@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/vite",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Vite plugin that compiles Premier cell files in server builds and keeps them out of client bundles.",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -14,7 +14,8 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./app": "./src/app.ts"
   },
   "files": [
     "dist",
@@ -31,6 +32,10 @@
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
+      "./app": {
+        "types": "./dist/app.d.ts",
+        "default": "./dist/app.js"
+      },
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"

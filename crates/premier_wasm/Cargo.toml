@@ -1,0 +1,23 @@
+[package]
+name = "premier_wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "In-browser Premier compiler for the local playground"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+premier_analyzer = { path = "../premier_analyzer" }
+premier_ir = { path = "../premier_ir" }
+premier_lock = { path = "../premier_lock" }
+premier_lower = { path = "../premier_lower" }
+premier_oxc = { path = "../premier_oxc" }
+premier_cde = { path = "../premier_cde" }
+serde.workspace = true
+serde_json.workspace = true

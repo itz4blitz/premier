@@ -1,0 +1,27 @@
+[package]
+name = "premier_napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+description = "Shared native compiler sessions for the Premier Vite plugin"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = "3.17.0"
+napi-derive = "3.8.0"
+premier_analyzer = { path = "../premier_analyzer" }
+premier_ir = { path = "../premier_ir" }
+premier_lock = { path = "../premier_lock" }
+premier_lower = { path = "../premier_lower" }
+premier_oxc = { path = "../premier_oxc" }
+serde_json.workspace = true
+blake3 = "1.8"
+
+[build-dependencies]
+napi-build = "2.7.0"

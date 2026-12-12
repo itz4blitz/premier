@@ -3,6 +3,6 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["cloudflare.config.ts", "src/**/*.ts", "test/**/*.ts"],
+  "include": ["cloudflare.config.ts", "wrangler.config.ts", "src/**/*.ts", "test/**/*.ts"],
   "exclude": ["node_modules", "dist", ".cloudflare"]
 }

@@ -290,7 +290,7 @@ test("the platform compiler packages on disk are what the generator writes, and 
     const [os, arch] = target.split("-");
     assert.deepEqual(pkg.os, [os]);
     assert.deepEqual(pkg.cpu, target === "win32-x64" ? ["x64", "arm64"] : [arch]);
-    const tools = [binaryName(os), lspBinaryName(os)];
+    const tools = [binaryName(os), lspBinaryName(os), "premier-native.node"];
     const nested = target === "win32-x64" ? tools.map((name) => `arm64/${name}`) : [];
     assert.deepEqual(pkg.files, [...tools, ...nested, "LICENSE-MIT", "LICENSE-APACHE"]);
   }

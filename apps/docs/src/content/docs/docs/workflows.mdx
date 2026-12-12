@@ -56,9 +56,34 @@ To serve this workflow, [compile it and register the generated export](/docs/dep
 - The declaration must be `const Name = premier.durable(config, handler)` or `export const Name = ...`, with the handler written inline as an `async` arrow function or function expression taking `(ctx, input)`.
 - `config.name` must be a string literal written in the call. A variable, a computed value or a config object passed by name triggers `PREMIER_E104`.
 - The first parameter can have any name, but it cannot be destructured (`PREMIER_E107`).
-- `export default`, a handler passed by reference, an alias of `premier` and `premier.durable.fn` trigger `PREMIER_E104`.
+- `export default`, a handler passed by reference and an alias of `premier` trigger `PREMIER_E104`.
 - Move nested `function`, `class` and `enum` declarations to module level (`PREMIER_E106`). Arrow functions and function expressions are fine. See [Functions inside a handler](#functions-inside-a-handler).
 - The compiler reserves `$f`, `$op`, `$ret`, `$resumeVal`, `$hasResume`, `$c`, `$arg`, `$cctx` and `arguments` in a handler (`PREMIER_E114`). Nested callbacks can use private parameters or locals with these names except `$f` at any depth and `$c` inside compensation handlers.
+
+### Durable functions
+
+Use `premier.durable.fn` when a helper needs to wait for an event or a timer. A caller can keep local values, catch an error from the helper and continue after a restart.
+
+```ts title="src/review.cell.ts"
+import { premier, type DurableContext } from "@premierdev/core";
+
+const review = premier.durable.fn("review", async (ctx: DurableContext, id: string) => {
+  const choice = await ctx.waitEvent<string>("decision", id, { timeout: "1d" });
+  return choice === "approve";
+});
+
+export const application = premier.durable(
+  { name: "application" },
+  async (ctx: DurableContext, input: { id: string }) => {
+    const approved = await review(ctx, input.id);
+    return { id: input.id, approved };
+  },
+);
+```
+
+Start `application` and deliver the decision under the event name `input.id`. Keep each helper in the same module as its caller, declare it with a literal name and pass the current context directly. The maximum stack depth is 64, including the workflow. Exceeding it raises `PREMIER_E_STACK_DEPTH`.
+
+Each parallel branch has its own checkpoint. Use `ctx.all([review(ctx, a), review(ctx, b)])` for two independent decisions with distinct event names. Call `continueAsNew` only from the root workflow. When changing helper checkpoints, retain the earlier compiled build until its callers drain. A root slot lens cannot translate an active stack.
 
 ### A recurring workflow
 
@@ -290,7 +315,9 @@ By default, pending compensations block the handoff with `PREMIER_E_PENDING_COMP
 
 Ordinary TypeScript works around the operations: `if`/`else`, `?:`, `&&`, `||`, `??`, `for`, `for..of`, `while`, `do..while`, `switch`, `break`, `continue`, labels, destructuring, and `try`/`catch`/`finally`.
 
-An `await` of an operation is refused with `PREMIER_E105` in a few positions: on the right of `&&=`, `||=` or `??=`, behind `?.`, in `x[await k]++`, in a tagged template, and as an un-awaited `return ctx.step(...)` inside `try`. So is an operation in a `ctx.all([...])` list that would be made before a later entry awaits another one. The fix is the same each time: await into a `const` first.
+Logical assignments (`&&=`, `||=`, `??=`) can suspend. Premier evaluates the target once and only runs the right-hand side when needed.
+
+The compiler reports `PREMIER_E105` for a suspension behind `?.`, in `x[await k]++`, in a tagged template, or an un-awaited `return ctx.step(...)` inside `try`. The same error applies when an earlier `ctx.all([...])` entry would be held across a later await. Await the value into a `const` first.
 
 Also refused: `for await` (`PREMIER_E211`), `for..in` (`PREMIER_E221`), `this` (`PREMIER_E204`, also inside an arrow function such as a step callback), and `return`, `break` or `continue` out of a `finally` block (`PREMIER_E231`).
 
