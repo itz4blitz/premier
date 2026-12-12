@@ -6,7 +6,7 @@ description: Local measurements of cold-eviction resume latency, backward-livene
 import { Aside } from "@astrojs/starlight/components";
 import ResumeChart from "../../../components/ResumeChart.astro";
 
-This page reports measurements from `benchmarks/run.ts` in the repository. Every Premier number comes from the shipped Rust compiler (`premier-compile`), `@premierdev/core`, `@premierdev/runtime`, `@premierdev/cde`, and `@premierdev/testing` running on `node:sqlite` with real `simulateEviction()` cold starts.
+These measurements come from the [Premier 0.1.2 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.2/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
 
 <Aside type="note" title="About the replay baseline">
 These measurements compare two local implementations on the same machine. The baseline reruns the same uncompiled workflow from the top and uses recorded results for completed steps. Neither side includes network latency or a remote orchestrator. The results describe this harness only. [Read the benchmark code](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts) or [download the sample data](https://github.com/itz4blitz/premier/blob/main/benchmarks/results.json).
@@ -16,7 +16,11 @@ These measurements compare two local implementations on the same machine. The ba
 
 <ResumeChart />
 
-At 10 steps the local replay baseline has the lower median. At 500 steps Premier has the lower median. The amount of data still live at the checkpoint matters, so test with your own payloads before estimating production latency.
+The horizontal axis counts **steps completed by one workflow before it paused**. A single user can trigger a long workflow. Thousands of users can each trigger short ones. This test varies history length and keeps concurrency at one.
+
+The local replay script was quicker at 10, 50, 100 and 250 steps. At 10 steps, Premier took **1.03 ms longer** to resume. At 500 steps, Premier took **0.09 ms less**. We didn’t measure where the two lines cross. These times exclude earlier steps, time spent waiting for the event, and network calls.
+
+For a short job with a tight latency budget, include the restart cost in your own tests. Measure end-to-end time and tail latency with representative payloads and concurrency before estimating capacity or cost.
 
 ## Test environment
 
@@ -24,8 +28,8 @@ Results checked into `benchmarks/results.json`:
 
 | Property | Value |
 | :--- | :--- |
-| **Date** | `2026-12-10` |
-| **Node.js** | `v24.20.0` |
+| **Date** | `2026-12-12` (UTC) |
+| **Node.js** | `v24.22.2` |
 | **OS** | `Windows_NT 10.0.26300 (win32/x64)` |
 | **CPU** | `AMD Ryzen 9 5900X 12-Core Processor` (24 logical cores) |
 | **Compiler** | `premier-compile.exe` (`debug` Rust build) |
@@ -34,24 +38,24 @@ Results checked into `benchmarks/results.json`:
 
 A real `premier.durable` workflow executes `N` sequential `ctx.step()` calls in a loop (each returning a small ~50-byte object), parks on `await ctx.waitEvent("resume-gate", "go")`, and runs one final `ctx.step("final", ...)` after waking.
 
-- **Premier (shipped):** Runs through step `N` on `@premierdev/testing`, calls `simulateEviction()` to tear down the isolate and construct a fresh `PremierCellRuntime`, delivers the `"go"` event, loads the single fiber checkpoint from `_premier_fibers`, jumps directly via `switch ($f.$pc)` to the resume case, and executes step `N + 1`.
-- **Event-sourced replay baseline:** Tears down in-memory state via `coldClone()`, delivers `"go"`, loads all `N` historical step rows from `_replay_history` in SQLite, re-executes the uncompiled workflow function from line 1 validating determinism and deserializing each cached step output, and executes step `N + 1`.
+The timer starts after the workflow pauses. Both implementations keep the same SQLite database across their simulated restart.
+
+- **Premier** constructs a fresh runtime with `simulateEviction()`, delivers the event, restores the checkpoint and runs the final step.
+- **Local replay** constructs a fresh instance of the reference script with `coldClone()`, delivers the event, reads each history row and reruns the workflow using stored step results before executing the final step.
 
 Each step count runs **5 warmup trials + 35 measured trials** (`performance.now()`). Both engines are asserted to return identical results on every trial.
 
 | Steps (`N`) | Premier p50 | Premier p95 | Premier p99 | Replay p50 | Replay p95 | Replay p99 | Replay / Premier (p50) | Replay rows read |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **10** | 0.721 ms | 1.441 ms | 1.454 ms | 0.153 ms | 0.275 ms | 0.294 ms | 0.21x | 10 |
-| **50** | 0.684 ms | 0.820 ms | 0.932 ms | 0.216 ms | 0.274 ms | 0.300 ms | 0.32x | 50 |
-| **100** | 0.695 ms | 0.918 ms | 2.329 ms | 0.302 ms | 0.626 ms | 0.685 ms | 0.43x | 100 |
-| **250** | 0.641 ms | 0.823 ms | 0.828 ms | 0.524 ms | 0.619 ms | 0.847 ms | 0.82x | 250 |
-| **500** | 0.642 ms | 0.877 ms | 0.926 ms | 0.934 ms | 2.346 ms | 2.818 ms | **1.45x** | 500 |
+| **10** | 1.245 ms | 2.014 ms | 2.421 ms | 0.214 ms | 0.273 ms | 0.365 ms | 0.17x | 10 |
+| **50** | 0.901 ms | 1.259 ms | 1.463 ms | 0.213 ms | 0.311 ms | 0.382 ms | 0.24x | 50 |
+| **100** | 0.890 ms | 1.351 ms | 1.370 ms | 0.302 ms | 0.461 ms | 0.505 ms | 0.34x | 100 |
+| **250** | 0.860 ms | 1.242 ms | 1.440 ms | 0.520 ms | 0.783 ms | 1.087 ms | 0.60x | 250 |
+| **500** | 0.852 ms | 1.165 ms | 1.257 ms | 0.941 ms | 1.625 ms | 1.935 ms | 1.10x | 500 |
 
-What the scaling curves show:
+Premier logged **53 SQL calls** during the sampled restart and resume at every history length. The harness counts reads and writes across the whole operation, including runtime initialization and event delivery. The live checkpoint occupied just 26–28 bytes. Larger live values, blob reads and parallel branches can change the cost.
 
-- **These samples show similar resume times.** From 10 to 500 completed steps, the recorded p50 stays between `0.641 ms` and `0.721 ms`, with **26 SQL queries** on wake and a **26–28 byte** checkpoint frame (`_premier_fibers.slots_cde`). Larger live values, blob reads and concurrent branches can change the cost.
-- **Replay in this harness reads one history row per step.** Even against an in-process SQLite reference baseline with tiny ~50-byte step payloads and zero network latency, replay slows down **6.1x** from 10 to 500 steps (`0.153 ms` → `0.934 ms` p50; `0.275 ms` → `2.346 ms` p95) as history reads grow from 10 to 500 rows (`470 B` → `25.0 KiB`).
-- **Fixed cost vs slope:** At low step counts with tiny local payloads, the bare-bones 3-table replay script has less fixed per-turn work than Premier's full cell runtime (schema checks, replay-hash verification, CDE codec, fencing, and alarm scheduling). Replay crosses Premier's constant line between 250 and 500 steps locally — at 500 steps Premier is **1.45x faster at p50** and **2.67x faster at p95**. The crossover point can change with different payloads and storage.
+The reference script does less setup. It reads one history row per step, so the amount of data it processed grew from 470 bytes at 10 steps to 25 KiB at 500. It doesn’t implement the full runtime’s recovery and scheduling features.
 
 ## 2. Checkpoint frame byte size with exact backward-liveness pruning
 
@@ -74,7 +78,7 @@ During compilation, `premier_ir` computes exact backward liveness across the con
 At `N = 10`, `digest` fits in a CBOR `uint16` (`15 B` total frame); at `N >= 50` it encodes as a `uint32` (`17 B` total frame) and stays completely flat at **17 bytes** all the way to 500 steps while both the unpruned frame and replay history approach **1 MiB**.
 
 <Aside type="note" title="Active frame vs on-disk step receipts">
-Premier still persists per-step idempotency receipts in `_premier_steps.result_cde` on disk (`20.2 KiB` at 10 steps to `1,009.0 KiB` at 500 steps in `benchmarks/results.json`) so a crash mid-step never re-executes a committed step. Unlike a replay log, `_premier_steps` is **not** read when resuming a parked workflow — only `_premier_fibers.slots_cde` (17 bytes) is loaded and rewritten per wake.
+The frame contains only the values needed to continue. Premier also keeps per-step receipts in `_premier_steps.result_cde` for recovery. Those receipts took 20.2 KiB at 10 steps and 1,009.0 KiB at 500 steps. Frame size alone cannot tell you the total storage cost.
 </Aside>
 
 ## 3. Build-time deploy-safety detection (`premier inspect --diff`)
@@ -85,12 +89,12 @@ Each scenario runs **3 warmup trials + 25 measured trials**. The table reports b
 
 | Scenario | Exit code | CLI p50 | CLI p95 | Compiler internal p50 | Compiler internal p95 | Classification |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| Compatible edit (step body change, 4 checkpoints) | `0` | 37.18 ms | 593.38 ms | **4 ms** | 6 ms | `ClassA_Or_B_CompatibleCheckpoints` |
-| Breaking edit: removed checkpoint (4 → 3) | `1` | 36.46 ms | 587.33 ms | **4 ms** | 5 ms | `ClassC_BreakingCheckpointChange` |
-| Breaking edit: reordered checkpoints (4) | `1` | 40.30 ms | 581.03 ms | **4 ms** | 5 ms | `ClassC_BreakingCheckpointChange` |
-| Breaking edit: removed checkpoint in 100-step workflow | `1` | 92.54 ms | 708.87 ms | **51 ms** | 59 ms | `ClassC_BreakingCheckpointChange` |
+| Compatible edit (step body change, 4 checkpoints) | `0` | 48.04 ms | 64.30 ms | 11 ms | 12 ms | `ClassA_Or_B_CompatibleCheckpoints` |
+| Breaking edit: removed checkpoint (4 → 3 checkpoints) | `1` | 47.83 ms | 63.45 ms | 10 ms | 12 ms | `ClassC_BreakingCheckpointChange` |
+| Breaking edit: reordered checkpoints (4 checkpoints) | `1` | 44.69 ms | 78.08 ms | 11 ms | 14 ms | `ClassC_BreakingCheckpointChange` |
+| Breaking edit: removed checkpoint in 100-step workflow | `1` | 154.22 ms | 186.24 ms | 115 ms | 129 ms | `ClassC_BreakingCheckpointChange` |
 
-On breaking edits, `premier inspect --diff` exits with status `1` and emits `PREMIER_E_VERSION_MISMATCH` naming the exact affected checkpoints, program counters, and live slots — in **4 ms** of compiler time for a 4-checkpoint workflow and **51 ms** for a 100-checkpoint workflow in this debug build.
+For the three breaking edits, `premier inspect --diff` returned exit code `1` and emitted `PREMIER_E_VERSION_MISMATCH` with the affected checkpoints, program counters and live slots.
 
 ### Contrast with event-sourced replay
 

@@ -1,8 +1,8 @@
 {
   "schemaVersion": "1.0",
   "environment": {
-    "date": "2026-12-10T14:49:17.460Z",
-    "nodeVersion": "v24.20.0",
+    "date": "2026-12-12T03:42:16.792Z",
+    "nodeVersion": "v24.22.2",
     "os": "Windows_NT 10.0.26300 (win32/x64)",
     "cpuModel": "AMD Ryzen 9 5900X 12-Core Processor",
     "cpuCores": 24,
@@ -17,142 +17,142 @@
     "coldEvictionResumeLatency": {
       "warmupTrials": 5,
       "measuredTrials": 35,
-      "compileMs": 39.36,
+      "compileMs": 561.06,
       "rows": [
         {
           "steps": 10,
           "premier": {
             "trials": 35,
-            "minMs": 0.6369,
-            "p50Ms": 0.7212,
-            "p95Ms": 1.4414,
-            "p99Ms": 1.4543,
-            "meanMs": 0.7939,
-            "maxMs": 1.4543,
+            "minMs": 0.903,
+            "p50Ms": 1.2447,
+            "p95Ms": 2.0143,
+            "p99Ms": 2.4205,
+            "meanMs": 1.2918,
+            "maxMs": 2.4205,
             "frameBytesAtPark": 26,
-            "sqlQueriesOnResume": 26
+            "sqlQueriesOnResume": 53
           },
           "replayBaseline": {
             "trials": 35,
-            "minMs": 0.1352,
-            "p50Ms": 0.1533,
-            "p95Ms": 0.2751,
-            "p99Ms": 0.2937,
-            "meanMs": 0.1616,
-            "maxMs": 0.2937,
+            "minMs": 0.1431,
+            "p50Ms": 0.2137,
+            "p95Ms": 0.2734,
+            "p99Ms": 0.3646,
+            "meanMs": 0.2116,
+            "maxMs": 0.3646,
             "historyRowsReadOnResume": 10,
             "historyBytesAtPark": 470
           },
-          "speedupP50": 0.21,
-          "speedupP95": 0.19
+          "speedupP50": 0.17,
+          "speedupP95": 0.14
         },
         {
           "steps": 50,
           "premier": {
             "trials": 35,
-            "minMs": 0.6164,
-            "p50Ms": 0.6836,
-            "p95Ms": 0.82,
-            "p99Ms": 0.9325,
-            "meanMs": 0.6954,
-            "maxMs": 0.9325,
+            "minMs": 0.8154,
+            "p50Ms": 0.9011,
+            "p95Ms": 1.2592,
+            "p99Ms": 1.4626,
+            "meanMs": 0.9431,
+            "maxMs": 1.4626,
             "frameBytesAtPark": 27,
-            "sqlQueriesOnResume": 26
+            "sqlQueriesOnResume": 53
           },
           "replayBaseline": {
             "trials": 35,
-            "minMs": 0.1992,
-            "p50Ms": 0.2156,
-            "p95Ms": 0.2737,
-            "p99Ms": 0.3002,
-            "meanMs": 0.2211,
-            "maxMs": 0.3002,
+            "minMs": 0.1987,
+            "p50Ms": 0.2129,
+            "p95Ms": 0.3112,
+            "p99Ms": 0.3821,
+            "meanMs": 0.2254,
+            "maxMs": 0.3821,
             "historyRowsReadOnResume": 50,
             "historyBytesAtPark": 2459
           },
-          "speedupP50": 0.32,
-          "speedupP95": 0.33
+          "speedupP50": 0.24,
+          "speedupP95": 0.25
         },
         {
           "steps": 100,
           "premier": {
             "trials": 35,
-            "minMs": 0.5925,
-            "p50Ms": 0.6945,
-            "p95Ms": 0.9181,
-            "p99Ms": 2.3289,
-            "meanMs": 0.7503,
-            "maxMs": 2.3289,
+            "minMs": 0.8253,
+            "p50Ms": 0.8904,
+            "p95Ms": 1.3505,
+            "p99Ms": 1.3702,
+            "meanMs": 0.9436,
+            "maxMs": 1.3702,
             "frameBytesAtPark": 27,
-            "sqlQueriesOnResume": 26
+            "sqlQueriesOnResume": 53
           },
           "replayBaseline": {
             "trials": 35,
-            "minMs": 0.2867,
-            "p50Ms": 0.3018,
-            "p95Ms": 0.6261,
-            "p99Ms": 0.6847,
-            "meanMs": 0.3418,
-            "maxMs": 0.6847,
+            "minMs": 0.2802,
+            "p50Ms": 0.302,
+            "p95Ms": 0.4607,
+            "p99Ms": 0.5051,
+            "meanMs": 0.3239,
+            "maxMs": 0.5051,
             "historyRowsReadOnResume": 100,
             "historyBytesAtPark": 4946
           },
-          "speedupP50": 0.43,
-          "speedupP95": 0.68
+          "speedupP50": 0.34,
+          "speedupP95": 0.34
         },
         {
           "steps": 250,
           "premier": {
             "trials": 35,
-            "minMs": 0.5997,
-            "p50Ms": 0.6415,
-            "p95Ms": 0.8234,
-            "p99Ms": 0.8275,
-            "meanMs": 0.6592,
-            "maxMs": 0.8275,
+            "minMs": 0.8027,
+            "p50Ms": 0.8602,
+            "p95Ms": 1.2419,
+            "p99Ms": 1.4398,
+            "meanMs": 0.9005,
+            "maxMs": 1.4398,
             "frameBytesAtPark": 27,
-            "sqlQueriesOnResume": 26
+            "sqlQueriesOnResume": 53
           },
           "replayBaseline": {
             "trials": 35,
-            "minMs": 0.4932,
-            "p50Ms": 0.5237,
-            "p95Ms": 0.6185,
-            "p99Ms": 0.8474,
-            "meanMs": 0.5366,
-            "maxMs": 0.8474,
+            "minMs": 0.4931,
+            "p50Ms": 0.5196,
+            "p95Ms": 0.7833,
+            "p99Ms": 1.0873,
+            "meanMs": 0.5545,
+            "maxMs": 1.0873,
             "historyRowsReadOnResume": 250,
             "historyBytesAtPark": 12707
           },
-          "speedupP50": 0.82,
-          "speedupP95": 0.75
+          "speedupP50": 0.6,
+          "speedupP95": 0.63
         },
         {
           "steps": 500,
           "premier": {
             "trials": 35,
-            "minMs": 0.6154,
-            "p50Ms": 0.6422,
-            "p95Ms": 0.8771,
-            "p99Ms": 0.9259,
-            "meanMs": 0.6702,
-            "maxMs": 0.9259,
+            "minMs": 0.8185,
+            "p50Ms": 0.852,
+            "p95Ms": 1.1647,
+            "p99Ms": 1.2568,
+            "meanMs": 0.8949,
+            "maxMs": 1.2568,
             "frameBytesAtPark": 28,
-            "sqlQueriesOnResume": 26
+            "sqlQueriesOnResume": 53
           },
           "replayBaseline": {
             "trials": 35,
-            "minMs": 0.8759,
-            "p50Ms": 0.9338,
-            "p95Ms": 2.3456,
-            "p99Ms": 2.818,
-            "meanMs": 1.0969,
-            "maxMs": 2.818,
+            "minMs": 0.8814,
+            "p50Ms": 0.9409,
+            "p95Ms": 1.6246,
+            "p99Ms": 1.9352,
+            "meanMs": 1.044,
+            "maxMs": 1.9352,
             "historyRowsReadOnResume": 500,
             "historyBytesAtPark": 25644
           },
-          "speedupP50": 1.45,
-          "speedupP95": 2.67
+          "speedupP50": 1.1,
+          "speedupP95": 1.39
         }
       ]
     },
@@ -162,7 +162,7 @@
         {
           "steps": 10,
           "payloadBytesPerStep": 2048,
-          "compileMs": 122.79,
+          "compileMs": 47.56,
           "deadDeletesEmitted": 10,
           "premierPrunedFrameBytes": 15,
           "premierLiveSlotsAtPark": [
@@ -177,7 +177,7 @@
         {
           "steps": 50,
           "payloadBytesPerStep": 2048,
-          "compileMs": 58.36,
+          "compileMs": 70.89,
           "deadDeletesEmitted": 50,
           "premierPrunedFrameBytes": 17,
           "premierLiveSlotsAtPark": [
@@ -192,7 +192,7 @@
         {
           "steps": 100,
           "payloadBytesPerStep": 2048,
-          "compileMs": 74.94,
+          "compileMs": 96.02,
           "deadDeletesEmitted": 100,
           "premierPrunedFrameBytes": 17,
           "premierLiveSlotsAtPark": [
@@ -207,7 +207,7 @@
         {
           "steps": 250,
           "payloadBytesPerStep": 2048,
-          "compileMs": 142.16,
+          "compileMs": 175.91,
           "deadDeletesEmitted": 250,
           "premierPrunedFrameBytes": 17,
           "premierLiveSlotsAtPark": [
@@ -222,7 +222,7 @@
         {
           "steps": 500,
           "payloadBytesPerStep": 2048,
-          "compileMs": 220.58,
+          "compileMs": 311.46,
           "deadDeletesEmitted": 500,
           "premierPrunedFrameBytes": 17,
           "premierLiveSlotsAtPark": [
@@ -250,21 +250,21 @@
           "changes": [],
           "cliWallClock": {
             "trials": 25,
-            "minMs": 33.4676,
-            "p50Ms": 37.1755,
-            "p95Ms": 593.3812,
-            "p99Ms": 653.9131,
-            "meanMs": 105.7385,
-            "maxMs": 653.9131
+            "minMs": 41.5641,
+            "p50Ms": 48.0363,
+            "p95Ms": 64.301,
+            "p99Ms": 730.5679,
+            "meanMs": 75.1728,
+            "maxMs": 730.5679
           },
           "compilerInternal": {
             "trials": 25,
-            "minMs": 4,
-            "p50Ms": 4,
-            "p95Ms": 6,
-            "p99Ms": 6,
-            "meanMs": 4.24,
-            "maxMs": 6
+            "minMs": 10,
+            "p50Ms": 11,
+            "p95Ms": 12,
+            "p99Ms": 14,
+            "meanMs": 11.28,
+            "maxMs": 14
           }
         },
         {
@@ -278,25 +278,27 @@
             "checkpoint 1 changed: was Step `reserve-inventory` at pc 0 resuming at pc 1 with slots [req] and its result in hold, now Step `reserve-inventory` at pc 0 resuming at pc 1 with slots [] and its result in hold",
             "checkpoint 2 changed: was Step `fraud-check` at pc 1 resuming at pc 2 with slots [hold] and its result in score, now WaitEvent `manager-gate` at pc 1 resuming at pc 2 with slots [hold] and its result in approval",
             "checkpoint 3 changed: was WaitEvent `manager-gate` at pc 2 resuming at pc 3 with slots [hold, score] and its result in approval, now Step `capture-payment` at pc 2 resuming at pc 3 with slots [] and its result in receipt",
-            "checkpoint 4 removed: Step `capture-payment` at pc 3 resuming at pc 4 with slots [] and its result in receipt"
+            "checkpoint 4 removed: Step `capture-payment` at pc 3 resuming at pc 4 with slots [] and its result in receipt",
+            "stored type of slot `receipt` changed",
+            "stored type of slot `score` changed"
           ],
           "cliWallClock": {
             "trials": 25,
-            "minMs": 32.4879,
-            "p50Ms": 36.4636,
-            "p95Ms": 587.331,
-            "p99Ms": 611.4259,
-            "meanMs": 103.5851,
-            "maxMs": 611.4259
+            "minMs": 42.5428,
+            "p50Ms": 47.826,
+            "p95Ms": 63.4501,
+            "p99Ms": 671.5185,
+            "meanMs": 73.2775,
+            "maxMs": 671.5185
           },
           "compilerInternal": {
             "trials": 25,
-            "minMs": 4,
-            "p50Ms": 4,
-            "p95Ms": 5,
-            "p99Ms": 6,
-            "meanMs": 4.2,
-            "maxMs": 6
+            "minMs": 10,
+            "p50Ms": 10,
+            "p95Ms": 12,
+            "p99Ms": 13,
+            "meanMs": 10.56,
+            "maxMs": 13
           }
         },
         {
@@ -312,21 +314,21 @@
           ],
           "cliWallClock": {
             "trials": 25,
-            "minMs": 34.0758,
-            "p50Ms": 40.2964,
-            "p95Ms": 581.0297,
-            "p99Ms": 719.9799,
-            "meanMs": 110.6154,
-            "maxMs": 719.9799
+            "minMs": 42.0329,
+            "p50Ms": 44.6894,
+            "p95Ms": 78.076,
+            "p99Ms": 694.074,
+            "meanMs": 74.2887,
+            "maxMs": 694.074
           },
           "compilerInternal": {
             "trials": 25,
-            "minMs": 4,
-            "p50Ms": 4,
-            "p95Ms": 5,
-            "p99Ms": 5,
-            "meanMs": 4.28,
-            "maxMs": 5
+            "minMs": 10,
+            "p50Ms": 11,
+            "p95Ms": 14,
+            "p99Ms": 14,
+            "meanMs": 10.96,
+            "maxMs": 14
           }
         },
         {
@@ -387,25 +389,26 @@
             "checkpoint 98 changed: was Step `s_97` at pc 97 resuming at pc 98 with slots [digest] and its result in tmp_97, now Step `s_98` at pc 97 resuming at pc 98 with slots [digest] and its result in tmp_98",
             "checkpoint 99 changed: was Step `s_98` at pc 98 resuming at pc 99 with slots [digest] and its result in tmp_98, now Step `s_99` at pc 98 resuming at pc 99 with slots [digest] and its result in tmp_99",
             "checkpoint 100 changed: was Step `s_99` at pc 99 resuming at pc 100 with slots [digest] and its result in tmp_99, now WaitEvent `park` at pc 99 resuming at pc 100 with slots [digest] and its result in gate",
-            "checkpoint 101 removed: WaitEvent `park` at pc 100 resuming at pc 101 with slots [digest] and its result in gate"
+            "checkpoint 101 removed: WaitEvent `park` at pc 100 resuming at pc 101 with slots [digest] and its result in gate",
+            "stored type of slot `tmp_50` changed"
           ],
           "cliWallClock": {
             "trials": 25,
-            "minMs": 79.9494,
-            "p50Ms": 92.5416,
-            "p95Ms": 708.8702,
-            "p99Ms": 709.4332,
-            "meanMs": 291.1876,
-            "maxMs": 709.4332
+            "minMs": 147.6269,
+            "p50Ms": 154.2171,
+            "p95Ms": 186.2415,
+            "p99Ms": 847.7189,
+            "meanMs": 185.3876,
+            "maxMs": 847.7189
           },
           "compilerInternal": {
             "trials": 25,
-            "minMs": 44,
-            "p50Ms": 51,
-            "p95Ms": 59,
-            "p99Ms": 63,
-            "meanMs": 51.44,
-            "maxMs": 63
+            "minMs": 109,
+            "p50Ms": 115,
+            "p95Ms": 129,
+            "p99Ms": 139,
+            "meanMs": 116.56,
+            "maxMs": 139
           }
         }
       ],

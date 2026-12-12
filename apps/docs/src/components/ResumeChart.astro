@@ -6,20 +6,24 @@ const sample = results.benchmarks.coldEvictionResumeLatency;
 const points = sample.rows;
 const series = [
   { key: "premier", name: "Premier", color: "var(--mint)" },
-  { key: "replayBaseline", name: "Local replay", color: "var(--violet)" },
+  { key: "replayBaseline", name: "Replay script", color: "var(--violet)" },
 ] as const;
-const x = (steps: number) => 46 + steps / 500 * 430;
-const ymax = Math.ceil(Math.max(...points.flatMap(r => series.map(s => r[s.key].p50Ms))) * 2) / 2;
+const x = (steps: number) => 46 + steps / points[points.length - 1].steps * 430;
+const peak = Math.max(...points.flatMap(r => series.map(s => r[s.key].p50Ms)));
+const tick = peak > 1 ? 0.5 : 0.25;
+const ymax = Math.ceil(peak / tick) * tick;
+const ticks = Array.from({ length: ymax / tick + 1 }, (_, i) => i * tick);
 const y = (ms: number) => 208 - ms / ymax * 186;
 ---
 <figure>
   <figcaption>Median resume time <span>ms · lower is faster</span></figcaption>
   <div class="legend">{series.map(s => <span style={{ "--line": s.color }}>{s.name}</span>)}</div>
-  <svg viewBox="0 0 500 247" role="img" aria-label="Median cold resume times by number of completed steps. The benchmarks page lists all values.">
-    {[0, .25, .5, .75, 1].map(f => (
+  <svg viewBox="0 0 500 247" role="img" aria-label="Median milliseconds to resume one workflow after a simulated restart">
+    <desc>{points.map(row => `After ${row.steps} steps, Premier took ${row.premier.p50Ms.toFixed(3)} ms and replay took ${row.replayBaseline.p50Ms.toFixed(3)} ms.`).join(" ")}</desc>
+    {ticks.map(ms => (
       <g>
-        <path d={`M46 ${y(f*ymax)} H480`} stroke="#ffffff20" />
-        <text x="35" y={y(f*ymax)+4} text-anchor="end">{f*ymax}</text>
+        <path d={`M46 ${y(ms)} H480`} stroke="#ffffff20" />
+        <text x="35" y={y(ms)+4} text-anchor="end">{ms}</text>
       </g>
     ))}
     {points.map(row => <text x={x(row.steps)} y="235" text-anchor="middle">{row.steps}</text>)}
@@ -35,7 +39,8 @@ const y = (ms: number) => 208 - ms / ymax * 186;
       </g>
     ))}
   </svg>
-  <p>Completed steps · {sample.measuredTrials} trials per point · Node SQLite</p>
+  <p><strong>Steps completed in one workflow</strong>
+    Local SQLite · {sample.measuredTrials} trials per point</p>
 </figure>
 <style>
   figure { --surface: #101017; --border: #ffffff20; --mint: #71e6c6; --violet: #b8adff; --muted: #b1b2c2; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace; color: #f8f8fc; background: var(--surface); border: 1px solid var(--border); border-radius: 1rem; padding: clamp(1rem, 2.4vw, 2.1rem); }
@@ -47,4 +52,5 @@ const y = (ms: number) => 208 - ms / ymax * 186;
   svg { display: block; width: 100%; }
   text { font: 14px var(--mono); fill: #bebdcd; }
   p { text-align: center; margin-top: .65rem; }
+  p strong { display: block; color: #e2e2ec; font-weight: 500; font-size: .875rem; }
 </style>
