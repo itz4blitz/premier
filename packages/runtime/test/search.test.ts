@@ -247,6 +247,28 @@ test("adapter delivery uses a versioned durable outbox, rejects ghost hits, and 
   assert.deepEqual(removed, [-0, 1]);
 });
 
+test("adapter hit validation and text hydration share a turn across a concurrent edit or restore", async () => {
+  await using cell = await createTestRuntime({ tenantId: "t", jurisdiction: "eu", doId: "cell" });
+  cell.storage.exec(ddl);
+  const remote = search.vector("memory", { ...model, tier: "adapter" });
+  const service = createSearch(cell.runtime, { adapter: {
+    jurisdiction: "eu",
+    async apply() {}, async deleteEpoch() {}, async markTenantShredding() {},
+    async deleteNamespace() { return 0; }, async countNamespace() { return 0; },
+    async query(scope) { return [{ ...scope, version: 1, docId: 1, score: 1 }]; },
+  } });
+  service.install(fts, remote);
+  service.put(fts, entry(1, "original"));
+  const q = { ...query, vectorIndex: remote };
+  const pending = service.semantic(fts, q);
+  queueMicrotask(() => service.put(fts, { docId: 1, document: { title: null, body: "replacement" } }));
+  const hits = await pending;
+  assert.ok(hits.length === 0 || hits[0].document.body === "original", "a stale score must not hydrate replacement text");
+  const paused = service.hybrid(fts, { ...q, query: "replacement" });
+  queueMicrotask(() => cell.storage.run("INSERT INTO _premier_meta(key,value) VALUES('op_mode','RESTORED_PAUSED')"));
+  await assert.rejects(paused, /RESTORED_PAUSED/);
+});
+
 test("workerd SQLite durable object reopens its external-content FTS5 and BLOB indexes", { timeout: 60_000 }, async t => {
   const worker = `
     import { PremierCellRuntime, createWorkerdStorageAdapter } from "../src/index.ts";

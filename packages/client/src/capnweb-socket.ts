@@ -8,7 +8,7 @@ type SocketTransport = Pick<typeof import("capnweb"), "RpcTarget" | "RpcSession"
 type Report = (message: unknown) => Promise<void>;
 
 export interface CapnWebProgressMethod {
-  readonly [progress]: (input: unknown, report: Report, signal: AbortSignal) => Promise<unknown>;
+  readonly [progress]: (input: unknown, report: Report, signal: AbortSignal, beforeInvoke: () => Promise<void>) => Promise<unknown>;
 }
 
 /** The validated reporter belongs to this call. Await it before returning. */
@@ -19,9 +19,11 @@ export function capnWebProgressMethod<I, P, O>(
   handler: (input: I, report: (value: P) => Promise<void>, signal: AbortSignal) => O | Promise<O>,
 ): CapnWebProgressMethod {
   return {
-    async [progress](arg, report, signal) {
+    async [progress](arg, report, signal, beforeInvoke) {
       const send = async (message: P) => report(structuredClone(await parse(update, message)));
-      const result = await handler(await parse(input, arg), send, signal);
+      const value = await parse(input, arg);
+      await beforeInvoke();
+      const result = await handler(value, send, signal);
       return structuredClone(await parse(output, result));
     },
   };
@@ -130,8 +132,9 @@ export function createCapnWebSocketHandler(transport: SocketTransport, options: 
           } finally { sending = false; }
         };
         let value: unknown;
-        if (callback && progress in method) value = await method[progress](arg, report, signal);
-        else if (!callback && invoke in method) value = await method[invoke](arg);
+        // An asynchronous input validator can outlive the session. Guard the handler too.
+        if (callback && progress in method) value = await method[progress](arg, report, signal, authorize);
+        else if (!callback && invoke in method) value = await method[invoke](arg, authorize);
         else throw redact();
         live = false;
         await authorize();

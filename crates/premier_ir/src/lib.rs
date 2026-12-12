@@ -2571,7 +2571,7 @@ fn chain_head<'e, 'x>(chain: &'e ChainExpression<'x>) -> &'e Expression<'x> {
 /// `SuspendKind` for a name from `premier_oxc::DURABLE_CTX_OPS` / `DURABLE_FREE_OPS`.
 fn suspend_kind(op_name: &str) -> Option<SuspendKind> {
     Some(match op_name {
-        "step" => SuspendKind::Step,
+        "step" | "search" => SuspendKind::Step,
         "query" => SuspendKind::Query,
         "queryLive" => SuspendKind::QueryLive,
         "mutate" => SuspendKind::Mutate,

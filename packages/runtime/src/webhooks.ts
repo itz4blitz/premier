@@ -164,18 +164,20 @@ export class WebhookService<E extends Events = Events> {
     this.#epoch();
     if (message.tenantId !== this.#tenant || message.jurisdiction !== this.#opts.jurisdiction) fail("ROUTING");
     const prefix = "premier:webhook:in:" + this.#tenant + ":" + identifier(message.provider) + ":";
-    const run = () => {
-      synchronous(handle(message.payload, message));
-      return true;
-    };
-    const byId = () => this.#inbox.receiveInbox({
-      idempotencyKey: prefix + "id:" + identifier(message.deliveryId), ttlMs: TTL, handler: run,
+    let identity = "id:" + identifier(message.deliveryId);
+    if (message.provider === "github" || message.provider === "linear") {
+      // An unsigned header can be changed across retries or reused for a different signed body.
+      if (!message.bodyDigest || !/^[a-f0-9]{64}$/.test(message.bodyDigest)) fail("IDENTITY");
+      identity = "digest:" + message.bodyDigest;
+    }
+    const { duplicate } = this.#inbox.receiveInbox({
+      idempotencyKey: prefix + identity, ttlMs: TTL,
+      handler: () => {
+        synchronous(handle(message.payload, message));
+        return true;
+      },
     });
-    // Keep both indexes in the same transaction for providers whose delivery IDs aren't signed.
-    const result = message.bodyDigest ? this.#inbox.receiveInbox({
-      idempotencyKey: prefix + "digest:" + identifier(message.bodyDigest), ttlMs: TTL, handler: () => !byId().duplicate,
-    }) : byId();
-    return { duplicate: result.duplicate || !result.response };
+    return { duplicate };
   }
 
   list(): WebhookEndpoint[] {

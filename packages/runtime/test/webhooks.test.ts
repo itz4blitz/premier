@@ -370,14 +370,35 @@ test("wrapped Edge secrets bind to tenant, endpoint and slot, and cannot authori
   assert.equal(calls, 1);
 });
 
-test("unsigned GitHub delivery ID changes cannot bypass the durable replay gate", async t => {
-  const { service } = cell(t);
-  const route = webhook.inbound({ ...common, provider: "github" });
-  let runs = 0;
-  for (const id of ["delivery-1", "delivery-2"]) {
-    const result = await route.fetch(req({ "x-github-delivery": id, "x-hub-signature-256": "sha256=" + hmac(raw) }),
-      { ...edge, dispatch: v => service.receive(v, () => { runs++; }) });
-    assert.equal(result.status, 200);
+for (const provider of ["github", "linear"] as const) {
+  test(provider + " treats unsigned delivery IDs as metadata across retries and distinct signed bodies", async t => {
+    const { config, service } = cell(t);
+    const missingDigest = { tenantId: "shop", jurisdiction: "eu" as const, provider, deliveryId: "delivery-1", payload: {} };
+    assert.throws(() => service.receive(missingDigest, () => assert.fail("missing signed digest")),
+      { code: "PREMIER_E_WEBHOOK_IDENTITY" });
+    const route = webhook.inbound({ ...common, provider });
+    const received: string[] = [];
+    const second = JSON.stringify({ id: "evt_42", webhookTimestamp: now });
+    for (const [id, body] of [["delivery-1", raw], ["delivery-2", raw], ["delivery-1", second], ["delivery-3", second]]) {
+      const headers: HeadersInit = provider === "github"
+        ? { "x-github-delivery": id, "x-hub-signature-256": "sha256=" + hmac(body) }
+        : { "linear-delivery": id, "linear-signature": hmac(body) };
+      const service = new WebhookService(config);
+      const result = await route.fetch(req(headers, body), {
+        ...edge, dispatch: v => service.receive(v, (payload, meta) => { received.push(payload.id + "/" + meta.deliveryId); }),
+      });
+      assert.equal(result.status, 200);
+    }
+    assert.deepEqual(received, ["evt_41/delivery-1", "evt_42/delivery-1"]);
+  });
+}
+
+test("edge acknowledges a dispatch Response only on success", async () => {
+  const route = webhook.inbound({ ...common, provider: "standard" });
+  for (const status of [403, 503, 204]) {
+    const result = await route.fetch(req(standardHeaders(raw)), {
+      ...edge, dispatch: async () => new Response(null, { status }),
+    });
+    assert.equal(result.status, status === 204 ? 200 : 500);
   }
-  assert.equal(runs, 1);
 });

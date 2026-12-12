@@ -50,7 +50,6 @@ export interface VersionPoolOptions {
   executors?: Partial<Record<Jurisdiction, { fetch(hash: string, request: Request): Promise<Response> }>>;
 }
 type Worker = Awaited<ReturnType<CloudflareWorkerLoaderBinding["load"]>>;
-interface Slot { worker: Promise<Worker>; active: number }
 
 /** For pure archived slices. No storage, secrets, or ambient outbound capability enters the worker. */
 export class VersionPool {
@@ -58,7 +57,8 @@ export class VersionPool {
   readonly #keys: PublicKeys;
   readonly #loader: CloudflareWorkerLoaderBinding;
   readonly #hot: Set<string>;
-  readonly #slots = new Map<string, Slot>();
+  readonly #slots = new Map<string, Promise<Worker>>();
+  readonly #active = new Map<string, number>();
   readonly #executor?: { fetch(hash: string, request: Request): Promise<Response> };
 
   constructor(options: VersionPoolOptions) {
@@ -80,30 +80,59 @@ export class VersionPool {
 
   async fetch(hash: string, request: Request): Promise<Response> {
     validateAddress(hash);
+    // One limit spans both local and regional calls, including a transition between them.
+    const active = this.#active.get(hash) ?? 0;
+    if (active >= 2) fail("BUSY");
+    this.#active.set(hash, active + 1);
+    const release = () => {
+      const remaining = this.#active.get(hash)! - 1;
+      if (remaining) this.#active.set(hash, remaining);
+      else this.#active.delete(hash);
+    };
+    try {
+      const response = await this.#dispatch(hash, request);
+      if (!response.body) {
+        release();
+        return response;
+      }
+      // Fetch resolves at headers. Preserve backpressure and keep the worker alive
+      // until its body finishes, errors or is cancelled by the caller.
+      const reader = response.body.getReader();
+      const wrapped = new Response(new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const chunk = await reader.read();
+          if (chunk.done) controller.close();
+          else controller.enqueue(chunk.value);
+        },
+        cancel(reason) { return reader.cancel(reason); },
+      }, { highWaterMark: 0 }), response);
+      void reader.closed.then(release, release);
+      return wrapped;
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
+  async #dispatch(hash: string, request: Request): Promise<Response> {
     let slot = this.#slots.get(hash);
-    if (slot?.active === 2) fail("BUSY");
     if (!slot && !this.#hot.has(hash)) {
       const legacy = [...this.#slots].filter(([h]) => !this.#hot.has(h));
       if (legacy.length >= 4) {
-        const idle = legacy.find(([, entry]) => entry.active === 0);
+        const idle = legacy.find(([h]) => !this.#active.has(h));
         if (idle) this.#slots.delete(idle[0]);
         else if (this.#executor) return this.#executor.fetch(hash, request);
         else fail("BUSY");
       }
     }
-    if (!slot) slot = { worker: this.#load(hash), active: 0 };
+    if (!slot) slot = this.#load(hash);
     // The first caller reserves the slot before the first await. Reinsert for LRU ordering.
     this.#slots.delete(hash);
     this.#slots.set(hash, slot);
-    slot.active++;
-    try {
-      const worker = await slot.worker.catch(err => {
-        if (this.#slots.get(hash) === slot) this.#slots.delete(hash);
-        throw err;
-      });
-      return await worker.getEntrypoint().fetch(request);
-    } finally {
-      slot.active--;
-    }
+    const worker = await slot.catch(err => {
+      if (this.#slots.get(hash) === slot) this.#slots.delete(hash);
+      throw err;
+    });
+    return worker.getEntrypoint().fetch(request);
   }
 }

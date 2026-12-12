@@ -515,6 +515,7 @@ export interface PremierCellClassOptions {
   migrations?: readonly CompiledAppMigration[];
   /** Typed `premier.repo(...)` definitions attached to this cell (ADR-0017 §2.1). */
   repositories?: readonly PremierRepository<any, any>[];
+  workflowSearch?: import("./search.ts").WorkflowSearch;
   /** Optional Drizzle Durable SQLite factory receiving this cell's `DoStorageAdapter` (wrapped read/write). */
   createDrizzleDb?: (storage: DoStorageAdapter) => DrizzleLikeDb;
   /** Immutable host tenant ID injected into repository contexts (defaults to cell DO id). */
@@ -903,6 +904,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           upgradeLenses: opts.upgradeLenses,
           migrations: opts.migrations,
           repositories: opts.repositories,
+          workflowSearch: opts.workflowSearch,
           drizzleDb,
           drizzleReadDb,
         });

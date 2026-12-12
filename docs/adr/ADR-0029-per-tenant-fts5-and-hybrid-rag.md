@@ -1,6 +1,6 @@
 # ADR-0029: Per-Tenant Full-Text Search (`FTS5`), Hybrid Vector Retrieval & Co-Transactional Agent Memory (`premier.search`)
 
-> **Partial.** The host search module installs FTS5 triggers and quantized vectors, combines rankings and filters tenants before limiting results. Adapter updates use the outbox and restore epochs. External providers and recovery orchestration are host-supplied. Workflow `ctx.search` and compiler checks remain open. [SQLite hybrid search](../../packages/runtime/test/search.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
+> **Partial.** The host module installs FTS5 triggers and quantized vectors, combines rankings and filters tenants before limiting results. The compiler lowers [`ctx.search(label, request)`](../../tests/e2e/runtime/workflow-search.test.ts) to a recorded step on a registered local index. The host supplies external providers and recovery orchestration. Schema and query bounds are validated at runtime. Static index diagnostics remain open. [SQLite hybrid search](../../packages/runtime/test/search.test.ts) · [Implementation review](../IMPLEMENTATION_REVIEW.md)
 
 - **Status:** Proposed (design)
 - **Date:** 2026-12-09

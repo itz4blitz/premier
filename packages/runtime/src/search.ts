@@ -173,9 +173,8 @@ export function createSearch(runtime: PremierCellRuntime, options: SearchOptions
     if (!Number.isSafeInteger(k) || k < 1) invalid("Expected a positive RRF constant");
     const candidates = hybrid ? Math.min(300, Math.max(limit * 3, 50)) : limit;
     const unit = normalize(vec, query.embedding, query.modelId);
-    const ranks = vec.tier === "local"
-      ? scan(db, vec, tenant, unit, candidates)
-      : await external(vec).query(vec, unit, candidates);
+    const collect = vec.tier === "adapter" ? await external(vec).prepareQuery(vec, unit, candidates) : undefined;
+    const ranks = collect ? collect() : scan(db, vec, tenant, unit, candidates);
     return hydrate(fts, hybrid ? fuse(textRanks(fts, hybrid, candidates), ranks, k) : ranks, limit);
   }
 
@@ -255,4 +254,41 @@ export function createSearch(runtime: PremierCellRuntime, options: SearchOptions
   function existsOtherTenant(table: string, docId: number) {
     return db.get(`SELECT 1 FROM "${table}" WHERE doc_id=? AND tenant_id COLLATE BINARY<>?`, [docId, tenant]);
   }
+}
+
+export type WorkflowSearch = (
+  runtime: PremierCellRuntime,
+  request: import("@premierdev/core").WorkflowSearchRequest,
+) => Promise<StorableSearchHit[]>;
+
+/** Allowlist named read-only search indexes for a tenant-bound workflow cell. */
+export function workflowSearch(
+  declarations: Readonly<Record<string, { text: FtsIndex; vector?: VectorIndex }>>,
+): WorkflowSearch {
+  const available = new Map(Object.entries(declarations).map(([name, { text, vector }]) => [name, { text, vector }]));
+  const opened = new WeakMap<PremierCellRuntime, TenantSearch>();
+  return async (runtime, request) => {
+    const index = available.get(request?.index);
+    if (!index) invalid("Unknown workflow search index");
+    const { text, vector } = index;
+    const { query, embedding, modelId, mode } = request;
+    const limit = checkedLimit(request.limit);
+    if (mode !== undefined && mode !== "all" && mode !== "any") invalid("Invalid search mode");
+    if (query !== undefined && typeof query !== "string") invalid("Invalid search text");
+    if (embedding === undefined && (query === undefined || modelId !== undefined)) invalid("Expected a search query");
+    let service = opened.get(runtime);
+    if (!service) {
+      service = createSearch(runtime);
+      for (const pair of available.values()) service.install(pair.text, pair.vector);
+      opened.set(runtime, service);
+    }
+    if (embedding === undefined) return service.lexical(text, { query: query!, mode, limit });
+    if (!vector) invalid("This index does not accept embeddings");
+    if (!Array.isArray(embedding) || embedding.length !== vector.dimensions || !embedding.every(Number.isFinite))
+      invalid("Expected a finite embedding matching the registered dimensions");
+    const options = { embedding: new Float32Array(embedding), vectorIndex: vector, limit, modelId };
+    return query === undefined
+      ? service.semantic(text, options)
+      : service.hybrid(text, { ...options, mode, query });
+  };
 }

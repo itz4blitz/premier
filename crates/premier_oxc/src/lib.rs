@@ -106,6 +106,7 @@ pub struct CheckResult {
 /// builder both recognise exactly this list, so neither accepts an op the other does not know.
 pub const DURABLE_CTX_OPS: &[&str] = &[
     "step",
+    "search",
     "query",
     "queryLive",
     "mutate",

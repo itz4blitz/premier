@@ -59,7 +59,20 @@ Keep control state separate from the application database. Allocate a dedicated 
 * `user(subjectId, scope)` routes by jurisdiction, tenant and subject to `new UserSessionCell(runtime, subjectId, targets)`. Provision the subject with `cell.provision({ roles, scopes })` after trusted identity verification. Reconstruct the service once per cold start. Its alarm service owns that runtime's outbox.
 * `keys(prefix, scope)` routes by jurisdiction, tenant and the eight-character prefix to `new ApiKeyCell(runtime, prefix)`. Both routes may return a local instance or a host-owned proxy exposing the same binding metadata and asynchronous methods. Keep these control methods private.
 
-Provide four idempotent `targets` for revocation. Route `revokeKey(prefix, hash)` to the matching key cell's `revoke(hash)`. Route `cancel(cellId, executionId)` to the workflow runtime's `requestCancel(executionId)`. Route `suspend(scheduleId)` to the schedule owner. For `kick(channelId, userId, sessionId, minEpoch)` call the channel hub's `kick(userId, sessionId, minEpoch)` on an epoch change, or `revokeSession(sessionId)` on individual logout. The hub uses close code 4003 for revoked sessions.
+Provide four idempotent `targets` for revocation. Route `revokeKey(prefix, hash)` to the matching key cell's `revoke(hash)`. Route `suspend(scheduleId)` to the schedule owner. For `kick(channelId, userId, sessionId, minEpoch)` call the channel hub's `kick(userId, sessionId, minEpoch)` on an epoch change, or `revokeSession(sessionId)` on individual logout. The hub uses close code 4003 for revoked sessions.
+
+For `cancel(cellId, executionId)`, use an authenticated control call to the owning workflow cell. Its receiver should call `revokeExecution` from `@premierdev/runtime/auth` and acknowledge delivery only after it succeeds.
+
+```ts
+import { revokeExecution, type AuthScope } from "@premierdev/runtime/auth";
+import type { PremierCellRuntime } from "@premierdev/runtime";
+
+function receiveCancellation(runtime: PremierCellRuntime, scope: AuthScope, executionId: string) {
+  revokeExecution(runtime, scope, executionId);
+}
+```
+
+Use a fresh, host-generated execution ID and derive the tenant and jurisdiction from trusted routing. Revocation can arrive between registration and startup. The receiver records a permanent denial for that ID in the workflow cell and requests cancellation if the execution already exists. Even after eviction, a late start fails with `PREMIER_E_EXECUTION_REVOKED`. Calling `requestCancel` alone cannot prevent a future start.
 
 Register a workflow with `userCell.registerExecution(auth, executionId, workflowCellId)` before starting it. Admission rejects a 257th active execution. Unregister terminal executions with `unregisterExecution(executionId, workflowCellId)` through your durable completion path. For delegated schedules, call `registerSchedule(auth, id, scopes, "user")` and resolve `schedule(id)` on each internal alarm. Tenant-owned schedules persist across user deprovisioning. Use `await provider.channel(auth, channelId)` when accepting a socket and again with fresh authentication before its six-minute lease expires. Release the lease on the last disconnect.
 

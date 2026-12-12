@@ -32,7 +32,7 @@ export function receivePayment(request: Request, bindings: WebhookBindings<{ id:
 }
 ```
 
-Provide `resolveSecret(ref)` from a restricted set of Worker secrets. Bind `dispatch(message)` to your authenticated internal RPC. Resolve the cell **inside** that callback using `message.tenantId` and `message.jurisdiction`. Reject missing jurisdiction bindings and throw if the RPC fails. An exception returns 500 so the sender can retry. Never expose the cell's receiver directly on a public route.
+Provide `resolveSecret(ref)` from a restricted set of Worker secrets. Bind `dispatch(message)` to your authenticated internal RPC. Resolve the cell **inside** that callback using `message.tenantId` and `message.jurisdiction`. Reject missing jurisdiction bindings. If dispatch throws or returns a non-2xx `Response`, the edge returns 500 so the sender can retry. Never expose the cell's receiver directly on a public route.
 
 The built-in rate bucket uses `CF-Connecting-IP` per route and isolate. Missing addresses share a bucket. Override `bindings.allow(path, ip)` for a shared edge limiter or a trusted address source on another platform.
 
@@ -42,9 +42,11 @@ The built-in rate bucket uses `CF-Connecting-IP` per route and isolate. Missing 
 | `stripe` | Timestamp and body from the Stripe signature scheme. The event ID comes from the signed JSON. |
 | `slack` | Slack v0 timestamp and raw body. This route accepts JSON events. |
 | `linear` | Raw body including `webhookTimestamp` in milliseconds. |
-| `github` | Raw body with `X-Hub-Signature-256`. Native GitHub deliveries have no signed timestamp. The inbox checks both delivery ID and body digest for 72 hours. A gateway can also sign `x-premier-timestamp` using `x-premier-timestamp-sig`. |
+| `github` | Raw body with `X-Hub-Signature-256`. Native GitHub deliveries have no signed timestamp. A gateway can also sign `x-premier-timestamp` using `x-premier-timestamp-sig`. |
 | `premier-pq` | ML-DSA-65 using `publicKeys` indexed by `x-premier-kid`. Requires WebCrypto support on the host. |
 | `custom` | Supply `verify(headers, raw)`. Return a verified `{ timestampMs, deliveryId }` or `null`. |
+
+GitHub and Linear leave their delivery ID headers unsigned. The inbox deduplicates the SHA-256 digest of the signed bytes for 72 hours, even when the header changes. Treat `deliveryId` as metadata for these providers. If retries can change the signed payload, also check a stable business identifier inside the handler.
 
 The signed timestamp tolerance defaults to 300 seconds and can only be reduced. When a provider omits an ID, the route hashes the timestamp and raw bytes. For inbound rotation, pass both references and set `previousExpiresAtMs`. You can also provision the ciphertext from `service.wrappedSecrets(endpointId)` into an edge configuration and supply `bindings.tenantKeys(tenantId)`. Refresh that configuration after rotation or revocation.
 

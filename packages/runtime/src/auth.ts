@@ -13,7 +13,7 @@ import {
   type AuthContext, type AuthScope, type Grants, type SessionKeys,
 } from "./auth-tokens.ts";
 
-export { ApiKeyCell, UserSessionCell, type RateLimit, type KeyGrant, type RevocationTargets } from "./auth-cells.ts";
+export { ApiKeyCell, UserSessionCell, revokeExecution, type RateLimit, type KeyGrant, type RevocationTargets } from "./auth-cells.ts";
 export {
   AuthError, createOidcResolver, type AuthContext, type AuthScope, type SessionKeys, type OidcOptions, type Grants,
 } from "./auth-tokens.ts";

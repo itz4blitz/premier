@@ -758,7 +758,7 @@ export interface PremierCellRuntimeOptions {
   blobStore?: CheckpointBlobStore;
   /** Default 524_288 bytes (512 KiB post-compression, ADR-0007). */
   spilloverThresholdBytes?: number;
-  /** The largest checkpoint written or read through the blob store (default 16 MiB). */
+  /** The largest checkpoint written or read through the blob store (default 4 MiB). */
   maxSpilloverBytes?: number;
   /** Enable AES-256-GCM per-blob HKDF encryption + immutable AAD + monotonic `_premier_blob_refs` dedup/GC (ADR-0007 v4). */
   spilloverEncryption?: SpilloverEncryptionContext;
@@ -792,6 +792,7 @@ export interface PremierCellRuntimeOptions {
   migrations?: readonly CompiledAppMigration[];
   /** Typed `premier.repo(...)` instances registered on this cell for `PREMIER_E517` signature verification (ADR-0017 §2.4). */
   repositories?: readonly PremierRepository<any, any>[];
+  workflowSearch?: import("./search.ts").WorkflowSearch;
   /** Optional Drizzle Durable SQLite database wrapped into split read/write surfaces (forbidding `.transaction()` & `.$client`). */
   drizzleDb?: DrizzleLikeDb;
   /** Optional separate read-sandboxed Drizzle instance for read-only storage defense-in-depth. */
@@ -1068,6 +1069,14 @@ const DUE_SQL = `${DUE_TIMED_SQL}
   SELECT 0 AS t, f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
    WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL`;
 
+// A terminal root can still owe a detached refund or an operator redrive.
+// Keep alarm scheduling and deletion on exactly the same eligibility predicate.
+const PRUNABLE_EXECUTION_SQL = `e.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+  AND NOT EXISTS (
+    SELECT 1 FROM _premier_compensations c WHERE c.execution_id = e.execution_id
+      AND (c.status = 'LOSER' OR (c.status = 'FAILED' AND c.generation = e.active_generation))
+  )`;
+
 const MAX_CONCURRENT_BLOB_DELETES = 16;
 const RECOVERY_BATCH_SIZE = 32;
 const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
@@ -1179,6 +1188,7 @@ export class PremierCellRuntime {
   readonly limiters: LimiterEngine;
   readonly outbox: OutboxInboxEngine;
   readonly repositories = new RepositoryRegistry();
+  readonly #workflowSearch?: import("./search.ts").WorkflowSearch;
   readonly tenantId: string;
   readonly appSchemaReady: boolean;
   readonly lastAppSchemaTier: 0 | 1 | 2;
@@ -1242,6 +1252,7 @@ export class PremierCellRuntime {
     tenantId,
     migrations,
     repositories,
+    workflowSearch,
     drizzleDb,
     drizzleReadDb,
     replayKeyRing,
@@ -1337,6 +1348,7 @@ export class PremierCellRuntime {
       this.#drizzleRead = drizzleReadDb ? createPremierDrizzleAdapter(drizzleReadDb).read : wrappedWrite.read;
       this.#drizzleWrite = wrappedWrite.write;
     }
+    this.#workflowSearch = workflowSearch;
     const repoList = repositories ?? [];
     for (let ri = 0; ri < repoList.length; ri++) this.repositories.register(repoList[ri]);
     if (repoList.length > 0) this.repositories.setStrict(true);
@@ -3249,7 +3261,15 @@ export class PremierCellRuntime {
     const slotsBlob = encodeSafe(initialSlots);
 
     this.storage.transactionSync(() => {
-      if (this.storage.get(`SELECT 1 AS found FROM _premier_executions WHERE execution_id = ?`, [executionId])) {
+      // A user revocation can arrive before its corresponding start. Read both admission guards
+      // inside the insert transaction, including on a cold host with no auth service loaded.
+      const admission = this.storage.get(
+        `SELECT 1 AS revoked FROM _premier_meta WHERE key=?
+         UNION ALL SELECT 0 AS revoked FROM _premier_executions WHERE execution_id=? LIMIT 1`,
+        ["auth.denied:" + executionId, executionId],
+      );
+      if (admission?.revoked === 1) throw coded("PREMIER_E_EXECUTION_REVOKED", "This workflow start was revoked");
+      if (admission) {
         throw coded("PREMIER_E_EXECUTION_EXISTS", `an execution with id "${executionId}" already exists in this cell`);
       }
       this.storage.run(
@@ -3575,12 +3595,12 @@ export class PremierCellRuntime {
     return seqs.length;
   }
 
-  /** Delete up to `limit` executions that ended (COMPLETED, FAILED, CANCELLED) before `olderThanMs`, with all their rows. Returns how many. */
+  /** Delete up to `limit` terminal executions older than `olderThanMs`, preserving unresolved refunds and redrivable failures. */
   pruneTerminalExecutions(olderThanMs: number, limit = 100): number {
     this.assertOperational();
     const ids = this.storage
       .all(
-        `SELECT execution_id FROM _premier_executions WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED') AND updated_at_ms < ? ORDER BY updated_at_ms, execution_id LIMIT ?`,
+        `SELECT execution_id FROM _premier_executions e WHERE ${PRUNABLE_EXECUTION_SQL} AND updated_at_ms < ? ORDER BY updated_at_ms, execution_id LIMIT ?`,
         [olderThanMs, limit],
       )
       .map((r) => String(r.execution_id));
@@ -3908,7 +3928,7 @@ export class PremierCellRuntime {
     if (next != null && at !== null) at = Math.min(at, Number(next));
     if (this.retentionMs > 0) {
       const oldest = this.storage.get(
-        `SELECT MIN(updated_at_ms) AS t FROM _premier_executions WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')`,
+        `SELECT MIN(updated_at_ms) AS t FROM _premier_executions e WHERE ${PRUNABLE_EXECUTION_SQL}`,
       )?.t;
       if (oldest != null) {
         const gcAt = Number(oldest) + this.retentionMs + 1;
@@ -8138,6 +8158,16 @@ export class PremierCellRuntime {
         assertTick();
         const short = name === undefined || (name !== null && typeof name === "object" && !Array.isArray(name));
         return this.#trackOp(new DurableOp("waitEvent", { label, eventName: short ? label : name, timeout: short ? name?.timeout : opts.timeout }));
+      },
+      search: (label: string, request: import("@premierdev/core").WorkflowSearchRequest) => {
+        assertTick();
+        const lookup = this.#workflowSearch;
+        if (!lookup) throw coded("PREMIER_E518", "Configure workflowSearch on this cell before using ctx.search");
+        // Pin inputs before a sibling branch can mutate them. Step receipts preserve the first result on resume.
+        const input = structuredClone(request);
+        return this.#trackOp(new DurableOp("step", {
+          label, run: () => lookup(this, input), retry: { maxAttempts: 1 },
+        }));
       },
       step: (label: string, fnOrOpts: unknown) => {
         assertTick();

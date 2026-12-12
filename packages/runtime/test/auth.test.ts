@@ -8,7 +8,7 @@ import { PremierChannelHub } from "../src/channel.ts";
 import { createJwtAuthResolver } from "../src/security.ts";
 import { sha256Hex } from "../src/crypto.ts";
 import {
-  ApiKeyCell, UserSessionCell, createAuthProvider, createScimHandler, createOidcResolver,
+  ApiKeyCell, UserSessionCell, createAuthProvider, createScimHandler, createOidcResolver, revokeExecution,
   type AuthOptions, type RevocationTargets,
 } from "../src/auth.ts";
 
@@ -183,6 +183,34 @@ test("SCIM deprovision fences sessions, leases, keys, delegated schedules and tr
   assert.ok(fresh.setCookie !== f.session.setCookie);
 });
 
+test("deprovision before start survives cancellation delivery, workflow cell eviction and retry", async t => {
+  await using workflow = await createTestRuntime({ ...scope, doId: "orders" });
+  const cancel = (id: string) => revokeExecution(workflow.runtime, scope, id);
+  const f = await fixture(t, { cancel(cell, id) {
+    assert.equal(cell, "orders");
+    cancel(id);
+  } });
+  const start = (id: string) => workflow.runtime.startExecution(id, {
+    $kind: "premier.compiled", name: "order", bundleHash: "v1", inputSlot: null, exTable: [], meta: {},
+    step: () => ({ kind: "RETURN" }),
+  }, {});
+  f.user.registerExecution(f.auth, "early", "orders");
+  f.user.registerExecution(f.auth, "late", "orders");
+  start("early");
+  f.user.revokeAll(true);
+  await f.rt.runtime.alarm();
+  assert.equal(f.rt.storage.all("SELECT * FROM _premier_outbox").length, 0);
+  assert.equal(workflow.storage.get("SELECT status FROM _premier_fibers WHERE execution_id='early'")?.status, "CANCELLING");
+  await workflow.simulateEviction();
+  assert.throws(() => start("late"), /PREMIER_E_EXECUTION_REVOKED/);
+  assert.equal(workflow.runtime.getExecutionState("late"), null);
+  cancel("late");
+  assert.throws(() => start("late"), /PREMIER_E_EXECUTION_REVOKED/);
+  assert.throws(() => revokeExecution(workflow.runtime, { ...scope, tenantId: "other" }, "fresh"), forbidden);
+  assert.throws(() => revokeExecution(workflow.runtime, { ...scope, jurisdiction: "global" }, "fresh"), forbidden);
+  start("fresh");
+});
+
 test("execution admission cannot bypass the hard cap and single-session logout refuses later renewals", async t => {
   const f = await fixture(t);
   for (let i = 0; i < 256; i++) f.user.registerExecution(f.auth, "e" + i, "wf");
@@ -317,8 +345,26 @@ test("a failed channel kick retries after eviction, closes an idle socket and pr
 test("workerd reconstructs a user control cell, decrypts its session and rejects it after logout", async t => {
   const worker = `
     import { PremierCellRuntime, createWorkerdStorageAdapter } from "../src/index.ts";
-    import { UserSessionCell, createAuthProvider } from "../src/auth.ts";
+    import { approvalDemo } from "../../../apps/demo/src/generated/demo.compiled.ts";
+    import { UserSessionCell, createAuthProvider, revokeExecution } from "../src/auth.ts";
     const binding = { tenantId: "shop", jurisdiction: "global" };
+    export class Orders {
+      constructor(ctx) { this.storage = createWorkerdStorageAdapter(ctx.storage); }
+      fetch(req) {
+        const runtime = new PremierCellRuntime({ ...binding, storage: this.storage, clock: Date, doId: "orders" });
+        if (req.method === "POST") {
+          revokeExecution(runtime, binding, "delayed");
+          return new Response(null, { status: 204 });
+        }
+        try {
+          runtime.startExecution("delayed", approvalDemo, { orderId: "delayed", amountCents: 1 });
+          return new Response("started");
+        } catch (error) {
+          if (!String(error).includes("PREMIER_E_EXECUTION_REVOKED")) throw error;
+          return new Response("denied", { status: 403 });
+        }
+      }
+    }
     const sessionKeys = { activeKid: "a", keys: { a: new Uint8Array(${JSON.stringify([...crypto.getRandomValues(new Uint8Array(32))])}) } };
     export class Users {
       constructor(ctx) { this.storage = createWorkerdStorageAdapter(ctx.storage); }
@@ -336,7 +382,10 @@ test("workerd reconstructs a user control cell, decrypts its session and rejects
         });
       }
     }
-    export default { fetch(req, env) { return env.USERS.get(env.USERS.idFromName("u")).fetch(req); } };
+    export default { fetch(req, env) {
+      const ns = new URL(req.url).pathname === "/delayed" ? env.ORDERS : env.USERS;
+      return ns.get(ns.idFromName("u")).fetch(req);
+    } };
   `;
   const bundle = await build({
     stdin: { contents: worker, resolveDir: import.meta.dirname },
@@ -345,7 +394,7 @@ test("workerd reconstructs a user control cell, decrypts its session and rejects
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules: [{ type: "ESModule", path: "auth.mjs", contents: bundle.outputFiles[0].text }],
     compatibilityDate: "2026-12-08", compatibilityFlags: ["nodejs_compat"],
-    durableObjects: { USERS: { className: "Users", useSQLite: true } },
+    durableObjects: { USERS: { className: "Users", useSQLite: true }, ORDERS: { className: "Orders", useSQLite: true } },
   }));
   t.after(() => mf.dispose());
   const issued = await mf.dispatchFetch(origin + "/fixture");
@@ -355,4 +404,7 @@ test("workerd reconstructs a user control cell, decrypts its session and rejects
   assert.equal(await (await mf.dispatchFetch(origin, { headers })).text(), "u");
   assert.equal((await mf.dispatchFetch(origin, { headers, method: "POST" })).status, 200);
   assert.equal((await mf.dispatchFetch(origin, { headers })).status, 401);
+  assert.equal((await mf.dispatchFetch(origin + "/delayed", { method: "POST" })).status, 204);
+  const denied = await mf.dispatchFetch(origin + "/delayed");
+  assert.equal(denied.status, 403, (await denied.text()).slice(0, 600));
 });

@@ -24,6 +24,10 @@ This release targets TypeScript teams moving a background job to SQLite-backed D
 
 ## Results of the second review
 
+- [Version and retention checks](../../packages/runtime/test/versions.test.ts) hold failed refunds for retry, keep the configured retirement grace period across registry instances and bound active streams through completion. Review unresolved compensations before changing retention or retiring a build.
+- [Auth lifecycle checks](../../packages/runtime/test/auth.test.ts) and [socket tests](../../packages/client/test/capnweb-socket.test.ts) exercise a revocation delivered before start and during asynchronous validation. Use the workflow-cell `revokeExecution` receiver and unique execution IDs.
+- [Webhook delivery](../../packages/runtime/test/webhooks.test.ts) retries a rejected dispatch and deduplicates by authenticated content when provider delivery IDs are unsigned. [Workflow search](../../tests/e2e/runtime/workflow-search.test.ts) records bounded local reads across eviction.
+
 - [The HTTP test](../../tests/e2e/runtime/provider-disconnect.test.ts) commits requests in a separate SQLite ledger and drops the connection after both the write and its reversal. The runtime recognizes nested transport errors. A retry commits a single hold. Cancellation during backoff and terminal failure each produce one release, even if the release response is lost.
 - [Provider identity tests](../../tests/e2e/runtime/step-options.test.ts) check that two tenants can use the same order ID without generating the same lookup UUID. Cold starts keep the stored scope, and pre-v16 executions keep their previous sequences.
 - [Restore tests](../../tests/e2e/runtime/restore-snapshot.test.ts) open a real disk backup and check fencing, activation and dispatch across restarts. [Worker tests](../../tests/e2e/cloudflare/registry-workerd.test.ts) exercise recovery with an independent registry.

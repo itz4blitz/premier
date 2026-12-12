@@ -176,6 +176,8 @@ type PassThroughOptions = Pick<
   | "tenantId"
   | "migrations"
   | "repositories"
+  | "workflowSearch"
+  | "retentionMs"
   | "drizzleDb"
   | "replayKeyRing"
   | "replayRecorder"

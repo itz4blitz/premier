@@ -440,7 +440,7 @@ test("durableGenerate: a call never awaited is caught, mockAi is matched on own 
   rt.close();
 });
 
-test("a compensation that keeps failing is reported as a dead letter; inspect and prune see an execution's rows", async () => {
+test("a dead-lettered compensation stays available for redrive until the refund succeeds", async () => {
   const rt = await createTestRuntime();
   const events: PremierLifecycleEvent[] = [];
   let runs = 0;
@@ -455,7 +455,7 @@ test("a compensation that keeps failing is reported as a dead letter; inspect an
     handlers: {
       refund: () => {
         runs++;
-        throw new Error("refund API down");
+        if (runs <= 2) throw new Error("refund API down");
       },
     },
   });
@@ -477,6 +477,11 @@ test("a compensation that keeps failing is reported as a dead letter; inspect an
   const seen = runtime.inspectExecution("dl");
   assert.deepEqual([seen?.steps.length, seen?.compensations.map((c) => [c.status, c.attempts])], [1, [["FAILED", 2]]]);
   assert.equal(runtime.inspectExecution("missing"), null);
+  assert.equal(runtime.pruneTerminalExecutions(rt.clock.now() + 1), 0, "a failed refund still needs the execution");
+  assert.equal(runtime.retryFailedCompensations("dl"), 1);
+  await runtime.driveTurn("dl");
+  assert.equal(runs, 3);
+  assert.equal(runtime.inspectExecution("dl")?.compensations[0].status, "EXECUTED");
   assert.equal(runtime.pruneTerminalExecutions(rt.clock.now()), 0, "not older than the cut-off yet");
   assert.equal(runtime.pruneTerminalExecutions(rt.clock.now() + 1), 1);
   assert.equal(runtime.inspectExecution("dl"), null);

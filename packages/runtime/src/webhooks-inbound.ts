@@ -18,7 +18,7 @@ export interface VerifiedWebhook<T = unknown> {
   jurisdiction: Jurisdiction;
   provider: Provider;
   deliveryId: string;
-  /** Secondary inbox identity where the provider's delivery header is unsigned. */
+  /** Inbox identity for GitHub and Linear, whose delivery ID headers are unsigned. */
   bodyDigest?: string;
   payload: T;
 }
@@ -29,6 +29,7 @@ export interface WebhookBindings<T> {
   tracer?: OtelTracerLike;
   /** Override the isolate-local bucket using a trusted edge rate limiter. */
   allow?: (path: string, ip: string) => boolean | Promise<boolean>;
+  /** Throw or return a non-2xx Response to ask the sender to retry. */
   dispatch(message: VerifiedWebhook<T>): unknown;
 }
 export interface WebhookInboundOptions<T> {
@@ -227,7 +228,8 @@ export function inbound<T>(options: WebhookInboundOptions<T>) {
         "premier.webhook.provider": o.provider, "premier.webhook.delivery_id": message.deliveryId,
       });
       try {
-        await bindings.dispatch(message);
+        const response = await bindings.dispatch(message);
+        if (response instanceof Response && !response.ok) fail("DISPATCH");
         end(200);
         return status(200);
       } catch {

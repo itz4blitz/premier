@@ -122,6 +122,8 @@ export interface CompensationContext {
  * branch (`PREMIER_E_CONTINUE_AS_NEW_IN_BRANCH`).
  */
 export interface DurableContext {
+  /** Checkpoint a bounded read against a named, host-registered tenant index. */
+  search(label: string, request: WorkflowSearchRequest): DurablePromise<WorkflowSearchHit[]>;
   step<T>(label: string, fn: (stepCtx: DurableStepContext) => Promise<T> | T): DurablePromise<T>;
   step<T>(
     label: string,
@@ -201,6 +203,19 @@ export interface DurableContext {
     fn: (attempt: number) => DurablePromise<T>,
   ): DurablePromise<T>;
   continueAsNew(nextInput: unknown, opts?: ContinueAsNewOptions): DurablePromise<never>;
+}
+
+export type WorkflowSearchRequest = {
+  index: string;
+  limit: number;
+  mode?: "any" | "all";
+  modelId?: string;
+} & ({ query: string; embedding?: readonly number[] } | { query?: string; embedding: readonly number[] });
+
+export interface WorkflowSearchHit {
+  docId: number;
+  score: number;
+  document: Record<string, string | null>;
 }
 
 export interface ContinueAsNewOptions {

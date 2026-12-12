@@ -5,6 +5,7 @@ import { createMockCloudflareDoState, createTestRuntime } from "../../testing/sr
 import { premier } from "@premierdev/core";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
 import { ensureRuntimeSchema } from "../src/schema.ts";
+import { PremierCellRuntime } from "../src/index.ts";
 import { VersionRegistry, readVersionInventory, decodeVersionPresence, VersionPool } from "../src/versions.ts";
 import { generateSigningKeyPair, sha256Hex, signManifest } from "../src/crypto.ts";
 import { OutboxInboxEngine } from "../src/flow-control.ts";
@@ -147,6 +148,104 @@ test("a local catalog can start reporting later and CLI reopen preserves the hos
   await engine.pumpOutbox(item => { messages.push(decodeVersionPresence(item)); });
   assert.deepEqual(messages, [{ cellId: "shop", bundleHash: v1, present: true, seq: 2 }]);
   assert.equal(reporting.drain(v1).retireAfterMs, 181000);
+});
+
+test("the two-call limit covers open response bodies and overflow even when a local slot frees up", async () => {
+  const keys = await generateSigningKeyPair();
+  const archive = new Map<string, Uint8Array>();
+  const hashes: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const code = new TextEncoder().encode("export default " + i);
+    const hash = "sha256:" + await sha256Hex(code);
+    const signed = await signManifest({ abiVersion: 1, codeSha256: hash, compatibilityDate: "2026-01-01" },
+      { kid: "k", privateKey: keys.privateKey, domain: "premier:bundle:v1" });
+    hashes.push(hash);
+    archive.set("bundles/" + hash + ".mjs", code);
+    archive.set("bundles/" + hash + ".manifest.json", new TextEncoder().encode(JSON.stringify(signed)));
+  }
+  const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const cancelled: unknown[] = [];
+  const open = async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controllers.push(controller); },
+    cancel(reason) { cancelled.push(reason); },
+  }), { status: 201, headers: { "x-slice": "yes" } });
+  let overflow = 0;
+  const pool = new VersionPool({
+    publicKeys: { k: keys.publicJwk },
+    stores: { global: { async get(key) { return archive.get(key) ?? null; } } },
+    loader: { async load() { return { getEntrypoint: () => ({ fetch: open }) }; } },
+    executors: { global: { async fetch() { overflow++; return open(); } } },
+  });
+  const call = (i: number) => pool.fetch(hashes[i], new Request("https://slice.example/"));
+  const local = [];
+  for (let i = 0; i < 4; i++) local.push(await call(i));
+  const second = await call(0);
+  await assert.rejects(call(0), /VERSION_BUSY/);
+  assert.equal(second.status, 201);
+  assert.equal(second.headers.get("x-slice"), "yes");
+  controllers[4].error(new Error("slice failed"));
+  await assert.rejects(second.text(), /slice failed/);
+  const retry = await call(0);
+  controllers[5].enqueue(new TextEncoder().encode("ok"));
+  controllers[5].close();
+  assert.equal(await retry.text(), "ok");
+  const [one, two] = await Promise.all([call(4), call(4)]);
+  await assert.rejects(call(4), /VERSION_BUSY/);
+  assert.equal(overflow, 2);
+  await local[0].body!.cancel("local");
+  await assert.rejects(call(4), /VERSION_BUSY/);
+  await one.body!.cancel("remote");
+  assert.deepEqual(cancelled, ["local", "remote"]);
+  const migrated = await call(4);
+  assert.equal(overflow, 2);
+  await assert.rejects(call(4), /VERSION_BUSY/);
+  await Promise.all([two, migrated, ...local.slice(1)].map(r => r.body!.cancel()));
+});
+
+test("older registries observe longer sync intervals for existing and future drains", t => {
+  const { storage, clock, at } = setup(t);
+  const existing = new VersionRegistry({ storage, clock });
+  existing.register(v1);
+  existing.register(v2);
+  assert.equal(existing.drain(v1).retireAfterMs, 61000);
+  new VersionRegistry({ storage, clock, syncIntervalMs: 120_000 });
+  at(61_000);
+  assert.throws(() => existing.prune(v1), /GRACE/);
+  assert.equal(existing.inspect(v1).retireAfterMs, 241_000);
+  assert.equal(existing.drain(v2).retireAfterMs, 301_000);
+  at(241_000);
+  assert.equal(existing.prune(v1).status, "retired");
+  assert.throws(() => existing.prune(v2), /GRACE/);
+});
+
+test("retention skips redrivable failures and outstanding race losers without spinning the alarm", async t => {
+  const { storage, clock, at } = setup(t);
+  const runtime = new PremierCellRuntime({ storage, clock, retentionMs: 100 });
+  const registry = new VersionRegistry({ storage, clock });
+  const seed = (id: string, status: string, generation: number, updated: number) => {
+    const terminal = status === "FAILED" ? "FAILED" : "COMPLETED";
+    storage.run(`INSERT INTO _premier_executions
+      (execution_id,durable_name,bundle_hash,status,active_generation,created_at_ms,updated_at_ms)
+      VALUES (?,'orders',?,?,2,1,?)`, [id, v1, terminal, updated]);
+    storage.run(`INSERT INTO _premier_fibers (execution_id,fiber_id,status,slots_cde)
+      VALUES (?,'root',?,X'00')`, [id, terminal]);
+    storage.run(`INSERT INTO _premier_compensations (execution_id,fiber_id,label,handler_name,args_cde,status,generation)
+      VALUES (?,'root','refund','refund',X'00',?,?)`, [id, status, generation]);
+  };
+  seed("failed", "FAILED", 2, 1);
+  seed("obsolete", "FAILED", 1, 970);
+  seed("settled", "EXECUTED", 2, 980);
+  runtime.syncAlarm();
+  assert.equal(storage.alarmAtMs, 1071);
+  at(1100);
+  await runtime.alarm();
+  assert.equal(storage.alarmAtMs, null);
+  assert.deepEqual(storage.all("SELECT execution_id FROM _premier_executions").map(row => row.execution_id), ["failed"]);
+  seed("loser", "LOSER", 1, 1);
+  registry.drain(v1);
+  assert.equal(runtime.pruneTerminalExecutions(clock.now()), 0);
+  assert.equal(registry.inspect(v1).references.compensations, 2);
+  assert.equal(runtime.retryFailedCompensations("failed"), 1);
 });
 
 test("a migration cannot change target or lens while a parked upgrade is in flight", t => {

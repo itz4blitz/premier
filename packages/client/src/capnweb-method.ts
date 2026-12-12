@@ -10,7 +10,7 @@ export function redact() {
 }
 
 export interface CapnWebMethod {
-  readonly [invoke]: (input: unknown) => Promise<unknown>;
+  readonly [invoke]: (input: unknown, beforeInvoke?: () => Promise<void>) => Promise<unknown>;
 }
 
 export async function parse<T>(schema: StandardSchemaV1<T>, arg: unknown): Promise<T> {
@@ -30,8 +30,10 @@ export function capnWebMethod<I, O>(
   handler: (input: I) => O | Promise<O>,
 ): CapnWebMethod {
   return {
-    async [invoke](arg) {
-      const result = await handler(await parse(input, arg));
+    async [invoke](arg, beforeInvoke) {
+      const value = await parse(input, arg);
+      if (beforeInvoke) await beforeInvoke();
+      const result = await handler(value);
       return structuredClone(await parse(output, result));
     },
   };

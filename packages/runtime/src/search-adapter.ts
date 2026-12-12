@@ -140,7 +140,7 @@ export function connectAdapter(runtime: PremierCellRuntime, adapter: VectorStore
       runtime.syncAlarm();
       return count;
     },
-    async query(vec: VectorIndex, unit: Float32Array, limit: number) {
+    async prepareQuery(vec: VectorIndex, unit: Float32Array, limit: number) {
       guard();
       const s = scope(vec);
       const p = progress(vec);
@@ -150,17 +150,21 @@ export function connectAdapter(runtime: PremierCellRuntime, adapter: VectorStore
         save(vec, { ...p, state: "active" });
       }
       const hits = await adapter.query(s, unit, limit);
-      guard();
-      if (runtime.searchEpoch !== s.epoch) reindexing();
-      const matches = new Map<number, Rank>();
-      for (const hit of hits.slice(0, limit)) {
-        if (hit.tenantId !== s.tenantId || hit.cellId !== s.cellId || hit.index !== s.index || hit.epoch !== s.epoch ||
-            hit.modelId !== s.modelId || !Number.isSafeInteger(hit.docId) || !Number.isFinite(hit.score) ||
-            !Number.isSafeInteger(hit.version) || matches.has(hit.docId)) continue;
-        const local = db.get(`SELECT doc_version FROM "${vec.name}" WHERE ${filter}doc_id=?`, [...params, hit.docId]);
-        if (local?.doc_version === hit.version) matches.set(hit.docId, { docId: hit.docId, score: hit.score });
-      }
-      return [...matches.values()].sort(order);
+      // Resolve versions in the caller's synchronous hydration turn. Returning checked IDs
+      // across an await would let an edit or restore substitute content under a stale score.
+      return () => {
+        guard();
+        if (runtime.searchEpoch !== s.epoch) reindexing();
+        const matches = new Map<number, Rank>();
+        for (const hit of hits.slice(0, limit)) {
+          if (hit.tenantId !== s.tenantId || hit.cellId !== s.cellId || hit.index !== s.index || hit.epoch !== s.epoch ||
+              hit.modelId !== s.modelId || !Number.isSafeInteger(hit.docId) || !Number.isFinite(hit.score) ||
+              !Number.isSafeInteger(hit.version) || matches.has(hit.docId)) continue;
+          const local = db.get(`SELECT doc_version FROM "${vec.name}" WHERE ${filter}doc_id=?`, [...params, hit.docId]);
+          if (local?.doc_version === hit.version) matches.set(hit.docId, { docId: hit.docId, score: hit.score });
+        }
+        return [...matches.values()].sort(order);
+      };
     },
     async deleteEpoch(vec: VectorIndex, epoch: number) {
       guard();

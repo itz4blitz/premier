@@ -2,7 +2,7 @@
 import type { PremierCellRuntime } from "./index.ts";
 import type { OutboxRecord } from "./flow-control.ts";
 import { evaluateGcra } from "./schedulers.ts";
-import { constantTimeEqual } from "./spillover.ts";
+import { assertValidExecutionId, constantTimeEqual } from "./spillover.ts";
 import {
   AuthError, checkScope, forbidden, freezeAuth, grants, unauthorized, utf8, validId,
   type AuthContext, type AuthScope, type Grants,
@@ -12,9 +12,27 @@ type MaybePromise<T> = T | Promise<T>;
 export interface RevocationTargets {
   /** Routes are trusted, already tenant-bound control-plane operations. Each must tolerate retries. */
   kick(channelId: string, subjectId: string, sessionId: string, minEpoch?: number): MaybePromise<void>;
+  /** Deliver to revokeExecution on the owning workflow cell, including when the start is still in flight. */
   cancel(workflowCell: string, executionId: string): MaybePromise<void>;
   suspend(scheduleId: string): MaybePromise<void>;
   revokeKey(prefix: string, hash: string): MaybePromise<void>;
+}
+
+/**
+ * Trusted workflow-cell receiver for a user revocation. Delivery and start can arrive in either
+ * order. Fence the ID at the actual admission write so all start paths, including after eviction,
+ * see the same decision. Execution IDs must be unique and must not be reused.
+ */
+export function revokeExecution(runtime: PremierCellRuntime, scope: AuthScope, executionId: string): void {
+  runtime.assertOperational();
+  checkScope(scope, runtime);
+  runtime.assertCallerTenant(scope.tenantId);
+  assertValidExecutionId(executionId);
+  const db = runtime.storage;
+  db.transactionSync(() => {
+    db.run("INSERT INTO _premier_meta(key,value) VALUES(?,'1') ON CONFLICT(key) DO NOTHING", ["auth.denied:" + executionId]);
+    runtime.requestCancel(executionId);
+  });
 }
 
 export interface RateLimit { emissionMs: number; burst: number }

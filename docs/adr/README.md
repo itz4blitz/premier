@@ -34,7 +34,7 @@ This index reviews the local source on 2026-12-11. **Partial** means an executab
 | [ADR-0026](ADR-0026-observability-cost-attribution-and-doctor.md) | Observability | Partial · [Metering settlement](../../tests/e2e/runtime/metering-settlement.test.ts) | Receivers must deduplicate. Live probes need endpoints and cost estimates need comparison with provider invoices. |
 | [ADR-0027](ADR-0027-webhooks-outbound-delivery-and-edge-gate.md) | Webhooks | Partial · [Managed webhook delivery](../../packages/runtime/test/webhooks.test.ts) | Hosts supply secrets, trusted egress and dispatch. Receivers must deduplicate delivery IDs. |
 | [ADR-0028](ADR-0028-static-assets-uploads-and-media-pipelines.md) | Assets and uploads | Partial · [Upload lifecycle](../../packages/runtime/test/uploads.test.ts) | Hosts supply staging signatures, large-object copy support, scanning and media processing. |
-| [ADR-0029](ADR-0029-per-tenant-fts5-and-hybrid-rag.md) | Search | Partial · [SQLite hybrid search](../../packages/runtime/test/search.test.ts) | External providers and recovery orchestration are host-supplied. Workflow `ctx.search` and compiler checks remain open. |
+| [ADR-0029](ADR-0029-per-tenant-fts5-and-hybrid-rag.md) | Search | Partial · [SQLite hybrid search](../../packages/runtime/test/search.test.ts) and [workflow queries](../../tests/e2e/runtime/workflow-search.test.ts) | External providers and recovery orchestration are host-supplied. Static index diagnostics remain open. |
 | [ADR-0030](ADR-0030-composable-auth-rbac-and-sso.md) | Authentication | Partial · [Identity and revocation](../../packages/runtime/test/auth.test.ts) | Hosts route the control cells and wire cancellation, channel and schedule callbacks. There is no measured revocation deadline. |
 
 ---

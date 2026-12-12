@@ -58,6 +58,7 @@ For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerH
 | `queryLive` | `queryLive(queryFn, ...args)` | Reads current data without a cached result. |
 | `sleep` | `sleep(label, duration, { jitterPct? }?)` | Milliseconds, or strings such as `"500ms"`, `"30s"`, `"5m"`, `"2h"`, `"7d"`. |
 | `sleepUntil` | `sleepUntil(label, deadline)` | Accepts a Date or epoch milliseconds. |
+| `search` | `search(label, { index, limit, query?, embedding?, modelId? })` | Checkpoint a [registered tenant search](/docs/search/). Include text, a numeric embedding array or both. |
 | `waitEvent` | `waitEvent<T>(label, eventName, { timeout? }?)` or `waitEvent<T>(eventName, { timeout? }?)` | Resolves with the payload. The short form uses the event name as its label. A timeout throws `PREMIER_E_WAIT_TIMEOUT`. |
 | `now` | `now(): DurablePromise<number>` | Awaited. Recorded once. |
 | `random` | `random(): number` | Not awaited. |

@@ -5,6 +5,20 @@ description: Index text and embeddings in a cell, retrieve ranked documents and 
 
 Use `@premierdev/runtime/search` in the host that owns the cell. A search index lives beside your application table in the same SQLite database. An agent can use the returned documents as context or save them in a step result. Generate embeddings in your application and pass them to the host as `Float32Array` values.
 
+## Checkpoint a search in a workflow
+
+Register a map of names to local indexes with `workflowSearch` from `@premierdev/runtime/search`. Pass that registration to `createPremierCellClass` or `createTestRuntime` in the `workflowSearch` option. For the declarations below, use `workflowSearch({ notes: { text, vector: vectors } })`. Each workflow cell owns one tenant. Run your table migrations before the first query.
+
+```ts
+const hits = await ctx.search("renewal-notes", {
+  index: "notes",
+  query: "When does billing renew?",
+  limit: 5,
+});
+```
+
+The workflow can read only a registered index. Each read consumes one step. After a checkpoint, the workflow keeps its original results across eviction. Use another label for a new read. Pass a plain number array as `embedding` for vector search or supply both `query` and `embedding` for hybrid ranking. For example, use `Array.from(vector)` before passing a provider's Float32Array as workflow input. The result includes document IDs, scores and indexed columns. Only include data you are willing to persist in the workflow.
+
 ## Set up an index
 
 Add a table in an application migration. Each document needs an explicit `doc_id INTEGER PRIMARY KEY` so its ID survives `VACUUM`. Use a regular rowid table. Keep the ID immutable and use upserts for edits. SQLite's `INSERT OR REPLACE` can skip the delete trigger and leave stale tokens behind.

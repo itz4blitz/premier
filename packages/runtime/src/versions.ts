@@ -163,7 +163,6 @@ export interface VersionRegistryOptions {
 export class VersionRegistry {
   readonly #db: VersionStorage;
   readonly #clock: { now(): number };
-  readonly #grace: number;
   readonly #assertOperational?: () => void;
 
   constructor(options: VersionRegistryOptions) {
@@ -172,13 +171,18 @@ export class VersionRegistry {
     this.#assertOperational = options.assertOperational;
     const interval = options.syncIntervalMs ?? 30000;
     if (!Number.isSafeInteger(interval) || interval < 1 || interval > 86400_000) fail("INTERVAL", "Invalid sync interval");
-    this.#grace = this.#write(() => {
+    this.#write(() => {
       const db = this.#db;
       db.exec(DDL);
       db.run("INSERT OR IGNORE INTO _premier_version_config(singleton,sync_interval_ms) VALUES(1,?)", [interval]);
       const prior = db.get("SELECT cell_id,sync_interval_ms FROM _premier_version_config")!;
       const persisted = Number(prior.sync_interval_ms);
-      if (interval > persisted) db.run("UPDATE _premier_version_config SET sync_interval_ms=?", [interval]);
+      if (interval > persisted) {
+        db.run("UPDATE _premier_version_config SET sync_interval_ms=?", [interval]);
+        // Keep inventory and CLI eligibility times accurate for drains already in progress.
+        db.run(`UPDATE _premier_versions SET retire_after=MAX(retire_after,drained_at+?)
+          WHERE status='draining'`, [this.#grace()]);
+      }
       if (options.cellId !== undefined) {
         const cellId = options.cellId;
         if (!cellId.length || cellId.length > 256) fail("CELL", "Invalid cell ID");
@@ -195,8 +199,15 @@ export class VersionRegistry {
         SELECT 'outbox',o.idempotency_key,e.bundle_hash FROM _premier_outbox o JOIN _premier_executions e USING(execution_id)
         WHERE NOT (o.target_kind='registry_sync' AND o.target_ref='${REPORT}')`);
       installTriggers(db);
-      return Math.max(60000, interval * 2, persisted * 2);
     });
+  }
+
+  // Other hosts can raise the interval after this instance opened the database.
+  // Read it while holding the same write transaction as the transition.
+  #grace() {
+    const interval = Number(this.#db.get("SELECT sync_interval_ms FROM _premier_version_config WHERE singleton=1")?.sync_interval_ms);
+    if (!Number.isSafeInteger(interval) || interval < 1 || interval > 86400_000) fail("INTERVAL", "Invalid sync interval");
+    return Math.max(60000, interval * 2);
   }
 
   #write<T>(fn: () => T): T {
@@ -246,9 +257,10 @@ export class VersionRegistry {
       if (this.#db.get("SELECT 1 FROM _premier_versions WHERE status='draining' AND target_hash=?", [bundleHash]))
         fail("MIGRATION", "Complete the migration into this version first");
       const now = this.#clock.now();
-      if (!Number.isSafeInteger(now + this.#grace) || now < 0) fail("CLOCK", "Invalid drain clock");
+      const retireAfter = now + this.#grace();
+      if (!Number.isSafeInteger(retireAfter) || now < 0) fail("CLOCK", "Invalid drain clock");
       this.#db.run("UPDATE _premier_versions SET status='draining',drained_at=?,retire_after=? WHERE bundle_hash=?",
-        [now, now + this.#grace, bundleHash]);
+        [now, retireAfter, bundleHash]);
       return this.inspect(bundleHash);
     });
   }
@@ -259,7 +271,7 @@ export class VersionRegistry {
       if (version.status !== "draining") fail("DRAIN", "Drain the version before pruning");
       const now = this.#clock.now();
       if (version.retireAfterMs === null || version.drainedAtMs === null || !Number.isSafeInteger(now) ||
-          now < Math.max(version.retireAfterMs, version.drainedAtMs + this.#grace)) fail("GRACE", "Drain grace period still active");
+          now < Math.max(version.retireAfterMs, version.drainedAtMs + this.#grace())) fail("GRACE", "Drain grace period still active");
       if (version.present) fail("REFERENCES", "Live references remain in this cell");
       // A pre-install message without a parent has no recoverable bundle identity. Native delivery
       // services have self-contained payloads and do not require a historical workflow to dispatch.

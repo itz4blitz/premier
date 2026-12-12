@@ -24,7 +24,7 @@ premier versions prune "$OLD_HASH" --db cell.sqlite
 1. Deploy the new build and retain both implementations with `runtime.registerVersion`. Registration in the inventory records an identity. The host still supplies the executable code.
 2. Drain the old hash. SQLite refuses new starts on that hash, including after an eviction. Existing executions can finish.
 3. Optionally request a named forward migration. The CLI records the request. A trusted host maps the name to an approved lens and target build, then upgrades eligible parked frames as shown below. Without a migration, let the original build finish its work.
-4. Prune after the later of 60 seconds and twice the sync interval, with no live references. The command exits with code 3 if a gate blocks the transition. Retirement keeps a tombstone to prevent new work from using the hash. It leaves archive files, deployment locks and application schemas intact.
+4. Prune after the later of 60 seconds and twice the sync interval, with no live references. Raising the cell's sync interval also extends any shorter drain deadlines already in progress. The command exits with code 3 if a gate blocks the transition. Retirement keeps a tombstone to prevent new work from using the hash. It leaves archive files, deployment locks and application schemas intact.
 
 ## Register the inventory in a cell
 
@@ -45,6 +45,8 @@ function openInventory(runtime: PremierCellRuntime) {
 ```
 
 The inventory follows active and blocked executions, live fibers, pending or retryable compensation, outbox deliveries and active scheduled runs. The counts can overlap. A sleeping execution with one root fiber contributes one execution and one fiber.
+
+Terminal execution cleanup preserves outstanding race compensations and failed compensations in the current generation. Resolve the underlying failure and call `runtime.retryFailedCompensations(executionId)` to retry. Once the compensation succeeds, normal retention applies again.
 
 Fibers and compensations inherit the execution's bundle hash. The registry pins outbox rows as they are inserted so an undelivered message can outlive its parent. This includes dead letters and deliveries held for post-restore reconciliation. Install before removing old execution records. If the registry finds an older application message whose parent has already been removed, retirement stops. Use `registry.pinOutbox(idempotencyKey, bundleHash)` after confirming the originating bundle.
 
@@ -86,3 +88,5 @@ const response = await pool.fetch(archiveHash, sliceRequest);
 ```
 
 Use the pool for pure workflow slices. Workers start with empty environment bindings and no ambient network access. The host owns fenced database writes and any allowed effects. Two hot hashes can be reserved. Four additional slots serve legacy hashes and evict the least recently used idle worker. Each hash admits two concurrent calls. If every legacy slot is occupied, only a matching regional `executors` binding may handle overflow. Without one, the caller receives `PREMIER_E_VERSION_BUSY` and can reschedule. The executor must independently verify its archive.
+
+Local and overflow calls share the same two-call limit per hash. Consume each response body or call `await response.body?.cancel()` if you no longer need it. The call occupies capacity until the body finishes, fails or is cancelled.

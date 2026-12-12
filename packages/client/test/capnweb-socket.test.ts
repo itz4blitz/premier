@@ -43,11 +43,18 @@ test("an active Cap'n Web session authenticates at the edge, pipelines calls to 
                   tsMs: Date.now(), nonce: crypto.randomUUID() }),
               });
               let valid = !request.headers.has("x-revoked");
+              const revokeDuringValidation = { "~standard": { version: 1, vendor: "test", async validate(value) {
+                await Promise.resolve();
+                valid = false;
+                return { value };
+              } } };
               return {
                 expiresAtMs: Date.now() + 60000,
                 authorize: () => valid,
                 methods: {
                   lookup: capnWebMethod(text, text, id => client.call("lookup", [id])),
+                  delayed: capnWebMethod(revokeDuringValidation, text, id => client.call("lookup", [id])),
+                  delayedProgress: capnWebProgressMethod(revokeDuringValidation, text, text, id => client.call("lookup", [id])),
                   revoke: capnWebMethod(text, text, () => { valid = false; return env.CELL_KEY; }),
                   fail: capnWebMethod(text, text, () => { throw new Error(env.CELL_KEY); }),
                   invalid: capnWebMethod(text, text, () => ({ private: env.CELL_KEY })),
@@ -123,6 +130,14 @@ test("an active Cap'n Web session authenticates at the edge, pipelines calls to 
   assert.deepEqual(await waiting, ["order-a", "order-b"]);
   await assert.rejects(Promise.resolve(api.call("revoke", "1")), (e: Error) => !e.message.includes(key));
   assert.equal(await close, 4401);
+  for (const useProgress of [false, true]) {
+    const session = await connect();
+    const operation = useProgress ? session.api.progress("delayedProgress", "1", report) : session.api.call("delayed", "1");
+    await assert.rejects(Promise.resolve(operation));
+    assert.equal(await session.close, 4401);
+    assert.equal(await (await mf.dispatchFetch("https://api.example/counts")).json(), 5,
+      "revocation during input validation must prevent the cell call");
+  }
   const oversized = await connect();
   oversized.ws.send("♥".repeat(500));
   assert.equal(await oversized.close, 4409);
