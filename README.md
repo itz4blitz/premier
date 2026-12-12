@@ -1,98 +1,172 @@
-# Premier
+<h1 align="center">
+  <a href="https://premier.dev/"><img src="assets/brand/premier-readme.png" width="100%" alt="Premier — Async TypeScript that never loses its place. Replay-free durable workflows." /></a>
+</h1>
 
-Replay-free durable execution for TypeScript. Write multi-day jobs, checkouts, and approval flows as plain `async` functions (`ctx.step`, `ctx.sleep`, `ctx.waitEvent`). A fast Rust compiler (`@premierdev/cli`) rewrites them into plain TypeScript state machines, and `@premierdev/runtime` persists live variables to SQLite through `DoStorageAdapter`.
+<p align="center">
+  <strong><a href="https://premier.dev/docs/quickstart/">Quickstart</a></strong> ·
+  <a href="https://demo.premier.dev/">Live&nbsp;playground</a> ·
+  <a href="https://premier.dev/compiler-examples/">Compiler&nbsp;examples</a> ·
+  <a href="https://premier.dev/docs/api-reference/">API&nbsp;reference</a> ·
+  <a href="https://premier.dev/docs/benchmarks/">Benchmarks</a>
+</p>
 
-After eviction or a seven-day wait, a supported workflow resumes at its saved checkpoint. A crash after a provider call but before its receipt is committed can repeat that call. Pass the step's idempotency key to the provider. On failure, registered compensations run in reverse order and can themselves retry.
+**Premier is a TypeScript framework for workflows that outlive a request.** A refund can wait a week for approval. A trial can send a reminder on day three. Write the sequence as one async function, even when a different worker will finish it.
 
-The [implementation review](docs/IMPLEMENTATION_REVIEW.md) explains the recovery guarantees and open release risks. The [ADR index](docs/adr/README.md) tracks all 30 design decisions against the local source.
+The compiler turns supported TypeScript into a state machine. Each checkpoint in SQLite holds the next instruction and the variables the workflow still needs. A fresh worker resumes there without replaying the function from the top.
 
-Ships with **Cloudflare Durable Objects** (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`) and local **Node `node:sqlite`** tests (`@premierdev/testing`). Live demo: [demo.premier.dev](https://demo.premier.dev) · Docs: [premier.dev](https://premier.dev) · [Benchmarks](https://premier.dev/docs/benchmarks).
+## Run a refund locally
 
-```ts
-import { premier } from "@premierdev/core";
-
-export const Refund = premier.durable({ name: "refund" }, async (ctx, req: { id: string; cents: number }) => {
-  const key = ctx.secret("STRIPE_KEY");
-  const holdKey = ctx.uuid();
-  const hold = await ctx.step("hold", {
-    idempotencyKey: holdKey,
-    compensateOnAmbiguousTimeout: true,
-    run: ({ secret, idempotencyKey }) => stripe.hold(secret(key), req.id, req.cents, idempotencyKey),
-    compensate: async (receipt, { secret, idempotencyKey }) => {
-      const apiKey = secret(key);
-      const id = receipt?.holdId ?? await stripe.findHoldId(apiKey, holdKey);
-      if (id) await stripe.release(apiKey, id, idempotencyKey);
-    },
-  });
-  const decision = await ctx.waitEvent<{ approved: boolean }>("approve", "manager-approval", { timeout: "7d" });
-  if (!decision.approved) throw new Error("declined"); // releases the hold
-  await ctx.step("capture", ({ secret, idempotencyKey }) => stripe.capture(secret(key), hold.holdId, idempotencyKey));
-  return { ok: true, holdId: hold.holdId };
-});
-```
-
-## Quickstart
-
-Requires Node 24+. The starter supplies the example payment adapter. These commands use the npm registry. For unreleased source changes use `pnpm smoke:pack` after the local build.
+Use **Node.js 24.22+ (24.x) or 26.12+ (26.x)** for the starter, which includes the Cloudflare CLI. The compiler comes prebuilt. The starter simulates payments and risk checks, so you can test without credentials or a cloud account.
 
 ```bash
 npx create-premier my-app
 cd my-app
 npm install
-npm run check
-npm run compile
 npm test
 ```
 
-## Packages in this checkout
+Look for **`capture after eviction`**. The test places a hold, advances the clock two days, discards the in-memory runtime and delivers an approval. It checks that the provider received **one hold** and that capture used the original receipt.
 
-| Area | What it does |
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/brand/refund-workflow-compact.svg" />
+  <img src="assets/brand/refund-workflow.svg" width="100%" alt="The refund records a hold in SQLite and waits through a worker restart. Approval captures the hold. Decline or timeout releases it." />
+</picture>
+
+See what the compiler keeps across the wait.
+
+```bash
+npx premier inspect src/refund.cell.ts
+```
+
+Find `await-mgr` in the checkpoint list. It keeps the hold receipt, risk assessment and a reference to the payment secret. Your app sends the event named `manager-approval` to resume that execution. [Try the signed HTTP request](https://premier.dev/docs/calling-from-your-app/#try-the-refund-starter).
+
+## Write a workflow
+
+Here’s the approval part on its own. The request time and order ID survive the wait. If nobody answers within seven days, the wait throws `PREMIER_E_WAIT_TIMEOUT`.
+
+```ts
+import { premier } from "@premierdev/core";
+
+export const approval = premier.durable(
+  { name: "approval" },
+  async (ctx, order: { id: string }) => {
+    const requestedAt = await ctx.now();
+    const decision = await ctx.waitEvent<{ approved: boolean }>(
+      "review", "manager-approval", { timeout: "7d" },
+    );
+    return { orderId: order.id, requestedAt, approved: decision.approved };
+  },
+);
+```
+
+<details>
+<summary><strong>Run this example across a restart in the starter project</strong></summary>
+
+In `my-app`, save the workflow above as `src/approval.cell.ts`. Compile it separately so the starter’s existing refund configuration stays intact.
+
+```bash
+npx premier compile src/approval.cell.ts -o .premier/generated/approval.compiled.ts
+```
+
+Save the following as `test/approval.test.ts`. The test harness uses a real SQLite database in memory. Eviction replaces the runtime while keeping that database.
+
+```ts
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createTestRuntime } from "@premierdev/testing";
+import { approval } from "../.premier/generated/approval.compiled.ts";
+
+test("approval survives a restart", async (t) => {
+  const rt = await createTestRuntime({ clockStartMs: 1_800_000_000_000 });
+  t.after(() => rt.close());
+
+  const run = await rt.start(approval, { id: "ord_42" });
+  assert.equal(run.status()?.waitKind, "WaitEvent");
+  await rt.clock.advance("2d");
+  await rt.simulateEviction(run);
+  await rt.deliverEvent(run, "manager-approval", { approved: true });
+
+  assert.deepEqual(await run.result(), {
+    orderId: "ord_42", requestedAt: 1_800_000_000_000, approved: true,
+  });
+});
+```
+
+The starter’s `npm test` runs its refund file. Run your new test directly.
+
+```bash
+node --test test/approval.test.ts
+```
+
+The assertion checks that the timestamp still belongs to the original request, two days before approval. [Test timeouts and interrupted steps](https://premier.dev/docs/testing/).
+
+</details>
+
+## Where durability begins and ends
+
+| Operation | What survives a restart | What your code handles |
+| --- | --- | --- |
+| `ctx.sleep` or `ctx.waitEvent` | The resume position, live variables and wake condition | Choose a deadline and decide what happens on timeout. |
+| `ctx.step` | A recorded result, or the original key for a retry | Send the key to a provider that deduplicates writes. |
+| `ctx.mutate` | SQLite writes and a recoverable result committed together in one cell | Keep network calls outside the transaction. |
+| `compensate` | Registered undo handlers and their progress | Make each undo safe to retry and reconcile failed reversals. |
+
+**A lost response can mean a successful write.** A provider may place a hold just before the worker loses the receipt. Save the hold’s idempotency key so you can look it up later. Give the release operation its own key. [Reproduce a lost response](https://premier.dev/docs/migrating-a-job/) or [walk through rollback](https://premier.dev/docs/sagas/).
+
+## Connect your app
+
+Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
+
+- **Local tests** use [`@premierdev/testing`](packages/testing) with Node’s built-in SQLite, a simulated clock and crash injection.
+- **The included adapter** runs cells on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/). Other hosts need a [`DoStorageAdapter`](https://premier.dev/docs/where-it-runs/) and their own routing and wake-up guarantees.
+- **Upgrades** need a compatible checkpoint layout. The 0.1.2 starter’s [deployment lock](https://premier.dev/docs/deploy/#4-run-and-deploy) records the reviewed build. Check changes against that baseline and keep older builds available until waiting executions finish.
+
+## Explore Premier
+
+| I want to… | Start here |
 | --- | --- |
-| Compiler (`@premierdev/cli`) | `premier check`, `compile`, `inspect`, `build`, `doctor` and lockfile commands. Lowers supported `premier.durable` handlers into state machines with live-slot pruning, `try`/`catch`/`finally`, loops and capture lifting. |
-| Durable operations (`@premierdev/core`) | `ctx.step` (`compensate`, `retry`, `idempotencyKey`), `ctx.mutate`, `ctx.sleep`, `ctx.waitEvent`, `ctx.now`, `ctx.random`, `ctx.uuid`, `ctx.secret`, `ctx.all`, `ctx.race`, `ctx.map`, `ctx.onRollback`, `ctx.continueAsNew`. |
-| Runtime (`@premierdev/runtime`) | Provider-agnostic `PremierCellRuntime` over `DoStorageAdapter` (SQLite + KV + `transactionSync` + `setAlarm`), Cloudflare Durable Objects adapter (`createWorkerdStorageAdapter`, `createPremierCellClass`, `createPremierWorkerHandler`), R2 checkpoint spillover (`@premierdev/runtime/spillover`), OpenTelemetry observer (`@premierdev/runtime/otel`), and pure WebCrypto signing (`@premierdev/runtime/crypto`: signed RPC, `sealRef`, `ML-DSA-65` manifest signing). |
-| Rollback | Compensations run in LIFO order on failure or cancel, persisted across restarts. |
-| Client (`@premierdev/client`) | `createPremierClient().call(...)` with request batching, idempotency keys, and Standard Schema validation. |
-| Testing (`@premierdev/testing`) | `createTestRuntime` on in-memory `node:sqlite` with simulated clock, cold-eviction simulation, and `verifyCrashSafety`. |
-| Codec (`@premierdev/cde`) | Deterministic CBOR `encode` / `decode` used for every checkpoint. |
-| AI ledger (`@premierdev/ai`) | `durableGenerate` caches model output once and enforces per-execution `usd_nanos` budgets. |
-| Deploy safety | `premier inspect <new> --diff <previous>` catches breaking checkpoint edits in CI; mismatched live executions block safely without corrupting state. |
-| Scaffolder & Vite | `create-premier` project scaffolder and `@premierdev/vite` build plugin. |
+| Decide between a queue and a workflow | [Why Premier?](https://premier.dev/docs/why-premier/) · [Local benchmarks and methodology](https://premier.dev/docs/benchmarks/) |
+| Build onboarding, billing or approval flows | [Recipes](https://premier.dev/docs/recipes/) · [Workflow syntax](https://premier.dev/docs/workflows/) · [AI approval example](examples/ai-approval-agent) |
+| Understand a compiler decision | [Generated code](https://premier.dev/compiler-examples/) · [Checkpoint internals](https://premier.dev/docs/architecture/) · [Error codes](https://premier.dev/docs/errors/) |
+| Operate a running cell | [Secrets and security](https://premier.dev/docs/security/) · [Monitoring, recovery and retention](https://premier.dev/docs/production-operations/) |
+| Check release status and limitations | [Releases](https://github.com/itz4blitz/premier/releases) · [Implementation review](docs/IMPLEMENTATION_REVIEW.md) · [Architecture decisions and open work](docs/adr/README.md) |
 
-### Roadmap / design documents
+<details>
+<summary><strong>Package directory</strong></summary>
 
-The checkout includes a project type oracle, migrations, streaming, schedules, limiters and checkpoint compression. Each has limits described in the [decision index](docs/adr/README.md). Clustered self-hosting, remote version placement, asset pipelines and hybrid search are still proposals.
+| Package | Purpose |
+| --- | --- |
+| [`create-premier`](packages/create-premier) | Generate a project with a workflow, tests and a Worker entry point. |
+| [`@premierdev/core`](packages/core) | Define workflows and durable operations. |
+| [`@premierdev/cli`](packages/cli) | Check, inspect and compile workflows and verify deployment locks. |
+| [`@premierdev/runtime`](packages/runtime) | Run cells, schedule wake-ups and sign requests. |
+| [`@premierdev/client`](packages/client) | Call cells over HTTP, batch requests or add an optional Cap’n Web gateway. |
+| [`@premierdev/testing`](packages/testing) | Advance time, simulate evictions and inject crashes. |
+| [`@premierdev/ai`](packages/ai) | Record model results and account for per-execution costs. |
+| [`@premierdev/cde`](packages/cde) | Encode checkpoint data with deterministic CBOR. |
+| [`@premierdev/vite`](packages/vite) | Compile workflows for server builds and keep cells out of browser bundles. |
 
-## Developing from source
+</details>
 
-Requires Node 24+, pnpm 10+, and Rust 1.88+:
+## Develop from source
+
+The quickstart installs the published npm release. To test this checkout, use **Node.js** as above, **pnpm 12.18.0** and **Rust 1.98+**.
 
 ```bash
 git clone https://github.com/itz4blitz/premier.git
 cd premier
-pnpm install
-cargo build -p premier_compiler_cli -p premier_lsp
-pnpm test
+pnpm install --frozen-lockfile
+cargo build --locked -p premier_compiler_cli -p premier_lsp
+pnpm smoke:pack
 ```
 
-## Documentation
+`pnpm smoke:pack` installs the local package tarballs into a fresh project and exercises the signed refund guide. Run `pnpm test` for the framework suite. The [documentation site](apps/docs) has separate checks.
 
-- Site: [premier.dev](https://premier.dev), built from [`apps/docs`](apps/docs). Start with the [quickstart](apps/docs/src/content/docs/docs/quickstart.mdx) and the [API reference](apps/docs/src/content/docs/docs/api-reference.mdx).
-- Package READMEs: [`packages/*/README.md`](packages).
-- Example: [`examples/ai-approval-agent`](examples/ai-approval-agent).
+```bash
+pnpm --filter @premierdev/docs test
+pnpm --filter @premierdev/docs build
+```
 
-### Design documents
+[Contribute](CONTRIBUTING.md) · [Report a vulnerability privately](SECURITY.md) · [Documentation](https://premier.dev/docs/)
 
-Read the [implementation review](docs/IMPLEMENTATION_REVIEW.md) first. Proposed designs describe the longer-term direction.
-
-- [`docs/adr`](docs/adr/README.md): 30 architecture decision records, with an index that gives the status of each.
-- [`docs/specs`](docs/specs): design specifications, including the wire format of the codec and a competitive comparison.
-- [`docs/ARCHITECTURE_OVERVIEW.md`](docs/ARCHITECTURE_OVERVIEW.md), [`docs/EXPLAINED_SIMPLY.md`](docs/EXPLAINED_SIMPLY.md), [`docs/FAQ.md`](docs/FAQ.md), [`docs/GLOSSARY.md`](docs/GLOSSARY.md): overviews of the design.
-
-## Contributing and security
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities through GitHub private vulnerability reporting, as described in [SECURITY.md](SECURITY.md).
-
-## License
-
-MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).

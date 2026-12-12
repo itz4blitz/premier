@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="218" viewBox="0 0 1000 218" role="img" aria-labelledby="title desc">
+  <title id="title">A refund survives a worker restart</title>
+  <desc id="desc">Premier records the hold in SQLite. A new worker can resume the wait for a manager. Approval captures the hold. Decline or timeout runs the release handler.</desc>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2=".65">
+      <stop stop-color="#0c0c13"/><stop offset=".49" stop-color="#171528"/><stop offset="1" stop-color="#0f111d"/>
+    </linearGradient>
+    <linearGradient id="progress" gradientUnits="userSpaceOnUse" x1="75" x2="340"><stop stop-color="#72e6c6"/><stop offset="1" stop-color="#b9adff"/></linearGradient>
+  </defs>
+  <rect width="1000" height="218" rx="18" fill="url(#night)"/>
+  <g fill="none" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M75 84H340" stroke="url(#progress)"/>
+    <path d="M398 84H507" stroke="#b9adff"/>
+    <path d="M523 84H609" stroke="#b9adff" stroke-dasharray="5 7"/>
+    <path d="M623 84H656Q678 84 678 62V61Q678 42 697 42H734" stroke="#72e6c6"/>
+    <path d="M623 84H656Q678 84 678 106V135Q678 155 698 155H734" stroke="#efb487"/>
+    <path d="m727 35 7 7-7 7" stroke="#72e6c6"/>
+    <path d="m727 148 7 7-7 7" stroke="#efb487"/>
+    <circle cx="61" cy="84" r="23" stroke="#72e6c6" fill="#14312e"/>
+    <path d="m51 84 7 7 14-15" stroke="#72e6c6" stroke-width="3.5"/>
+    <circle cx="369" cy="84" r="34" fill="#b9adff" stroke="none" opacity=".09"/>
+    <circle cx="369" cy="84" r="23" stroke="#b9adff" fill="#2c2553"/>
+    <path d="M369 71v14l9 5" stroke="#d4cdff" stroke-width="3.5"/>
+  </g>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="27" font-weight="600" fill="#f6f5fe">
+    <text x="37" y="144">Place a hold</text>
+    <text x="343" y="144">Wait for approval</text>
+    <text x="761" y="50" fill="#89edd1">Approved</text>
+    <text x="761" y="162" fill="#ffc89d" font-size="24">Decline or timeout</text>
+    <g font-size="21" font-weight="400" fill="#c4c3d6">
+      <text x="37" y="178">Save the receipt</text>
+      <text x="343" y="178">Up to seven days</text>
+      <text x="761" y="81">Capture the hold</text>
+      <text x="761" y="193">Release the hold</text>
+    </g>
+    <g font-family="Consolas, monospace" font-weight="400" font-size="18" fill="#c4baff" text-anchor="middle">
+      <text x="210" y="63">SQLite checkpoint</text>
+      <text x="560" y="63">Worker restart</text>
+    </g>
+  </g>
+</svg>
