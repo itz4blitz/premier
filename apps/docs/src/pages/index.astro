@@ -4,6 +4,11 @@ import SiteShell from "../components/SiteShell.astro";
 import CopyButton from "../components/CopyButton.astro";
 import RefundWalkthrough from "../components/RefundWalkthrough.astro";
 import ResumeChart from "../components/ResumeChart.astro";
+import results from "../../../../benchmarks/results.json";
+
+const samples = results.benchmarks.coldEvictionResumeLatency.rows;
+const first = samples[0];
+const last = samples[samples.length - 1];
 
 const guides = [
   {
@@ -62,10 +67,10 @@ const guides = [
   </section>
   <section class="measure">
     <div>
-      <p class="eyebrow">Cold starts</p>
-      <h2>Resume from the saved line.</h2>
-      <p>Premier’s compiler records where the workflow paused and which variables it still needs. On wake, the runtime loads that checkpoint and skips the completed steps.</p>
-      <p>In this local test, the replay baseline starts faster for short histories. Premier’s median resume time stays under a millisecond across all five samples.</p>
+      <p class="eyebrow">After a worker restart</p>
+      <h2>How long does it take to resume?</h2>
+      <p>Premier loads a checkpoint and checks that it’s safe to continue. That takes time even for a short workflow. The local replay script does less setup, then reads a result for every completed step.</p>
+      <p>After {first.steps} steps, Premier took {first.premier.p50Ms.toFixed(2)} ms to resume and replay took {first.replayBaseline.p50Ms.toFixed(2)} ms. After {last.steps} steps, Premier took {last.premier.p50Ms.toFixed(2)} ms and replay took {last.replayBaseline.p50Ms.toFixed(2)} ms.</p>
       <a class="more" href="/docs/benchmarks/">See the data and methodology <span aria-hidden="true">→</span></a>
     </div>
     <ResumeChart />
