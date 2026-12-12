@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { runInNewContext } from "node:vm";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { approvalDemo as originalApproval } from "../src/generated/demo.20466bb.compiled.ts";
 import { approvalDemo as releasedApproval } from "../src/generated/demo.20ccad5.compiled.ts";
@@ -45,6 +46,142 @@ async function demoOptions(previous?: string) {
 async function createDemoMiniflare(): Promise<Miniflare> {
   return new Miniflare(await demoOptions());
 }
+
+// Run the served script with controllable network replies and clocks. A write to
+// appBody.innerHTML discards the focused input, even if the markup is identical.
+async function openDemoPage(html: string, run: Record<string, any>) {
+  class Element extends EventTarget {
+    disabled = false;
+    value = "";
+    reportValidity() { return true; }
+    writes = 0;
+    markup = "";
+    style = {};
+    textContent = "";
+    classList = { toggle() {} };
+    set innerHTML(value: string) { this.markup = value; this.writes++; }
+  }
+  const elements = new Map<string, Element>();
+  const byId = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id)!;
+  };
+  const modes = ["retry", "fanout"].map(mode => Object.assign(new Element(), { dataset: { mode } }));
+  const timers = new Set<() => void | Promise<void>>();
+  const network = {
+    starts: 0,
+    lastAmount: 0,
+    inspect: Promise.resolve(run),
+    start: Promise.resolve(run),
+    event: Promise.resolve(run),
+  };
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)![1];
+  runInNewContext(script, {
+    location: new URL("https://demo.premier.dev/?s=test&run=" + run.executionId),
+    history: { replaceState() {} }, sessionStorage: { setItem() {} }, URLSearchParams, performance,
+    document: {
+      getElementById: byId, querySelectorAll: (s: string) => s === ".seg-btn" ? modes : [],
+      createElement: () => new Element(), head: { appendChild() {} },
+    },
+    setInterval(fn: () => void | Promise<void>) { timers.add(fn); return fn; },
+    clearInterval(fn: () => void) { timers.delete(fn); },
+    fetch: async (url: string, options?: RequestInit) => {
+      const name = url.split("?")[0].slice(5);
+      if (name === "start") {
+        network.starts++;
+        network.lastAmount = JSON.parse(String(options?.body)).amountCents;
+      }
+      const result = name === "executions" ? { executions: [] } : await network[name as "start" | "inspect" | "event"];
+      return { ok: !result.error, status: result.error ? 404 : 200, json: () => result };
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return { body: byId("appBody"), byId, modes, network, timers };
+}
+
+test("demo controls stay attached during waits and follow the selected execution", async (t) => {
+  const mf = await createDemoMiniflare();
+  t.after(() => mf.dispose());
+  const html = await (await mf.dispatchFetch("https://demo.premier.dev/")).text();
+  const post = async (path: string, body: Record<string, unknown>) =>
+    (await mf.dispatchFetch("https://demo.premier.dev/api/" + path, {
+      method: "POST", body: JSON.stringify({ sessionId: "test", ...body }),
+    })).json() as Promise<Record<string, any>>;
+  const approval = await post("start", { kind: "approval", amountCents: 2133 });
+  const approved = await post("event", { executionId: approval.executionId, approved: true });
+  const retry = await post("start", { kind: "retry", failTimes: 3 });
+
+  await t.test("a manager deadline does not run a countdown or interrupt editing", async () => {
+    const page = await openDemoPage(html, approval);
+    assert.match(page.body.markup, /Approve \$21\.33/);
+    assert.equal(page.timers.size, 1);
+    const writes = page.body.writes;
+    for (const tick of page.timers) await tick();
+    assert.equal(page.body.writes, writes);
+    page.network.inspect = Promise.resolve(approved);
+    for (const tick of page.timers) await tick();
+    assert.match(page.body.markup, /Refund captured/);
+    assert.equal(page.timers.size, 0);
+  });
+
+  await t.test("a stale inspect cannot reopen an approval after a local decision", async () => {
+    const page = await openDemoPage(html, approval);
+    const old = Promise.withResolvers<typeof approval>();
+    page.network.inspect = old.promise;
+    const polling = Promise.all([...page.timers].map(tick => tick()));
+    page.network.event = Promise.resolve(approved);
+    page.byId("btnApprove").dispatchEvent(new Event("click"));
+    await new Promise(resolve => setImmediate(resolve));
+    old.resolve(approval);
+    await polling;
+    assert.match(page.body.markup, /Refund captured/);
+  });
+
+  await t.test("New Run sends the typed amount, including cents", async () => {
+    const page = await openDemoPage(html, approval);
+    page.byId("amtInput").value = "15.08";
+    page.byId("btnNewRun").dispatchEvent(new Event("click"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.network.lastAmount, 1508);
+  });
+
+  await t.test("a second click during start cannot relabel a retry as a quote", async () => {
+    const page = await openDemoPage(html, approval);
+    page.network.start = Promise.resolve(retry);
+    for (const mode of page.modes) mode.dispatchEvent(new Event("click"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(page.body.markup, /Call carrier API/);
+  });
+
+  await t.test("reopening a parked retry restores its setting and ticks in place", async () => {
+    const page = await openDemoPage(html, retry);
+    assert.match(page.body.markup, /tier-btn active" data-opt="failTimes" data-val="3"/);
+    const writes = page.body.writes;
+    for (const tick of [...page.timers]) await tick();
+    assert.equal(page.body.writes, writes);
+  });
+
+  await t.test("a missing execution stops the countdown and offers a manual refresh", async () => {
+    const page = await openDemoPage(html, retry);
+    page.network.inspect = Promise.resolve({ error: "Execution not found" });
+    for (const tick of [...page.timers]) await tick();
+    assert.equal(page.timers.size, 0);
+    assert.match(page.byId("sqlBody").markup, /Execution not found/);
+    assert.match(page.byId("sqlBody").markup, /Inspect SQLite/);
+    page.network.inspect = Promise.resolve(retry);
+    page.byId("btnRefresh").dispatchEvent(new Event("click"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(page.timers.size > 0);
+  });
+
+  await t.test("a broken link never starts an unrelated refund", async () => {
+    const page = await openDemoPage(html, { executionId: "missing", error: "Execution not found" });
+    assert.equal(page.network.starts, 0);
+    assert.match(page.body.markup, /Execution not found/);
+    assert.doesNotMatch(page.body.markup, /Manager Approval Required/);
+    assert.equal(page.byId("btnShare").disabled, true);
+  });
+});
 
 for (const [buildId, previousApproval] of [["20466bb", originalApproval], ["20ccad5", releasedApproval]] as const) {
   test(`workerd: cold upgrade resumes a ${buildId} approval while new starts use the current build`, async () => {
