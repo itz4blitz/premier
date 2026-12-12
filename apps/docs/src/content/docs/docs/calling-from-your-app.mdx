@@ -3,7 +3,15 @@ title: Calling From Your App
 description: Start a workflow, deliver an event to a waiting one and read its status from your own server, using signed requests through @premierdev/client.
 ---
 
-Your app talks to a cell over HTTP. `@premierdev/client` sends JSON to one route, `POST /_premier/rpc`, and a cell answers four built-in methods: `premier.start`, `premier.deliverEvent`, `premier.cancel` and `premier.status`.
+Your server talks to a cell over HTTP. `@premierdev/client` sends JSON to `POST /_premier/rpc`. This guide covers starting, resuming, cancelling and inspecting a workflow.
+
+Install both packages as direct dependencies in **the server that calls the Worker**. Match the Premier versions in your Worker.
+
+```sh
+npm install @premierdev/client @premierdev/runtime
+```
+
+Set `PREMIER_URL` to the Worker origin shown by `npm run dev` and `PREMIER_RPC_KEY` to the same private value as the [starter's local configuration](/docs/deploy/). Keep both settings in the calling server's environment.
 
 ## Every request is signed
 
@@ -11,7 +19,7 @@ A cell made by `createPremierCellClass` rejects a request unless it carries an H
 
 Make one client and reuse it. Import `signRpcRequest` from `@premierdev/runtime/crypto` — a pure WebCrypto subpath export with zero Node built-ins, so callers outside the cell do not need to pull in the full `@premierdev/runtime` entry:
 
-```ts title="lib/premier.ts"
+```ts title="lib/premier.mts"
 import { createPremierClient } from "@premierdev/client";
 import { signRpcRequest } from "@premierdev/runtime/crypto";
 
@@ -35,12 +43,38 @@ The signature covers the method, the path, the body, the cell id, a timestamp an
 
 Keep the key on a server. Code that runs in a browser or a mobile app cannot hold it, so those call your server, and your server decides whether the user may start or approve anything.
 
+## Try the refund starter
+
+Save the client above as `lib/premier.mts`. In the same server project, save this file beside the `lib` directory and run `node refund.mts` with Node 24 or newer while the starter is running. The starter uses a simulated payment provider.
+
+```ts title="refund.mts"
+import { premier } from "./lib/premier.mts";
+
+const orderId = crypto.randomUUID();
+const executionId = "refund:" + orderId;
+const started = await premier.call<{ status: string; waitKind: string | null }>(
+  "premier.start",
+  [{ executionId, workflow: "refund-agent", input: { orderId, amountCents: 2500, reason: "Late" } }],
+  { idempotencyKey: executionId + ":start" },
+);
+console.log(started.status, started.waitKind); // RUNNING WaitEvent
+
+const finished = await premier.call<{ status: string; result?: { status: string } }>(
+  "premier.deliverEvent",
+  [{ executionId, eventName: "manager-approval", payload: { approved: true } }],
+  { idempotencyKey: executionId + ":approve" },
+);
+console.log(finished.status, finished.result?.status); // COMPLETED refunded
+```
+
+Each run creates a new order. In an application, persist the order ID across retries and send the approval only after an authorized manager decides. The separate signup example below assumes you've registered a workflow named `onboarding`.
+
 ## 1. Start a workflow
 
 `premier.start` creates the execution and runs its first turn. The call resolves when the workflow reaches its first wait (a `ctx.sleep`, a `ctx.waitEvent`, a retry backoff) or finishes, whichever comes first. Steps that run before that first wait run inside the call.
 
 ```ts title="app/api/signup/route.ts"
-import { premier } from "../../../lib/premier";
+import { premier } from "../../../lib/premier.mjs";
 
 export async function POST(req: Request) {
   const { userId, email } = await req.json();
@@ -64,7 +98,7 @@ export async function POST(req: Request) {
 A workflow waiting at `await ctx.waitEvent("await-mgr", "manager-approval", { timeout: "7d" })` continues when an event with that name arrives:
 
 ```ts title="app/api/approvals/route.ts"
-import { premier } from "../../../lib/premier";
+import { premier } from "../../../lib/premier.mjs";
 
 export async function POST(req: Request) {
   const { executionId, approved } = await req.json();
@@ -84,7 +118,7 @@ An event that arrives before the workflow reaches the matching `waitEvent` is st
 ## 3. Read the status
 
 ```ts title="app/api/orders/[id]/status/route.ts"
-import { premier } from "../../../../../lib/premier";
+import { premier } from "../../../../../lib/premier.mjs";
 
 export async function GET(_req: Request, { params }: { params: { id: string } }) {
   const state = await premier.call("premier.status", [{ executionId: `order:${params.id}` }]);
