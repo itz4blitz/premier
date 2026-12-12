@@ -133,11 +133,23 @@ If you forgot `-s`, run `git rebase --signoff main` before pushing. No CI job ch
 
 There is no formal RFC process yet. For a change to a wire format, the checkpoint format, a trust boundary, or the public API, open an issue first and describe the change and what it breaks. If the change is accepted, add or update an ADR in `docs/adr/` and keep its status line accurate.
 
+## GitHub Actions
+
+[CI](.github/workflows/ci.yml) runs on pull requests, merge queues and pushes to `main`. Each operating system [builds its own native tools](.github/workflows/platform.yml) once. The framework tests and distribution checks then use those tools in separate checkouts. This lets the pack test clean every `dist` directory while the framework suite runs. Linux also checks dependency licences, advisories and upgrades from earlier npm releases.
+
+Both Workers get a prebuilt Cloudflare dry run on Linux. To deploy a checked build, run **CI** on `main` and choose `docs`, `demo` or `both`. The default is `none`. The [deployment job](.github/workflows/cloudflare.yml) consumes that run's validated output, checks that `main` still points to the same commit and serializes deployments per Worker.
+
+Configure the GitHub environment `cloudflare-production` for `main` with secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Scope the token to the Workers and domains being deployed. To enable automatic deployment after a green push to `main`, set the repository variable `DEPLOY_DOCS=true` for premier.dev or `DEPLOY_DEMO=true` for demo.premier.dev. Leave either unset for manual deployments. The build and test jobs receive neither secret.
+
 ## Releases
 
 Pushing a version tag runs `.github/workflows/release.yml`. Stable tags publish to npm `latest` and prereleases publish to `next`. Set the workspace version in `Cargo.toml` and the nine package versions in `packages/*/package.json`. Run `node packages/compiler-binaries/generate.ts` to update all five platform manifests. Build the compiler and language server to refresh `Cargo.lock`. Review the lockfile and commit it with the manifests before tagging.
 
-The workflow checks the versions, builds both binaries for six platforms, runs the release checks and installs the packed tarballs in a clean project. A separate job publishes those same tarballs using npm trusted publishing through GitHub Actions OIDC. Verify the registry version and dist-tag for each package before announcing a release.
+Rehearse with **Release** → **Run workflow** or push a `release/REL-<version>` branch. Changes to the release workflow, shared actions, packaging, verification or fuzz scripts and platform packages also trigger a pull request rehearsal. Only pushing a version tag can publish. Candidate and tag runs include the same cross-platform CI checks as a pull request.
+
+The optimized Linux compiler runs the framework and example tests while other architectures build. Four shards cover all 10,000 fuzz seeds. For example, `node scripts/fuzz-campaign.ts --shard 2/4` runs seeds 2,501 through 5,000 after building the compiler and `fuzz_batch`. Packaging compares all twelve executables with the build artifacts. Six native runners install from the same 14 tarballs offline.
+
+Only the npm job can request an OIDC token. It publishes the tested tarballs in dependency order. After a partial publication, rerun the failed jobs against the original artifacts. A version already on npm must match the tarball's SHA-512 digest. The final read-only job checks public bytes, dist-tags and provenance metadata for the exact tag and commit. It does not authenticate Sigstore signatures. If npm metadata appears before the tarballs or attestations are available, rerun only **Verify all 14 public tarballs, dist-tags and provenance metadata** after the registry catches up.
 
 Push a `release/REL-*` branch to rehearse the `compiler`, `package` and `install` jobs. Confirm every runner passes on the intended revision before tagging it. Only the tag's `publish` job can request an OIDC token. It publishes the tested tarballs without rebuilding. The Windows binaries link the C runtime statically. The Linux binaries link musl statically. After publishing, download the workflow's `tarballs` artifact and run `node scripts/verify-public-release.ts <tarballs-dir> <version> <commit-sha>` to compare registry bytes, tags and provenance metadata. See the [0.1.1 release record](docs/releases/REL-0.1.1.md).
 

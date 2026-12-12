@@ -172,12 +172,18 @@ importers:
 
   .:
     devDependencies:
+      '@types/js-yaml':
+        specifier: 4.0.9
+        version: 4.0.9
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      js-yaml:
+        specifier: 4.3.3
+        version: 4.3.3
       miniflare:
         specifier: 5.20261207.1
         version: 5.20261207.1(@types/node@26.6.11)

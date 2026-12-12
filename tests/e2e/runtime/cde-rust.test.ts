@@ -10,7 +10,9 @@ import {
 const profiles: DecodeProfileName[] = ["WIRE_EXTERNAL", "WIRE_SANDBOX", "STORAGE_LOCAL"];
 const hex = (input: Uint8Array) => Buffer.from(input).toString("hex");
 function rust(lines: string[]) {
-  const run = spawnSync("cargo", ["run", "--locked", "--quiet", "-p", "premier_cde", "--example", "conformance"], {
+  // CI hands off this checkout's example alongside the CLI so the Node runners need no Rust build.
+  const binary = process.env.PREMIER_CDE_BIN;
+  const run = spawnSync(binary || "cargo", binary ? [] : ["run", "--locked", "--quiet", "-p", "premier_cde", "--example", "conformance"], {
     input: lines.join("\n") + "\n", encoding: "utf8", maxBuffer: 16_777_216, windowsHide: true,
   });
   assert.equal(run.status, 0, run.error?.message ?? run.stderr.slice(0, 2000));

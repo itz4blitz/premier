@@ -1,0 +1,64 @@
+name: Deploy to Cloudflare
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: Worker to deploy (docs or demo)
+        required: true
+        type: string
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: >-
+      github.repository == 'itz4blitz/premier' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (inputs.app == 'docs' || inputs.app == 'demo')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: cloudflare-production
+    concurrency:
+      group: cloudflare-production-${{ inputs.app }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/workspace
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cloudflare-${{ inputs.app }}
+          path: apps/${{ inputs.app }}/.cloudflare/output
+      - name: Check the prebuilt Worker and current main revision
+        id: current
+        working-directory: apps/${{ inputs.app }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s .cloudflare/output/v1/config.json
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping deployment because main has moved to $head."
+          fi
+      - name: Deploy the tested Worker
+        if: steps.current.outputs.deploy == 'true'
+        working-directory: apps/${{ inputs.app }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare API token}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing Cloudflare account ID}"
+          pnpm exec cf deploy --prebuilt
