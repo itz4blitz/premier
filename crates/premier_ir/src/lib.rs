@@ -2610,6 +2610,7 @@ enum OperandKind<'e> {
     TemplateSubstitution,
     Method(&'e str),
     ComputedMethodKey,
+    ObjectKey,
 }
 
 type Operand<'e, 'x> = (&'e Expression<'x>, OperandKind<'e>);
@@ -2658,14 +2659,14 @@ fn operands_of<'e, 'x>(expr: &'e Expression<'x>) -> Option<Vec<Operand<'e, 'x>>>
                     // A shorthand `{ a }` is an operand too; `lower_expr_to_js` spells a spilled one `a: <tmp>`.
                     ObjectPropertyKind::ObjectProperty(p) => {
                         if let Some(key) = p.key.as_expression() {
-                            ops.push((key, Value));
+                            ops.push((key, ObjectKey));
                         }
                         ops.push((&p.value, Value));
                     }
                     // A method's computed key runs in order; its function is made in place.
                     ObjectPropertyKind::MethodProperty(m) => {
                         if let Some(key) = m.key.as_expression() {
-                            ops.push((key, Value));
+                            ops.push((key, ObjectKey));
                         }
                     }
                     ObjectPropertyKind::SpreadProperty(spread) => {
@@ -4015,6 +4016,7 @@ impl<'a> CfgBuilder<'a> {
             kind,
             OperandKind::SpreadElements
                 | OperandKind::SpreadProperties
+                | OperandKind::ObjectKey
                 | OperandKind::TemplateSubstitution
         );
         if !snapshot && !awaits && self.is_stable(expr, later_effects) {
@@ -4074,6 +4076,10 @@ impl<'a> CfgBuilder<'a> {
         let (prefix, js) = match kind {
             OperandKind::SpreadElements => ("spread_elements", format!("[...({js})]")),
             OperandKind::SpreadProperties => ("spread_properties", format!("{{...({js})}}")),
+            // ToPropertyKey must precede the value expression, even when coercion throws.
+            OperandKind::ObjectKey => {
+                ("object_key", format!("Reflect.ownKeys({{[({js})]: 0}})[0]"))
+            }
             // Native template conversion has the string hint and throws on symbols.
             OperandKind::TemplateSubstitution => ("template_string", format!("`${{({js})}}`")),
             _ => ("t", js),
@@ -4102,6 +4108,7 @@ impl<'a> CfgBuilder<'a> {
                     kind,
                     OperandKind::SpreadElements
                         | OperandKind::SpreadProperties
+                        | OperandKind::ObjectKey
                         | OperandKind::TemplateSubstitution
                         | OperandKind::ComputedMethodKey
                 );
@@ -7518,7 +7525,11 @@ mod tests {
         let dump = format!("{f}");
         // `a` is read before `b` assigns it, and keeps its property name.
         assert!(dump.contains("{ a: $f.s.$__t_1, b:"), "{dump}");
-        assert!(dump.contains("[$f.s.$__t_4]() { return 1; }"), "{dump}");
+        assert!(dump.contains("Reflect.ownKeys("), "{dump}");
+        assert!(
+            dump.contains("[$f.s.$__object_key_4]() { return 1; }"),
+            "{dump}"
+        );
         assert!(dump.contains("[$f.s.$__t_6]() { return 2; }"), "{dump}");
         assert_eq!(
             f.local_types,

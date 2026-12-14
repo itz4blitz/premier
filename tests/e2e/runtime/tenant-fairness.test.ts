@@ -5,6 +5,33 @@ import { PremierCellRuntime } from "../../../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { load } from "./helpers.ts";
 
+for (const duringTurn of [false, true]) {
+  test(`wake after parking schedules an alarm (duringTurn=${duringTurn})`, async t => {
+    const { wait } = await load(`
+      export const wait = premier.durable({ name: "wait" }, async ctx => {
+        await ctx.waitEvent("ready", "go");
+        return true;
+      });
+    `);
+    const rt = await createTestRuntime();
+    t.after(() => rt.close());
+    let woke = false;
+    const cell = new PremierCellRuntime({
+      storage: rt.storage, clock: rt.clock, lifecycleEvents: "all",
+      onLifecycleEvent(event) {
+        if (duringTurn && !woke && event.type === "turn_end") woke = cell.deliverEvent("one", "go", {});
+      },
+    });
+    cell.startExecution("one", wait, {});
+    await cell.driveTurn("one");
+    if (!duringTurn) woke = cell.deliverEvent("one", "go", {});
+    assert.ok(woke);
+    assert.ok(rt.storage.alarmAtMs !== null && rt.storage.alarmAtMs <= rt.clock.now());
+    await cell.alarm();
+    assert.equal(cell.getExecutionState("one")?.result, true);
+  });
+}
+
 test("a rolled-back rate flush keeps every tenant dirty for retry", async t => {
   const rt = await createTestRuntime();
   t.after(() => rt.close());

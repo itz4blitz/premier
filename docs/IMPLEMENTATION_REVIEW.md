@@ -2,6 +2,12 @@
 
 The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage and upgrade requirements for schema 16. The [ADR index](adr/README.md) separates current capabilities from proposed contracts.
 
+## Framework review for 0.1.7
+
+See the [upgrade notes](releases/REL-0.1.7.md). The [compiler tests](../tests/e2e/compiler/await-positions.test.ts) compare ordered step calls across eviction, including when a caught conversion error hides a side effect. The [alarm tests](../tests/e2e/runtime/tenant-fairness.test.ts) deliver events during and immediately after a turn. The [restore tests](../tests/e2e/runtime/restore-snapshot.test.ts) retain a dead-letter pin after removing its parent execution.
+
+The isolated latency check reports five samples and enforces median budgets. Set `PREMIER_CHECK_LATENCY=1` when running the vertical slice tests to reproduce it.
+
 ## Framework review for 0.1.6
 
 The [0.1.6 upgrade notes](releases/REL-0.1.6.md) cover shared queue limits, restore epoch reservations and iterator behavior. The [hosted drill](../benchmarks/hosted.md) measures scheduled arrival delay, two HTTP requests per approval, a separate receipt lookup and per-cell latency on disposable SQLite Durable Objects.

@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { PremierCellRuntime, type DoStorageAdapter } from "../../../packages/runtime/src/index.ts";
 import { RestoreCoordinator, TenantKeyRegistry, type RestoreProvider, type TenantKeyRegistryClient } from "../../../packages/runtime/src/dr.ts";
 import { compileSource } from "../compiler/harness.ts";
+import { VersionRegistry } from "../../../packages/runtime/src/versions.ts";
 
 // Use separate on-disk SQLite files for the cell and registry. Include the schema
 // watermark in the snapshot and discard all JS objects on each simulated cold boot.
@@ -81,6 +82,30 @@ function fixture(t: TestContext) {
 }
 
 const resume = { verifyBundlePresent: () => true };
+
+test("restore verifies and reports an outbox pin after execution retention", async t => {
+  const f = fixture(t);
+  const rt = f.runtime();
+  await rt.coldBootSync();
+  const storage = rt.storage;
+  const versions = new VersionRegistry({ storage });
+  const hash = "sha256:" + "a".repeat(64);
+  storage.run(`INSERT INTO _premier_executions (execution_id,durable_name,bundle_hash,created_at_ms,updated_at_ms)
+    VALUES ('old','orders',?,1,1)`, [hash]);
+  storage.run(`INSERT INTO _premier_outbox (idempotency_key,execution_id,target_kind,target_ref,payload_cde,status,available_at_ms)
+    VALUES ('sent','old','event','orders',X'00','DLQ',0)`);
+  storage.run("DELETE FROM _premier_executions WHERE execution_id='old'");
+  assert.equal(versions.inspect(hash).references.outbox, 1);
+  f.arm("rewind-1");
+  f.reopen();
+  const restored = f.runtime();
+  await restored.coldBootSync();
+  await assert.rejects(restored.resumeFromRestoredPaused({ verifyBundlePresent: () => false }),
+    { code: "ERR_MISSING_BUNDLE_ARTIFACT" });
+  assert.equal(restored.opMode, "RESTORED_PAUSED");
+  const result = await restored.resumeFromRestoredPaused(resume);
+  assert.deepEqual(result.activeBundleHashes, [hash]);
+});
 const paused = { code: "PREMIER_E_RESTORED_PAUSED" };
 
 test("the independent coordinator recovers a lost provider reply and a failed journal commit after activation", async t => {

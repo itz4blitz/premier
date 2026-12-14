@@ -77,6 +77,14 @@ function stratum(seed: number): { helpers?: string[]; body: string[] } {
     'case 2: break outer;',
     "}", "}",
   ] };
+  // Compare the step log as well as the result. A caught conversion error can hide a late effect.
+  if (k === 9) return { body: [
+    `const key: any = ${["{ toString: 42 }", "[a, b]", "null", '"__proto__"'][pattern % 4]};`,
+    "try {",
+    '  const record = { [key]: await ctx.step("key-value", () => a) };',
+    "  b += Object.keys(record).length;",
+    "} catch { c++; }",
+  ] };
   if (k < 13) return { body: [
     `let holder = ${pattern % 2 === 0 ? "null" : "b"};`,
     'holder ??= await ctx.step("rhs", () => a);',

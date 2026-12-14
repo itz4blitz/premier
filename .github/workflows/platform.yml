@@ -81,6 +81,11 @@ jobs:
       - name: Framework, compiler, CLI and workerd tests
         if: matrix.suite == 'Framework'
         run: node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
+      - name: Check resume latency in isolation
+        if: matrix.suite == 'Framework'
+        env:
+          PREMIER_CHECK_LATENCY: "1"
+        run: node --test --test-name-pattern "VS-01:|Hero Demo End-to-End" tests/e2e/vertical-slice/vs01-to-vs10.test.ts
       - name: Differential fuzzing with cold starts
         if: matrix.suite == 'Framework'
         run: node scripts/fuzz-differential.ts
