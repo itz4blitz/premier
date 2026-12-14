@@ -1,6 +1,31 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+
+test("tenant isolation example checks the signer, shard and execution together", async () => {
+  const page = readFileSync(new URL("../src/content/docs/docs/production-operations.mdx", import.meta.url), "utf8");
+  const snippet = page.split("### Tenant isolation")[1].split("\x60\x60\x60")[1].split("\n").slice(1).join("\n");
+  const bindings = `
+    const rpcKeyRing = {}, OrderFlow = {};
+    const createPremierCellClass = options => options;
+    const createPremierWorkerHandler = options => ({
+      fetch: request => new Response(options.resolveCellKey(request))
+    });
+  `;
+  const example = await import("data:text/javascript;base64," + Buffer.from(bindings + stripTypeScriptTypes(snippet)).toString("base64"));
+  const authorize = example.TenantCell.authorize;
+  const call = { cellId: "tenant:acme", executionId: "tenant:acme:order:1", method: "premier.start" };
+  assert.equal(authorize({ ...call, keyId: "acme-k1" }), true);
+  assert.equal(authorize({ ...call, keyId: "beta-k1" }), false);
+  assert.equal(authorize({ ...call, keyId: "acme-k1", executionId: "tenant:beta:order:1" }), false);
+  assert.equal(authorize({ ...call, keyId: "acme-k1", method: "premier.list" }), false);
+  assert.equal(authorize({ ...call, keyId: "admin-k1", method: "premier.list" }), true);
+  const route = (cell: string) => example.default.fetch(new Request("https://example.org", { headers: { "x-premier-cell": cell } }), {});
+  assert.equal(await (await route("tenant:acme")).text(), "tenant:acme");
+  assert.equal((await route("tenant:bad/path")).status, 400);
+});
 import { pathToFileURL } from "node:url";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { compileSource } from "../../../tests/e2e/compiler/harness.ts";

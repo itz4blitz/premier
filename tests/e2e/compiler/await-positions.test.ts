@@ -7,6 +7,18 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assertRefused, assertSameAsNative } from "./harness.ts";
 
+test("computed object keys convert before durable effects even when conversion throws", async () => {
+  const source = `
+    export const W = premier.durable({ name: "w" }, async (ctx, input: { key: any }) => {
+      try { return { [input.key]: await ctx.step("charge", () => 3) }; }
+      catch { return "invalid key"; }
+    });
+  `;
+  const invalid = await assertSameAsNative(source, { key: { toString: 42 } });
+  assert.deepEqual(invalid.steps, []);
+  await assertSameAsNative(source, { key: ["name"] });
+});
+
 // `note` records evaluation order in handler state, so an operand evaluated twice or late shows up.
 const prelude = `
   function note(trace: string[], s: string): string { trace.push(s); return s; }

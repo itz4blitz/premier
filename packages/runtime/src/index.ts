@@ -77,6 +77,7 @@ import {
   type CapabilityInterceptor,
   type ReplayRecord,
 } from "./replay.ts";
+import { versionReferencesSql } from "./version-references.ts";
 import type { PremierChannelHub } from "./channel.ts";
 import type { KeyRing } from "./crypto.ts";
 import type { CellOpMode, ColdBootCheckResult, TenantKeyRegistryClient } from "./dr.ts";
@@ -1008,7 +1009,7 @@ function deterministicUuid(execId: string, seq: number, effectScope?: string): s
   }
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const hex = hexOf(bytes);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
@@ -1307,6 +1308,7 @@ export class PremierCellRuntime {
   /** Tests only. Fail a live attempt inside the step barrier so replay, retries and journaling follow their normal paths. */
   stepFailureHook?: (label: string, executionId: string) => Error | undefined;
   #inDurableTick = 0;
+  readonly #pendingWakeups = new Set<string>();
   readonly #turnQueues = new Map<string, Promise<unknown>>();
   readonly #providerNamespace: string;
   #registeredScrubber: ((s: string) => string) | null = null;
@@ -1397,17 +1399,11 @@ export class PremierCellRuntime {
     enforceWriteOnceTenantBinding = true,
     metering,
   }: PremierCellRuntimeOptions) {
-    const atLeastOne = (name: string, n: number): number => {
-      if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be a finite number of at least 1, got ${n}`);
-      return Math.floor(n);
-    };
-    const atLeastOneOrInf = (name: string, n: number): number => {
-      if (n === Number.POSITIVE_INFINITY) return n;
-      if (!Number.isFinite(n) || n < 1) throw new RangeError(`PremierCellRuntime: ${name} must be >= 1 or Infinity, got ${n}`);
-      return Math.floor(n);
-    };
-    const nonNegative = (name: string, n: number): number => {
-      if (!Number.isFinite(n) || n < 0) throw new RangeError(`PremierCellRuntime: ${name} must be a finite non-negative number, got ${n}`);
+    const limit = (name: string, n: number, min = 1, unbounded = false): number => {
+      if (unbounded && n === Infinity) return n;
+      if (!Number.isFinite(n) || n < min) {
+        throw new RangeError(`PremierCellRuntime: ${name} must be finite and >= ${min}${unbounded ? " or Infinity" : ""}, got ${n}`);
+      }
       return Math.floor(n);
     };
     this.storage = storage;
@@ -1417,16 +1413,16 @@ export class PremierCellRuntime {
     this.mockAi = mockAi;
     this.maxBudgetNanos = maxBudgetNanos;
     this.strictPurity = strictPurity;
-    this.maxConcurrentAlarmTurns = atLeastOne("maxConcurrentAlarmTurns", maxConcurrentAlarmTurns);
-    this.maxStepsPerTurn = atLeastOne("maxStepsPerTurn", maxStepsPerTurn);
-    this.maxCompensationAttempts = atLeastOne("maxCompensationAttempts", maxCompensationAttempts);
-    this.compensationBackoffMs = nonNegative("compensationBackoffMs", compensationBackoffMs);
-    this.maxPendingEvents = atLeastOne("maxPendingEvents", maxPendingEvents);
-    this.retentionMs = nonNegative("retentionMs", retentionMs);
+    this.maxConcurrentAlarmTurns = limit("maxConcurrentAlarmTurns", maxConcurrentAlarmTurns);
+    this.maxStepsPerTurn = limit("maxStepsPerTurn", maxStepsPerTurn);
+    this.maxCompensationAttempts = limit("maxCompensationAttempts", maxCompensationAttempts);
+    this.compensationBackoffMs = limit("compensationBackoffMs", compensationBackoffMs, 0);
+    this.maxPendingEvents = limit("maxPendingEvents", maxPendingEvents);
+    this.retentionMs = limit("retentionMs", retentionMs, 0);
     this.onLifecycleEvent = onLifecycleEvent;
     this.lifecycleEvents = lifecycleEvents;
     this.blobStore = blobStore;
-    this.spilloverThresholdBytes = atLeastOne("spilloverThresholdBytes", spilloverThresholdBytes);
+    this.spilloverThresholdBytes = limit("spilloverThresholdBytes", spilloverThresholdBytes);
     // A blob under the threshold stays in its row, so the threshold cannot exceed what a row holds.
     if (this.spilloverThresholdBytes > PROFILES.STORAGE_LOCAL.maxBytes) {
       throw new RangeError(`PremierCellRuntime: spilloverThresholdBytes must be at most ${PROFILES.STORAGE_LOCAL.maxBytes}, got ${spilloverThresholdBytes}`);
@@ -1450,11 +1446,11 @@ export class PremierCellRuntime {
     this.instanceEpoch = Symbol(`premier.do:${this.doId}`);
     // Clear any stale leases left behind by a prior crashed/evicted instance of this same DO.
     this.memoryLeaseTable.evictStaleEpoch(this.doId, this.instanceEpoch);
-    this.maxExecutionSteps = atLeastOneOrInf("maxExecutionSteps", maxExecutionSteps);
-    this.maxConsecutiveSameLabel = atLeastOneOrInf("maxConsecutiveSameLabel", maxConsecutiveSameLabel);
-    this.maxSpilledBytesPerExecution = atLeastOneOrInf("maxSpilledBytesPerExecution", maxSpilledBytesPerExecution);
-    this.maxExecutionDurationMs = atLeastOneOrInf("maxExecutionDurationMs", maxExecutionDurationMs);
-    this.alarmSpinLimit = atLeastOne("alarmSpinLimit", alarmSpinLimit);
+    this.maxExecutionSteps = limit("maxExecutionSteps", maxExecutionSteps, 1, true);
+    this.maxConsecutiveSameLabel = limit("maxConsecutiveSameLabel", maxConsecutiveSameLabel, 1, true);
+    this.maxSpilledBytesPerExecution = limit("maxSpilledBytesPerExecution", maxSpilledBytesPerExecution, 1, true);
+    this.maxExecutionDurationMs = limit("maxExecutionDurationMs", maxExecutionDurationMs, 1, true);
+    this.alarmSpinLimit = limit("alarmSpinLimit", alarmSpinLimit);
     this.#outboxDispatcher = outboxDispatcher;
     this.#replayKeyRing = replayKeyRing;
     this.#replayRecorder = replayRecorder;
@@ -1467,8 +1463,8 @@ export class PremierCellRuntime {
     this.#registryTimeoutMs = registryTimeoutMs;
     this.#metering = metering;
     this.#coldBootVerified = !tenantKeyRegistry;
-    this.maxContinuationsPerMinute = atLeastOne("maxContinuationsPerMinute", maxContinuationsPerMinute);
-    this.maxConsecutiveZeroStepContinuations = atLeastOne("maxConsecutiveZeroStepContinuations", maxConsecutiveZeroStepContinuations);
+    this.maxContinuationsPerMinute = limit("maxContinuationsPerMinute", maxContinuationsPerMinute);
+    this.maxConsecutiveZeroStepContinuations = limit("maxConsecutiveZeroStepContinuations", maxConsecutiveZeroStepContinuations);
     this.maxGenBudgetNanos = maxGenBudgetNanos;
     this.#lastFlowSweepMs = this.clock.now();
     this.tenantId = tenantId ?? this.doId;
@@ -1963,79 +1959,45 @@ export class PremierCellRuntime {
     }
   }
 
-  /** Blob-store keys the execution's rows point to now. Only pointer rows (short, spillover flag set) are read. */
-  #spillRefs(executionId: string): Set<string> {
-    const keys = new Set<string>();
-    if (!this.blobStore) return keys;
-    // Match both FLAG_SPILLOVER (0x02) and FLAG_SPILLOVER | FLAG_CYCLES (0x06).
-    const ptr = (col: string) => `hex(substr(${col}, 1, 4)) IN ('50430102', '50430106')`;
-    const expectedPrefix = this.spilloverEncryption ? undefined : `${executionId}/`;
-    // Cloudflare DO SQLite caps compound SELECTs to 5 UNION terms: split into two <=4-term queries.
-    const rowsA = this.storage.all(
-      `SELECT slots_cde AS b FROM _premier_fibers WHERE execution_id = ? AND ${ptr("slots_cde")}
-       UNION ALL SELECT result_cde FROM _premier_steps WHERE execution_id = ? AND ${ptr("result_cde")}
-       UNION ALL SELECT error_cde FROM _premier_steps WHERE execution_id = ? AND ${ptr("error_cde")}
-       UNION ALL SELECT result_cde FROM _premier_executions WHERE execution_id = ? AND ${ptr("result_cde")}`,
-      [executionId, executionId, executionId, executionId],
-    );
-    const rowsB = this.storage.all(
-      `SELECT args_cde AS b FROM _premier_compensations WHERE execution_id = ? AND ${ptr("args_cde")}
-       UNION ALL SELECT captures_cde FROM _premier_compensations WHERE execution_id = ? AND ${ptr("captures_cde")}
-       UNION ALL SELECT payload_cde FROM _premier_events WHERE execution_id = ? AND ${ptr("payload_cde")}`,
-      [executionId, executionId, executionId],
-    );
-    for (const r of [...rowsA, ...rowsB]) {
-      const k = extractSpilloverKey(r.b as ArrayLike<number>, expectedPrefix);
-      if (k) keys.add(k);
-    }
-    // Base64 of 50 43 01 02 starts with UEMBA; base64 of 50 43 01 06 (FLAG_SPILLOVER|FLAG_CYCLES) starts with UEMBB.
-    const compRows = this.storage.all(
-      `SELECT pending_comp FROM _premier_fibers WHERE execution_id = ? AND (pending_comp LIKE 'cde:UEMBA%' OR pending_comp LIKE 'cde:UEMBB%')`,
-      [executionId],
-    );
-    for (const r of compRows) {
-      try {
-        const k = extractSpilloverKey(fromBase64(String(r.pending_comp).slice(4)), expectedPrefix);
-        if (k) keys.add(k);
-      } catch {
-        // ignore malformed pending_comp
+  // The same pointers drive per-execution cleanup and cell-wide dedup counts.
+  // Split the queries to stay under workerd's five-term compound SELECT limit.
+  *#spillKeys(executionId?: string): Generator<string> {
+    if (!this.blobStore) return;
+    const scoped = executionId !== undefined;
+    const prefix = scoped && !this.spilloverEncryption ? `${executionId}/` : undefined;
+    const where = scoped ? "execution_id = ? AND " : "";
+    const pointer = (table: string, column: string) =>
+      `SELECT ${column} AS b FROM _premier_${table} WHERE ${where}hex(substr(${column}, 1, 4)) IN ('50430102', '50430106')`;
+    for (const group of [
+      [pointer("fibers", "slots_cde"), pointer("steps", "result_cde"), pointer("steps", "error_cde"), pointer("executions", "result_cde")],
+      [pointer("compensations", "args_cde"), pointer("compensations", "captures_cde"), pointer("events", "payload_cde")],
+    ]) {
+      for (const row of this.storage.all(group.join(" UNION ALL "), scoped ? group.map(() => executionId) : [])) {
+        const key = extractSpilloverKey(row.b as ArrayLike<number>, prefix);
+        if (key) yield key;
       }
     }
-    return keys;
+    const pending = this.storage.all(
+      `SELECT pending_comp FROM _premier_fibers WHERE ${where}(pending_comp LIKE 'cde:UEMBA%' OR pending_comp LIKE 'cde:UEMBB%')`,
+      scoped ? [executionId] : [],
+    );
+    for (const row of pending) {
+      try {
+        const key = extractSpilloverKey(fromBase64(String(row.pending_comp).slice(4)), prefix);
+        if (key) yield key;
+      } catch {
+        // Ignore malformed pending_comp.
+      }
+    }
   }
 
-  /** All spillover keys referenced anywhere in this Cell (used for multi-execution dedup refcount reconciliation). */
+  #spillRefs(executionId: string): Set<string> {
+    return new Set(this.#spillKeys(executionId));
+  }
+
   #allCellSpillRefs(): Map<string, number> {
     const counts = new Map<string, number>();
-    if (!this.blobStore) return counts;
-    const ptr = (col: string) => `hex(substr(${col}, 1, 4)) IN ('50430102', '50430106')`;
-    // Cloudflare DO SQLite caps compound SELECTs to 5 UNION terms: split into two <=4-term queries.
-    const rowsA = this.storage.all(
-      `SELECT slots_cde AS b FROM _premier_fibers WHERE ${ptr("slots_cde")}
-       UNION ALL SELECT result_cde FROM _premier_steps WHERE ${ptr("result_cde")}
-       UNION ALL SELECT error_cde FROM _premier_steps WHERE ${ptr("error_cde")}
-       UNION ALL SELECT result_cde FROM _premier_executions WHERE ${ptr("result_cde")}`,
-    );
-    const rowsB = this.storage.all(
-      `SELECT args_cde AS b FROM _premier_compensations WHERE ${ptr("args_cde")}
-       UNION ALL SELECT captures_cde FROM _premier_compensations WHERE ${ptr("captures_cde")}
-       UNION ALL SELECT payload_cde FROM _premier_events WHERE ${ptr("payload_cde")}`,
-    );
-    for (const r of [...rowsA, ...rowsB]) {
-      const k = extractSpilloverKey(r.b as ArrayLike<number>, undefined);
-      if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    const compRows = this.storage.all(
-      `SELECT pending_comp FROM _premier_fibers WHERE pending_comp LIKE 'cde:UEMBA%' OR pending_comp LIKE 'cde:UEMBB%'`,
-    );
-    for (const r of compRows) {
-      try {
-        const k = extractSpilloverKey(fromBase64(String(r.pending_comp).slice(4)), undefined);
-        if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
-      } catch {
-        // ignore malformed pending_comp
-      }
-    }
+    for (const key of this.#spillKeys()) counts.set(key, (counts.get(key) ?? 0) + 1);
     return counts;
   }
 
@@ -2758,10 +2720,10 @@ export class PremierCellRuntime {
     }
   }
 
-  assertOperational(): void {
+  #verifiedMode(): CellOpMode {
     if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
       throw Object.assign(
-        coded("PREMIER_E_KEY_REGISTRY_UNAVAILABLE", "Cold-boot TenantKeyRegistry verification has not succeeded; failing closed"),
+        coded("PREMIER_E_KEY_REGISTRY_UNAVAILABLE", "Cold-boot registry check failed"),
         { httpStatus: 503, retryable: true },
       );
     }
@@ -2772,9 +2734,14 @@ export class PremierCellRuntime {
         { httpStatus: 410 },
       );
     }
+    return mode;
+  }
+
+  assertOperational(): void {
+    const mode = this.#verifiedMode();
     if (mode === "RESTORED_PAUSED") {
       throw Object.assign(
-        coded("PREMIER_E_RESTORED_PAUSED", "Cell is quarantined in RESTORED_PAUSED safe mode pending operator reconciliation"),
+        coded("PREMIER_E_RESTORED_PAUSED", "RESTORED_PAUSED pending reconciliation"),
         { httpStatus: 503, retryable: true },
       );
     }
@@ -2976,11 +2943,7 @@ export class PremierCellRuntime {
   ): boolean {
     this.#assertResumeId(executionId);
     // Fail closed BEFORE inspecting fiber state on unverified 503 or SHREDDED 410!
-    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
-      this.assertOperational();
-    }
-    const mode = this.opMode;
-    if (mode === "SHREDDING" || mode === "SHREDDED") this.assertOperational();
+    this.#verifiedMode();
     const fib = this.storage.get(
       `SELECT fencing_token FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`,
       [executionId, fiberId],
@@ -3001,14 +2964,10 @@ export class PremierCellRuntime {
   }
 
   #collectActiveBundleHashes(strictSchedules = false): string[] {
-    const hashes = new Set<string>();
-    const q = (sql: string) => {
-      for (const r of this.storage.all(sql)) if (r.bundle_hash) hashes.add(String(r.bundle_hash));
-    };
-    q(`SELECT DISTINCT bundle_hash FROM _premier_executions WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')`);
-    q(`SELECT DISTINCT e.bundle_hash FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id WHERE c.status IN ('PENDING', 'LOSER')`);
-    q(`SELECT DISTINCT e.bundle_hash FROM _premier_outbox o JOIN _premier_executions e ON e.execution_id = o.execution_id WHERE o.status IN ('PENDING', 'QUARANTINED_POST_RESTORE')`);
-    q(`SELECT DISTINCT e.bundle_hash FROM _premier_schedules s JOIN _premier_executions e ON e.execution_id = s.active_run_id WHERE s.state = 1`);
+    // Use the same retention rules as pruning, including pins that outlive their execution.
+    const installed = !!this.storage.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_premier_versions'");
+    const hashes = new Set(this.storage.all(`SELECT DISTINCT bundle_hash FROM (${versionReferencesSql(installed)})`)
+      .map(row => String(row.bundle_hash)));
     for (const r of this.storage.all(`SELECT DISTINCT target_name FROM _premier_schedules WHERE state = 1`)) {
       const targetName = String(r.target_name);
       const wf = this.workflows.get(targetName);
@@ -3017,7 +2976,7 @@ export class PremierCellRuntime {
       } else if (strictSchedules) {
         throw coded(
           "ERR_MISSING_BUNDLE_ARTIFACT",
-          `Active schedule targets unregistered workflow "${targetName}"; refusing to exit RESTORED_PAUSED`,
+          `Register scheduled workflow "${targetName}" before resuming`,
         );
       }
     }
@@ -3065,17 +3024,13 @@ export class PremierCellRuntime {
       activeBundleHashes: string[];
     }) => Promise<void> | void;
   }): Promise<{ bootEpoch: number; searchEpoch: number; activeBundleHashes: string[]; rekeyedRows: number }> {
-    if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
-      this.assertOperational();
-    }
-    const mode = this.opMode;
-    if (mode === "SHREDDING" || mode === "SHREDDED") {
-      throw Object.assign(coded("PREMIER_E_TENANT_SHREDDED", `Tenant "${this.tenantId}" is ${mode}`), { httpStatus: 410 });
-    }
-    if (mode !== "RESTORED_PAUSED") {
-      throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${mode}", expected RESTORED_PAUSED`);
-    }
-
+    const assertPaused = () => {
+      const mode = this.#verifiedMode();
+      if (mode !== "RESTORED_PAUSED") {
+        throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${mode}", expected RESTORED_PAUSED`);
+      }
+    };
+    assertPaused();
     const epoch = this.bootEpoch;
     const restoreId = String(this.storage.get("SELECT value FROM _premier_meta WHERE key='last_restore_id'")?.value ?? "");
     const currentKid = this.activeKeyVersion;
@@ -3085,22 +3040,13 @@ export class PremierCellRuntime {
       if (!ok) {
         throw coded(
           "ERR_MISSING_BUNDLE_ARTIFACT",
-          `Resurrected bundle "${h}" is missing from bundle store; refusing to exit RESTORED_PAUSED`,
+          `Restore missing bundle "${h}" before resuming`,
         );
       }
     }
 
     const assertStillRestoredPaused = (): void => {
-      if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
-        this.assertOperational();
-      }
-      const curMode = this.opMode;
-      if (curMode === "SHREDDING" || curMode === "SHREDDED") {
-        throw Object.assign(coded("PREMIER_E_TENANT_SHREDDED", `Tenant "${this.tenantId}" is ${curMode}`), { httpStatus: 410 });
-      }
-      if (curMode !== "RESTORED_PAUSED") {
-        throw coded("PREMIER_E_INVALID_OP_MODE", `Cell is in op_mode "${curMode}", expected RESTORED_PAUSED`);
-      }
+      assertPaused();
       if (this.bootEpoch !== epoch || this.activeKeyVersion !== currentKid ||
           String(this.storage.get("SELECT value FROM _premier_meta WHERE key='last_restore_id'")?.value ?? "") !== restoreId) {
         throw coded("FENCING_TOKEN_STALE", "Restore or active key changed during reconciliation");
@@ -3380,7 +3326,7 @@ export class PremierCellRuntime {
         [executionId, fiberId],
       );
     });
-    if (woke && !this.#turnQueues.has(executionId)) this.syncAlarm();
+    if (woke) this.#scheduleWakeup(executionId);
     return woke;
   }
 
@@ -3543,7 +3489,7 @@ export class PremierCellRuntime {
       if (this.retentionMs || this.#alarmWriteFailed || this.#alarmServices.size) this.syncAlarm();
       return { woke, completed };
     }
-    if (woke && !this.#turnQueues.has(executionId)) this.syncAlarm();
+    if (woke) this.#scheduleWakeup(executionId);
     return { woke };
   }
 
@@ -3659,7 +3605,7 @@ export class PremierCellRuntime {
     // The step or model call in flight sees its signal abort; what it does with that is up to it.
     if (abort) {
       this.#turnAborts.get(executionId)?.abort(new Error("Cancelled"));
-      if (!this.#turnQueues.has(executionId)) this.syncAlarm();
+      this.#scheduleWakeup(executionId);
     }
   }
 
@@ -3705,7 +3651,7 @@ export class PremierCellRuntime {
         [unwindBlob, executionId],
       );
     });
-    if (reset > 0 && !this.#turnQueues.has(executionId)) this.syncAlarm();
+    if (reset > 0) this.#scheduleWakeup(executionId);
     return reset;
   }
 
@@ -4038,12 +3984,21 @@ export class PremierCellRuntime {
     return this.#enqueue(executionId, run);
   }
 
+  // Alarm selection skips queued executions. Recheck a racing wake once the last turn leaves.
+  #scheduleWakeup(executionId: string): void {
+    if (this.#turnQueues.has(executionId)) this.#pendingWakeups.add(executionId);
+    else this.syncAlarm();
+  }
+
   /** Run `work` after everything already queued for the execution, and before anything queued later. */
   #enqueue<T>(executionId: string, work: () => Promise<T>): Promise<T> {
-    const next = (this.#turnQueues.get(executionId) ?? Promise.resolve()).then(work);
-    const tail = next.catch(() => {}).finally(() => {
-      if (this.#turnQueues.get(executionId) === tail) this.#turnQueues.delete(executionId);
+    const previous = this.#turnQueues.get(executionId) ?? Promise.resolve();
+    const next = previous.then(work).finally(() => {
+      if (this.#turnQueues.get(executionId) !== tail) return;
+      this.#turnQueues.delete(executionId);
+      if (this.#pendingWakeups.delete(executionId) && this.isOperational()) this.syncAlarm();
     });
+    const tail = next.catch(() => {});
     this.#turnQueues.set(executionId, tail);
     return next;
   }
@@ -4735,7 +4690,7 @@ export class PremierCellRuntime {
       executionId,
       "VersionMismatchError",
       "PREMIER_E_VERSION_MISMATCH",
-      `execution "${executionId}" of workflow "${wf.name}" was stored by a build with replay hash ${String(stored)}, and the build now loaded has ${loaded}. Nothing was run or changed; it continues when a build with the stored hash is loaded again.`,
+      `execution "${executionId}" of "${wf.name}" paused. Load replay hash ${String(stored)} to resume (loaded ${loaded}).`,
     );
     return false;
   }
@@ -4860,7 +4815,7 @@ export class PremierCellRuntime {
           executionId,
           "WorkflowNotRegisteredError",
           "PREMIER_E_WORKFLOW_NOT_REGISTERED",
-          `execution "${executionId}" belongs to workflow "${String(exec.durable_name)}", which the build now loaded does not have. Nothing was run or changed; it continues when a build with that workflow is loaded again.`,
+          `execution "${executionId}" paused. Register workflow "${String(exec.durable_name)}" to resume.`,
         );
         return this.#readSnapshot(executionId);
       }

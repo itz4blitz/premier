@@ -125,9 +125,13 @@ Even without `secretNames`, Premier blocks `PREMIER_RPC_KEY*` bindings and any `
 
 ### Tenant isolation & `enableAdminMethods` hardening
 
-Pair `resolveCellKey` on `createPremierWorkerHandler` with `authorize` on `createPremierCellClass`:
+Each signing key in this example belongs to one tenant. Keep this mapping in trusted server configuration and give each key a distinct secret. The header selects a shard. The verified signer determines whether the request may use it. The operator key has access to admin methods across all tenants.
 
 ```ts title="src/worker.ts"
+const allowedCells = new Map([
+  ["acme-k1", "tenant:acme"],
+  ["beta-k1", "tenant:beta"],
+]);
 const ADMIN_METHODS = new Set([
   "premier.list",
   "premier.inspect",
@@ -139,31 +143,29 @@ export const TenantCell = createPremierCellClass({
   workflows: [OrderFlow],
   rpcKeyRing,
   enableAdminMethods: true,
-  authorize: ({ cellId, method, keyId, args, executionId, workflow }) => {
-    // 1. Only dedicated operator keys may invoke admin RPCs
+  authorize: ({ cellId, method, keyId, executionId, workflow }) => {
+    if (executionId !== undefined && !executionId.startsWith(`${cellId}:`)) return false;
     if (ADMIN_METHODS.has(method)) return keyId === "admin-k1";
-
-    // 2. Enforce tenant boundary between the routed cell and executionId prefix
-    if (executionId && !executionId.startsWith(`${cellId}:`)) return false;
-
-    // 3. Optionally restrict which workflows or args a caller key may start
-    if (method === "premier.start" && workflow === "internal-backfill") {
-      return keyId === "ops-k1";
-    }
-    return true;
+    if (!keyId || allowedCells.get(keyId) !== cellId) return false;
+    return workflow !== "internal-backfill";
   },
 });
 
-export default createPremierWorkerHandler({
+const worker = createPremierWorkerHandler({
   cellBindingName: "TENANT_CELL",
   rpcKeyRing,
-  // Derive the cell key deterministically from the URL path or header
-  resolveCellKey: (req) => {
-    const tenant = req.headers.get("x-premier-cell");
-    if (!tenant || !/^[a-z0-9_-]{1,64}$/i.test(tenant)) return "default";
-    return tenant;
-  },
+  resolveCellKey: req => req.headers.get("x-premier-cell")!,
 });
+
+export default {
+  async fetch(request: Request, env: Record<string, unknown>) {
+    const cell = request.headers.get("x-premier-cell");
+    if (!cell || !/^tenant:[a-z0-9_-]{1,64}$/.test(cell)) {
+      return new Response("Invalid tenant cell", { status: 400 });
+    }
+    return worker.fetch(request, env);
+  },
+};
 ```
 
 - `authorize` runs **per call** in a batch after signature verification and before execution or idempotency replay. Returning anything other than `true` (or throwing) rejects that call with `PREMIER_E_FORBIDDEN` (HTTP `403` if every call in the batch is rejected).
@@ -199,7 +201,7 @@ Set `metering: {}` on a global cell to enable usage aggregation. Regional deploy
 Each cell is a single Durable Object: one SQLite database, one single-threaded alarm loop, and one write lock. Sending all production traffic to `"default"` bottlenecks on one DO.
 
 - **Shard by natural isolation boundary:** route by `tenant:<tenantId>`, `account:<accountId>`, or `bucket:<hash % N>` via `resolveCellKey` (and pass the matching `cellId` into `signRpcRequest`).
-- **Keep `executionId` globally unique across cells.** Prefix IDs with the tenant or cell key, for example `${tenantId}:order:${orderId}`. For new runs on 0.1.2, the stored execution scope includes jurisdiction and host-supplied tenant and cell identities. Premier uses this scope for default provider keys and `ctx.uuid()`. Earlier runs retain their original values. Supply a unique key when overriding the default.
+- **Keep `executionId` globally unique across cells.** Prefix IDs with the tenant or cell key, for example `${cellId}:order:${orderId}`. For new runs on 0.1.2, the stored execution scope includes jurisdiction and host-supplied tenant and cell identities. Premier uses this scope for default provider keys and `ctx.uuid()`. Earlier runs retain their original values. Supply a unique key when overriding the default.
 - **Avoid path-unsafe characters in `executionId`:** `/`, `\`, `..`, and NUL are rejected (`PREMIER_E_RPC_ARGS` / `PREMIER_E_INVALID_EXECUTION_ID`) because execution IDs scope R2 spillover keys.
 
 ### R2 checkpoint spillover

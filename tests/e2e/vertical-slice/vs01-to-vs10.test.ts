@@ -53,11 +53,29 @@ async function compileAndLoad(name: string, tsSource: string, bindings: Record<s
   return { mod, meta: res.data.functions, srcPath, outPath };
 }
 
-test("VS-01: crash mid-ctx.step recovery & O(1) resume (<20ms, zero replay)", async () => {
+// Normal runs check correctness once. Measure five fresh runtimes in the isolated CI step.
+function latencyTest(name: string, run: (sample: number) => Promise<Record<string, number>>) {
+  test(name, async t => {
+    if (process.env.PREMIER_CHECK_LATENCY !== "1") {
+      await run(0);
+      return;
+    }
+    const samples = [];
+    for (let i = 0; i < 5; i++) samples.push(await run(i));
+    for (const metric of Object.keys(samples[0])) {
+      const times = samples.map(s => s[metric]).sort((a, b) => a - b);
+      const budget = metric === "coldStartAndResume" ? (process.env.CI ? 150 : 60) : (process.env.CI ? 100 : 20);
+      t.diagnostic(`${metric} (ms): ${times.map(ms => ms.toFixed(2)).join(", ")}`);
+      assert.ok(times[2] < budget, `${metric} median exceeded ${budget}ms: ${times[2].toFixed(2)}ms`);
+    }
+  });
+}
+
+latencyTest("VS-01: crash mid-ctx.step recovery & O(1) resume (zero replay)", async sample => {
   let chargeCalls = 0;
   let shipCalls = 0;
   const { mod } = await compileAndLoad(
-    "vs01",
+    "vs01-" + sample,
     `
     export const OrderFlow = premier.durable({ name: "vs01-order" }, async (ctx, req) => {
       const c = await ctx.step("charge", () => api.charge(req.id));
@@ -92,11 +110,8 @@ test("VS-01: crash mid-ctx.step recovery & O(1) resume (<20ms, zero replay)", as
   assert.deepEqual(result, { charged: true, shipped: true });
   assert.equal(chargeCalls, 1, "charge step MUST NOT replay after eviction!");
   assert.equal(shipCalls, 1);
-  const maxResumeMs = process.env.CI ? 100 : 20;
-  const maxTotalMs = process.env.CI ? 150 : 60;
-  assert.ok(resumeMs < maxResumeMs, `Expected <${maxResumeMs}ms O(1) resume, got ${resumeMs.toFixed(2)}ms`);
-  assert.ok(elapsedMs < maxTotalMs, `Expected <${maxTotalMs}ms total cold-start + resume, got ${elapsedMs.toFixed(2)}ms`);
   rt.close();
+  return { resume: resumeMs, coldStartAndResume: elapsedMs };
 });
 
 test("VS-02: ctx.sleep('7d') virtual clock & $0 idle billing (wakeCount=2, polls=0)", async () => {
@@ -373,14 +388,14 @@ test("VS-10: premier inspect --json & --diff on Hero Demo (examples/ai-approval-
   assert.equal(diff[0].evolutionClass, "ClassA_Identical");
 });
 
-test("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + eviction in <20ms", async () => {
+latencyTest("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + eviction", async sample => {
   const heroPath = path.join(REPO_ROOT, "examples", "ai-approval-agent", "src", "refund.cell.ts");
   const heroSrc = fs.readFileSync(heroPath, "utf8").replace(/^import .*$/gm, "");
   let holdCalls = 0;
   let captureCalls = 0;
   const auditLog: Array<{ status: string }> = [];
 
-  const { mod } = await compileAndLoad("hero-refund", heroSrc, {
+  const { mod } = await compileAndLoad("hero-refund-" + sample, heroSrc, {
     durableGenerate,
     // The cell names its provider; mockAi below answers instead, so this one must never run.
     riskModel: () => assert.fail("mockAi answers assess-risk"),
@@ -431,9 +446,8 @@ test("Hero Demo End-to-End: Durable AI Refund Agent survives 6-day wait + evicti
   assert.equal(auditLog.length, 1);
   assert.equal(auditLog[0].status, "refunded");
   assert.equal(rt.metrics(handle).wakeCount, 2);
-  const maxResumeMs = process.env.CI ? 100 : 20;
-  assert.ok(elapsedMs < maxResumeMs, `Hero demo exceeded ${maxResumeMs}ms: ${elapsedMs.toFixed(2)}ms`);
   rt.close();
+  return { refund: elapsedMs };
 });
 
 test("Client HTTP Batch RPC, cf 1.0 cloudflare.config.ts guardrails, and create-premier scaffolder", async () => {

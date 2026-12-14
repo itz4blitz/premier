@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // ADR-0008/0009. The registry and its admission fences live in the cell's own SQLite transaction.
+import { REPORT, TERMINAL, UNDO, versionReferencesSql } from "./version-references.ts";
 import { encode } from "@premierdev/cde";
 import type { CompiledWorkflow, PremierCellRuntime } from "./index.ts";
 import type { OutboxRecord } from "./flow-control.ts";
@@ -28,9 +29,6 @@ function hash(value: string): string {
   if (typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value)) fail("HASH", "Expected a compiler SHA-256 bundle hash");
   return value;
 }
-const TERMINAL = "('COMPLETED','CANCELLED','FAILED','FORCE_CANCELLED')";
-const UNDO = "('PENDING','LOSER','FAILED')";
-const REPORT = "premier:version:presence";
 const PREFIX = REPORT + ":v1:";
 const DDL = `
 CREATE TABLE IF NOT EXISTS _premier_versions (
@@ -60,28 +58,12 @@ CREATE INDEX IF NOT EXISTS idx_version_pins ON _premier_version_pins(bundle_hash
 CREATE INDEX IF NOT EXISTS idx_version_outbox ON _premier_outbox(execution_id);
 `;
 
-// Fibers and undo rows inherit the execution hash. Keep an outbox pin beyond execution retention.
-// The scheduler's "version" column is a coalescing counter. Only explicit deferred-work pins count.
-function references(installed: boolean) {
-  return `SELECT bundle_hash,'executions' AS kind FROM _premier_executions WHERE status NOT IN ${TERMINAL}
-    UNION ALL SELECT e.bundle_hash,'fibers' FROM _premier_fibers f JOIN _premier_executions e USING(execution_id)
-      WHERE f.status NOT IN ${TERMINAL}
-    UNION ALL SELECT e.bundle_hash,'compensations' FROM _premier_compensations c JOIN _premier_executions e USING(execution_id)
-      WHERE c.status IN ${UNDO}
-    UNION ALL SELECT e.bundle_hash,'schedules' FROM _premier_schedules s JOIN _premier_executions e
-      ON e.execution_id=s.active_run_id WHERE s.state=1
-    UNION ALL ${installed
-      ? "SELECT bundle_hash,kind FROM _premier_version_pins"
-      : `SELECT e.bundle_hash,'outbox' FROM _premier_outbox o JOIN _premier_executions e USING(execution_id)
-          WHERE NOT (o.target_kind='registry_sync' AND o.target_ref='${REPORT}')`}`;
-}
-
 export function readVersionInventory(db: Pick<VersionStorage, "get" | "all">): VersionInventory[] {
   const installed = !!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_premier_versions'");
   const catalog = installed ? "SELECT * FROM _premier_versions"
     : `SELECT DISTINCT bundle_hash,'active' AS status,NULL AS drained_at,NULL AS retire_after,NULL AS retired_at,
                NULL AS target_hash,NULL AS lens_id,0 AS seq FROM _premier_executions`;
-  const rows = db.all(`WITH catalog AS (${catalog}), refs AS (${references(installed)})
+  const rows = db.all(`WITH catalog AS (${catalog}), refs AS (${versionReferencesSql(installed)})
     SELECT v.*,COUNT(r.kind) AS live,COUNT(*) FILTER (WHERE kind='executions') AS executions,
       COUNT(*) FILTER (WHERE kind='fibers') AS fibers,COUNT(*) FILTER (WHERE kind='compensations') AS compensations,
       COUNT(*) FILTER (WHERE kind='outbox') AS outbox,COUNT(*) FILTER (WHERE kind='schedules') AS schedules
@@ -193,7 +175,7 @@ export class VersionRegistry {
           db.run("UPDATE _premier_versions SET seq=seq+1 WHERE present=1");
         }
       }
-      db.run(`CREATE VIEW IF NOT EXISTS _premier_version_refs AS ${references(true)}`);
+      db.run(`CREATE VIEW IF NOT EXISTS _premier_version_refs AS ${versionReferencesSql(true)}`);
       db.run("INSERT OR IGNORE INTO _premier_versions(bundle_hash) SELECT DISTINCT bundle_hash FROM _premier_executions");
       db.run(`INSERT OR IGNORE INTO _premier_version_pins(kind,ref,bundle_hash)
         SELECT 'outbox',o.idempotency_key,e.bundle_hash FROM _premier_outbox o JOIN _premier_executions e USING(execution_id)

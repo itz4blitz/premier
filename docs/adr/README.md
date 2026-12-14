@@ -1,6 +1,6 @@
 # Premier architecture decisions
 
-This index tracks the 0.1.3 source. Each row links to an implementation or test and names the remaining limits. **Partial** flags decisions where important behavior still depends on an application or host. Each document opens with the current boundary. Its body preserves the proposed architecture and performance targets. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for verification and upgrade notes.
+This index tracks the 0.1.7 source. See the [release notes](../releases/REL-0.1.7.md) for event scheduling, computed keys and restore inventory changes. Each row links to an implementation or test and names the remaining limits. **Partial** flags decisions where important behavior still depends on an application or host. Each document opens with the current boundary. Its body preserves the proposed architecture and performance targets. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for verification and upgrade notes.
 
 ## All 30 decisions
 
