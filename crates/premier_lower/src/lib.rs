@@ -1227,6 +1227,40 @@ const d = import("../shared/" + x);
     }
 
     #[test]
+    fn guarded_dispatch_only_proves_a_numeric_update_after_a_wait() {
+        let compile = |prefix: &str| {
+            lower(&format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c) => {{
+                    let n = 1;
+                    const event = await c.waitEvent("gate", "go");
+                    {prefix}
+                    return await c.step("send", () => publish(n));
+                }});"#
+            ))
+            .js_code
+        };
+        let js = compile("n = n + event.amount;");
+        assert!(js.contains("guardedDispatchSteps:"), "{js}");
+        assert!(js.contains(r#"get(s, "n")"#));
+        assert!(js.contains(r#"get(get(s, "event")?.value ?? {}, "amount")"#));
+        assert!(!js.contains("dispatchSteps:") && !js.contains("terminalSteps:"));
+        assert_eq!(js.matches("publish(").count(), 1);
+        assert_eq!(js.matches("$f.s.n + $f.s.event.amount").count(), 1);
+        for prefix in [
+            "n = n + event.amount();",
+            "n = n + event[externalKey()];",
+            "n = n + other.value;",
+            "n = n + event.amount; n = n + 1;",
+            "n = n + (event.amount++);",
+            "n = n + event.amount; inspect(n);",
+            "n = n + event.amount; if (n > 100) return n;",
+        ] {
+            let js = compile(prefix);
+            assert!(!js.contains("guardedDispatchSteps:"), "{prefix}");
+        }
+    }
+
+    #[test]
     fn null_dispatch_slots_require_an_immediate_static_step() {
         for prefix in [
             r#"await c.step("prior", () => 1); inspect(req);"#,

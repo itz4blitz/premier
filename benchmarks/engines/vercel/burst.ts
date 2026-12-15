@@ -56,6 +56,10 @@ async function provider(key: string, amount: number, attempt: number) {
   return amount + 1;
 }
 const { Approval } = await bindProvider(outPath, provider);
+if (full) {
+  assert.equal(Object.keys(Approval.dispatchSteps ?? {}).length, 0);
+  assert.equal(Object.keys(Approval.guardedDispatchSteps ?? {}).length, 1, "Rebuild the compiler for guarded dispatch");
+}
 function input(amount: number): Input {
   const event = { amount, note: "" };
   event.note = "a".repeat(payloadJsonBytes - Buffer.byteLength(JSON.stringify(event)));
@@ -209,7 +213,8 @@ try {
     date: new Date().toISOString(), smoke, verified: true, widths, pairs, warmups, payloadJsonBytes,
     ...(full ? { comparison: "full", ...provenance, benchmarkSha256: sha(new URL(import.meta.url)),
       cellSha256: sha(new URL("./burst-cell.ts", import.meta.url)),
-      dispatchHintCount: Object.keys(Approval.dispatchSteps ?? {}).length } : { groupSize }),
+      dispatchHintCount: Object.keys(Approval.dispatchSteps ?? {}).length,
+      guardedDispatchHintCount: Object.keys(Approval.guardedDispatchSteps ?? {}).length } : { groupSize }),
     node: process.version, sqlite: process.versions.sqlite, platform: process.platform, arch: process.arch,
     workflow: version("workflow"), world: version("@workflow/world-local"), builder: version("@workflow/builders"),
     compilerSha256: sha(resolveCompilerBinary()), moduleSha256: sha(outPath), bundleHash: Approval.bundleHash,

@@ -32,6 +32,7 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         return;
     }
     let mut dispatch = String::new();
+    let mut guarded = String::new();
     let mut any = false;
     for prior in &f.checkpoints {
         if !matches!(prior.kind, SuspendKind::WaitEvent | SuspendKind::Step) {
@@ -54,16 +55,6 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let Some(ret) = f.blocks.get(*resume_pc) else {
             continue;
         };
-        // Dispatch describes only the *next* suspension. The switch still
-        // performs liveness deletions and constructs the deferred callback.
-        // Never speculate across an initializer, expression or branch.
-        if !step
-            .instrs
-            .iter()
-            .all(|i| matches!(i, CfgInstr::NullSlots(_)))
-        {
-            continue;
-        }
         let alloc = Allocator::default();
         let Ok(op) = Parser::new(&alloc, op_expr_js, SourceType::ts()).parse_expression() else {
             continue;
@@ -71,6 +62,42 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let Some(callback) = step_callback(&op, &f.param_ctx, label) else {
             continue;
         };
+        // A guarded update still runs in the ordinary switch. Only reserve
+        // an intent if the runtime proves the assignment cannot call user
+        // code or throw on these decoded operands. Keep old runtimes on
+        // their generic path by using a separate descriptor. The runtime
+        // passes the intrinsics so imports can't shadow them in the check.
+        if !step
+            .instrs
+            .iter()
+            .all(|i| matches!(i, CfgInstr::NullSlots(_)))
+        {
+            if prior.kind == SuspendKind::WaitEvent
+                && let (Some(event), Some(result)) = (&prior.result_slot, result_slot)
+                && ret.instrs.is_empty()
+                && matches!(&ret.term, CfgTerminator::Return { expr_js: Some(js), .. } if js == &format!("$f.s.{result}"))
+                && ret.dead_out.contains(result)
+                && let Some((target, field)) = numeric_update(step, event)
+            {
+                let _ = writeln!(
+                    guarded,
+                    r#"    {}: Object.freeze({{ label: {}, pc: {resume_pc}, eventSlot: {input}, resultSlot: {},
+      check(s: Record<string, any>, get: (o: any, k: string) => PropertyDescriptor | undefined, finite: (n: unknown) => boolean): boolean {{
+        const target = get(s, {});
+        const value = get(get(s, {input})?.value ?? {{}}, {})?.value;
+        return !!target?.writable && typeof target.value === "number" && typeof value === "number" && finite(target.value + value);
+      }}
+    }}),"#,
+                    prior.resume_pc,
+                    quote(label),
+                    quote(result),
+                    quote(target),
+                    field,
+                    input = quote(event)
+                );
+            }
+            continue;
+        }
         // Awaiting a step for its effect only still requires an intent and
         // receipt. Preserve null on either side instead of inventing a slot.
         let _ = writeln!(
@@ -124,11 +151,64 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     if any {
         out.push_str("  }),\n");
     }
+    if !guarded.is_empty() {
+        out.push_str("  guardedDispatchSteps: Object.freeze({\n");
+        out.push_str(&guarded);
+        out.push_str("  }),\n");
+    }
     if !dispatch.is_empty() {
         out.push_str("  dispatchSteps: Object.freeze({\n");
         out.push_str(&dispatch);
         out.push_str("  }),\n");
     }
+}
+
+// Match exactly one update of a live accumulator from a static event
+// field. Compare rewritten ASTs so imports and computed paths cannot pass.
+fn numeric_update<'a>(step: &'a premier_ir::CfgBlock, event: &str) -> Option<(&'a str, String)> {
+    let [
+        CfgInstr::BindSlot {
+            slot,
+            expr_js,
+            used_slots,
+        },
+    ] = step.instrs.as_slice()
+    else {
+        return None;
+    };
+    if event == slot
+        || step.dead_in.iter().any(|s| s == slot || s == event)
+        || !used_slots.contains(slot)
+        || !used_slots.iter().any(|s| s == event)
+    {
+        return None;
+    }
+    let alloc = Allocator::default();
+    let expr = Parser::new(&alloc, expr_js, SourceType::ts())
+        .parse_expression()
+        .ok()?;
+    let Expression::BinaryExpression(add) = expr.get_inner_expression() else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(field) = add.right.get_inner_expression() else {
+        return None;
+    };
+    if add.operator != BinaryOperator::Addition
+        || field.optional
+        || !slot_ref(&add.left, slot)
+        || !slot_ref(&field.object, event)
+    {
+        return None;
+    }
+    Some((slot, key(field.property.name.as_str())?))
+}
+
+fn slot_ref(expr: &Expression<'_>, name: &str) -> bool {
+    matches!(expr.get_inner_expression(), Expression::StaticMemberExpression(m)
+        if !m.optional && m.property.name == name
+            && matches!(&m.object, Expression::StaticMemberExpression(base)
+                if !base.optional && base.property.name == "s"
+                    && matches!(&base.object, Expression::Identifier(id) if id.name == "$f")))
 }
 
 fn quote(s: &str) -> String {

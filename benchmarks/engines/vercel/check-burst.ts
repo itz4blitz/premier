@@ -67,7 +67,10 @@ function read(file: string) {
     assert.match(env.premierSourceSha256, /^[a-f0-9]{64}$/);
     assert.match(env.benchmarkSha256, /^[a-f0-9]{64}$/);
     assert.match(env.cellSha256, /^[a-f0-9]{64}$/);
-    assert.equal(env.dispatchHintCount, 0, "The full comparison uses ordinary dispatch");
+    assert.equal(env.dispatchHintCount, 0, "The update precludes unconditional dispatch");
+    if (env.guardedDispatchHintCount !== undefined) {
+      assert.equal(env.guardedDispatchHintCount, 1, "Expected a checked numeric accumulator");
+    }
   } else {
     assert.equal(env.comparison, undefined);
     assert.equal(env.groupSize, 32);

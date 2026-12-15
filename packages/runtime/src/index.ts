@@ -282,6 +282,15 @@ export interface CompiledWorkflow {
     /** Null when the workflow explicitly discards the prior wait or step result. */
     readonly eventSlot: string | null;
   }>>;
+  /** A single accumulator update before a step. Only numeric operands permit admission with the intent. */
+  readonly guardedDispatchSteps?: Readonly<Record<number, {
+    readonly label: string;
+    readonly pc: number;
+    readonly resultSlot: string;
+    readonly eventSlot: string;
+    readonly check: (slots: Record<string, unknown>, get: typeof Object.getOwnPropertyDescriptor,
+      finite: typeof Number.isFinite) => boolean;
+  }>>;
   /** Compiler-proven pure step followed immediately by a return, keyed by the parked PC. */
   readonly terminalSteps?: Readonly<Record<number, {
     readonly label: string;
@@ -1752,6 +1761,24 @@ export class PremierCellRuntime {
       this.#execReplayRecorders.set(executionId, rec);
     }
     return rec;
+  }
+
+  // Keep the await in the caller so recording does not add a promise turn.
+  #recordCall(id: string, step: number, kind: "step" | "llm", label: string, args: unknown, secrets: Set<string>) {
+    const execution = this.#execRecorderFor(id)!;
+    const cell = this.#replayRecorder!;
+    const seq = execution.recordCapCall(step, kind, label, args, undefined, secrets);
+    const cellSeq = cell.recordCapCall(step, kind, label, args, undefined, secrets);
+    return (ok: boolean, value: unknown) => {
+      let outcome: Parameters<ReplayRecorder["recordCapResult"]>[4];
+      if (ok) outcome = { ok, result: value };
+      else {
+        const error = value instanceof Error ? value : new Error(String(value));
+        outcome = { ok, error: { name: error.name, message: error.message, code: (error as { code?: string }).code } };
+      }
+      execution.recordCapResult(step, seq, kind, label, outcome, secrets);
+      cell.recordCapResult(step, cellSeq, kind, label, outcome, secrets);
+    };
   }
 
   /** Record a non-capability replay metadata event (`llm_meta`, `step_commit`, etc.) onto both per-execution & fork recorders. */
@@ -3656,7 +3683,7 @@ export class PremierCellRuntime {
     const wf = this.#workflowFor(row);
     if (!wf || row.replay_plan_hash !== replayHashOf(wf)) return;
     const tail = wf.terminalSteps?.[Number(row.pc)];
-    const step = wf.dispatchSteps?.[Number(row.pc)];
+    let step = wf.dispatchSteps?.[Number(row.pc)];
     const generation = Number(row.active_generation);
     const raw = row.slots_cde instanceof Uint8Array ? row.slots_cde : new Uint8Array(row.slots_cde as ArrayBuffer);
     const slot = row.res_slot;
@@ -3686,7 +3713,11 @@ export class PremierCellRuntime {
           if (!smallRecord(result)) return;
           encoded = encodeSafe(result);
         } else {
-          // The ordinary driver will run the next block from persisted bytes.
+          // Prove the update cannot invoke coercion or throw. Persist the
+          // original operands. The switch performs the assignment on both
+          // the prepared turn and a cold retry of the same intent.
+          const update = next && !step && wf.guardedDispatchSteps?.[Number(row.pc)];
+          if (update && update.check(slots, Object.getOwnPropertyDescriptor, Number.isFinite)) step = update;
           // No workflow callback runs inside event admission.
           encoded = this.#encFor(id, slots, "checkpoint");
         }
@@ -7075,19 +7106,13 @@ export class PremierCellRuntime {
             invokeModel,
           );
         } else if (this.#replayRecorder) {
-          const execRec = this.#execRecorderFor(executionId)!;
-          const seq = execRec.recordCapCall(curStepNum, "llm", label, capArgs, undefined, activeSecrets);
-          const cellSeq = this.#replayRecorder.recordCapCall(curStepNum, "llm", label, capArgs, undefined, activeSecrets);
+          const record = this.#recordCall(executionId, curStepNum, "llm", label, capArgs, activeSecrets);
           try {
             out = await invokeModel();
-            execRec.recordCapResult(curStepNum, seq, "llm", label, { ok: true, result: out }, activeSecrets);
-            this.#replayRecorder.recordCapResult(curStepNum, cellSeq, "llm", label, { ok: true, result: out }, activeSecrets);
-          } catch (capErr) {
-            const ce = capErr instanceof Error ? capErr : new Error(String(capErr));
-            const errObj = { name: ce.name, message: ce.message, code: (ce as { code?: string }).code };
-            execRec.recordCapResult(curStepNum, seq, "llm", label, { ok: false, error: errObj }, activeSecrets);
-            this.#replayRecorder.recordCapResult(curStepNum, cellSeq, "llm", label, { ok: false, error: errObj }, activeSecrets);
-            throw capErr;
+            record(true, out);
+          } catch (error) {
+            record(false, error);
+            throw error;
           }
         } else {
           out = await invokeModel();
@@ -7397,19 +7422,13 @@ export class PremierCellRuntime {
                 runStepBody,
               );
             } else {
-              const execRec = this.#execRecorderFor(executionId)!;
-              const seq = execRec.recordCapCall(curStepNum, "step", label, stepCapArgs, undefined, activeSecrets);
-              const cellSeq = this.#replayRecorder!.recordCapCall(curStepNum, "step", label, stepCapArgs, undefined, activeSecrets);
+              const record = this.#recordCall(executionId, curStepNum, "step", label, stepCapArgs, activeSecrets);
               try {
                 res = await runStepBody();
-                execRec.recordCapResult(curStepNum, seq, "step", label, { ok: true, result: res }, activeSecrets);
-                this.#replayRecorder!.recordCapResult(curStepNum, cellSeq, "step", label, { ok: true, result: res }, activeSecrets);
-              } catch (capErr) {
-                const ce = capErr instanceof Error ? capErr : new Error(String(capErr));
-                const errObj = { name: ce.name, message: ce.message, code: (ce as { code?: string }).code };
-                execRec.recordCapResult(curStepNum, seq, "step", label, { ok: false, error: errObj }, activeSecrets);
-                this.#replayRecorder!.recordCapResult(curStepNum, cellSeq, "step", label, { ok: false, error: errObj }, activeSecrets);
-                throw capErr;
+                record(true, res);
+              } catch (error) {
+                record(false, error);
+                throw error;
               }
             }
           } else {
