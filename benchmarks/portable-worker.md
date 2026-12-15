@@ -2,6 +2,48 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Scheduling beside another workflow at `f7edb27`
+
+The full runtime now finds the first eligible waiting fiber on startup, on park and at completion. It writes that deadline or clears the recovery alarm in the transaction that completes the root on transactional hosts. A live turn, retry, timer, lease, buffered schedule, retention cleanup or other source of work can still require the general scheduler. Only the choice of SQL statement carries over between calls. Each decision reads live rows.
+
+[Two local file commits](../tests/e2e/runtime/idle-siblings.test.ts) cover an ordinary approval with one prior wait. Previously a parked sibling forced a third write commit to reconcile the alarm. Interrupting either alarm deletion or replacement leaves the receipt available on reopen. A [local workerd test](../tests/e2e/runtime/idle-workerd.test.ts) exercises the separate post-commit alarm path with a sleeping peer.
+
+### Paired host measurements
+
+The [forward](./idle-pairs-1.json) and [reverse](./idle-pairs-2.json) runs compare only `packages/runtime/src/index.ts` against `0c28491` with the same compiled workflow and storage adapter. Each measurement uses one earlier step and an ordinary final step. Park includes creating and running the target through its wait. Resume includes a new runtime, registration, alarm reconciliation and event delivery through completion. File resume starts before reopening WAL FULL storage. Each pair verifies the event, provider keys, receipts, counters, peer state and alarm, including another reopen on disk. The peer starts outside the timer.
+
+Each cell has 128 measured pairs after 16 warmups in memory or 48 after eight warmups on separate files. Order alternates within each round. Active time adds the two intervals within each trial before computing percentiles.
+
+| Resume, ms | First p50 | First p95 | Reverse p50 | Reverse p95 |
+| --- | ---: | ---: | ---: | ---: |
+| reused, none | 0.2669 → 0.261 | 0.3302 → 0.3759 | 0.3525 → 0.3418 | 0.5038 → 0.5168 |
+| reused, untimed | 0.3399 → 0.2288 | 0.508 → 0.3405 | 0.4729 → 0.3278 | 0.6657 → 0.5595 |
+| reused, timed | 0.3743 → 0.2179 | 0.426 → 0.2625 | 0.4966 → 0.2856 | 0.6521 → 0.3793 |
+| cleared, none | 0.53 → 0.5031 | 0.8541 → 0.7283 | 0.7226 → 0.6813 | 0.8693 → 0.851 |
+| cleared, untimed | 0.7456 → 0.4899 | 1.0535 → 0.6281 | 1.0028 → 0.6638 | 1.2105 → 0.8213 |
+| cleared, timed | 0.865 → 0.5052 | 1.1626 → 0.7079 | 1.0788 → 0.652 | 1.3213 → 0.908 |
+| reopen, none | 3.6451 → 3.4392 | 4.9618 → 4.5296 | 3.815 → 3.719 | 4.5231 → 4.2829 |
+| reopen, untimed | 4.4342 → 3.8223 | 5.0269 → 4.6234 | 4.2454 → 3.6718 | 4.7549 → 4.2161 |
+| reopen, timed | 4.8932 → 3.7789 | 6.4179 → 4.8477 | 4.5573 → 3.7557 | 5.4846 → 4.8223 |
+
+**Active time improved in all nine cases** at both percentiles in both rounds. Resume alone improved in eight. The isolated reused-SQL p95 rose in both rounds. Time to park improved in seven. On file with an untimed peer the parking median rose from 3.155 to 3.165 ms and 3.008 to 3.041 ms. Without a peer the file parking p95 rose in the first round. The strict checker therefore exits nonzero.
+
+```sh
+node benchmarks/idle-pairs.ts > target/first.json
+node benchmarks/idle-pairs.ts --reverse > target/reverse.json
+node benchmarks/check-idle-pairs.ts --require-wins target/first.json target/reverse.json
+```
+
+### Isolated eviction against replay
+
+The unchanged [first](./resume-idle-1.json) and [second](./resume-idle-2.json) full-runtime matrices at the same revision won **22/40** and **21/40** cases. **20/40** won both percentiles twice, down from [23/40](#full-runtime-against-replay). The median won 23/40 twice. At one prior step using ordinary delivery with cleared statements, Premier took 438 and 423 µs at p50 versus 116 and 114 µs for replay. The SQL budgets remain eight calls for pure and fourteen for ordinary.
+
+This timer includes simulated eviction and excludes parking. It has no competing wait and does not reconcile the host alarm on open. These runs do not isolate the cause of the change in win count. They show that the gains on hosts with other waiting workflows do not close the isolated resume gap.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-idle-1.json benchmarks/resume-idle-2.json
+```
+
 ## Portable capture cost at `87b1c54`
 
 For an ordinary direct-return step after a wait, the compiler can certify that the exact switch leaves the live slots intact. If the previous checkpoint or event is larger than the 512-byte record writer, the worker can extract a **detached** copy of the slots while encoding the pending intent. The copy is compared after the callback. Reference tags require a standalone encoding. Wrapped switches, older builds and exhausted steps follow the original validation path. The on-disk encoding and both durable commits are unchanged. The [recovery tests](../tests/e2e/runtime/portable-tail-capture.test.ts) cover old and current switches, mutation, interruption, shared values and step exhaustion. The last case was fixed after timing in `efdd981`.

@@ -107,6 +107,30 @@ test("an untimed park checks deadline indexes and detects changes after the init
   assert.equal(db.alarmAtMs, now + 20, "the earlier wait is overridden by its retry");
 });
 
+test("parking and ordinary completion preserve the cooldown floor on a sleeping peer", async t => {
+  const { Sleep } = await load(`
+    export const Sleep = premier.durable({ name: "cooldown-peer" }, async ctx => {
+      await ctx.sleep("brief", "100ms");
+      return 1;
+    });
+  `);
+  const rt = await createTestRuntime({ alarmSpinLimit: 1 });
+  t.after(() => rt.close());
+  const h = await rt.start({ ...Add, terminalSteps: undefined }, { amount: 40 }, { executionId: "finish" });
+  await rt.runtime.alarm();
+  await rt.runtime.alarm();
+  const now = rt.clock.now();
+  const peer = await rt.start(Sleep, {}, { executionId: "peer" });
+  assert.equal(peer.status()?.wakeAtMs, now + 100);
+  assert.equal(rt.storage.alarmAtMs, now + 1000);
+  await rt.deliverEvent(h, "go", { amount: 2 });
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(rt.storage.alarmAtMs, now + 1000);
+  await rt.clock.advance("1s");
+  assert.equal(await peer.result(), 1);
+  assert.equal(rt.storage.alarmAtMs, null);
+});
+
 for (const source of ["timer", "lease", "service", "ready"]) {
   test(`a new ${source} overrides a previously idle cell on ordinary completion`, async t => {
     const rt = await createTestRuntime();
