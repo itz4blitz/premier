@@ -125,6 +125,7 @@ function isolateView(storage: InMemoryDoStorage) {
     run: (sql, params) => (alive(), storage.run(sql, params)),
     get: (sql, params) => (alive(), storage.get(sql, params)),
     all: (sql, params) => (alive(), storage.all(sql, params)),
+    getAlarm: () => (alive(), storage.alarmAtMs),
     setAlarm: (t) => (alive(), storage.setAlarm(t)),
     deleteAlarm: () => (alive(), storage.deleteAlarm()),
     transactionSync: (fn) => (alive(), storage.transactionSync(fn)),

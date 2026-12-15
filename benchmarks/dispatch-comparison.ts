@@ -4,13 +4,14 @@
 // --revisions uses the same hints on the baseline and current implementation.
 // SQL and commit counts come from a separate untimed diagnostic pass.
 import { loadDispatchBaseline } from "./dispatch-baseline.ts";
+import { observe, summary } from "./dispatch-metrics.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { decode } from "../packages/cde/src/index.ts";
 import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
-import { PremierCellRuntime, SqliteStatements, type CellStorageAdapter, type CompiledWorkflow } from "../packages/runtime/src/index.ts";
+import { PremierCellRuntime, type CellStorageAdapter, type CompiledWorkflow } from "../packages/runtime/src/index.ts";
 import { openNodeSqliteStorage, type NodeSqliteStorage } from "../packages/runtime/src/node-sqlite.ts";
 import { createTestRuntime } from "../packages/testing/src/index.ts";
 import { compileSource, harnessImport } from "../tests/e2e/compiler/harness.ts";
@@ -66,42 +67,6 @@ async function compile(steps: number) {
   };
 }
 type Fixture = Awaited<ReturnType<typeof compile>>;
-
-// Check actual changed rows, including UPDATE RETURNING and autocommitted
-// alarm writes. Nested savepoints never count as independent commits.
-function observe(storage: CellStorageAdapter) {
-  assert.ok(storage instanceof SqliteStatements);
-  const changes = storage.db.prepare("SELECT total_changes() AS n");
-  const count = () => Number(changes.get()!.n);
-  const stats = { sql: 0, writeCommits: 0, readOnlyTransactions: 0, autocommitWrites: 0, savepoints: 0 };
-  const transaction = storage.transactionSync.bind(storage);
-  storage.transactionSync = <T>(fn: () => T) => {
-    if (storage.db.isTransaction) {
-      stats.savepoints++;
-      return transaction(fn);
-    }
-    const before = count();
-    const value = transaction(fn);
-    if (count() !== before) stats.writeCommits++;
-    else stats.readOnlyTransactions++;
-    return value;
-  };
-  for (const method of ["get", "run", "all", "exec"] as const) {
-    const query = storage[method].bind(storage);
-    Object.defineProperty(storage, method, { value(sql: string, params?: unknown[]) {
-      stats.sql++;
-      if (storage.db.isTransaction) return query(sql, params);
-      const before = count();
-      const value = query(sql, params);
-      if (count() !== before) {
-        stats.autocommitWrites++;
-        stats.writeCommits++;
-      }
-      return value;
-    } });
-  }
-  return stats;
-}
 
 function verify(storage: CellStorageAdapter, { calls, steps }: Fixture) {
   assert.equal(calls.length, steps);
@@ -178,12 +143,6 @@ async function trial(dir: string, fixture: Fixture, workflow: CompiledWorkflow, 
     assert.equal(boot(storage, workflow, build).getExecutionState(id)?.result, payload.n + fixture.steps);
   } finally { storage.close(); }
   return { ms, counts };
-}
-
-function summary(samplesMs: number[]) {
-  const sorted = [...samplesMs].sort((a, b) => a - b);
-  const at = (p: number) => Number(sorted[Math.ceil(p * sorted.length) - 1].toFixed(4));
-  return { p50Ms: at(0.5), p95Ms: at(0.95), samplesMs };
 }
 
 const dir = mkdtempSync(join(import.meta.dirname, "..", "target", "dispatch-"));

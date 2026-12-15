@@ -9,16 +9,19 @@ import { registerHooks } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export async function loadDispatchBaseline() {
+export async function loadDispatchBaseline(revision: "6857870" | "c1f85cf" = "c1f85cf") {
   const root = resolve(import.meta.dirname, "..");
   const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", cwd: root, maxBuffer: 4e6 });
-  const baseline = git("rev-parse", "c1f85cf").trim();
+  const baseline = git("rev-parse", revision).trim();
   const current = git("rev-parse", "HEAD").trim();
   const entry = "packages/runtime/src/index.ts";
   assert.equal(git("diff", "--name-only", "HEAD", "--", "packages").trim(), "", "Use a clean package build");
-  assert.deepEqual(git("diff", "--name-only", baseline, "--", "packages").trim().split("\n")
-    .filter(name => name.includes("/src/")), [entry], "Another runtime dependency changed");
-  const files = new Map([entry, "packages/testing/src/index.ts"].map(path =>
+  const paths = [entry, "packages/testing/src/index.ts"];
+  if (revision === "6857870") paths.push("packages/runtime/src/schema.ts");
+  const changed = git("diff", "--name-only", baseline, "--", "packages").trim().split("\n")
+    .filter(name => name.includes("/src/"));
+  assert.deepEqual(changed, revision === "6857870" ? [...paths].sort() : [entry], "Another runtime dependency changed");
+  const files = new Map(paths.map(path =>
     [pathToFileURL(resolve(root, path)).href, git("cat-file", "blob", baseline + ":" + path)]));
   const used = new Set<string>();
   const hooks = registerHooks({
