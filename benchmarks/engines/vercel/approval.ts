@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process].
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID, createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { buffer } from "node:stream/consumers";
+import { createWorld } from "@workflow/world-postgres";
+import { setWorld } from "workflow/runtime";
+import { start, resumeHook, getHookByToken } from "workflow/api";
+import pg from "pg";
+import { withPostgres } from "../local-pg.ts";
+import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
+import { createPostgresTransitionStore, createTransitionWorker } from "../../../packages/runtime/src/transition-driver.ts";
+import { load } from "../../../tests/e2e/runtime/helpers.ts";
+import { build } from "./build.ts";
+
+const smoke = process.argv.includes("--smoke");
+const direct = process.argv.includes("--in-process");
+// A second slot lets Postgres World offer live subscriptions while another
+// delivery holds the first slot. Each engine still runs one workflow at a time.
+const queueConcurrency = direct ? 2 : 1;
+const pairs = smoke ? 1 : 100;
+const warmups = smoke ? 0 : 12;
+const input = { amount: 41, note: "a".repeat(1000) };
+const effects = new Map<string, number>();
+let calls = 0;
+async function provider(key: string, n: number, attempt: number) {
+  assert.ok(key);
+  assert.equal(attempt, 1);
+  calls++;
+  if (!effects.has(key)) effects.set(key, n + 1);
+  return effects.get(key)!;
+}
+Object.assign(globalThis, { approvalProvider: provider });
+const { Approval } = await load(`
+  export const Approval = premier.durable({name: "pg-approval"}, async (ctx, count) => {
+    const event = await ctx.waitEvent("approval");
+    let n = event.amount;
+    for (let i = 0; i < count; i++) {
+      const value = await ctx.step("effect", s => provider(s.idempotencyKey, n, s.attempt));
+      n = value;
+    }
+    return n;
+  });
+`, { provider });
+
+function stats(samplesMs: number[]) {
+  const sorted = samplesMs.toSorted((a, b) => a - b);
+  const at = (q: number) => sorted[Math.ceil(sorted.length * q) - 1];
+  return { p50Ms: at(0.5), p95Ms: at(0.95), samplesMs };
+}
+const version = (pkg: string): string => JSON.parse(readFileSync(new URL("./node_modules/" + pkg + "/package.json", import.meta.url), "utf8")).version;
+const elapsed = (since: number) => Number((performance.now() - since).toFixed(6));
+async function bounded<T>(promise: Promise<T>) {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(new Error("Timed out waiting for Workflow")), 20_000);
+  try { return await Promise.race([promise, timeout.promise]); }
+  finally { clearTimeout(timer); }
+}
+
+process.env.WORKFLOW_TARGET_WORLD = "@workflow/world-postgres";
+const bundles = await build();
+const report = await withPostgres(async (url, image) => {
+  execFileSync(process.execPath, [join(import.meta.dirname, "node_modules/@workflow/world-postgres/bin/setup.js")], {
+    cwd: import.meta.dirname, env: { ...process.env, WORKFLOW_POSTGRES_URL: url }, windowsHide: true,
+  });
+  const pool = new pg.Pool({ connectionString: url, max: 10 });
+  const world = createWorld({ pool, queueConcurrency, applicationManagedShutdown: true });
+  let latch: PromiseWithResolvers<void> | undefined;
+  let token: string | undefined;
+  if (direct) {
+    // A live handler can keep its slot for five seconds AFTER registration.
+    // Observe the committed hook write and confirm it via getHookByToken
+    // without forcing that live subscription to expire before the approval.
+    world.events.create = new Proxy(world.events.create, {
+      apply(target, receiver, args) {
+        const result = Reflect.apply(target, receiver, args);
+        const event = args[1];
+        if (latch && event?.eventType === "hook_created" && event.eventData.token === token) {
+          const ready = latch;
+          result.then(() => ready.resolve(), ready.reject);
+        }
+        return result;
+      },
+    });
+  }
+  setWorld(world);
+  const { POST } = await import(bundles.flow);
+  if (direct) world.registerHandler("__wkf_workflow_", async req => {
+    const registration = latch;
+    try {
+      const response: Response = await POST(req);
+      assert.ok(response.ok, "Workflow handler " + response.status);
+      return response;
+    } catch (e) {
+      registration?.reject(e);
+      throw e;
+    }
+  });
+  let httpRequests = 0;
+  const server = createServer(async (req, res) => {
+    httpRequests++;
+    const registration = latch;
+    try {
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/.well-known/workflow/v1/flow");
+      const response: Response = await POST(new Request(process.env.WORKFLOW_LOCAL_BASE_URL! + req.url, {
+        method: "POST", headers: req.headers as Record<string, string>, body: new Uint8Array(await buffer(req)),
+      }));
+      res.writeHead(response.status, Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
+      assert.ok(response.ok, "Workflow HTTP " + response.status);
+      registration?.resolve();
+    } catch (e) {
+      if (!res.headersSent) res.writeHead(500).end();
+      registration?.reject(e);
+      console.error(e);
+    }
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== "string");
+    process.env.PORT = String(addr.port);
+    process.env.WORKFLOW_LOCAL_BASE_URL = "http://127.0.0.1:" + addr.port;
+    const { rows: [db] } = await pool.query(`SELECT current_setting('server_version') AS version,
+      current_setting('synchronous_commit') AS synchronous_commit, current_setting('fsync') AS fsync`);
+    assert.equal(db.synchronous_commit, "on");
+    assert.equal(db.fsync, "on");
+    const store = await createPostgresTransitionStore(pool);
+    const worker = createTransitionWorker({ store, workflows: [Approval] });
+    await world.start();
+    const engine = {
+      async vercel(id: string, count: number) {
+        token = id;
+        latch = Promise.withResolvers<void>();
+        const [run] = await bounded(Promise.all([start({ workflowId: bundles.workflowId }, [id, count]), latch.promise]));
+        latch = undefined;
+        token = undefined;
+        assert.equal((await getHookByToken(id)).runId, run.runId);
+        const since = performance.now();
+        await resumeHook(id, input);
+        const result = await bounded(run.returnValue);
+        const dt = elapsed(since);
+        assert.equal(result, input.amount + count);
+        assert.equal(await run.status, "completed");
+        const events = await pool.query("SELECT id FROM workflow.workflow_events WHERE run_id=$1 AND type='hook_received'", [run.runId]);
+        assert.equal(events.rowCount, 1);
+        const { rows } = await pool.query("SELECT step_id, status, attempt FROM workflow.workflow_steps WHERE run_id = $1", [run.runId]);
+        assert.equal(rows.length, count);
+        for (const row of rows) {
+          assert.equal(row.status, "completed");
+          assert.equal(row.attempt, 1);
+          assert.ok(effects.has(row.step_id));
+        }
+        return dt;
+      },
+      async premier(id: string, count: number) {
+        assert.equal((await worker.start(id, Approval.name, count)).phase, "waiting");
+        const since = performance.now();
+        const done = await worker.deliverEvent(id, id, "approval", input);
+        const dt = elapsed(since);
+        assert.equal(done.result, input.amount + count);
+        assert.equal(done.phase, "completed");
+        assert.deepEqual(await worker.inspect(id), done);
+        assert.ok(await store.event(id, id));
+        for (const key of effects.keys()) assert.ok((await store.step(id, key))?.result);
+        return dt;
+      },
+    };
+    const rows = [];
+    for (const count of [1, 3]) {
+      const samples: Record<keyof typeof engine, number[]> = { vercel: [], premier: [] };
+      for (let i = -warmups; i < pairs; i++) {
+        for (const name of i % 2 ? ["premier", "vercel"] as const : ["vercel", "premier"] as const) {
+          effects.clear();
+          calls = 0;
+          const dt = await engine[name](randomUUID(), count);
+          assert.equal(calls, count);
+          assert.equal(effects.size, count);
+          if (i >= 0) samples[name].push(dt);
+        }
+      }
+      rows.push({ count, vercel: stats(samples.vercel), premier: stats(samples.premier) });
+    }
+    if (direct) assert.equal(httpRequests, 0, "in-process queue delivery fell back to HTTP");
+    else assert.ok(httpRequests > 0);
+    return { date: new Date().toISOString(), node: process.version, db, image,
+      core: version("@workflow/core"), world: version("@workflow/world-postgres"), builder: version("@workflow/builders"),
+      workflow: version("workflow"), pg: version("pg"), bundleHash: Approval.bundleHash, workflowId: bundles.workflowId,
+      workflowSha256: createHash("sha256").update(readFileSync(join(import.meta.dirname, "workflow.ts"))).digest("hex"),
+      compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
+      workload: "Warm SDK approval to returned result, shared pool. Workflow uses Graphile Worker and " +
+        (direct ? "an in-process handler" : "loopback HTTP") + ". Premier runs inline.",
+      queueConcurrency, payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)), warmups, pairs, rows };
+  } finally {
+    await world.close?.();
+    server.close();
+    if (!pool.ending) await pool.end();
+  }
+});
+mkdirSync("target/benchmarks", { recursive: true });
+writeFileSync("target/benchmarks/vercel-approval" + (direct ? "-direct" : "") + (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
+for (const r of report.rows) console.log(r.count, "steps, p50/p95 ms", { vercel: [r.vercel.p50Ms, r.vercel.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });

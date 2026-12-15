@@ -109,7 +109,11 @@ const report = await withPostgres(async (url, image) => {
         assert.equal((await handle.getStatus())?.status, "SUCCESS");
         const steps = (await DBOS.listWorkflowSteps(id))!.filter(s => s.name === "effect");
         assert.equal(steps.length, count);
-        assert.ok(steps.every(s => !s.error));
+        for (const step of steps) {
+          const key = id + ":" + step.functionID;
+          assert.ok(!step.error && effects.has(key));
+          assert.equal(step.output, effects.get(key));
+        }
         return dt;
       },
       async premier(id: string, count: number) {

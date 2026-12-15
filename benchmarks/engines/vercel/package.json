@@ -1,0 +1,15 @@
+{
+  "name": "premier-workflow-postgres-benchmark",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@workflow/builders": "5.2.2",
+    "@workflow/core": "5.10.1",
+    "@workflow/world-postgres": "5.6.3",
+    "pg": "8.23.1",
+    "workflow": "5.10.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}
