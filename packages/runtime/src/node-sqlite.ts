@@ -88,8 +88,8 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
       this.savepoint("RELEASE", depth);
       return result;
     } catch (error) {
-      this.rollback(depth, error);
       this.#ready = ready;
+      this.rollback(depth, error);
       throw error;
     } finally {
       this.#depth--;

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import type { DoStorageAdapter } from "./schema.ts";
-import { fromBase64Url, toBase64Url } from "./base64url.ts";
-import { changed } from "./sql-changes.ts";
-import { TransitionConflict, bounds, bytes, integer, key, next, remoteCommit, validate } from "./transition-validation.ts";
+import { advance, classify, commitSqlite, insertState, sqliteRead } from "./transition-sqlite-write.ts";
+import { TransitionConflict, alarmCursor, bounds, bytes, integer, key, next, parseAlarmCursor, remoteCommit, validate } from "./transition-validation.ts";
 export { TransitionConflict } from "./transition-validation.ts";
 
 /** One owner at a time can advance a compact execution. A claim changes only
@@ -101,20 +100,7 @@ const upsert = `INSERT INTO _premier_transition_state(id,epoch,version) VALUES (
   ON CONFLICT(id) DO UPDATE SET epoch=_premier_transition_state.epoch`;
 const initialize = upsert + " RETURNING *";
 const claim = upsert + "+1 RETURNING *";
-const insertState = `INSERT INTO _premier_transition_state(id,epoch,version,state,due)
-  VALUES (?,1,1,?,?) ON CONFLICT(id) DO NOTHING`;
 const read = "SELECT * FROM _premier_transition_state WHERE id=?";
-const sqliteRead = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
-// All commits compare the caller's epoch and version. Only an alarm delivery
-// must additionally prove the deadline is still armed at that version.
-const advance = `UPDATE _premier_transition_state SET state=?,due=?,version=?
-  WHERE id=? AND epoch=? AND version=?`;
-const sqliteWake = advance + " AND due IS NOT NULL";
-// These fixed three-column history records follow schema() in declaration
-// order. Keep the insert shapes in sync if the format changes. Omit column
-// resolution on cold prepares, but ignore only uniqueness conflicts.
-const sqliteEvent = "INSERT INTO _premier_transition_events VALUES(?,?,?) ON CONFLICT DO NOTHING";
-const sqliteIntent = "INSERT INTO _premier_transition_steps VALUES(?,?,?) ON CONFLICT DO NOTHING";
 const step = "SELECT result FROM _premier_transition_steps WHERE id=? AND step_key=?";
 const event = "SELECT payload FROM _premier_transition_events WHERE id=? AND event_id=?";
 const dueSelect = "SELECT id,due,version FROM _premier_transition_state WHERE due<=?";
@@ -133,25 +119,12 @@ function alarm(row: Row): TransitionAlarm {
   return { id: String(row.id), atMs: integer(Number(row.due)), token: integer(Number(row.version), 1) };
 }
 
-function alarmCursor(atMs: number, id: string) {
-  return toBase64Url(new TextEncoder().encode(JSON.stringify([atMs, id])));
-}
-
 // Seek to the last key even if its execution was disarmed between requests.
 function alarmQuery(nowMs: number, limit: number, cursor?: string): [string, unknown[]] {
   const params = bounds(nowMs, limit ?? NaN);
   if (cursor === undefined) return [due, params];
-  try {
-    // Allow a 512-character key even if each character is a six-byte JSON escape.
-    if (typeof cursor !== "string" || cursor.length > 4200) throw new TypeError();
-    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(cursor)));
-    if (!Array.isArray(value) || value.length !== 2) throw new TypeError();
-    const atMs = integer(value[0]), id = key(value[1]);
-    if (alarmCursor(atMs, id) !== cursor) throw new TypeError();
-    return [dueAfter, [nowMs, atMs, id, limit]];
-  } catch {
-    throw new TypeError("Invalid alarm cursor");
-  }
+  const { at, id } = parseAlarmCursor(cursor);
+  return [dueAfter, [nowMs, at, id, limit]];
 }
 
 function alarmPage(rows: Row[], limit: number) {
@@ -159,15 +132,6 @@ function alarmPage(rows: Row[], limit: number) {
   if (alarms.length < limit) return { alarms };
   const last = alarms[alarms.length - 1];
   return { alarms, cursor: alarmCursor(last.atMs, last.id) };
-}
-
-function classify(c: TransitionCommit, row?: Row): never {
-  if (!row || Number(row.epoch) !== c.epoch) throw new TransitionConflict("stale");
-  if (c.alarmToken !== undefined && (Number(row.version) !== c.alarmToken || row.due == null)) {
-    throw new TransitionConflict("stale-alarm");
-  }
-  if (Number(row.version) !== c.version) throw new TransitionConflict("stale");
-  throw new TransitionConflict("duplicate-step");
 }
 
 /** Dedicated compact tables. The host schedules alarms from due(), so a
@@ -208,30 +172,7 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
     },
     async commit(c) {
       validate(c);
-      return storage.transactionSync(() => {
-        if (c.create) {
-          if (!changed(storage, insertState, [c.id, c.state, c.alarmAtMs])) throw new TransitionConflict("stale");
-        } else {
-          const version = c.version;
-          const updated = changed(storage, c.alarmToken === undefined ? advance : sqliteWake,
-            [c.state, c.alarmAtMs, version + 1, c.id, c.epoch, version]);
-          if (!updated) classify(c, storage.get(sqliteRead, [c.id]));
-        }
-        // Each history table has exactly one unique constraint, its primary key.
-        // A zero change count below still rolls back the entire transition.
-        if (c.eventId !== undefined && !changed(storage, sqliteEvent, [c.id, c.eventId, c.eventPayload ?? null])) {
-          throw new TransitionConflict("duplicate-event");
-        }
-        if (c.receipt && c.receipt.key !== c.intent && !changed(storage, `UPDATE _premier_transition_steps
-          SET result=? WHERE id=? AND step_key=? AND result IS NULL`, [c.receipt.result, c.id, c.receipt.key])) {
-          throw new TransitionConflict("duplicate-step");
-        }
-        if (c.intent !== undefined && !changed(storage, sqliteIntent,
-          [c.id, c.intent, c.receipt?.key === c.intent ? c.receipt.result : null])) {
-          throw new TransitionConflict("duplicate-step");
-        }
-        return next(c);
-      });
+      return commitSqlite(storage, c);
     },
   };
 }

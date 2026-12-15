@@ -353,6 +353,8 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
   };
 }
 
+const wakeKey = (wake: TransitionAlarm) => wake.token + ":" + wake.id;
+
 /** One provider-independent entrypoint for event consumers, HTTP handlers and
  * scheduled jobs. Use one store per routing namespace. A versioned write must
  * win before any external call, even when two hosts receive the same event. */
@@ -382,16 +384,21 @@ export function createTransitionWorker(options: WorkerOptions & {
   // the tail of a sweep while a formerly incompatible execution waits at its head.
   type Sweep = { throughMs: number; cursor: string };
   let pending: Sweep | undefined;
-  async function pollPage(limit = 16, after?: Sweep) {
+  let selecting: Promise<void> | undefined;
+  let active: Set<string> | undefined;
+  async function select(limit: number, after?: Sweep) {
     const throughMs = after?.throughMs ?? now();
     if (after && !store.duePage) throw new TypeError("Store does not support paged alarms");
     const page = store.duePage ? await store.duePage(throughMs, limit, after?.cursor)
       : { alarms: await store.due(throughMs, limit) };
-    const settled = await Promise.allSettled(page.alarms.map(alarm));
-    return {
-      outcomes: page.alarms.map((wake, i) => ({ wake, outcome: settled[i] })),
-      next: page.cursor ? { throughMs, cursor: page.cursor } : undefined,
-    };
+    return { alarms: page.alarms, next: page.cursor ? { throughMs, cursor: page.cursor } : undefined };
+  }
+  async function deliver(alarms: TransitionAlarm[], busy?: Set<string>) {
+    const settled = await Promise.allSettled(alarms.map(async wake => {
+      try { return await alarm(wake); }
+      finally { busy?.delete(wakeKey(wake)); }
+    }));
+    return alarms.map((wake, i) => ({ wake, outcome: settled[i] }));
   }
   return {
     async start(id: string, name: string, input: unknown) {
@@ -406,20 +413,33 @@ export function createTransitionWorker(options: WorkerOptions & {
     },
     async inspect(id: string) { return load(id, await store.read(id)).snapshot()!; },
     alarm,
-    pollPage,
+    async pollPage(limit = 16, after?: Sweep) {
+      const { alarms, next } = await select(limit, after);
+      return { outcomes: await deliver(alarms), next };
+    },
     // The durable index is authoritative. A notification can be delivered
     // early, more than once or never. Poll after a restart to repair misses.
     async poll(limit = 16) {
-      const after = pending;
-      const page = await pollPage(limit, after);
-      if (after === pending) {
-        // A successful sleep(0) can rearm the very first row at the same
-        // timestamp. Continue past it just as we would past a failed wake.
-        const next = page.next;
-        pending = next && (after || page.outcomes.some(({ outcome: o }) => o.status === "rejected" ||
-          (o.value.alarmAtMs !== null && o.value.alarmAtMs <= next.throughMs))) ? next : undefined;
-      }
-      return page.outcomes;
+      // Serialize selection only. A slow provider must not hold up the next
+      // page. Keep the cursor even on success so earlier arrivals can't starve
+      // the tail. An empty final page may wrap immediately to a new sweep.
+      const prior = selecting;
+      const gate = Promise.withResolvers<void>();
+      selecting = gate.promise;
+      try {
+        await prior;
+        let page = await select(limit, pending);
+        if (pending && !page.alarms.length && !page.next) page = await select(limit);
+        pending = page.next;
+        const busy = active ??= new Set();
+        // A new version may represent a legitimate recovery after a timeout.
+        return deliver(page.alarms.filter(wake => {
+          const key = wakeKey(wake);
+          if (busy.has(key)) return false;
+          busy.add(key);
+          return true;
+        }), busy);
+      } finally { gate.resolve(); }
     },
   };
 }

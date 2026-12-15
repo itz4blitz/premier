@@ -85,9 +85,9 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
       this.savepoint("RELEASE", depth);
       return res;
     } catch (err) {
-      this.rollback(depth, err);
       this.#kvMap = kvBackup;
       this.alarmAtMs = alarm;
+      this.rollback(depth, err);
       throw err;
     } finally {
       this.#kvBaseline = outer;

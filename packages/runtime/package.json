@@ -30,6 +30,7 @@
     "./node-sqlite": "./src/node-sqlite.ts",
     "./host": "./src/host.ts",
     "./transitions": "./src/transition-driver.ts",
+    "./sqlite-group": "./src/sqlite-group.ts",
     "./node-host": "./src/node-host.ts",
     "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
@@ -108,6 +109,10 @@
       "./transitions": {
         "types": "./dist/transition-driver.d.ts",
         "default": "./dist/transition-driver.js"
+      },
+      "./sqlite-group": {
+        "types": "./dist/sqlite-group.d.ts",
+        "default": "./dist/sqlite-group.js"
       },
       "./host": {
         "types": "./dist/host.d.ts",

@@ -27,17 +27,26 @@ export class SqliteStatements {
   // reuse two statements, subject to the usual cache limit and invalidation.
   // https://www.sqlite.org/lang_savepoint.html
   protected savepoint(op: "SAVEPOINT" | "RELEASE", _depth: number): void {
-    this.#statement(op === "SAVEPOINT" ? "SAVEPOINT premier_tx" : "RELEASE premier_tx").get();
+    this.#statement(op + " premier_tx").get();
   }
 
   protected rollback(depth: number, error: unknown): void {
     // RAISE(ROLLBACK) removes every savepoint. Preserve the original failure
     // even when the caller catches the inner error to commit an outer receipt.
-    if (this.db.isTransaction === false) {
-      this.#aborted = depth ? { error } : undefined;
-      return;
+    const db = this.db;
+    // A failed ROLLBACK TO can leave the inner savepoint on top. Releasing
+    // it in place of the outer transaction would acknowledge uncommitted
+    // writes. Abort the entire stack and fence further SQL until it unwinds.
+    try {
+      if (!db.isTransaction) this.#aborted = { error };
+      else db.exec(this.#aborted ? "ROLLBACK" : "ROLLBACK TO premier_tx; RELEASE premier_tx");
+    } catch (failure) {
+      this.#aborted = { error: failure };
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw failure;
+    } finally {
+      if (!depth && !db.isTransaction) this.#aborted = undefined;
     }
-    this.db.exec("ROLLBACK TO premier_tx; RELEASE premier_tx");
   }
 
   #statement(sql: string): StatementSync {

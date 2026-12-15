@@ -50,6 +50,11 @@ test("compact workerd SQLite resumes a committed intent and a missed sleep acros
             try { await worker.deliverEvent(id, "event-1", "go", { add: 1 }); }
             catch (error) { if (error.message !== "lost receipt") throw error; }
           }
+          if (action === "poll") {
+            const page = await store.duePage(now, 1);
+            if (page.alarms.length && (!page.cursor ||
+                (await store.duePage(now, 1, page.cursor)).alarms.length)) throw Error("invalid alarm cursor");
+          }
           const outcomes = action === "poll" ? await worker.poll() : [];
           for (const item of outcomes) if (item.outcome.status === "rejected") throw item.outcome.reason;
           const snapshot = await worker.inspect(id);

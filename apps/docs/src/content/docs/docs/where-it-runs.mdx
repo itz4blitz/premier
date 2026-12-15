@@ -101,7 +101,30 @@ Create a run with `worker.start(id, Order.name, input)`. Read it with `worker.in
 
 The store persists deadlines with state. Run `await worker.poll(16)` regularly and after restart. Inspect each returned outcome for failures. A queue can also deliver an entry from `store.due(Date.now())` to `worker.alarm(entry)`. Keep polling to recover missed notifications. On a Durable Object schedule the earliest due time using its platform alarm and recheck after every mutation. The worker does not provision a scheduler or start a background timer.
 
+Reuse the same worker for a polling loop. Overlapping calls to `poll()` take turns selecting pages and can run their providers concurrently. A sweep keeps its original cutoff and advances beyond each full page, even after successes. Deadlines inserted earlier in that order are picked up on a later sweep. A failed page read leaves its cursor available for retry. A worker skips a wake token it is already delivering, so an empty result can mean work is in progress. Independent workers still compete on the store's version checks.
+
+If each invocation starts a new worker, use `pollPage(limit, after)`. Save its `next` value between invocations in the same routing namespace. When `next` is absent, begin another sweep without a cursor. A custom store needs `duePage` for cursor support.
+
 All three stores create a run and persist its first checkpoint, deadline and optional provider intent in a single transaction. A version and owner epoch fence later state writes. Explicit takeover with `openTransitionExecution` fences the previous writer, so reserve it for hosts that own routing. Keep the original workflow build available through completion.
+
+### Group concurrent SQLite commits
+
+For a busy Node process that owns a single persistent SQLite file, independent executions can share a disk sync. Construct one store per open connection and reuse it across concurrent deliveries.
+
+```ts
+import { openNodeSqliteStorage } from "@premierdev/runtime/node-sqlite";
+import { createGroupedSqliteTransitionStore } from "@premierdev/runtime/sqlite-group";
+import { createTransitionWorker } from "@premierdev/runtime/transitions";
+import { Order } from "./order.compiled.js";
+
+const storage = openNodeSqliteStorage("./orders.sqlite");
+const store = createGroupedSqliteTransitionStore(storage, 32);
+const worker = createTransitionWorker({ store, workflows: [Order] });
+```
+
+The default limit is 32 executions per transaction. Choose an integer from 1 through 256. A limit of 1 disables grouping. Submissions can share a transaction until the scheduled microtask runs, the limit is reached or an execution ID repeats. This requires nested savepoints. An aborted item can roll back independently. If the whole transaction fails, every member is rejected. Providers run only after their intents commit. Continue passing the stable key to each provider for deduplication.
+
+Await writes before reading their results. Drain all in-flight requests before ownership transfer or `storage.close()`. If deliveries rarely overlap, use `createSqliteTransitionStore` to avoid the extra scheduling and buffer copies. Both stores use the same SQLite tables.
 
 ### Retry a provider call
 
