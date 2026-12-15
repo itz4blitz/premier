@@ -19,6 +19,9 @@ function unique(seen: Set<string>, value: string, label: string) {
   seen.add(value);
 }
 
+// Collect every cross-clock mismatch before exiting nonzero so a failed
+// check cannot hide the other engine, the second run or any outliers.
+const mismatches: { id: string; engine: Engine; gapDiffMs: number; completionDiffMs: number }[] = [];
 function verify(engine: Engine, sample: Sample, previous: number) {
   const { id, runId, key, retryKey, receiptKey, attempts, statuses, effects, result,
     elapsedMs, requestGapMs, rejectedMs, retryAtMs, secondMs, completedMs } = sample;
@@ -30,10 +33,12 @@ function verify(engine: Engine, sample: Sample, previous: number) {
   for (const t of [rejectedMs, retryAtMs, secondMs, completedMs]) assert.ok(Number.isSafeInteger(t) && t > 0);
   assert.ok(previous <= rejectedMs && rejectedMs + backoffMs <= retryAtMs, "Overlapping trial or short backoff");
   assert.ok(retryAtMs <= secondMs && secondMs <= completedMs, "Early retry or completion");
-  assert.ok(Number.isFinite(elapsedMs) && Number.isFinite(requestGapMs) && requestGapMs <= elapsedMs);
+  assert.ok(Number.isFinite(elapsedMs) && Number.isFinite(requestGapMs) && requestGapMs > 0 && requestGapMs <= elapsedMs);
   // The first request arrives before the rejection is consumed. Allow 1 ms
   // for clock granularity only when comparing wall and monotonic durations.
-  assert.ok(secondMs - rejectedMs <= requestGapMs + 1 && completedMs - rejectedMs <= elapsedMs + 1);
+  const gapDiffMs = secondMs - rejectedMs - requestGapMs;
+  const completionDiffMs = completedMs - rejectedMs - elapsedMs;
+  if (gapDiffMs > 1 || completionDiffMs > 1) mismatches.push({ id, engine, gapDiffMs, completionDiffMs });
   return completedMs;
 }
 
@@ -89,3 +94,7 @@ console.table([first, repeat].flatMap(({ pairs }, i) => engines.map(engine => {
     ties: pairs.filter(p => p[engine].elapsedMs === p[other].elapsedMs).length,
   };
 })));
+if (mismatches.length) {
+  console.error("Failed cross-clock checks (1 ms tolerance)", mismatches);
+  process.exitCode = 1;
+}

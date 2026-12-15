@@ -2,6 +2,37 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Consecutive provider calls after an event
+
+A cancellation requested from a synchronous storage callback could arrive after an intent committed but before the provider started. The [regression tests](../tests/e2e/runtime/dispatch-reentry.test.ts) reproduce it at alarm publication, after the first and second commits and while rechecking the intent. The fix at `4a032bc` tracks calls to `requestCancel` across runtimes in the same module. If a cancellation intervenes, the driver checks the durable root, execution and intent before dispatch. An unrelated cancellation can cost one extra read. The signed host callback still requires revalidation. A provider already in flight can still commit an effect and must deduplicate the persisted key.
+
+On a chain of eligible calls, the runtime now writes the next retry marker with the frame. The previous receipt survives a failed frame update, and the next intent and its charge roll back together. The [recovery tests](../tests/e2e/runtime/dispatch-recovery.test.ts) interrupt that combined update and check the calls and charges through recovery.
+
+The [revision comparison](./dispatch-comparison.ts) at `e9589e9` alternated the old and new full runtimes, with `c1f85cf` as the baseline. Both used the same compiled dispatch hints. Times cover eviction or file reopen through event delivery and the completed result. Calls were local, returning one more than their input. We checked each key, receipt and value, the consumed event and the cleared alarm. A separate diagnostic counted SQL calls and confirmed **N + 1 write commits for N provider calls** on both revisions. The file test uses WAL and full synchronization and verifies the result after a second reopen.
+
+Each process measured 160 pairs per in-memory row after 16 warmups and 48 pairs per file row after eight warmups. Times are **p50 / p95 in microseconds**, old → new. The count is the number of provider calls **after** the event.
+
+| Calls | SQLite | SQL calls | [First](./dispatch-frame-1.json) | [Repeat](./dispatch-frame-2.json) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Reused | 14 → 14 | 276.1 / 484.3 → 281.1 / 432.7 | 302.5 / 470.5 → 308.8 / 462.8 |
+| 1 | Cleared | 14 → 14 | 491.2 / 758.1 → 494.1 / 755.2 | 675.9 / 854.6 → 695.6 / 835.9 |
+| 1 | Reopen | 20 → 20 | 2971.2 / 4080.1 → 2887.4 / 4279.4 | 4149.2 / 9035.9 → 3980.2 / 9765.7 |
+| 3 | Reused | 28 → 26 | 494.1 / 676.2 → 485.0 / 686.2 | 504.4 / 768.7 → 492.9 / 752.5 |
+| 3 | Cleared | 28 → 26 | 720.5 / 1116.1 → 706.0 / 1021.2 | 741.0 / 1044.3 → 722.3 / 1014.4 |
+| 3 | Reopen | 34 → 32 | 3760.8 / 4633.6 → 3757.5 / 4623.8 | 3771.6 / 4920.1 → 3851.6 / 4355.3 |
+| 8 | Reused | 63 → 56 | 867.1 / 1374.5 → 829.5 / 1281.4 | 838.3 / 1248.0 → 820.4 / 1077.3 |
+| 8 | Cleared | 63 → 56 | 1016.7 / 1680.2 → 996.8 / 1662.8 | 988.3 / 1336.0 → 964.4 / 1228.0 |
+| 8 | Reopen | 69 → 62 | 7711.6 / 9756.8 → 7365.3 / 8773.4 | 5912.4 / 8066.3 → 5865.6 / 7809.3 |
+
+Four of nine cases improved at both percentiles twice. All three eight-call rows and the three-call cleared row passed that test. With one call, both in-memory medians and the file p95 rose in both rounds. The paired change includes the correctness fix, so the results cannot separate its cost from the effect of combining writes. The replay matrix varies **prior** steps and still measures only one final call after the event.
+
+Run the first command twice on the indicated checkout, keeping each JSON report. The checker recomputes percentiles, checks the samples and confirms that the commit counts match.
+
+```sh
+node benchmarks/dispatch-comparison.ts --revisions
+node benchmarks/check-dispatch-revisions.ts benchmarks/dispatch-frame-1.json benchmarks/dispatch-frame-2.json
+```
+
 ## Buffer growth after large checkpoint fields
 
 On `c70dc30`, the [CDE encoder](../packages/cde/src/index.ts) reserves at least 512 spare bytes when its buffer grows. A large field followed by a few keys can then fit without another full copy. This can use more temporary memory on small records. Encoded lengths and byte limits stay the same.

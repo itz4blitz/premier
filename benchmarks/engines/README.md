@@ -183,6 +183,29 @@ Run `node benchmarks/engines/load.ts --paced` twice and save `target/benchmarks/
 
 The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. [Separate observations](./vercel/README.md#approval-and-completion-milestones) cover queue acknowledgment, durable completion and the caller-visible result. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
 
+### Native retries with PostgreSQL World
+
+**The timing audit failed for two Premier requests.** The table includes every sample from both completed runs. Treat these as observations. The strict checker still exits nonzero.
+
+On zeppelin at `c1f85cf`, [the runner](./vercel/retry.ts) compared the preview worker with self-hosted Workflow 5.10.1 on PostgreSQL World 5.6.3. We used the SDK's [step retry controls](https://workflow-sdk.dev/docs/foundations/errors-and-retries) with one retry and a 1,000 ms delay. Both engines shared a warm pool to one local PostgreSQL 17.12 container per round with fsync and synchronous commit enabled. Workflow used two queue slots and its generated handler in process. Premier used a continuously running scheduler with a one-second recovery interval and a hint for each committed deadline.
+
+For each 1,023-byte approval a loopback HTTP provider returned 503 before any effect, then accepted the retry. We timed approval through returned result with the monotonic clock. We also recorded the gap between requests at the HTTP server. Each run alternated which engine went first for ten warmup pairs and 100 measured pairs. Both engines made exactly two requests, kept the same key, produced one effect and returned 42. After timing we checked the durable retry deadline, stored completion, event and step receipt. Workflow's event log also had to show two starts and one retry of the same step. All requests arrived at or after their stored deadlines on the wall clock.
+
+| Round | Engine | Approval p50 / p95, ms | HTTP gap p50 / p95, ms | Returned first |
+| --- | --- | ---: | ---: | ---: |
+| [First](./vercel/pg-retry-1.json) | Premier | 1019.33 / 1023.96 | 1013.47 / 1018.44 | 100/100 |
+| First | Workflow | 1107.23 / 1126.30 | 1042.37 / 1054.22 | 0/100 |
+| [Repeat](./vercel/pg-retry-2.json) | Premier | 1019.93 / 1025.11 | 1013.60 / 1018.90 | 100/100 |
+| Repeat | Workflow | 1112.01 / 1144.81 | 1042.92 / 1063.36 | 0/100 |
+
+In pair 15 of each round, the wall-clock interval from consuming the rejection through receiving the retry exceeded the monotonic gap between HTTP arrivals by 2.536 ms and 1.901 ms respectively. The limit was 1 ms. Wall and monotonic samples are separate reads. These data cannot distinguish scheduling pauses from clock drift. The checker prints both discrepancies and preserves the failure. An earlier process at `d120e1e` timed out waiting for Workflow before producing a report. We added stage diagnostics and restored normal SDK port discovery for these two rounds. The cause of the timeout is unknown. The SDK warned about the fallback URL, and both completed runs used the registered in-process handler.
+
+Run `node benchmarks/engines/vercel/retry.ts` twice and save each `target/benchmarks/vercel-retry.json`. Check the files together. The stored pair fails the clock check described above.
+
+```sh
+node benchmarks/engines/vercel/check-retry.ts benchmarks/engines/vercel/pg-retry-1.json benchmarks/engines/vercel/pg-retry-2.json
+```
+
 ## Does a longer history change approval time?
 
 The [same Premier workflow](./history.ts) ran against both SDKs. Each workflow increments a scalar zero or 16 times, parks, adds the approved amount and increments once more. Setup and prior steps are outside the timer. We time approval submission through the caller receiving the completed result. The harness checks the running total before approval, the final result, distinct provider keys, exact callback count and stored step records. Repeating an earlier provider call fails the trial even if the provider deduplicates it.
