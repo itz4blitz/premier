@@ -1187,7 +1187,13 @@ const MAX_CONCURRENT_BLOB_DELETES = 16;
 const RECOVERY_BATCH_SIZE = 32;
 const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
 const MAX_EVENT_NAME_LENGTH = 256;
+// A storage or clock callback can synchronously request cancellation, even
+// through another runtime or storage wrapper in this module. A changed
+// marker requires rechecking the committed intent. An unrelated cancellation
+// costs one extra read. The marker retains no execution IDs or cell data.
+let lastCancel = {};
 interface PreparedStep {
+  cancel: object;
   key: string;
   providerKey: string;
   row: Record<string, unknown>;
@@ -3572,16 +3578,18 @@ export class PremierCellRuntime {
     // A host may reenter the runtime between admission and returning its RPC
     // claim. Never dispatch a cached frame after a cancellation or takeover.
     const wakeCharged = !!next.prepared;
-    if (commit && next.prepared) {
-      const { row, key } = next.prepared;
-      if (!this.storage.get(`SELECT 1 FROM _premier_fibers f JOIN _premier_executions e USING(execution_id)
+    if (commit && next.prepared && !this.#currentIntent(executionId, next.prepared)) next.prepared = undefined;
+    return { woke: admission?.woke ?? false, state: await this.#startTurn(executionId, next.prepared, wakeCharged) };
+  }
+
+  #currentIntent(executionId: string, { row, key }: PreparedStep) {
+    const cancel = lastCancel;
+    return this.storage.get(`SELECT 1 FROM _premier_fibers f JOIN _premier_executions e USING(execution_id)
           JOIN _premier_steps s USING(execution_id, fiber_id)
           WHERE execution_id=? AND f.fiber_id='root' AND f.status='READY' AND f.wait_kind='Retry'
           AND f.pc=? AND f.slots_cde=? AND e.status='RUNNING' AND e.active_generation=? AND e.replay_plan_hash=?
           AND s.step_key=? AND s.status='RUNNING' AND s.runs=1`,
-          [executionId, row.pc, row.slots_cde, row.active_generation, row.replay_plan_hash, key])) next.prepared = undefined;
-    }
-    return { woke: admission?.woke ?? false, state: await this.#startTurn(executionId, next.prepared, wakeCharged) };
+          [executionId, row.pc, row.slots_cde, row.active_generation, row.replay_plan_hash, key]) && cancel === lastCancel;
   }
 
   protected hasStepHooks(): boolean {
@@ -3635,6 +3643,7 @@ export class PremierCellRuntime {
   }
 
   #admitIsolatedWait(id: string, event: string, payload: Uint8Array, timed: () => void, next?: Admission): ExecutionSnapshot | "ready" | undefined {
+    const cancel = lastCancel;
     const row = this.storage.get(TERMINAL_WAIT, [id, id, this.jurisdiction, Math.min(this.maxExecutionSteps, Number.MAX_SAFE_INTEGER), event]);
     if (!row) return;
     if (row.wake_at_ms != null) {
@@ -3700,7 +3709,7 @@ export class PremierCellRuntime {
             this.storage.run(CHARGE_WAKE, [this.clock.now(), "step:" + step.label, id]);
             return true;
           });
-          if (claimed) next.prepared = { key, providerKey, slots, row: {
+          if (claimed) next.prepared = { cancel, key, providerKey, slots, row: {
             ...row, status: "RUNNING", slots_cde: encoded, total_steps: Number(row.total_steps) + 1, last_step_label: "step:" + step.label,
           } };
         } catch (error) {
@@ -3735,6 +3744,7 @@ export class PremierCellRuntime {
   requestCancel(executionId: string, opts?: { force?: boolean }): void {
     this.#assertResumeId(executionId);
     this.assertOperational();
+    lastCancel = {};
     const force = opts?.force === true;
     let abort = false;
     this.storage.transactionSync(() => {
@@ -5027,12 +5037,12 @@ export class PremierCellRuntime {
     return outcome.value;
   }
 
-  #writeRootFrame(executionId: string, frame: CompiledFrame, comp: string | null, blob: Uint8Array): void {
+  #writeRootFrame(executionId: string, frame: CompiledFrame, comp: string | null, blob: Uint8Array, retry?: string): void {
     // Child deletion and the parent checkpoint must survive or roll back together.
     this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
     this.storage.run(
-      `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, wait_kind = NULL, wait_label = NULL, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-      [frame.$pc, frame.$loop, frame.$rng, comp, blob, executionId],
+      `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, wait_kind = ?, wait_label = ?, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+      [frame.$pc, frame.$loop, frame.$rng, retry ? "Retry" : null, retry ?? null, comp, blob, executionId],
     );
   }
 
@@ -5483,6 +5493,11 @@ export class PremierCellRuntime {
       }
 
       if (outcome.kind === "SUSPEND") {
+        // The recovery clock and alarm can reenter after the frame was loaded.
+        if (prepared && prepared.cancel !== lastCancel && !this.#currentIntent(executionId, prepared)) {
+          stepsInTurn--;
+          continue;
+        }
         const op = outcome.op;
         if (!(op instanceof DurableOp)) {
           throw new PremierUncompiledFrameError(`Expected cold DurableOp at PC ${frame.$pc}`);
@@ -5622,6 +5637,7 @@ export class PremierCellRuntime {
         let spillStepVal: Uint8Array | undefined;
         if (eventSeq != null && this.#isCancelling(executionId)) continue;
         try {
+          const cancel = lastCancel;
           this.#commitCheckpoint(resultBlob ? undefined : inline?.receipt, () => {
             if (eventSeq != null) this.#consumeEvent(eventSeq);
             if (suspendResult.inTx) {
@@ -5633,7 +5649,7 @@ export class PremierCellRuntime {
               }
             }
             if (slotsBlob) {
-              writeFrame(slotsBlob);
+              let retry: string | undefined;
               // Only an isolated root may hand off a second static dispatch.
               // The previous receipt survives a failed next intent. Check the
               // current fiber again because the provider may have cancelled.
@@ -5648,13 +5664,16 @@ export class PremierCellRuntime {
                 if (changed(this.storage, CLAIM_STEP, [executionId, "root", key, providerKey, activeGen])) {
                   const total = Number(prepared.row.total_steps) + 1;
                   this.storage.run(CHARGE_STEP, [total, "step:" + step.label, 1, executionId]);
-                  this.storage.run("UPDATE _premier_fibers SET wait_kind='Retry', wait_label=? WHERE execution_id=? AND fiber_id='root'", [step.label, executionId]);
-                  info.prepared = { key, providerKey, row: {
+                  retry = step.label;
+                  info.prepared = { cancel, key, providerKey, row: {
                     ...prepared.row, total_steps: total, last_step_label: "step:" + step.label,
                     pc: frame.$pc, rng_seq: frame.$rng, loop_iter: frame.$loop, slots_cde: slotsBlob,
                   } };
                 }
               }
+              // Publish the retry marker and slots together, after the next
+              // intent wins. A conflict leaves normal receipt lookup in charge.
+              this.#writeRootFrame(executionId, frame, compEncoded, slotsBlob, retry);
               return;
             }
             if (frame.$resSlot) {
@@ -8638,10 +8657,7 @@ export class PremierCellRuntime {
    */
   async #unwind(executionId: string, wf: CompiledWorkflow, frame: CompiledFrame, comp: Unwind, releaseChildEvents = false, skipFinally = false): Promise<void> {
     // A cancel requested while the operation that threw was in flight outranks the throw, so no catch takes it.
-    if (comp.t === 2) {
-      const f = this.storage.get(`SELECT status, pending_comp FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
-      if (f?.status === "CANCELLING" || f?.pending_comp === "CANCEL") comp = { t: 4, error: new Error("Cancelled") };
-    }
+    if (comp.t === 2 && this.#isCancelling(executionId)) comp = { t: 4, error: new Error("Cancelled") };
     // A thrown value no checkpoint can hold (or one containing a secret) is replaced with its scrubbed RecordedError form.
     const recorded = comp.recorded ?? recordableError(comp.error, (s) => this.#scrub(s));
     const isPendingCompSkip = skipFinally || recorded.code === "PREMIER_E_PENDING_COMPENSATIONS";
@@ -8671,12 +8687,9 @@ export class PremierCellRuntime {
       }
       let racedCancel = false;
       this.storage.transactionSync(() => {
-        if (comp.t !== 4) {
-          const cur = this.storage.get(`SELECT status, pending_comp FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
-          if (cur?.status === "CANCELLING" || cur?.pending_comp === "CANCEL") {
-            racedCancel = true;
-            return;
-          }
+        if (comp.t !== 4 && this.#isCancelling(executionId)) {
+          racedCancel = true;
+          return;
         }
         // P0 + P2-d: atomically clean up child fibers (and release aborted fail-fast events if flagged) when leaving a Join via catch/finally.
         if (releaseChildEvents) {

@@ -183,6 +183,21 @@ test("a failed second intent keeps the first receipt and retries only the unfini
   await recover();
 });
 
+test("a failed combined retry frame keeps only the first receipt and charge", async t => {
+  const { rt, h, calls, steps, checkCharges, recover } = await parked(t);
+  rt.storage.exec(`CREATE TEMP TRIGGER stop_frame BEFORE UPDATE OF slots_cde ON _premier_fibers
+    WHEN NEW.wait_kind='Retry' AND NEW.wait_label='second'
+    BEGIN SELECT RAISE(ABORT, 'next frame interrupted'); END`);
+  await assert.rejects(rt.deliverEvent(h, "go", { n: 40 }), /next frame interrupted/);
+  assert.deepEqual(calls.map(c => c.label), ["first"]);
+  assert.deepEqual(steps().map(r => r.status), ["COMPLETED"]);
+  assert.equal(rt.storage.get("SELECT wait_label FROM _premier_fibers")?.wait_label, "first");
+  assert.notEqual(rt.storage.alarmAtMs, null);
+  checkCharges(1);
+  rt.storage.exec("DROP TRIGGER stop_frame");
+  await recover();
+});
+
 test("a lost acknowledgement after the second intent never repeats the first provider", async t => {
   const { rt, h, calls, steps, checkCharges, recover } = await parked(t);
   const transaction = rt.storage.transactionSync.bind(rt.storage);
