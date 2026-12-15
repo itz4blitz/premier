@@ -59,6 +59,21 @@ for (const file of files) {
     totals.set(name, totalsForRow);
   }
 
+  if (environment.pgVersion && rows?.[0]?.attach) {
+    assert.deepEqual([environment.smoke, environment.verified, pairs, warmups, db.fsync, db.synchronous_commit],
+      [false, true, 100, 12, "on", "on"]);
+    assert.ok(environment.premierRevision && environment.premierSourceSha256);
+    reference ??= environment;
+    assert.deepEqual(environment, reference, "PostgreSQL attachment environment changed");
+    const samples = rows as { connection: string; setup: Samples & { calls: number }; attach: Samples & { calls: number } }[];
+    assert.deepEqual(samples.map(r => r.connection), ["reused", "new"]);
+    for (const r of samples) {
+      assert.deepEqual([r.setup.calls, r.attach.calls], [5, 1]);
+      report("PostgreSQL attach " + r.connection, r.attach, r.setup, r.attach.samplesMs, r.setup.samplesMs);
+    }
+    continue;
+  }
+
   if (environment.overdueMs !== undefined) {
     const { premier, dbos, ...metadata } = environment;
     assert.deepEqual([metadata.smoke, metadata.verified, pairs, warmups, metadata.delayMs, metadata.overdueMs,

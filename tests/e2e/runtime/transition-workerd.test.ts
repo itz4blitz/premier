@@ -7,6 +7,46 @@ import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { compileSource, harnessImport } from "../compiler/harness.ts";
 
+test("DynamoDB key encoding on workerd still addresses Web Crypto records", async () => {
+  const bundle = await build({
+    stdin: { resolveDir: resolve(import.meta.dirname, "../../.."), contents: `
+      import { DynamoTransitionStore } from "./packages/runtime/src/transition-driver.ts";
+      export default {
+        async fetch(request) {
+          const keys = [];
+          const store = new DynamoTransitionStore({
+            tableName: "local",
+            client: { async get({ Key }) { keys.push(Key.sk); return {}; } },
+          });
+          const k = await request.text();
+          await store.step("job", k);
+          await store.event("job", k);
+          await store.event("job", "short");
+          return Response.json(keys);
+        },
+      };
+    ` },
+    write: false, bundle: true, format: "esm", target: "esnext", platform: "neutral", external: ["node:*"],
+  });
+  const mf = new Miniflare({
+    ...convertV4MiniflareOptions({
+      modules: [{ type: "ESModule", path: "keys.mjs", contents: bundle.outputFiles[0].text }],
+      compatibilityDate: "2026-12-08", compatibilityFlags: ["nodejs_compat"],
+    }),
+    logRequests: false,
+  });
+  try {
+    const body = "界".repeat(512);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+    const hex = Buffer.from(digest).toString("hex");
+    const res = await mf.dispatchFetch("https://test.invalid/keys", { method: "POST", body });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), ["hash#s#" + hex, "hash#e#" + hex, "e#short"]);
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("compact workerd SQLite resumes a committed intent and a missed sleep across restarts", { timeout: 120_000 }, async t => {
   const root = resolve(import.meta.dirname, "../../..");
   const { mod, outPath, envelope } = await compileSource(`

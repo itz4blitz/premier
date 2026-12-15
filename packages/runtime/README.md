@@ -8,6 +8,10 @@ Use `createTransitionWorker` from `@premierdev/runtime/transitions` for steps wi
 
 The [approval example](../../examples/portable-client/approval.ts) connects an HTTP handler and a scheduled job to the same store. The full runtime stays out of the worker bundle. The host must authenticate requests, isolate tenants, arrange periodic polling and keep the correct compiled code available. A reachable provider can complete a request even if the worker dies before storing the receipt. Forward the idempotency key to the provider.
 
+### Reuse a PostgreSQL schema
+
+Run `await createPostgresTransitionStore(pool)` once during deployment before starting concurrent workers. The default creates any missing tables and the due index. For subsequent starts on the same database and search path use `await createPostgresTransitionStore(pool, { initializeSchema: false })`. This sends no setup queries. The worker needs access to the existing schema and its data. Missing tables surface on first use and a missing index can slow polling. Provision each new schema before opting in.
+
 ### Implement a store
 
 Implement the [seven operations](./src/transition.ts) and run the shared [conformance suite](./test/transition-conformance.ts) against a disposable database. Supply a function that reopens the same durable data using a new client. The suite checks a real compiled workflow before and after an interrupted receipt, concurrent writers, stale alarms, duplicate keys and rollback.

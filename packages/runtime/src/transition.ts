@@ -226,10 +226,14 @@ SELECT epoch, version, due, true AS advanced FROM advanced
 UNION ALL
 SELECT epoch, version, due, false FROM owner WHERE NOT EXISTS (SELECT 1 FROM advanced)`;
 
-/** Run schema initialization separately before starting concurrent workers.
+/** Set up the schema once before starting concurrent workers. On an existing
+ * schema, pass { initializeSchema: false } to skip setup on every cold start.
  * Every claim and commit is one database statement, including alarm changes. */
-export async function createPostgresTransitionStore(client: TransitionSqlClient): Promise<TransitionStore> {
-  for (const ddl of schema("BYTEA")) await client.query(ddl, []);
+export async function createPostgresTransitionStore(client: TransitionSqlClient,
+  options?: { initializeSchema?: boolean }): Promise<TransitionStore> {
+  if (options?.initializeSchema !== false) {
+    for (const ddl of schema("BYTEA")) await client.query(ddl, []);
+  }
   const one = async (sql: string, values: unknown[]) => (await client.query(pg(sql), values)).rows[0];
   return {
     supportsAtomicStart: true,

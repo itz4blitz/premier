@@ -147,6 +147,26 @@ test("SQLite aborts every part of a failed transition and indexes pending alarms
   assert.deepEqual(await cold.due(1000), []);
 });
 
+test("PostgreSQL workers can attach without DDL and surface missing schemas on first access", async () => {
+  const queries: string[] = [];
+  const missing = new Error("relation does not exist");
+  const client: TransitionSqlClient = {
+    async query(sql) {
+      queries.push(sql);
+      if (!sql.startsWith("CREATE")) throw missing;
+      return { rows: [] };
+    },
+  };
+  await createPostgresTransitionStore(client);
+  assert.equal(queries.length, 4);
+  queries.length = 0;
+  const worker = await createPostgresTransitionStore(client, { initializeSchema: false });
+  assert.equal(queries.length, 0);
+  await assert.rejects(worker.due(1), e => e === missing);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /^SELECT /);
+});
+
 // Optional integration against a disposable PostgreSQL container. Set
 // PREMIER_TEST_POSTGRES_CONTAINER to its name. No app database is touched.
 // PREPARE lets the server infer real protocol parameter types, and psql quotes
@@ -229,6 +249,6 @@ if (container) test("PostgreSQL alarm pages resume across equal deadlines and a 
 });
 if (container) test("PostgreSQL compact transition conformance across independent connections", async t => {
   const client = pgFixture(t, container);
-  const open = () => createPostgresTransitionStore(client);
-  await conformance(await open(), open);
+  const store = await createPostgresTransitionStore(client);
+  await conformance(store, () => createPostgresTransitionStore(client, { initializeSchema: false }));
 });

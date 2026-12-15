@@ -222,6 +222,26 @@ test("events are exactly-once and a failed commit writes nothing", async () => {
   assert.equal((await store.read("a"))!.version, 1, "transaction rolled back");
 });
 
+test("a DynamoDB cancellation prioritizes the cell, then the event, then step conflicts", async t => {
+  const { store, client } = setup();
+  const read = t.mock.method(client, "get");
+  const first = { id: "mixed", epoch: 1, version: 0, alarmAtMs: null,
+    state: b(1), eventId: "approved", intent: "charge" };
+  const state = await store.commit({ ...first, create: true });
+  await assert.rejects(store.commit(first), conflict("stale"));
+  const again = { ...first, version: state.version };
+  await assert.rejects(store.commit(again), conflict("duplicate-event"));
+  await assert.rejects(store.commit({ ...again, eventId: "second" }), conflict("duplicate-step"));
+  await assert.rejects(store.commit({ ...again, eventId: "second", intent: "ship",
+    receipt: { key: "missing", result: b(2) } }), conflict("duplicate-step"));
+  assert.equal(read.mock.callCount(), 0, "ordinary conflicts need no consistent reread");
+  await assert.rejects(store.commit({ ...again, alarmToken: state.version }), conflict("stale-alarm"));
+  assert.equal(read.mock.callCount(), 1);
+  assert.deepEqual(await store.read(first.id), state);
+  assert.equal(await store.event(first.id, "second"), undefined);
+  assert.equal(await store.step(first.id, "ship"), undefined);
+});
+
 test("step intents and receipts", async () => {
   const { store } = setup();
   const { epoch } = await store.claim("a");
@@ -243,12 +263,16 @@ test("step intents and receipts", async () => {
 });
 
 test("events read back, and keys past the sort-key byte limit are hashed", async () => {
-  const { store } = setup();
+  const { store, client } = setup();
   const { epoch } = await store.claim("a");
   const long = "\u4e00".repeat(512); // 1536 UTF-8 bytes
   await store.commit({ id: "a", epoch, version: 0, state: b(), alarmAtMs: null, eventId: long, intent: long });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(long));
-  const literal = "#" + Buffer.from(digest).toString("hex");
+  const hex = Buffer.from(digest).toString("hex");
+  // A worker must find rows written by the original Web Crypto encoder.
+  assert.ok(client.rows.has("c#a\0hash#e#" + hex));
+  assert.ok(client.rows.has("c#a\0hash#s#" + hex));
+  const literal = "#" + hex;
   await store.commit({ id: "a", epoch, version: 1, state: b(), alarmAtMs: null, eventId: literal, eventPayload: b(4), intent: literal });
   assert.equal(await store.event("a", long), null);
   assert.deepEqual(await store.event("a", literal), b(4));
