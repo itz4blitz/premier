@@ -359,6 +359,23 @@ Premier returned first in all 100 pairs. Both engines produced exactly one effec
 
 Run `node benchmarks/engines/rejected.ts` twice and save each `target/benchmarks/pg-rejected.json` before repeating. Verify with `node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-1.json benchmarks/engines/pg-rejected-2.json`. The checker verifies the configured policy, keys, attempts, effect counts, nonnegative Premier wake lateness and the two raw latency series. The request gap includes HTTP and scheduling work, so the report cannot isolate the time that DBOS spent in its retry timer.
 
+### One percent of approvals need a retry
+
+On zeppelin, two separate processes each measured 1,000 pairs after 12 warmups on PostgreSQL 17.12. Each pair used a waiting workflow per engine, a 1,023-byte JSON approval and one loopback HTTP provider. The first POST returned 503 before any effect at ten fixed pair indices, five in each engine order. DBOS ran first on even pairs. Both engines allowed two attempts with 10 ms backoff. Premier's preview worker persisted a deadline and the harness delivered the alarm directly. DBOS used its in-process timer. These are serial, warm approval-to-result times.
+
+| Population per round | Engine | [First p50 / p95, ms](./pg-rejected-mixed-1.json) | [Repeat p50 / p95, ms](./pg-rejected-mixed-2.json) |
+| --- | --- | ---: | ---: |
+| All 1,000 | Premier preview | 5.39 / 6.75 | 5.44 / 6.78 |
+| All 1,000 | DBOS 5.7.0 | 19.60 / 21.72 | 19.80 / 23.06 |
+| 990 immediate | Premier preview | 5.38 / 6.53 | 5.43 / 6.66 |
+| 990 immediate | DBOS 5.7.0 | 19.59 / 21.60 | 19.79 / 22.88 |
+| 10 retried | Premier preview | 23.34 / 32.76 | 23.65 / 34.87 |
+| 10 retried | DBOS 5.7.0 | 34.45 / 42.14 | 42.19 / 48.90 |
+
+Premier returned first in all 2,000 pairs. Each engine sent 1,010 requests per round and produced one effect per approval. The harness verified each receipt, result and key outside the timer. The overall p95 hides the retry cost. The retry subset has just ten observations per round, so its p95 is the maximum. This comparison excludes worker crashes, external queue delay and provider-side durable deduplication.
+
+Run `node benchmarks/engines/rejected.ts --mixed` in two separate processes, saving `target/benchmarks/pg-rejected-mixed.json` after each. Check both with `node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-mixed-1.json benchmarks/engines/pg-rejected-mixed-2.json`.
+
 ### Approvals before the receiver is ready
 
 The new workload waits for a release, then for an approval. Both senders submit the same approval twice with one ID **before release**, then send the release event. Both workflows perform one or three local effects. The timer starts before the first approval send. A separate timer reading records that first acknowledgment. The primary measurement ends when the caller has the result. The harness checks both distinct events, no pending duplicate, step results, provider calls and completed status.
@@ -398,7 +415,6 @@ Run each command separately. Each writes a different file under `target/benchmar
 | --- | --- | --- |
 | Temporal | Use [regular Activities](https://docs.temporal.io/encyclopedia/retry-policies) and a persistent server. Measure Local Activities separately. | Match attempt limits. Separate worker restart from server restart and record task queue delay. |
 | Restate | Use a [persistent server](https://docs.restate.dev/server/deploy/docker), a workflow promise for approval and its native journal. | Keep its storage topology explicit. Verify duplicate resolution and attach to a completed workflow after restart. |
-| Mixed provider failures | Inject transient HTTP failures on 1% of calls with the same retry budgets. | Compare with [forced rejections](#retry-after-a-known-provider-rejection) and [lost responses](#lost-provider-response). |
 | Sustained load | Schedule a fixed arrival rate independent of completions, with the same resource caps. | Compare with the [burst results](#concurrent-approvals). Include queued time, errors, CPU, database writes and unfinished work. |
 
 Do not combine different persistence guarantees or count a missing capability as a speed win. Use a separate observer with the same transport when measuring remote clients. Keep the original replay suite as a regression test alongside these runs.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/engines/rejected.ts [--smoke]
+// node benchmarks/engines/rejected.ts [--smoke] [--mixed]
 // Warm receivers, one known rejection. This does not model a lost response or crash.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,7 +20,13 @@ import { premierProvenance } from "./premier-provenance.ts";
 
 if (process.env.DBOS__CLOUD || process.env.DBOS__CONDUCTOR_KEY) throw Error("Run in a local DBOS environment");
 const smoke = process.argv.includes("--smoke");
-const pairs = smoke ? 2 : 50, warmups = smoke ? 0 : 6;
+const mixed = process.argv.includes("--mixed");
+const pairs = mixed ? (smoke ? 4 : 1000) : (smoke ? 2 : 50);
+const warmups = smoke ? 0 : mixed ? 12 : 6;
+// One fixed rejection per hundred approvals. Alternate parity to balance
+// which engine runs first. Retries do not consume the next pair's slot.
+const first503At = smoke ? [1, 2] : [28, 137, 262, 319, 488, 555, 606, 779, 864, 927];
+const reject = (i: number) => !mixed || (i < 0 ? i === -11 || i === -6 : first503At.includes(i));
 const backoffMs = 10, maxAttempts = 2;
 const input = { amount: 41, note: "a".repeat(1000) };
 const topic = "approval";
@@ -30,8 +36,8 @@ const version = (name: string): string =>
   JSON.parse(readFileSync(new URL("./node_modules/" + name + "/package.json", import.meta.url), "utf8")).version;
 
 // One active trial. A key change must fail even if the second request succeeds.
-function fresh() {
-  return { requests: [] as { key: string; attempt: number; status: number; receivedMs: number }[],
+function fresh(rejectFirst = true) {
+  return { rejectFirst, requests: [] as { key: string; attempt: number; status: number; receivedMs: number }[],
     effects: new Map<string, number>(), rejectedAt: 0, callbacks: 0 };
 }
 let trial = fresh();
@@ -42,7 +48,7 @@ await using http = createServer(async (req, res) => {
     const { key, attempt, amount } = JSON.parse((await buffer(req)).toString());
     assert.ok(typeof key === "string" && key.length && !key.includes("undefined"));
     assert.equal(amount, input.amount);
-    const status = trial.requests.length === 0 ? 503 : 200;
+    const status = trial.rejectFirst && trial.requests.length === 0 ? 503 : 200;
     trial.requests.push({ key, attempt, status, receivedMs: performance.now() });
     if (status === 503) {
       res.writeHead(503).end();
@@ -95,18 +101,36 @@ const { Approval } = await load(`
   });
 `, { increment });
 
-function verify(key: string, elapsedMs: number) {
-  assert.equal(trial.callbacks, 2);
-  assert.ok(trial.rejectedAt > 0);
-  assert.deepEqual(trial.requests.map(r => [r.key, r.attempt, r.status]), [[key, 1, 503], [key, 2, 200]]);
+function verify(key: string, receipt: unknown, elapsedMs: number) {
+  const retry = trial.rejectFirst;
+  assert.equal(trial.callbacks, retry ? 2 : 1);
+  assert.equal(trial.rejectedAt > 0, retry);
+  assert.deepEqual(trial.requests.map(r => [r.key, r.attempt, r.status]),
+    retry ? [[key, 1, 503], [key, 2, 200]] : [[key, 1, 200]]);
   assert.deepEqual([...trial.effects], [[key, 42]]);
-  const requestGapMs = trial.requests[1].receivedMs - trial.requests[0].receivedMs;
-  return { elapsedMs, requestGapMs, key, attempts: [1, 2], statuses: [503, 200], effects: trial.effects.size };
+  assert.equal(receipt, 42);
+  const requestGapMs = retry ? trial.requests[1].receivedMs - trial.requests[0].receivedMs : undefined;
+  return { elapsedMs, requestGapMs, key: trial.requests[0].key,
+    attempts: trial.requests.map(r => r.attempt), statuses: trial.requests.map(r => r.status),
+    effects: trial.effects.size, ...(mixed && { receipt: [key, receipt], effect: trial.effects.get(key),
+      retryKey: trial.requests[1]?.key }) };
 }
-function stats(samples: ReturnType<typeof verify>[]) {
+type Sample = ReturnType<typeof verify>;
+function summary(samples: Sample[]) {
   const sorted = samples.map(s => s.elapsedMs).sort((a, b) => a - b);
   const at = (q: number) => sorted[Math.ceil(sorted.length * q) - 1];
-  return { p50Ms: at(.5), p95Ms: at(.95), samples };
+  return { p50Ms: at(.5), p95Ms: at(.95) };
+}
+function stats(samples: Sample[]) {
+  if (!mixed) return { ...summary(samples), samples };
+  assert.equal(samples.length, pairs);
+  assert.equal(new Set(samples.map(s => s.key)).size, pairs);
+  const immediate = samples.filter(s => s.attempts.length === 1);
+  const retried = samples.filter(s => s.attempts.length === 2);
+  assert.equal(retried.length, first503At.length);
+  assert.equal(immediate.length, pairs - first503At.length);
+  return { ...summary(samples), immediate: summary(immediate), retried: summary(retried),
+    requests: samples.reduce((n, s) => n + s.attempts.length, 0), samples };
 }
 
 const report = await withPostgres(async (url, image) => {
@@ -139,7 +163,7 @@ const report = await withPostgres(async (url, image) => {
       assert.equal(steps.length, 1);
       assert.ok(!steps[0].error);
       assert.equal(steps[0].output, result);
-      return verify(id + ":" + steps[0].functionID, elapsedMs);
+      return verify(id + ":" + steps[0].functionID, steps[0].output, elapsedMs);
     }
     async function premier(id: string) {
       const wait = await worker.start(id, Approval.name, {});
@@ -147,16 +171,20 @@ const report = await withPostgres(async (url, image) => {
       assert.equal(wait.event, topic);
       const start = performance.now();
       const pending = await worker.deliverEvent(id, id, topic, input);
-      const atMs = pending.alarmAtMs;
-      assert.ok(pending.phase === "running" && atMs !== null && trial.rejectedAt > 0);
-      assert.ok(atMs >= trial.rejectedAt + backoffMs);
-      // A timer may resolve a little early. Recheck the same clock as the worker.
-      let wakeMs = Date.now();
-      while (wakeMs < atMs) {
-        await delay(atMs - wakeMs);
-        wakeMs = Date.now();
+      let done = pending, wakeLatenessMs: number | undefined;
+      if (trial.rejectFirst) {
+        const atMs = pending.alarmAtMs;
+        assert.ok(pending.phase === "running" && atMs !== null && trial.rejectedAt > 0);
+        assert.ok(atMs >= trial.rejectedAt + backoffMs);
+        // Deliver directly at the durable deadline. This excludes scheduler polling.
+        let wakeMs = Date.now();
+        while (wakeMs < atMs) {
+          await delay(atMs - wakeMs);
+          wakeMs = Date.now();
+        }
+        done = await worker.alarm({ id, atMs, token: pending.version });
+        wakeLatenessMs = wakeMs - atMs;
       }
-      const done = await worker.alarm({ id, atMs, token: pending.version });
       const elapsedMs = performance.now() - start;
       assert.equal(done.phase, "completed");
       assert.equal(done.result, 42);
@@ -168,15 +196,16 @@ const report = await withPostgres(async (url, image) => {
       assert.deepEqual(decode(event, "STORAGE_LOCAL"), input);
       const { rows } = await pool.query("SELECT step_key, result FROM _premier_transition_steps WHERE id=$1", [id]);
       assert.equal(rows.length, 1);
-      assert.equal(decode(rows[0].result, "STORAGE_LOCAL"), done.result);
-      return { ...verify(rows[0].step_key, elapsedMs), wakeLatenessMs: wakeMs - atMs };
+      const receipt = decode(rows[0].result, "STORAGE_LOCAL");
+      assert.equal(receipt, done.result);
+      return { ...verify(rows[0].step_key, receipt, elapsedMs), wakeLatenessMs };
     }
 
     const engines = { dbos, premier };
     const samples: Record<keyof typeof engines, ReturnType<typeof verify>[]> = { dbos: [], premier: [] };
     for (let i = -warmups; i < pairs; i++) {
       for (const engine of i % 2 ? ["premier", "dbos"] as const : ["dbos", "premier"] as const) {
-        trial = fresh();
+        trial = fresh(reject(i));
         try {
           const sample = await engines[engine](randomUUID());
           if (i >= 0) samples[engine].push(sample);
@@ -189,7 +218,10 @@ const report = await withPostgres(async (url, image) => {
       platform: process.platform, arch: process.arch, ...provenance, compilerSha256: sha(resolveCompilerBinary()),
       benchmarkSha256: sha(import.meta.filename), db, image, dbos: version("@dbos-inc/dbos-sdk"), pg: version("pg"),
       bundleHash: Approval.bundleHash, smoke, warmups, pairs, verified: true, payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)),
-      workload: "Warm approval to result. One loopback POST returns 503 before any effect, the retry increments once. DBOS first on even pairs.",
+      ...(mixed && { first503At }),
+      workload: mixed
+        ? "Warm approval to result. First POST fails before any effect on the listed zero-based pair indices. DBOS first on even pairs."
+        : "Warm approval to result. One loopback POST returns 503 before any effect, the retry increments once. DBOS first on even pairs.",
       retry: { maxAttempts, backoffMs, premier: "direct persisted alarm on deadline", dbos: "in-process retry timer" },
       results: { dbos: stats(samples.dbos), premier: stats(samples.premier) } };
   } finally {
@@ -198,9 +230,10 @@ const report = await withPostgres(async (url, image) => {
   }
 });
 mkdirSync("target/benchmarks", { recursive: true });
-const path = "target/benchmarks/pg-rejected" + (smoke ? "-smoke" : "") + ".json";
-writeFileSync(path, JSON.stringify(report, null, 2) + "\n");
+const path = "target/benchmarks/pg-rejected" + (mixed ? "-mixed" : "") + (smoke ? "-smoke" : "") + ".json";
+writeFileSync(path, JSON.stringify(report, null, mixed ? undefined : 2) + "\n");
 for (const [engine, result] of Object.entries(report.results)) {
-  console.log(engine, "approval through retry p50/p95 ms", result.p50Ms, result.p95Ms);
+  console.log(engine, "approval to result p50/p95 ms", result.p50Ms, result.p95Ms);
+  if ("immediate" in result) console.log(engine, result.requests, "POSTs, immediate", result.immediate, "retried", result.retried);
 }
 console.log("Verified", pairs, "pairs in", path);

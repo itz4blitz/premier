@@ -20,6 +20,7 @@ const retryKeys = new Set<string>(), retryRuns = new Set<string>();
 type RejectedTrial = {
   elapsedMs: number; requestGapMs: number; key: string; attempts: number[];
   statuses: number[]; effects: number; wakeLatenessMs?: number;
+  receipt?: [string, number]; effect?: number; retryKey?: string;
 };
 let reference: unknown;
 const totals = new Map<string, { faster: number; tied: number; samples: number; wins: number }>();
@@ -48,13 +49,13 @@ for (const file of files) {
     : environment.retry ? environment.results : rows);
   assert.ok(!seen.has(raw), "Same observations submitted twice");
   seen.add(raw);
-  function report(name: string, a: Summary, b: Summary, left: number[], right: number[]) {
-    verify(a, left, pairs);
-    verify(b, right, pairs);
+  function report(name: string, a: Summary, b: Summary, left: number[], right: number[], count = pairs) {
+    verify(a, left, count);
+    verify(b, right, count);
     const totalsForRow = totals.get(name) ?? { faster: 0, tied: 0, samples: 0, wins: 0 };
     totalsForRow.faster += left.filter((ms, i) => ms < right[i]).length;
     totalsForRow.tied += left.filter((ms, i) => ms === right[i]).length;
-    totalsForRow.samples += pairs;
+    totalsForRow.samples += count;
     totalsForRow.wins += Number(a.p50Ms < b.p50Ms && a.p95Ms < b.p95Ms);
     totals.set(name, totalsForRow);
   }
@@ -108,22 +109,61 @@ for (const file of files) {
     assert.match(metadata.benchmarkSha256, /^[a-f0-9]{64}$/);
     assert.match(bundleHash, /^sha256:[a-f0-9]{64}$/);
     assert.ok(metadata.premierSourceSha256 && metadata.dbos);
+    // Pinned independently from the runner so a changed schedule fails
+    // even when the same change appears in both reports.
+    const mixed = "first503At" in metadata;
+    const rejected = [28, 137, 262, 319, 488, 555, 606, 779, 864, 927];
+    if (mixed) {
+      assert.deepEqual(metadata.first503At, rejected);
+      assert.equal(metadata.retry.premier, "direct persisted alarm on deadline");
+      assert.equal(metadata.retry.dbos, "in-process retry timer");
+    }
     assert.deepEqual([metadata.smoke, metadata.verified, pairs, warmups, payloadJsonBytes,
       db.fsync, db.synchronous_commit, metadata.retry.maxAttempts, metadata.retry.backoffMs],
-      [false, true, 50, 6, 1023, "on", "on", 2, 10]);
+      [false, true, mixed ? 1000 : 50, mixed ? 12 : 6, 1023, "on", "on", 2, 10]);
     reference ??= metadata;
     assert.deepEqual(metadata, reference, "Retry policy, SDK or environment changed");
     function times(engine: "premier" | "dbos") {
-      return (results[engine].samples as RejectedTrial[]).map(t => {
-        assert.deepEqual([t.attempts, t.statuses, t.effects], [[1, 2], [503, 200], 1]);
+      const samples = results[engine].samples as RejectedTrial[];
+      const elapsed = samples.map((t, i) => {
+        const retry = !mixed || rejected.includes(i);
+        assert.deepEqual([t.attempts, t.statuses, t.effects],
+          retry ? [[1, 2], [503, 200], 1] : [[1], [200], 1]);
         assert.ok(typeof t.key === "string" && t.key && !retryKeys.has(t.key));
         retryKeys.add(t.key);
-        assert.ok(t.requestGapMs > 0 && t.requestGapMs < t.elapsedMs);
-        if (engine === "premier") assert.ok(Number.isSafeInteger(t.wakeLatenessMs) && t.wakeLatenessMs! >= 0);
+        if (mixed) {
+          assert.deepEqual(t.receipt, [t.key, 42]);
+          assert.equal(t.effect, 42);
+          assert.equal(t.retryKey, retry ? t.key : undefined);
+        }
+        // Arrival-to-arrival time includes both HTTP legs. Allow a millisecond
+        // for the integer wall clock used by the persisted retry deadline.
+        if (retry) assert.ok(Number.isFinite(t.requestGapMs) &&
+          t.requestGapMs >= metadata.retry.backoffMs - 1 && t.requestGapMs < t.elapsedMs);
+        else assert.equal(t.requestGapMs, undefined);
+        if (engine === "premier" && retry) assert.ok(Number.isSafeInteger(t.wakeLatenessMs) && t.wakeLatenessMs! >= 0);
+        else assert.equal(t.wakeLatenessMs, undefined);
         return t.elapsedMs;
       });
+      if (mixed) {
+        const requests = samples.reduce((n, t) => n + t.statuses.length, 0);
+        assert.equal(requests, 1010);
+        assert.equal(results[engine].requests, requests);
+        const series = JSON.stringify(elapsed);
+        assert.ok(!seen.has(series), "Mixed latency series repeated");
+        seen.add(series);
+      }
+      return elapsed;
     }
-    report("dbos known rejection", results.premier, results.dbos, times("premier"), times("dbos"));
+    const left = times("premier"), right = times("dbos");
+    report(mixed ? "dbos mixed" : "dbos known rejection", results.premier, results.dbos, left, right);
+    if (mixed) {
+      for (const group of ["immediate", "retried"]) {
+        const select = (_: number, i: number) => rejected.includes(i) === (group === "retried");
+        report("dbos mixed " + group, results.premier[group], results.dbos[group],
+          left.filter(select), right.filter(select), group === "retried" ? 10 : 990);
+      }
+    }
     continue;
   }
   if (environment.miniflare || environment.beforeSha256) {
