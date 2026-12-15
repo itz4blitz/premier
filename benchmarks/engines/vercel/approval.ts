@@ -19,7 +19,9 @@ import { load } from "../../../tests/e2e/runtime/helpers.ts";
 import { build } from "./build.ts";
 import { serveEffects } from "../http-effect.ts";
 import { checkPriorSteps, historyApprovalSource, historyCases } from "../history.ts";
+import { premierProvenance } from "../premier-provenance.ts";
 
+const provenance = premierProvenance();
 const smoke = process.argv.includes("--smoke");
 const direct = process.argv.includes("--in-process");
 const phases = process.argv.includes("--phases");
@@ -281,7 +283,7 @@ const report = await withPostgres(async (url, image) => {
     }
     if (direct) assert.equal(httpRequests, 0, "in-process queue delivery fell back to HTTP");
     else assert.ok(httpRequests > 0);
-    return { date: new Date().toISOString(), node: process.version, db, image,
+    return { date: new Date().toISOString(), node: process.version, db, image, ...provenance,
       core: version("@workflow/core"), world: version("@workflow/world-postgres"), builder: version("@workflow/builders"),
       workflow: version("workflow"), pg: version("pg"), bundleHash: Approval.bundleHash, workflowId: bundles.workflowId,
       workflowSha256: createHash("sha256").update(readFileSync(join(import.meta.dirname, "workflow.ts"))).digest("hex"),

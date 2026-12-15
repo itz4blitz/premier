@@ -14,7 +14,9 @@ import { withPostgres } from "./local-pg.ts";
 import { observeWait } from "./dbos-wait.ts";
 import { serveEffects } from "./http-effect.ts";
 import { checkPriorSteps, historyApprovalSource, historyCases } from "./history.ts";
+import { premierProvenance } from "./premier-provenance.ts";
 
+const provenance = premierProvenance();
 const smoke = process.argv.includes("--smoke");
 const queued = process.argv.includes("--queued");
 const withHistory = process.argv.includes("--history");
@@ -214,7 +216,7 @@ const report = await withPostgres(async (url, image) => {
       rows.push({ ...(withHistory && { priorSteps }), count, dbos: stats(samples.dbos), premier: stats(samples.premier),
         ...(queued && { firstSendAck: { dbos: stats(acknowledgments.dbos), premier: stats(acknowledgments.premier) } }) });
     }
-    return { date: new Date().toISOString(), node: process.version, db, image,
+    return { date: new Date().toISOString(), node: process.version, db, image, ...provenance,
       dbos: version("@dbos-inc/dbos-sdk"), pg: version("pg"), bundleHash: Approval.bundleHash,
       compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
       workload: withHistory

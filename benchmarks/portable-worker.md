@@ -1,6 +1,81 @@
 # Portable worker measurements
 
-All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The reports record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
+All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
+
+## Worker validation and portability
+
+The worker at `3166c20` accepts SDK binary data from another JavaScript context while keeping the returned value independent of the SDK buffer. Node's [binary type checks](https://nodejs.org/api/util.html#utiltypesisuint8arrayvalue) replace the same-context constructor check. The worker also shares integer validation for deadlines, step limits and retry settings. The [full runtime measurements](#replay-after-the-checkpoint-changes) still apply to its unchanged code at `a584438`.
+
+| Default worker against replay | First | Repeat | Same cases won twice |
+| --- | ---: | ---: | ---: |
+| In-memory SQLite | [39/40](./transition-validation-1.json) | [39/40](./transition-validation-2.json) | **39/40** |
+| WAL FULL file reopen | [0/6](./reopen-validation-1.json) | [0/6](./reopen-validation-2.json) | **0/6** |
+
+A win requires a lower median and p95 in both fixed rounds. Each in-memory case used five warmups and 35 measurements. The only miss in either round was **one prior step, ordinary dispatch, cleared SQL**. Premier took 112.3 / 149.0 µs against replay's 110.4 / 142.9 µs, then 113.5 / 164.3 µs against 108.7 / 151.4 µs. At 10,000 prior steps in this mode, Premier took 0.175 / 0.261 ms and 0.188 / 0.281 ms against replay's 14.50 / 31.14 ms and 18.18 / 39.29 ms.
+
+With a fresh file per request, both modes beat replay at the median after 500 prior steps but lost p95. The ordinary one-step median was 2.251 ms in both rounds against 1.715 and 2.059 ms. Reopen uses 15 samples after two warmups, so p95 is the slowest observation. The ordinary one-step p95 rose from 5.51 to 13.24 ms for Premier and 3.76 to 15.58 ms for replay. The measurements do not identify the cause of those spikes.
+
+The [first paired comparison](./validation-pair-1.json) and [repeat](./validation-pair-2.json) alternated `a584438` with `3166c20` on identical StepChain output, using 256 pairs in memory and 64 on file reopen. The compatibility change **added 0.2–1.4 µs** at the paired median in memory. Ordinary reopen saved 98.2 µs in the first round and cost 42.7 µs in the repeat. The higher win count against replay does not establish that the compatibility change improved performance. Across all four worker matrices spanning these two revisions, 35 cases beat replay at both percentiles every time.
+
+Run `node benchmarks/wake-comparison.ts --validation` for the paired comparison with `a584438`. The [replay controls](./README.md#performance-acceptance-test) use separate processes and the default store. Both strict checks below exit nonzero on these reports.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-validation-1.json benchmarks/transition-validation-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-validation-1.json benchmarks/reopen-validation-2.json
+```
+
+## Checkpoint decoding and retry recovery
+
+Revision `a584438` keeps small records containing booleans, null and undefined on the bounded CDE reader. A pending step saves a null result slot. Previously the reader restarted the entire decode on that field. Flat checkpoint records now avoid allocating an identity set. The full runtime uses separate index lookups for active statuses so SQLite can skip building a temporary table. The adapter still records an intent before calling an ordinary provider.
+
+The [retry test](./retry-recovery.ts) starts a payment, fails the first attempt, then switches worker revisions before delivering its due alarm. It checks both upgrade directions between `ab5664f` and `a584438`, the pending intent, exact alarm, two attempts with one key, receipt, completed result and cleared deadline. The timer starts at construction of the second worker and includes alarm delivery, the successful local callback and the SQLite transaction that stores the result in memory. A separate decode measurement averages 64 reads of the actual 367-byte checkpoint. The payload includes all four simple values. Provider wait time and disk sync are outside this test.
+
+Each cache mode used 50 warmup pairs and 400 alternating measured pairs per round. Values are p50 / p95 in µs.
+
+| Operation | SQL | Before | After | Before repeat | After repeat |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Decode | Reused | 8.20 / 13.65 | 4.83 / 8.61 | 6.52 / 12.30 | 4.02 / 7.92 |
+| Decode | Cleared | 6.78 / 13.68 | 4.11 / 8.41 | 6.48 / 13.18 | 3.95 / 8.15 |
+| Retry | Reused | 81.00 / 133.00 | 75.90 / 131.90 | 66.20 / 122.50 | 62.80 / 123.70 |
+| Retry | Cleared | 128.00 / 236.70 | 118.10 / 226.70 | 120.40 / 223.90 | 113.80 / 230.60 |
+
+Decode p50 fell by 38–41%. End-to-end retry p50 fell by 5–8%. Retry p95 increased on the repeat by 1.2 µs with reused SQL and 6.7 µs with cleared SQL. All [first](./retry-recovery-1.json) and [repeat](./retry-recovery-2.json) observations are retained. SQL cache state applies to retry, while the isolated decode uses no SQL.
+
+A separate [one-step comparison](./wake-comparison.ts) alternated the same revisions with the same StepChain compiler output. In memory the full runtime uses the test harness's eviction and event delivery. On disk it includes opening the file, restoring the scheduler and calling `dispatchAndDrive`. The preview worker constructs a new driver in both cases. This compares revisions within a mode. The replay matrix below has separate timing boundaries.
+
+In the [first](./wake-pair-1.json) and [second](./wake-pair-2.json) rounds, both percentiles improved for the full runtime in all four in-memory cases. With ordinary dispatch and cleared SQL, p50 / p95 fell from 458.5 / 739.5 to 443.8 / 722.2 µs, then from 438.4 / 634.6 to 430.7 / 560.9 µs. The preview worker improved both percentiles twice only for ordinary dispatch with reused SQL. No file mode improved both twice. The ordinary worker's paired median on file reopen got **slower** by 93.1 and 15.7 µs. These diagnostic reports store rounded summaries of 256 pairs after 32 warmups in memory and 64 pairs after eight warmups on disk. The retry reports retain the raw samples.
+
+Run in a checkout containing `ab5664f` with the compiler pinned as above. Save each report before repeating in a fresh process. The one-step runner checks the emitted SHA-256 against the original fixture. Both scripts load historical sources from Git and share unchanged dependencies with the working tree.
+
+```sh
+node benchmarks/retry-recovery.ts
+node benchmarks/check-retry.ts benchmarks/retry-recovery-1.json benchmarks/retry-recovery-2.json
+node benchmarks/wake-comparison.ts
+```
+
+### Replay after the checkpoint changes
+
+The two fixed rounds kept the existing replay handler, ordinary stores, compiler and cache clearing behavior. Each in-memory case uses 35 measurements after five warmups. Each WAL FULL reopen case uses 15 after two. With 15 measurements nearest-rank p95 is the maximum. Each win requires strictly lower p50 and p95 in both rounds for the same case.
+
+| Test | First | Repeat | Repeatable wins | Previous study |
+| --- | ---: | ---: | ---: | ---: |
+| Full runtime | [23/40](./resume-wake-1.json) | [25/40](./resume-wake-2.json) | **23/40** | 23/40 |
+| Preview worker | [37/40](./transition-wake-1.json) | [37/40](./transition-wake-2.json) | **35/40** | 38/40 |
+| Preview worker, file reopen | [1/6](./reopen-wake-1.json) | [0/6](./reopen-wake-2.json) | **0/6** | 0/6 |
+
+The full runtime won from 5 prior steps on the pure final path with reused SQL, 100 with cleared SQL, 50 on ordinary dispatch with reused SQL and 500 on ordinary dispatch with cleared SQL. The last case at one prior step took 466.7 / 696.3 µs and 418.8 / 455.2 µs. Replay took 120.3 / 201.9 and 112.1 / 156.8 µs. By 10,000 prior steps the same full path took 480.5 / 683.8 and 477.4 / 724.3 µs against 14.91 / 26.33 and 14.67 / 27.93 **ms** for replay.
+
+The preview worker beat replay at p50 in 39/40 cases and at p95 in 36/40 across both runs. Only ordinary cleared SQL at one prior step lost the median, by 2.0 and 0.6 µs. The four other misses were all at p95, on different cases between rounds. The [previous study](#default-stores-against-replay) used separate processes at an earlier time. Use the within-process comparison above to assess a revision, since the replay times also vary.
+
+A candidate SQLite layout combined the event and step tables into a single history table with a record kind. It inserted the event and intent together, retained the independent receipt commit, and checked duplicate-event and duplicate-step rollback. The scratch probe used two alternating rounds with the same one-step workload. On ordinary dispatch it saved 34.6 and 67.5 µs at the paired median on file reopen, but added 6.4 and 5.8 µs with reused statements and 2.6 and 2.2 µs with cleared statements. We kept the existing schema. A migration would also affect direct table readers and triggers.
+
+These checks fail until every case beats replay. The verifier rejects changed workload, environment or compiler metadata.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-wake-1.json benchmarks/resume-wake-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-wake-1.json benchmarks/transition-wake-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-wake-1.json benchmarks/reopen-wake-2.json
+```
 
 ## Concurrent SQLite approvals
 

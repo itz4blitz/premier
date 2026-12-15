@@ -16,6 +16,11 @@ const files = process.argv.slice(2);
 assert.ok(files.length >= 2, "Supply at least two measurements of one workload against the same comparison");
 const dates = new Set<string>();
 const seen = new Set<string>();
+const retryKeys = new Set<string>(), retryRuns = new Set<string>();
+type RejectedTrial = {
+  elapsedMs: number; requestGapMs: number; key: string; attempts: number[];
+  statuses: number[]; effects: number; wakeLatenessMs?: number;
+};
 let reference: unknown;
 const totals = new Map<string, { faster: number; tied: number; samples: number; wins: number }>();
 
@@ -32,8 +37,14 @@ for (const file of files) {
   assert.ok(Number.isFinite(Date.parse(date)) && !dates.has(date), "Missing or repeated report date");
   dates.add(date);
   const { db, warmups, payloadJsonBytes, compilerSha256, bundleHash } = environment;
+  // Historical pairs lack both fields. The full environment comparison below
+  // also rejects mixing such reports with a new pair or changing either value.
+  if ("premierRevision" in environment || "premierSourceSha256" in environment) {
+    assert.match(environment.premierRevision, /^[a-f0-9]{40}$/);
+    assert.match(environment.premierSourceSha256, /^[a-f0-9]{64}$/);
+  }
   const pairs = environment.beforeSha256 ? environment.trials : environment.pairs;
-  const raw = JSON.stringify(rows);
+  const raw = JSON.stringify(environment.retry ? environment.results : rows);
   assert.ok(!seen.has(raw), "Same observations submitted twice");
   seen.add(raw);
   function report(name: string, a: Summary, b: Summary, left: number[], right: number[]) {
@@ -47,6 +58,32 @@ for (const file of files) {
     totals.set(name, totalsForRow);
   }
 
+  if (environment.retry) {
+    const { results, runId, pid, ...metadata } = environment;
+    assert.ok(runId && !retryRuns.has(runId) && Number.isInteger(pid) && pid > 0);
+    retryRuns.add(runId);
+    assert.match(compilerSha256, /^[a-f0-9]{64}$/);
+    assert.match(metadata.benchmarkSha256, /^[a-f0-9]{64}$/);
+    assert.match(bundleHash, /^sha256:[a-f0-9]{64}$/);
+    assert.ok(metadata.premierSourceSha256 && metadata.dbos);
+    assert.deepEqual([metadata.smoke, metadata.verified, pairs, warmups, payloadJsonBytes,
+      db.fsync, db.synchronous_commit, metadata.retry.maxAttempts, metadata.retry.backoffMs],
+      [false, true, 50, 6, 1023, "on", "on", 2, 10]);
+    reference ??= metadata;
+    assert.deepEqual(metadata, reference, "Retry policy, SDK or environment changed");
+    function times(engine: "premier" | "dbos") {
+      return (results[engine].samples as RejectedTrial[]).map(t => {
+        assert.deepEqual([t.attempts, t.statuses, t.effects], [[1, 2], [503, 200], 1]);
+        assert.ok(typeof t.key === "string" && t.key && !retryKeys.has(t.key));
+        retryKeys.add(t.key);
+        assert.ok(t.requestGapMs > 0 && t.requestGapMs < t.elapsedMs);
+        if (engine === "premier") assert.ok(Number.isSafeInteger(t.wakeLatenessMs) && t.wakeLatenessMs! >= 0);
+        return t.elapsedMs;
+      });
+    }
+    report("dbos known rejection", results.premier, results.dbos, times("premier"), times("dbos"));
+    continue;
+  }
   if (environment.miniflare || environment.beforeSha256) {
     reference ??= environment;
     assert.deepEqual(reference, environment, "Workload, platform, compiler or engine changed");
@@ -106,7 +143,7 @@ for (const file of files) {
   assert.deepEqual(layout, rows[0]?.priorSteps === undefined
     ? [[undefined, 1, queued], [undefined, 3, queued]] : [[0, 1, false], [16, 1, false]]);
   reference ??= { environment, layout };
-  assert.deepEqual({ environment, layout }, reference, "Workload, SDK, compiler or database changed");
+  assert.deepEqual({ environment, layout }, reference, "Workload, Premier revision or source, SDK, compiler or database changed");
 
   for (const r of rows as Row[]) {
     const label = peer + " " + (r.priorSteps === undefined ? "" : r.priorSteps + " prior ") + r.count + " after";

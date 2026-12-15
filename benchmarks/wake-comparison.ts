@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// node benchmarks/wake-comparison.ts [--validation] [--smoke] > report.json
+// Diagnostic before/after pairs at one prior step. Replay has its own gates.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { runCompiler } from "../packages/cli/src/index.ts";
+import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
+import type { TransitionStore } from "../packages/runtime/src/transition.ts";
+import type { WorkflowHandle } from "../packages/testing/src/index.ts";
+
+const validation = process.argv.includes("--validation");
+const base = validation ? "a584438" : "ab5664f";
+const smoke = process.argv.includes("--smoke");
+const repo = resolve(import.meta.dirname, "..");
+const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 4e6 });
+const previous = (path: string) => git("cat-file", "blob", base + ":" + path);
+const sources = new Map(["testing/src/index", "runtime/src/index", "runtime/src/transition-driver",
+  "runtime/src/transition", "runtime/src/transition-record", "runtime/src/transition-validation",
+  "runtime/src/transition-sqlite-write", "runtime/src/dynamo-transitions", "cde/src/index"].map(name => {
+  const path = "packages/" + name + ".ts";
+  return [pathToFileURL(join(repo, path)).href, previous(path)];
+}));
+async function load() {
+  const testing = await import("../packages/testing/src/index.ts");
+  const runtime = await import("../packages/runtime/src/index.ts");
+  const storage = await import("../packages/runtime/src/node-sqlite.ts");
+  const worker = await import("../packages/runtime/src/transition-driver.ts");
+  return { ...testing, ...runtime, ...storage, ...worker };
+}
+const current = await load();
+const seen = new Set<string>();
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    const r = next(specifier, context);
+    return sources.has(r.url) ? { ...r, url: r.url + "?prior" } : r;
+  },
+  load(url, context, next) {
+    if (!url.endsWith("?prior")) return next(url, context);
+    const path = url.split("?")[0];
+    const source = sources.get(path);
+    assert.ok(source);
+    seen.add(path);
+    return { shortCircuit: true, format: "module-typescript", source };
+  },
+});
+const prior = await load().finally(() => hooks.deregister());
+assert.equal(seen.size, sources.size);
+assert.notEqual(prior.PremierCellRuntime, current.PremierCellRuntime);
+assert.notEqual(prior.createTransitionWorker, current.createTransitionWorker);
+
+// Pin the exact historical fixture and emitted bytes. Never time a replacement
+// compiler plan against the old data under the same label.
+async function fixture() {
+  const source = previous("benchmarks/run.ts").match(/const STEP_CHAIN_SOURCE = `([^`]+)`;/)?.[1];
+  assert.ok(source);
+  const scope = join(root, "node_modules", "@premierdev");
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(join(repo, "packages", "core"), join(scope, "core"), "junction");
+  const input = join(root, "step-chain.ts"), output = join(root, "step-chain.compiled.ts");
+  writeFileSync(input, source);
+  const result = runCompiler(["compile", input, "--json", "-o", output]);
+  assert.equal(result.exitCode, 0, result.stdout);
+  const stepChainSha256 = createHash("sha256").update(readFileSync(output)).digest("hex");
+  assert.equal(stepChainSha256, JSON.parse(previous("benchmarks/transition-grouped-1.json")).moduleSha256);
+  const chain: CompiledWorkflow = (await import(pathToFileURL(output).href)).StepChain;
+  assert.ok(Object.keys(chain.terminalSteps ?? {}).length);
+  return { chain, stepChainSha256 };
+}
+
+const clock = { now: () => 1000 }, id = "exec_1", input = { steps: 1 }, payload = { bonus: 42 };
+const check = { steps: 1, total: 42 };
+let serial = 0;
+async function run(build: typeof current, driver: string, cache: string, workflow: CompiledWorkflow) {
+  const { createTestRuntime, PremierCellRuntime, openNodeSqliteStorage, createSqliteTransitionStore, createTransitionWorker } = build;
+  const path = join(root, "cell-" + (++serial) + ".sqlite");
+  const file = cache === "reopen";
+  const rt = file ? undefined : await createTestRuntime();
+  let storage = file ? openNodeSqliteStorage(path) : rt!.storage;
+  try {
+    const boot = () => {
+      const engine = new PremierCellRuntime({ storage, clock });
+      engine.register(workflow);
+      engine.syncAlarm();
+      return engine;
+    };
+    let store: TransitionStore | undefined, handle: WorkflowHandle | undefined;
+    const worker = () => createTransitionWorker({ store: store!, workflows: [workflow], now: clock.now });
+    if (driver === "worker") {
+      store = createSqliteTransitionStore(storage);
+      assert.equal((await worker().start(id, workflow.name, input)).phase, "waiting");
+    } else if (file) {
+      const engine = boot();
+      engine.startExecution(id, workflow, input);
+      assert.equal((await engine.driveTurn(id))?.waitKind, "WaitEvent");
+    } else {
+      handle = await rt!.start(workflow, input, { executionId: id });
+      assert.equal(handle.status()?.waitKind, "WaitEvent");
+    }
+    if (cache === "cleared") storage.exec("SELECT 1");
+    if (file) storage.close();
+    const start = performance.now();
+    if (file) storage = openNodeSqliteStorage(path);
+    let result: unknown;
+    if (driver === "worker") {
+      if (file) store = createSqliteTransitionStore(storage);
+      result = (await worker().deliverEvent(id, "evt", "go", payload)).result;
+    } else if (file) {
+      result = (await boot().dispatchAndDrive(id, "go", payload)).state?.result;
+    } else {
+      await rt!.simulateEviction(handle);
+      await rt!.deliverEvent(handle!, "go", payload);
+    }
+    const elapsed = (performance.now() - start) * 1000;
+    assert.deepEqual(handle ? await handle.result() : result, check);
+    if (driver === "worker") {
+      assert.deepEqual((await worker().inspect(id)).result, check);
+      assert.ok(await store!.event(id, "evt"));
+      assert.equal(storage.get("SELECT COUNT(*) n FROM _premier_transition_steps WHERE result IS NOT NULL")!.n, 2);
+    } else {
+      assert.equal(storage.get("SELECT COUNT(*) n FROM _premier_steps WHERE status='COMPLETED' AND runs=1 AND attempts=1")!.n, 2);
+    }
+    return elapsed;
+  } finally {
+    if (rt) rt.close();
+    else storage.close();
+  }
+}
+
+function percentile(samples: number[], p: number) {
+  return +samples.toSorted((a, b) => a - b)[Math.ceil(p * samples.length) - 1].toFixed(2);
+}
+mkdirSync(join(repo, "target"), { recursive: true });
+const root = mkdtempSync(join(repo, "target", "paired-"));
+try {
+  const { chain, stepChainSha256 } = await fixture();
+  const ordinary = { ...chain, terminalSteps: undefined };
+  type Latency = { p50: number; p95: number };
+  const rows: { driver: string; cache: string; terminal: boolean; trials: number; warmups: number;
+    before: Latency; after: Latency; medianSavings: number }[] = [];
+  const report = { base, revision: git("rev-parse", "--short", "HEAD").trim(), date: new Date().toISOString(),
+    node: process.version, sqlite: process.versions.sqlite, stepChainSha256, units: "microseconds", smoke, rows };
+  for (const cache of ["reused", "cleared", "reopen"]) {
+    for (const driver of validation ? ["worker"] : ["full", "worker"]) {
+      for (const terminal of [true, false]) {
+        const trials = smoke ? 2 : cache === "reopen" ? 64 : 256;
+        const warmups = smoke ? 0 : trials / 8;
+        const samples: number[][] = [[], []];
+        for (let i = -warmups; i < trials; i++) {
+          for (const index of i % 2 ? [1, 0] : [0, 1]) {
+            const t = await run(index ? current : prior, driver, cache, terminal ? chain : ordinary);
+            if (i >= 0) samples[index].push(t);
+          }
+        }
+        const [before, after] = samples.map(a => ({ p50: percentile(a, .5), p95: percentile(a, .95) }));
+        const medianSavings = percentile(samples[0].map((v, i) => v - samples[1][i]), .5);
+        rows.push({ driver, cache, terminal, trials, warmups, before, after, medianSavings });
+      }
+    }
+  }
+  console.log(JSON.stringify(report, null, 2));
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

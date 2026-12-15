@@ -264,7 +264,7 @@ The earlier workload performs the effect immediately. These experiments use the 
 
 ### HTTP provider with a 20 ms delay
 
-The [same loopback HTTP service](./http-effect.ts) handled every SDK's POST, waited 20 ms and deduplicated by the caller's stable provider key. The benchmark checks the request count, distinct keys, completed step records and workflow result. Each request includes the real HTTP stack and timer scheduling on Windows. The requested delay is a minimum. A single process holds the deduplication records for each trial. This fixture cannot measure recovery from provider loss.
+The [same loopback HTTP service](./http-effect.ts) handled every SDK's POST, waited 20 ms and deduplicated by the caller's stable provider key. The benchmark checks the request count, distinct keys, completed step records and workflow result. Each request includes the real HTTP stack and timer scheduling on Windows. The provider requests a 20 ms timer. We did not independently time that delay on each call. A single process holds the deduplication records for each trial. This fixture cannot measure recovery from provider loss.
 
 | Peer and report | Calls | Premier preview | Peer |
 | --- | ---: | ---: | ---: |
@@ -274,6 +274,45 @@ The [same loopback HTTP service](./http-effect.ts) handled every SDK's POST, wai
 | Workflow | 3 | 101.57 / 104.16 | 175.09 / 203.09 |
 
 Premier returned first in all 400 measured pairs. Workflow used two queue slots and in-process delivery to the generated handler. Both engines still made real HTTP provider requests. The median advantage over DBOS fell to 1.10× for three calls. The zero-delay SDK comparison above gave 3.22× on the repeat. This is why the measurements include provider time.
+
+### Repeated HTTP approvals
+
+Two further rounds on zeppelin at `a584438` kept the same 20 ms provider. Each peer had its own process and disk-backed PostgreSQL 17.12 container per round, with the same image, fsync and synchronous commit enabled. Peer order reversed in the repeat. DBOS used its live receiver. Workflow used PostgreSQL World 5.6.3, two queue slots and in-process delivery to the compiled handler. The preview worker used its inline driver. All three used the same HTTP provider implementation. Each run alternated engines for 12 warmups and 100 measured pairs at each count.
+
+| Peer | Calls | Premier first | Peer first | Premier repeat | Peer repeat | Premier first to finish |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| DBOS 5.7.0 | 1 | 34.93 / 39.19 | 49.31 / 55.18 | 34.67 / 38.24 | 50.49 / 52.89 | 199/200 |
+| DBOS 5.7.0 | 3 | 99.09 / 104.50 | 110.07 / 113.87 | 99.19 / 104.74 | 109.63 / 114.72 | 199/200 |
+| Workflow 5.10.1 | 1 | 37.31 / 41.03 | 93.13 / 110.41 | 37.16 / 42.12 | 93.79 / 112.44 | 200/200 |
+| Workflow 5.10.1 | 3 | 101.19 / 105.07 | 175.42 / 203.32 | 101.64 / 104.58 | 174.83 / 203.71 | 200/200 |
+
+All four cases had lower p50 and p95 for Premier on both runs. The median lead against DBOS with three calls was 10.4–11.0 ms. Two individual DBOS requests finished first. The comparison covers approvals arriving at an active wait and one workflow at a time. A managed scheduler, external clients, concurrent work or a different provider delay can change the result.
+
+The [DBOS first](./pg-approval-http-effect-1.json), [DBOS repeat](./pg-approval-http-effect-2.json), [Workflow first](./vercel/pg-approval-direct-http-effect-1.json) and [Workflow repeat](./vercel/pg-approval-direct-http-effect-2.json) contain the raw pairs. The reports now record the Git revision and a digest of Premier's runtime, core and CDE TypeScript source trees. The paired verifier rejects a changed digest or revision and still accepts earlier pairs where both reports predate these fields.
+
+Run each of the first two commands twice from the checkout root. Save the respective `target/benchmarks/pg-approval-http-effect.json` and `target/benchmarks/vercel-approval-direct-http-effect.json` after each process. The last two commands check the recorded pairs.
+
+```sh
+node benchmarks/engines/approval.ts --http-effect
+node benchmarks/engines/vercel/approval.ts --in-process --http-effect
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-approval-http-effect-1.json benchmarks/engines/pg-approval-http-effect-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/vercel/pg-approval-direct-http-effect-1.json benchmarks/engines/vercel/pg-approval-direct-http-effect-2.json
+```
+
+### Retry after a known provider rejection
+
+The [rejection runner](./rejected.ts) sends one approval to a waiting workflow. The first POST returns HTTP 503 before the provider changes state. A second POST increments once. Both engines allow two attempts with 10 ms backoff. Each trial must produce the same key on both requests, attempts 1 and 2, one distinct effect, a durable step result, the original approval and the correct completed output. The [lost-response experiment](#lost-provider-response) covers the separate case where the first request already changed state.
+
+On zeppelin each process alternated SDK order for six warmups and 50 measured pairs. Both SDKs shared a pool on a fresh PostgreSQL 17.12 container with fsync and synchronous commit. The caller clock runs from approval to returned result. The preview worker records a deadline, and the harness waits until it is due before delivering that alarm directly. DBOS retries inside its active executor. Timer scheduling, database I/O and HTTP all contribute to the observed delay.
+
+| Engine | [First p50 / p95, ms](./pg-rejected-1.json) | [Repeat p50 / p95, ms](./pg-rejected-2.json) | Median gap between POSTs, ms |
+| --- | ---: | ---: | ---: |
+| Premier preview | 24.08 / 28.29 | 24.95 / 28.55 | 18.08 / 18.62 |
+| DBOS 5.7.0 | 44.22 / 47.83 | 43.85 / 48.82 | 21.94 / 22.51 |
+
+Premier returned first in all 100 pairs. Both engines produced exactly one effect in all trials. This workload forces one known rejection on every approval. It excludes worker restart, persistent provider deduplication, external scheduler delivery and mixed failure rates.
+
+Run `node benchmarks/engines/rejected.ts` twice and save each `target/benchmarks/pg-rejected.json` before repeating. Verify with `node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-1.json benchmarks/engines/pg-rejected-2.json`. The checker verifies the configured policy, keys, attempts, effect counts, nonnegative Premier wake lateness and the two raw latency series. The request gap includes HTTP and scheduling work, so the report cannot isolate the time that DBOS spent in its retry timer.
 
 ### Approvals before the receiver is ready
 
@@ -314,7 +353,7 @@ Run each command separately. Each writes a different file under `target/benchmar
 | --- | --- | --- |
 | Temporal | Use [regular Activities](https://docs.temporal.io/encyclopedia/retry-policies) and a persistent server. Measure Local Activities separately. | Match attempt limits. Separate worker restart from server restart and record task queue delay. |
 | Restate | Use a [persistent server](https://docs.restate.dev/server/deploy/docker), a workflow promise for approval and its native journal. | Keep its storage topology explicit. Verify duplicate resolution and attach to a completed workflow after restart. |
-| Provider rejections | Add 1% transient HTTP failures and compare retry policies with the same budgets. | Compare known failures separately from the [lost-response experiment](#lost-provider-response). |
+| Mixed provider failures | Inject transient HTTP failures on 1% of calls with the same retry budgets. | Compare with [forced rejections](#retry-after-a-known-provider-rejection) and [lost responses](#lost-provider-response). |
 | Sustained load | Schedule a fixed arrival rate independent of completions, with the same resource caps. | Compare with the [burst results](#concurrent-approvals). Include queued time, errors, CPU, database writes and unfinished work. |
 
 Do not combine different persistence guarantees or count a missing capability as a speed win. Use a separate observer with the same transport when measuring remote clients. Keep the original replay suite as a regression test alongside these runs.
