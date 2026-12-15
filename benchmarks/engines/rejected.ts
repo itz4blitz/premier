@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/engines/rejected.ts [--smoke] [--mixed]
+// node benchmarks/engines/rejected.ts [--smoke] [--mixed | --poll-ms=5 | --poll-ms=25]
 // Warm receivers, one known rejection. This does not model a lost response or crash.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -21,8 +21,12 @@ import { premierProvenance } from "./premier-provenance.ts";
 if (process.env.DBOS__CLOUD || process.env.DBOS__CONDUCTOR_KEY) throw Error("Run in a local DBOS environment");
 const smoke = process.argv.includes("--smoke");
 const mixed = process.argv.includes("--mixed");
-const pairs = mixed ? (smoke ? 4 : 1000) : (smoke ? 2 : 50);
-const warmups = smoke ? 0 : mixed ? 12 : 6;
+const pollArgs = process.argv.slice(2).filter(arg => arg.startsWith("--poll"));
+assert.ok(!pollArgs.length || (!mixed && pollArgs.length === 1 && /^--poll-ms=(5|25)$/.test(pollArgs[0])),
+  "Use one of --mixed, --poll-ms=5 or --poll-ms=25");
+const pollMs = pollArgs.length ? Number(pollArgs[0].split("=")[1]) : 0;
+const pairs = mixed ? (smoke ? 4 : 1000) : (smoke ? 2 : pollMs ? 100 : 50);
+const warmups = smoke ? 0 : mixed ? 12 : pollMs ? 10 : 6;
 // One fixed rejection per hundred approvals. Alternate parity to balance
 // which engine runs first. Retries do not consume the next pair's slot.
 const first503At = smoke ? [1, 2] : [28, 137, 262, 319, 488, 555, 606, 779, 864, 927];
@@ -82,7 +86,7 @@ async function increment(key: string, attempt: number | undefined, amount: numbe
 }
 
 // DBOS 5.7.0 sleeps for intervalSeconds * 1000 inside its live executor.
-// Premier persists a retry deadline. Its local host delivers that alarm directly.
+// Premier persists a retry deadline. The default mode delivers it directly.
 const approve = DBOS.registerWorkflow(async function approve() {
   const event = await DBOS.recv<typeof input>(topic, { timeoutSeconds: 60 });
   assert.ok(event);
@@ -112,7 +116,7 @@ function verify(key: string, receipt: unknown, elapsedMs: number) {
   const requestGapMs = retry ? trial.requests[1].receivedMs - trial.requests[0].receivedMs : undefined;
   return { elapsedMs, requestGapMs, key: trial.requests[0].key,
     attempts: trial.requests.map(r => r.attempt), statuses: trial.requests.map(r => r.status),
-    effects: trial.effects.size, ...(mixed && { receipt: [key, receipt], effect: trial.effects.get(key),
+    effects: trial.effects.size, ...((mixed || pollMs) && { receipt: [key, receipt], effect: trial.effects.get(key),
       retryKey: trial.requests[1]?.key }) };
 }
 type Sample = ReturnType<typeof verify>;
@@ -131,6 +135,41 @@ function stats(samples: Sample[]) {
   assert.equal(immediate.length, pairs - first503At.length);
   return { ...summary(samples), immediate: summary(immediate), retried: summary(retried),
     requests: samples.reduce((n, s) => n + s.attempts.length, 0), samples };
+}
+
+// Start on the next wall-clock tick after delivery. No execution ID, version,
+// deadline or prior worker is supplied to the scheduler. Skipped ticks stay
+// in the measured latency. Every scan constructs a worker on the shared pool.
+async function discover(store: Awaited<ReturnType<typeof createPostgresTransitionStore>>) {
+  const cutoffs: number[] = [];
+  let observedMs = 0;
+  const instrumented = {
+    ...store,
+    async duePage(nowMs: number, limit: number, cursor?: string) {
+      cutoffs.push(nowMs);
+      const page = await store.duePage!(nowMs, limit, cursor);
+      observedMs = Date.now();
+      return page;
+    },
+  };
+  const timeout = performance.now() + 5000;
+  while (performance.now() < timeout) {
+    const now = Date.now();
+    const tick = now + pollMs - now % pollMs;
+    let left = tick - now;
+    do { await delay(left); left = tick - Date.now(); } while (left > 0);
+    const scheduler = createTransitionWorker({ store: instrumented, workflows: [Approval] });
+    const { outcomes, next } = await scheduler.pollPage();
+    assert.equal(next, undefined);
+    if (!outcomes.length) continue;
+    assert.equal(outcomes.length, 1);
+    const [{ wake, outcome }] = outcomes;
+    if (outcome.status === "rejected") throw outcome.reason;
+    const poll = { id: wake.id, version: wake.token, attempts: cutoffs.length, deadlineMs: wake.atMs,
+      rejectedMs: trial.rejectedAt, cutoffs, observedMs };
+    return { done: outcome.value, poll };
+  }
+  throw Error("No retry found within five seconds");
 }
 
 const report = await withPostgres(async (url, image) => {
@@ -172,7 +211,13 @@ const report = await withPostgres(async (url, image) => {
       const start = performance.now();
       const pending = await worker.deliverEvent(id, id, topic, input);
       let done = pending, wakeLatenessMs: number | undefined;
-      if (trial.rejectFirst) {
+      let poll: Awaited<ReturnType<typeof discover>>["poll"] | undefined;
+      if (pollMs) {
+        const found = await discover(store);
+        done = found.done;
+        poll = found.poll;
+        wakeLatenessMs = poll.observedMs - poll.deadlineMs;
+      } else if (trial.rejectFirst) {
         const atMs = pending.alarmAtMs;
         assert.ok(pending.phase === "running" && atMs !== null && trial.rejectedAt > 0);
         assert.ok(atMs >= trial.rejectedAt + backoffMs);
@@ -186,6 +231,15 @@ const report = await withPostgres(async (url, image) => {
         wakeLatenessMs = wakeMs - atMs;
       }
       const elapsedMs = performance.now() - start;
+      if (poll) {
+        assert.equal(pending.phase, "running");
+        assert.equal(poll.id, id);
+        assert.equal(poll.version, pending.version);
+        assert.equal(poll.deadlineMs, pending.alarmAtMs);
+        assert.ok(poll.deadlineMs >= poll.rejectedMs + backoffMs);
+        assert.ok(poll.cutoffs.at(-1)! >= poll.deadlineMs && poll.observedMs >= poll.cutoffs.at(-1)!);
+        assert.ok(poll.cutoffs.slice(0, -1).every(c => c < poll.deadlineMs));
+      }
       assert.equal(done.phase, "completed");
       assert.equal(done.result, 42);
       assert.equal(done.alarmAtMs, null);
@@ -198,7 +252,7 @@ const report = await withPostgres(async (url, image) => {
       assert.equal(rows.length, 1);
       const receipt = decode(rows[0].result, "STORAGE_LOCAL");
       assert.equal(receipt, done.result);
-      return { ...verify(rows[0].step_key, receipt, elapsedMs), wakeLatenessMs };
+      return { ...verify(rows[0].step_key, receipt, elapsedMs), wakeLatenessMs, poll };
     }
 
     const engines = { dbos, premier };
@@ -222,7 +276,9 @@ const report = await withPostgres(async (url, image) => {
       workload: mixed
         ? "Warm approval to result. First POST fails before any effect on the listed zero-based pair indices. DBOS first on even pairs."
         : "Warm approval to result. One loopback POST returns 503 before any effect, the retry increments once. DBOS first on even pairs.",
-      retry: { maxAttempts, backoffMs, premier: "direct persisted alarm on deadline", dbos: "in-process retry timer" },
+      retry: { maxAttempts, backoffMs, ...(pollMs && { pollMs }),
+        premier: pollMs ? "fresh worker pollPage on fixed clock ticks" : "direct persisted alarm on deadline",
+        dbos: "in-process retry timer" },
       results: { dbos: stats(samples.dbos), premier: stats(samples.premier) } };
   } finally {
     await DBOS.shutdown();
@@ -230,8 +286,8 @@ const report = await withPostgres(async (url, image) => {
   }
 });
 mkdirSync("target/benchmarks", { recursive: true });
-const path = "target/benchmarks/pg-rejected" + (mixed ? "-mixed" : "") + (smoke ? "-smoke" : "") + ".json";
-writeFileSync(path, JSON.stringify(report, null, mixed ? undefined : 2) + "\n");
+const path = "target/benchmarks/pg-rejected" + (mixed ? "-mixed" : pollMs ? "-poll-" + pollMs : "") + (smoke ? "-smoke" : "") + ".json";
+writeFileSync(path, JSON.stringify(report, null, mixed || pollMs ? undefined : 2) + "\n");
 for (const [engine, result] of Object.entries(report.results)) {
   console.log(engine, "approval to result p50/p95 ms", result.p50Ms, result.p95Ms);
   if ("immediate" in result) console.log(engine, result.requests, "POSTs, immediate", result.immediate, "retried", result.retried);

@@ -17,11 +17,39 @@ assert.ok(files.length >= 2, "Supply at least two measurements of one workload a
 const dates = new Set<string>();
 const seen = new Set<string>();
 const retryKeys = new Set<string>(), retryRuns = new Set<string>();
+const polledIds = new Set<string>();
+type Poll = {
+  id: string; version: number; attempts: number; deadlineMs: number;
+  cutoffs: number[]; observedMs: number; rejectedMs: number;
+};
 type RejectedTrial = {
   elapsedMs: number; requestGapMs: number; key: string; attempts: number[];
   statuses: number[]; effects: number; wakeLatenessMs?: number;
-  receipt?: [string, number]; effect?: number; retryKey?: string;
+  receipt?: [string, number]; effect?: number; retryKey?: string; poll?: Poll;
 };
+
+function verifyPoll(t: RejectedTrial, backoffMs: number, pollMs: number) {
+  const p = t.poll;
+  assert.ok(p && typeof p.id === "string" && p.id.length && !polledIds.has(p.id));
+  polledIds.add(p.id);
+  assert.ok(Number.isSafeInteger(p.version) && p.version > 0);
+  assert.ok(Array.isArray(p.cutoffs) && p.cutoffs.length > 0);
+  assert.equal(p.attempts, p.cutoffs.length);
+  for (const ms of [p.rejectedMs, p.deadlineMs, p.observedMs, ...p.cutoffs]) {
+    assert.ok(Number.isSafeInteger(ms) && ms > 0);
+  }
+  assert.ok(p.deadlineMs - p.rejectedMs >= backoffMs);
+  for (const [i, cutoff] of p.cutoffs.entries()) {
+    // Selection can miss ticks but the runner always waits for a new one.
+    const previous = i ? p.cutoffs[i - 1] : p.rejectedMs;
+    assert.ok(cutoff >= previous - previous % pollMs + pollMs, "Repeated or premature polling tick");
+    assert.equal(cutoff >= p.deadlineMs, i === p.cutoffs.length - 1, "Only the last page can be due");
+  }
+  assert.ok(p.observedMs >= p.cutoffs.at(-1)!);
+  assert.equal(t.wakeLatenessMs, p.observedMs - p.deadlineMs);
+  assert.ok(p.observedMs - p.rejectedMs <= t.elapsedMs + 1, "Discovery must fall inside the timed approval");
+}
+
 let reference: unknown;
 const totals = new Map<string, { faster: number; tied: number; samples: number; wins: number }>();
 
@@ -113,14 +141,18 @@ for (const file of files) {
     // even when the same change appears in both reports.
     const mixed = "first503At" in metadata;
     const rejected = [28, 137, 262, 319, 488, 555, 606, 779, 864, 927];
-    if (mixed) {
-      assert.deepEqual(metadata.first503At, rejected);
-      assert.equal(metadata.retry.premier, "direct persisted alarm on deadline");
-      assert.equal(metadata.retry.dbos, "in-process retry timer");
-    }
+    const polled = "pollMs" in metadata.retry;
+    const { pollMs } = metadata.retry;
+    if (polled) assert.ok(!mixed && (pollMs === 5 || pollMs === 25));
+    if (mixed) assert.deepEqual(metadata.first503At, rejected);
+    assert.deepEqual(metadata.retry, {
+      maxAttempts: 2, backoffMs: 10, dbos: "in-process retry timer",
+      premier: polled ? "fresh worker pollPage on fixed clock ticks" : "direct persisted alarm on deadline",
+      ...(polled && { pollMs }),
+    });
     assert.deepEqual([metadata.smoke, metadata.verified, pairs, warmups, payloadJsonBytes,
-      db.fsync, db.synchronous_commit, metadata.retry.maxAttempts, metadata.retry.backoffMs],
-      [false, true, mixed ? 1000 : 50, mixed ? 12 : 6, 1023, "on", "on", 2, 10]);
+      db.fsync, db.synchronous_commit],
+      [false, true, mixed ? 1000 : polled ? 100 : 50, mixed ? 12 : polled ? 10 : 6, 1023, "on", "on"]);
     reference ??= metadata;
     assert.deepEqual(metadata, reference, "Retry policy, SDK or environment changed");
     function times(engine: "premier" | "dbos") {
@@ -131,7 +163,9 @@ for (const file of files) {
           retry ? [[1, 2], [503, 200], 1] : [[1], [200], 1]);
         assert.ok(typeof t.key === "string" && t.key && !retryKeys.has(t.key));
         retryKeys.add(t.key);
-        if (mixed) {
+        if (polled && engine === "premier") verifyPoll(t, metadata.retry.backoffMs, pollMs);
+        else assert.equal(t.poll, undefined);
+        if (mixed || polled) {
           assert.deepEqual(t.receipt, [t.key, 42]);
           assert.equal(t.effect, 42);
           assert.equal(t.retryKey, retry ? t.key : undefined);
@@ -149,14 +183,17 @@ for (const file of files) {
         const requests = samples.reduce((n, t) => n + t.statuses.length, 0);
         assert.equal(requests, 1010);
         assert.equal(results[engine].requests, requests);
+      }
+      if (mixed || polled) {
         const series = JSON.stringify(elapsed);
-        assert.ok(!seen.has(series), "Mixed latency series repeated");
+        assert.ok(!seen.has(series), "Retry latency series repeated");
         seen.add(series);
       }
       return elapsed;
     }
     const left = times("premier"), right = times("dbos");
-    report(mixed ? "dbos mixed" : "dbos known rejection", results.premier, results.dbos, left, right);
+    const label = polled ? "dbos known rejection, " + pollMs + " ms poll" : mixed ? "dbos mixed" : "dbos known rejection";
+    report(label, results.premier, results.dbos, left, right);
     if (mixed) {
       for (const group of ["immediate", "retried"]) {
         const select = (_: number, i: number) => rejected.includes(i) === (group === "retried");
