@@ -261,6 +261,144 @@ test("a committed sleep can schedule the next sleep without another notification
   } finally { await scheduler.stop(); }
 });
 
+test("a slow provider leaves capacity for a later page and its next sleep", async t => {
+  const release = Promise.withResolvers<string>();
+  const { Slow, Peer } = await load(`
+    export const Slow = premier.durable({ name: "slow" }, async ctx => {
+      await ctx.sleep("due", 0);
+      return await ctx.step("effect", () => provider());
+    });
+    export const Peer = premier.durable({ name: "peer" }, async ctx => {
+      await ctx.sleep("due", 0);
+      await ctx.sleep("again", 10);
+      return "done";
+    });
+  `, { provider: () => release.promise });
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const tick = clock(t);
+  const worker = createTransitionWorker({ store: createSqliteTransitionStore(rt.storage), workflows: [Slow, Peer] });
+  await worker.start("a", Slow.name, {});
+  await worker.start("b", Peer.name, {});
+  const errors: unknown[] = [], results: string[] = [];
+  const scheduler = startTransitionScheduler({
+    worker, pageSize: 1, concurrency: 2, intervalMs: 1000,
+    onError(error) { errors.push(error); },
+    onResult(wake, state) { results.push(wake.id + ":" + state.phase); },
+  });
+  try {
+    await tick(1);
+    await tick(1);
+    assert.equal((await worker.inspect("a")).phase, "running");
+    assert.deepEqual(results, ["b:sleeping"]);
+    const due = (await worker.inspect("b")).alarmAtMs!;
+    await tick(due - Date.now());
+    assert.equal((await worker.inspect("b")).result, "done");
+    assert.deepEqual(results, ["b:sleeping", "b:completed"]);
+    release.resolve("slow");
+    await scheduler.stop();
+    assert.equal((await worker.inspect("a")).result, "slow");
+    assert.deepEqual(errors, []);
+  } finally { release.resolve("slow"); await scheduler.stop(); }
+});
+
+test("concurrent scans skip active tokens on wrap, count observers and drain them at shutdown", async t => {
+  const tick = clock(t);
+  const provider = Promise.withResolvers<void>(), observer = Promise.withResolvers<void>();
+  const limits: number[] = [], calls: string[] = [], observed: string[] = [], errors: unknown[] = [];
+  const scheduler = startTransitionScheduler({
+    concurrency: 2, pageSize: 8, intervalMs: 1000,
+    worker: {
+      supportsPaging: true,
+      async pollPage() { throw Error("unexpected serial delivery"); },
+      async selectPage(limit = 16) {
+        limits.push(limit);
+        // A fresh scan can see a token already selected by the previous scan.
+        const id = ["a", "a", "b", "c"][limits.length - 1];
+        return { alarms: id ? [{ id, token: 1, atMs: 1000 }] : [], next: undefined };
+      },
+      async alarm({ id }) {
+        calls.push(id);
+        if (id === "a") await provider.promise;
+        return { phase: "completed" as const, version: 2, count: 1, alarmAtMs: null };
+      },
+    },
+    onError(error) { errors.push(error); },
+    async onResult({ id }) {
+      observed.push(id);
+      if (id === "b") await observer.promise;
+    },
+  });
+  try {
+    await tick(1);
+    for (let i = 0; i < 3; i++) {
+      scheduler.notify({ alarmAtMs: Date.now() });
+      await tick(1);
+    }
+    assert.deepEqual(limits, [2, 1, 1]);
+    assert.deepEqual(calls, ["a", "b"]);
+    assert.deepEqual(observed, ["b"]);
+    provider.resolve();
+    await tick(0);
+    await tick(1);
+    assert.deepEqual(calls, ["a", "b", "c"]);
+    assert.deepEqual(observed, ["b", "a", "c"]);
+    let closed = false;
+    const closing = scheduler.stop().then(() => { closed = true; });
+    await tick(2000);
+    assert.equal(closed, false);
+    observer.resolve();
+    await closing;
+    assert.deepEqual(limits, [2, 1, 1, 1]);
+    assert.deepEqual(errors, []);
+  } finally { provider.resolve(); observer.resolve(); await scheduler.stop(); }
+});
+
+test("a store exceeding the available slots cannot advance the cursor or start deliveries", async t => {
+  const tick = clock(t);
+  let reads = 0, calls = 0;
+  const errors: unknown[] = [];
+  const scheduler = startTransitionScheduler({
+    concurrency: 1, intervalMs: 20,
+    worker: {
+      supportsPaging: true,
+      async pollPage() { throw Error("unexpected serial delivery"); },
+      async selectPage(limit, after) {
+        assert.equal(limit, 1);
+        assert.equal(after, undefined);
+        reads++;
+        return { alarms: ["a", "b"].map(id => ({ id, atMs: 1000, token: 1 })),
+          next: { throughMs: Date.now(), cursor: "invalid" } };
+      },
+      async alarm() { calls++; throw Error("unexpected wake"); },
+    },
+    onError(error) { errors.push(error); },
+  });
+  try {
+    await tick(1);
+    await tick(19);
+    assert.equal(reads, 1);
+    await tick(1);
+    assert.equal(reads, 2);
+    assert.equal(calls, 0);
+    assert.equal(errors.length, 2);
+    for (const error of errors) assert.match(String(error), /page exceeds limit/);
+  } finally { await scheduler.stop(); }
+});
+
+test("concurrent delivery requires a bounded limit and a worker with independent wake delivery", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const worker = createTransitionWorker({ store: createSqliteTransitionStore(rt.storage), workflows: [] });
+  for (const concurrency of [0, -1, 1.5, NaN, Infinity, 1025]) {
+    assert.throws(() => startTransitionScheduler({ worker, concurrency, onError: assert.fail }), RangeError);
+  }
+  const { supportsPaging, pollPage } = worker;
+  assert.throws(() => startTransitionScheduler({
+    worker: { supportsPaging, pollPage }, concurrency: 2, onError: assert.fail,
+  }), TypeError);
+});
+
 test("a host recovers missing notifications and coalesces many hints at one deadline", async t => {
   const tick = clock(t);
   const scans: number[] = [];

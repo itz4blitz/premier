@@ -60,6 +60,10 @@ export async function shutdown() {
 }
 ```
 
+For small events on a write-constrained disk, try `openNodeSqliteStorage(filename, { newFilePageSize: 2048 })`. The same option works with `startNodeHost`. It sets the page size only at creation, accepts powers of two from 512 to 65536 bytes and leaves existing databases alone. Omit it to keep SQLite's default. Premier still uses an exclusive connection, a write-ahead log (WAL) and full synchronization.
+
+Smaller pages cut WAL bytes on [local worker reopens](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#sqlite-page-size). Large records needed more pages and p95 latency sometimes rose. Test with your own payloads before choosing a size.
+
 Call `alarms.refresh()` after each external operation that can change the deadline, including event delivery and cancellation. The database persists the deadline. The process delivers it when running and picks up overdue work on restart. Run under a supervisor. Back up the database and retained plans together, test restores, and route a cell to exactly one owner. This adapter supplies no replication or automatic failover.
 
 The Node adapter uses SQLite write-ahead logging with full synchronization. Keep the database and its `-wal` file together after an interruption. For a file backup, drain the process and close the connection cleanly first. Copying just the main file while the cell is live can lose committed work.
@@ -141,7 +145,11 @@ A custom store must implement `duePage` to start the scheduler. That lets it sca
 
 The scheduler checks storage on startup and after each recovery interval, even if another instance handled the request or the process lost a notification. The recovery interval defaults to one second. The scheduler keeps up to 1,024 distinct deadlines in memory, coalesces equal deadlines and relies on recovery scans for overflow. Timer delays and delayed index visibility can make delivery late. Use the system wall clock for the worker.
 
-One page runs at a time. Calls within a page can run concurrently. Slow providers and observers can delay the next page. Keep observers brief and call `stop()` outside them, since shutdown waits for both delivery and observers. For short-lived functions, keep the external scheduler and [persist the page cursor](#retry-a-provider-call) between invocations.
+By default, the scheduler waits for every wake on a page and reports results in page order. A slow call can hold up a completed peer or the next page.
+
+For independent executions, pass `concurrency: 8` to `startTransitionScheduler` to allow up to eight deliveries across pages. The limit includes observers. The scheduler reads at most `pageSize` rows or the number of free slots, whichever is smaller. It reports each result as soon as that wake finishes. Observers can overlap and run out of order. Choose a limit from 1 to 1024 that fits your database pool and provider quotas.
+
+One scheduler skips a wake already in flight for the same execution and version. A newer recovery token can still cause another attempt if a call outlives its recovery deadline. Use the provider idempotency key. Keep observers brief and call `stop()` outside them, since shutdown waits for both delivery and observers. For short-lived functions, keep the external scheduler and [persist the page cursor](#retry-a-provider-call) between invocations.
 
 ### Group concurrent PostgreSQL deliveries
 

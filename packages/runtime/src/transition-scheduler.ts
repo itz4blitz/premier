@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import type { createTransitionWorker, TransitionAlarm, TransitionSnapshot } from "./transition-driver.ts";
 
-type Worker = Pick<ReturnType<typeof createTransitionWorker>, "pollPage" | "supportsPaging">;
+type TransitionWorker = ReturnType<typeof createTransitionWorker>;
+type Worker = Pick<TransitionWorker, "pollPage" | "supportsPaging"> &
+  Partial<Pick<TransitionWorker, "selectPage" | "alarm">>;
 type Cursor = Parameters<Worker["pollPage"]>[1];
 
 /**
@@ -16,13 +18,21 @@ export function startTransitionScheduler(options: {
   /** Delay between recovery sweeps, in milliseconds. Defaults to one second. */
   intervalMs?: number;
   pageSize?: number;
+  /** Run up to this many independent deliveries, including observers, across
+   * pages. Omit to wait for each page and report results in page order. */
+  concurrency?: number;
   onError(error: unknown, wake?: TransitionAlarm): void;
   onResult?(wake: TransitionAlarm, state: TransitionSnapshot): void;
 }) {
-  const { worker, intervalMs = 1000, pageSize = 16 } = options;
+  const { worker, intervalMs = 1000, pageSize = 16, concurrency } = options;
   if (!worker.supportsPaging) throw new TypeError("The scheduler requires a store with duePage()");
   if (!Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > 0x7fff_ffff) throw new RangeError("Invalid recovery interval");
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 1024) throw new RangeError("Invalid alarm page size");
+
+  if (concurrency !== undefined) {
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 1024) throw new RangeError("Invalid concurrency");
+    if (!worker.selectPage || !worker.alarm) throw new TypeError("Concurrent scheduling requires selectPage() and alarm()");
+  }
 
   // One timer, no retained IDs or workflow results. Bound local memory even
   // when callers submit many years of deadlines. Overflow uses recovery scans.
@@ -35,6 +45,7 @@ export function startTransitionScheduler(options: {
   let armedAt = Infinity;
   let running: Promise<void> | undefined;
   let stopped = false;
+  const active = new Map<string, Promise<void>>();
 
   function notify({ alarmAtMs }: Pick<TransitionSnapshot, "alarmAtMs">) {
     if (stopped || alarmAtMs === null) return;
@@ -50,6 +61,26 @@ export function startTransitionScheduler(options: {
     try { await options.onError(error, wake); } catch { /* Reporting cannot disable recovery. */ }
   }
 
+  async function observe(wake: TransitionAlarm, state: TransitionSnapshot) {
+    notify(state);
+    try { await options.onResult?.(wake, state); }
+    catch (error) { await report(error, wake); }
+  }
+
+  function launch(wake: TransitionAlarm) {
+    // An unfinished read can overlap a new sweep. Reserve its exact version
+    // before calling host code, while allowing a newer recovery token.
+    const key = wake.token + ":" + wake.id;
+    if (active.has(key)) return;
+    active.set(key, Promise.resolve().then(() => worker.alarm!(wake))
+      .then(state => observe(wake, state))
+      .catch(error => report(error, wake))
+      .finally(() => {
+        active.delete(key);
+        arm();
+      }));
+  }
+
   async function scan() {
     if (stopped) return;
     // A cursor freezes its cutoff. Deadlines arriving during any page must
@@ -62,14 +93,26 @@ export function startTransitionScheduler(options: {
         else earliest = Math.min(earliest, at);
       }
     }
-    const { outcomes, next } = await worker.pollPage(pageSize, cursor);
-    cursor = next;
-    for (const { wake, outcome } of outcomes) {
-      if (outcome.status === "rejected") await report(outcome.reason, wake);
-      else {
-        notify(outcome.value);
-        try { await options.onResult?.(wake, outcome.value); }
-        catch (error) { await report(error, wake); }
+    if (concurrency) {
+      // Fill free slots without one timer hop per page. Charge the starting
+      // budget even for stale tokens so an immediate provider or a busy
+      // index cannot keep this scan on the microtask queue indefinitely.
+      let remaining = concurrency - active.size;
+      do {
+        const limit = Math.min(pageSize, remaining);
+        const page = await worker.selectPage!(limit, cursor);
+        if (stopped) return;
+        if (page.alarms.length > limit) throw new RangeError("Alarm page exceeds limit");
+        cursor = page.next;
+        for (const wake of page.alarms) launch(wake);
+        remaining -= Math.max(1, page.alarms.length);
+      } while (cursor && remaining);
+    } else {
+      const { outcomes, next } = await worker.pollPage(pageSize, cursor);
+      cursor = next;
+      for (const { wake, outcome } of outcomes) {
+        if (outcome.status === "rejected") await report(outcome.reason, wake);
+        else await observe(wake, outcome.value);
       }
     }
     retryAt = 0;
@@ -77,7 +120,7 @@ export function startTransitionScheduler(options: {
   }
 
   function arm() {
-    if (stopped || running) return;
+    if (stopped || running || active.size === concurrency) return;
     const at = Math.max(retryAt, Math.min(nextScan, earliest));
     if (timer !== undefined && armedAt <= at) return;
     clearTimeout(timer);
@@ -107,6 +150,7 @@ export function startTransitionScheduler(options: {
       clearTimeout(timer);
       deadlines.clear();
       await running;
+      await Promise.all(active.values());
     },
   };
 }

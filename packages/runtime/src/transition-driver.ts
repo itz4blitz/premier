@@ -414,6 +414,9 @@ export function createTransitionWorker(options: WorkerOptions & {
     alarm,
     /** Legacy stores can still poll one page, but cannot continue past blocked rows. */
     supportsPaging: typeof store.duePage === "function",
+    /** Read an alarm page without starting delivery. Pass each selected wake
+     * to alarm() for the usual deadline, ownership and version checks. */
+    selectPage: select,
     async pollPage(limit = 16, after?: Sweep) {
       const { alarms, next } = await select(limit, after);
       return { outcomes: await deliver(alarms), next };
