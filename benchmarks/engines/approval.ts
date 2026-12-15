@@ -11,6 +11,7 @@ import { decode } from "../../packages/cde/src/index.ts";
 import { resolveCompilerBinary } from "../../packages/cli/src/index.ts";
 import { createPostgresTransitionStore, createTransitionWorker } from "../../packages/runtime/src/transition-driver.ts";
 import { withPostgres } from "./local-pg.ts";
+import { observeWait } from "./dbos-wait.ts";
 import { serveEffects } from "./http-effect.ts";
 import { checkPriorSteps, historyApprovalSource, historyCases } from "./history.ts";
 
@@ -70,34 +71,6 @@ const { Approval } = await load(withHistory ? historyApprovalSource : `
   });
 `, { provider });
 
-// The open-source SDK keeps a warm receiver in PENDING. A returned handle
-// alone is insufficient evidence of parking. Observe the empty queue check
-// in DBOS 5.7.0 after listener registration, outside the measured interval.
-// Fail if the SDK changes this query instead of timing a premature signal.
-function observeWait(pool: pg.Pool) {
-  let pending: (PromiseWithResolvers<void> & { id: string }) | undefined;
-  const query = pool.query;
-  pool.query = function (...args: unknown[]) {
-    const promise = Reflect.apply(query, pool, args);
-    const p = pending;
-    if (p && typeof args[0] === "string" && args[0].startsWith("SELECT topic FROM") &&
-        args[0].includes(".notifications") && Array.isArray(args[1]) && args[1].includes(p.id) &&
-        (!queued || args[1][0] === "release")) {
-      promise.then((result: pg.QueryResult) => {
-        if (result.rows.length === 0) setImmediate(p.resolve);
-      }, p.reject);
-    }
-    return promise;
-  };
-  return async <T>(id: string, start: () => Promise<T>) => {
-    const latch = Promise.withResolvers<void>();
-    pending = { id, ...latch };
-    const timeout = setTimeout(() => latch.reject(Error("Missing DBOS receiver readiness observation")), 10000);
-    try { return (await Promise.all([start(), latch.promise]))[0]; }
-    finally { pending = undefined; clearTimeout(timeout); }
-  };
-}
-
 function stats(samplesMs: number[]) {
   const sorted = samplesMs.toSorted((a, b) => a - b);
   const at = (q: number) => sorted[Math.ceil(sorted.length * q) - 1];
@@ -110,7 +83,7 @@ if (process.env.DBOS__CLOUD || process.env.DBOS__CONDUCTOR_KEY) throw Error("Run
 const report = await withPostgres(async (url, image) => {
   const pool = new pg.Pool({ connectionString: url, max: 10 });
   const queuePool = queued ? new pg.Pool({ connectionString: url, max: 1, options: "-c search_path=premier_inbox" }) : undefined;
-  const ready = observeWait(pool);
+  const ready = observeWait(pool, queued);
   DBOS.setConfig({ name: "premier-comparison", systemDatabaseUrl: url, systemDatabasePool: pool,
     logLevel: "error", enableOTLP: false });
   try {

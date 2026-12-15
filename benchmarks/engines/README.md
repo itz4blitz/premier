@@ -2,6 +2,15 @@
 
 Use the same **application** in each engine and keep its SDK, compiler, durable storage and scheduler. The local [replay control](../run.ts) isolates the cost of re-reading history. It cannot establish performance against another product.
 
+| Question | Evidence | What changes |
+| --- | --- | --- |
+| Does a new build improve resume latency? | [Paired revision measurements](../portable-worker.md) | Change only the Premier build and alternate their order. |
+| Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
+| How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
+| What happens if a worker disappears? | [Process restart](#process-restart) | Kill the parked executor. Keep the database. Verify the replacement finishes without rerunning earlier calls. |
+
+All real SDK comparisons here use Premier's **preview transition worker**. The full cell runtime has its own replay scores. A result applies to the tested workload, durability settings and host. Report those together.
+
 ## PostgreSQL approval
 
 [The runner](./approval.ts) uses Premier's preview transition worker and the open-source DBOS TypeScript SDK. Both share one Node process, one pg pool, one fresh local PostgreSQL 17 container with disk-backed storage and one application callback. Each process runs one workflow at a time. The container listens on a random loopback port and is removed with its anonymous volume on exit. The harness ignores external database URLs.
@@ -60,6 +69,55 @@ Run each command in a fresh process after the setup steps for [DBOS](#reproduce)
 ```sh
 node benchmarks/engines/approval.ts --history
 node benchmarks/engines/vercel/approval.ts --history --in-process
+```
+
+### Verifying paired results
+
+The [pair checker](./check-pairs.ts) recomputes nearest-rank p50 and p95 from every raw series used for the comparison. It checks independent report dates, matching SDK and compiler metadata, database settings, sample counts and timing order. Each index is one pair. Ties stay separate. A valid report can include losses.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-approval-history-1.json benchmarks/engines/pg-approval-history-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/vercel/pg-approval-direct-history-1.json benchmarks/engines/vercel/pg-approval-direct-history-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-approval-reserved-1.json benchmarks/engines/pg-approval-reserved-2.json
+```
+
+## Process restart
+
+The [restart runner](./restart.ts) gives each engine a dedicated Node process, waits for the first execution to park and kills that child without calling shutdown. It waits for process exit before launching the replacement. One PostgreSQL container remains up throughout the run. The [child](./restart-child.ts) uses the same workflow ID on a fresh pool. DBOS uses its [normal restart recovery](https://docs.dbos.dev/typescript/tutorials/workflow-tutorial) and the same executor ID. Premier opens the store and inspects the persisted wait. We send the approval only after the replacement has reached that wait.
+
+- **Ready** measures process creation through the parent's receipt of the ready message. It includes Node startup, module loading, connecting, SDK initialization and restoring the receiver.
+- **Approval** runs inside that replacement, from submission through the result. DBOS uses a [retrieved handle](https://docs.dbos.dev/typescript/reference/methods#dbosretrieveworkflow) with a 1 ms polling interval. Premier returns inline.
+- **Total** measures process creation through the parent receiving the result, including interprocess communication. The original execution, termination and verification are outside the interval. Compute percentiles on totals directly.
+
+The parent supplies previous provider keys for verification **only after** receiving the timed result. The replacement checks that no prior effect ran again and that all original keys, outputs, the approval and the completed result are present. This failure point tests a parked execution. A process dying after a provider accepts a request but before its receipt commits requires a separate experiment with durable provider deduplication.
+
+### Restart results on zeppelin
+
+Each run used two warmup pairs and 20 measured pairs at each depth. We alternated SDK order. All four runs used PostgreSQL 17.12 with fsync and synchronous commit, Node 24.22.2, DBOS 5.7.0, the same Premier bundle as the warm history runs and the same compiled module across restarts. We measured DBOS first with a named queue configured for a 10 ms [minimum polling interval](https://docs.dbos.dev/typescript/reference/queues), then with the SDK's default recovery queue. This changes the queue used to start and recover the workflow. Each configuration has its own paired Premier samples. The DBOS result handle uses 1 ms polling in both.
+
+Each entry shows **p50 / p95 in milliseconds**. With 20 observations p95 is the second slowest, so treat it as descriptive. The reports include individual intervals.
+
+| Run | Prior steps | Premier ready | DBOS ready | Premier approval | DBOS approval | Premier total | DBOS total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Default queue, first](./pg-restart-1.json) | 0 | 185.1 / 214.2 | 1379.2 / 1410.6 | 10.5 / 12.5 | 31.0 / 34.0 | 196.6 / 227.1 | 1410.3 / 1441.9 |
+| [Default queue, first](./pg-restart-1.json) | 16 | 195.3 / 216.9 | 1424.0 / 1478.1 | 10.6 / 11.5 | 28.2 / 33.1 | 207.0 / 229.3 | 1452.0 / 1505.2 |
+| [Default queue, repeat](./pg-restart-2.json) | 0 | 197.0 / 220.4 | 1383.5 / 1433.2 | 10.3 / 11.6 | 28.8 / 33.2 | 208.4 / 232.1 | 1415.5 / 1461.4 |
+| [Default queue, repeat](./pg-restart-2.json) | 16 | 193.1 / 210.3 | 1420.3 / 1448.6 | 10.6 / 12.1 | 27.9 / 40.7 | 204.9 / 223.3 | 1453.5 / 1481.8 |
+| [10 ms queue, first](./pg-restart-fast-1.json) | 0 | 187.2 / 224.1 | 396.9 / 437.0 | 10.2 / 12.0 | 40.8 / 57.6 | 198.7 / 236.6 | 438.4 / 486.9 |
+| [10 ms queue, first](./pg-restart-fast-1.json) | 16 | 184.7 / 199.9 | 416.4 / 462.8 | 10.4 / 11.2 | 31.4 / 50.8 | 196.4 / 211.8 | 457.5 / 497.2 |
+| [10 ms queue, repeat](./pg-restart-fast-2.json) | 0 | 201.5 / 219.3 | 392.8 / 427.1 | 10.9 / 13.0 | 40.3 / 45.7 | 213.2 / 231.8 | 425.4 / 463.7 |
+| [10 ms queue, repeat](./pg-restart-fast-2.json) | 16 | 205.5 / 218.8 | 446.7 / 485.8 | 11.4 / 13.0 | 30.2 / 44.7 | 217.0 / 231.4 | 488.3 / 519.6 |
+
+With 16 prior steps and the 10 ms queue, median restart through result took 196 and 217 ms for Premier and 457 and 488 ms for DBOS. Both SDKs completed without repeating an earlier provider call. The change in DBOS elapsed time between configurations came primarily before the replacement reported ready. These numbers include loading TypeScript sources for Premier and the installed Node package for DBOS. They measure these two local deployment paths. They cannot isolate the cost of replay or forecast a managed platform's restart time.
+
+Save each report from `target/benchmarks` before repeating. The checker verifies the samples and metadata separately for the two configurations.
+
+```sh
+node benchmarks/engines/restart.ts --smoke
+node benchmarks/engines/restart.ts --fast-queue
+node benchmarks/engines/restart.ts
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-fast-1.json benchmarks/engines/pg-restart-fast-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-1.json benchmarks/engines/pg-restart-2.json
 ```
 
 ## Provider time and queueing
