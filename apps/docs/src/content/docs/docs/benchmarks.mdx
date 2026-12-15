@@ -30,7 +30,9 @@ For example, on local PostgreSQL 17.12, a waiting workflow received an approval 
 | Premier preview worker | 5.39 / 6.74 ms | 5.44 / 6.78 ms |
 | DBOS 5.7.0 | 19.60 / 21.72 ms | 19.80 / 23.06 ms |
 
-Each round contains 990 immediate successes and ten retries per engine. The overall p95 largely reflects successful first attempts. Premier received a direct alarm at the persisted deadline. DBOS used an in-process timer. See [retry measurements](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#one-percent-of-approvals-need-a-retry) for the slower subset. Managed service performance remains unmeasured here.
+Each round contains 990 immediate successes and ten retries per engine. The overall p95 largely reflects successful first attempts. Premier received a direct alarm at the persisted deadline. DBOS used an in-process timer. See [retry measurements](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#one-percent-of-approvals-need-a-retry) for the slower subset.
+
+A [separate experiment](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#discovering-a-retry-through-postgresql) required a retry on every approval. A fresh Premier worker had to find the alarm in PostgreSQL without knowing its deadline. Premier finished sooner in all 200 pairs with a 5 ms polling interval and in 159 of 200 with a 25 ms interval. Both engines used a warm database pool on the same machine. Managed service performance remains unmeasured here.
 
 ## Historical release measurements
 

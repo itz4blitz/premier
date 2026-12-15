@@ -41,7 +41,7 @@ function verifyPoll(t: RejectedTrial, backoffMs: number, pollMs: number) {
   assert.ok(p.deadlineMs - p.rejectedMs >= backoffMs);
   for (const [i, cutoff] of p.cutoffs.entries()) {
     // Selection can miss ticks but the runner always waits for a new one.
-    const previous = i ? p.cutoffs[i - 1] : p.rejectedMs;
+    const previous: number = i ? p.cutoffs[i - 1] : p.rejectedMs;
     assert.ok(cutoff >= previous - previous % pollMs + pollMs, "Repeated or premature polling tick");
     assert.equal(cutoff >= p.deadlineMs, i === p.cutoffs.length - 1, "Only the last page can be due");
   }
@@ -194,6 +194,13 @@ for (const file of files) {
     const left = times("premier"), right = times("dbos");
     const label = polled ? "dbos known rejection, " + pollMs + " ms poll" : mixed ? "dbos mixed" : "dbos known rejection";
     report(label, results.premier, results.dbos, left, right);
+    if (polled) {
+      const samples = results.premier.samples as RejectedTrial[];
+      const lag = samples.map(t => t.wakeLatenessMs!).sort((a, b) => a - b);
+      const scans = samples.reduce((n, t) => n + t.poll!.attempts, 0);
+      console.log(file, "discovery lag p50/p95 ms", lag[Math.ceil(.5 * pairs) - 1], lag[Math.ceil(.95 * pairs) - 1],
+        "scans", scans, "faster", left.filter((ms, i) => ms < right[i]).length + "/" + pairs);
+    }
     if (mixed) {
       for (const group of ["immediate", "retried"]) {
         const select = (_: number, i: number) => rejected.includes(i) === (group === "retried");

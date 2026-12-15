@@ -7,6 +7,7 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | Does a new build improve resume latency? | [Paired revision measurements](../portable-worker.md) | Change only the Premier build and alternate their order. |
 | Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
 | How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
+| How much delay does a retry scheduler add? | [PostgreSQL alarm discovery](#discovering-a-retry-through-postgresql) | Compare two scan intervals with no deadline hint, under a fixed first-attempt rejection. |
 | What happens when approvals arrive together? | [Concurrent approvals](#concurrent-approvals) | Include connection pool queueing and time through the last result. |
 | How quickly does the backlog drain? | [Fixed arrival rate](#approvals-at-a-fixed-arrival-rate) | Start timing at the scheduled arrival and keep launching even while requests are queued. |
 | What if a provider commits and the caller dies? | [Lost response](#lost-provider-response) | Verify stable keys, repeated requests, persisted receipts and distinct effects. |
@@ -414,6 +415,30 @@ On zeppelin, two separate processes each measured 1,000 pairs after 12 warmups o
 Premier returned first in all 2,000 pairs. Each engine sent 1,010 requests per round and produced one effect per approval. The harness verified each receipt, result and key outside the timer. The overall p95 hides the retry cost. The retry subset has just ten observations per round, so its p95 is the maximum. This comparison excludes worker crashes, external queue delay and provider-side durable deduplication.
 
 Run `node benchmarks/engines/rejected.ts --mixed` in two separate processes, saving `target/benchmarks/pg-rejected-mixed.json` after each. Check both with `node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-mixed-1.json benchmarks/engines/pg-rejected-mixed-2.json`.
+
+### Discovering a retry through PostgreSQL
+
+On zeppelin at `d027aa9`, the first loopback HTTP request in **every** approval returned 503 before any effect. Both engines allowed two attempts with a 10 ms backoff. DBOS 5.7.0 kept its normal in-process retry timer. Premier's preview worker persisted the retry. A fresh worker called `pollPage()` on each scan with no execution ID, version or deadline. A completed scan had to find the same ID, version and deadline recorded at rejection. We checked the stable provider key, one effect, the step receipt, event and final result after timing.
+
+Each row below is one process with a fresh PostgreSQL 17.12 database, ten warmup pairs and 100 measured pairs. Both engines shared the warm pool, with fsync and synchronous commit on. We alternated which engine went first and used the same 1,023-byte approval as the direct-delivery comparison. The execution order was 5, 25, 25, 5 ms. Each case starts when sending the approval to an already waiting workflow and ends at its completed result.
+
+| Target interval and round | Premier p50 / p95, ms | DBOS p50 / p95, ms | Premier faster | Discovery lag p50 / p95, ms | Scans |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [5 ms, first](./pg-rejected-poll-5-1.json) | 25.56 / 28.29 | 34.88 / 46.78 | 100/100 | 6 / 10 | 110 |
+| [5 ms, repeat](./pg-rejected-poll-5-2.json) | 25.92 / 28.46 | 43.17 / 48.54 | 100/100 | 6 / 10 | 106 |
+| [25 ms, first](./pg-rejected-poll-25-1.json) | 28.81 / 44.19 | 43.10 / 47.48 | 77/100 | 10 / 25 | 101 |
+| [25 ms, repeat](./pg-rejected-poll-25-2.json) | 33.30 / 43.80 | 44.02 / 47.95 | 82/100 | 15 / 25 | 100 |
+
+Premier led at p50 and p95 in all four runs. **DBOS finished sooner in 41 of the 200 pairs at 25 ms.** DBOS medians also varied across runs, so the difference between rows cannot be attributed entirely to polling frequency.
+
+Discovery lag runs from the persisted deadline through the PostgreSQL query returning the alarm. Each scan waits for the next multiple of the interval on the wall clock after delivery or the previous scan. Node can miss ticks. Times retain those delays. Only one approval was active at a time. The scheduler stopped scanning between approvals. This measures discovery on a warm database in one process, excluding process boot, external timer services and the cost of continuous idle polling.
+
+Run `node benchmarks/engines/rejected.ts --poll-ms=5` or `--poll-ms=25` and save each report from `target/benchmarks` before repeating. Check the intervals separately.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-poll-5-1.json benchmarks/engines/pg-rejected-poll-5-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-poll-25-1.json benchmarks/engines/pg-rejected-poll-25-2.json
+```
 
 ### Approvals before the receiver is ready
 
