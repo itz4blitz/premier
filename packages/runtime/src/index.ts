@@ -342,11 +342,35 @@ interface StoredSnapshot extends ExecutionSnapshot {
   result: ArrayLike<number> | undefined;
 }
 
-function frameReads(executionId: string) {
-  return { executionId, closed: false, releases: [] as Array<() => void>, pending: new Set<Promise<unknown>>() };
+interface FrameReads {
+  owner: symbol;
+  parent?: FrameReads;
+  executionId: string;
+  closed: boolean;
+  releases: Array<() => void>;
+  pending: Set<Promise<unknown>>;
 }
 
-function releaseReads(reads: ReturnType<typeof frameReads>) {
+// Node copies the current async context on scope changes. A separate ALS key
+// per cell can keep growing that context across evictions. Retain the parent
+// chain so a nested call into another cell cannot shadow this cell's leases.
+const frameReadsALS = new AsyncLocalStorage<FrameReads>();
+function frameReads(executionId: string, owner: symbol): FrameReads {
+  const parent = frameReadsALS.getStore();
+  // Detached continuations may start fresh turns after every ancestor closed.
+  // Keep an intervening closed scope if it still shadows a live ancestor.
+  let active = parent;
+  while (active?.closed) active = active.parent;
+  return { executionId, owner, parent: active && parent, closed: false, releases: [], pending: new Set() };
+}
+
+function currentReads(owner: symbol) {
+  let scope = frameReadsALS.getStore();
+  while (scope && scope.owner !== owner) scope = scope.parent;
+  return scope;
+}
+
+function releaseReads(reads: FrameReads) {
   // A detached race loser completing later observes the closed scope and releases its own read.
   reads.closed = true;
   for (let i = 0; i < reads.releases.length; i++) reads.releases[i]();
@@ -367,6 +391,13 @@ interface StepBarrierState {
 const turnTokenALS = new AsyncLocalStorage<TurnToken>();
 const stepBarrierALS = new AsyncLocalStorage<StepBarrierState>();
 const COMPILED_REGISTRY = new WeakSet<CompiledWorkflow>();
+
+function stepMutation(label: string) {
+  return Object.assign(
+    new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
+    { code: "PREMIER_E221" },
+  );
+}
 
 /** `maxBytes` above the storage default only where the result is spilled (`#enc`). */
 const encodeSafe = (v: unknown, maxBytes?: number): Uint8Array => {
@@ -1255,6 +1286,14 @@ export interface AlarmService {
   pump(): Promise<number>;
 }
 
+interface StepShadow {
+  orig: Record<string, unknown>;
+  snap: Record<string, unknown>;
+  beforeBytes: Uint8Array;
+  depth: number;
+  detached: boolean;
+}
+
 // Only a full drive needs the per-turn journals, compensation and spill tracking.
 class TurnState {
   /** Spilled keys written, per execution, that the next garbage collection decides on. */
@@ -1269,10 +1308,7 @@ class TurnState {
   readonly deleteQueue: string[] = [];
   readonly deletingKeys = new Set<string>();
   readonly activeTurnIds = new Map<string, symbol>();
-  readonly stepShadows = new WeakMap<
-    CompiledFrame,
-    { orig: Record<string, unknown>; snap: Record<string, unknown>; beforeBytes: Uint8Array; depth: number; detached: boolean }
-  >();
+  readonly stepShadows = new WeakMap<CompiledFrame, StepShadow>();
   /** The running turn's abort controller per execution: a cancellation aborts the step or model call in flight. */
   readonly turnAborts = new Map<string, AbortController>();
   /** Cached per-turn metadata (workflow name, traceparent, active generation) so `#emit` and `ctx.step` avoid per-event SQL queries. */
@@ -1348,11 +1384,6 @@ export class PremierCellRuntime {
   #alarmSpinStreak = 0;
   /** Decoded-heap bytes currently leased by each execution's active turn (distinguishes self-overflow from multi-DO contention). */
   readonly #execLeaseBytes = new Map<string, number>();
-  /** Keep replayed values charged until the frame using them parks, checkpoints or fails. */
-  #reads?: AsyncLocalStorage<ReturnType<typeof frameReads>>;
-  get #frameReads() {
-    return this.#reads ??= new AsyncLocalStorage();
-  }
   /** The latest registered build of each workflow, by name: what a new execution starts on. */
   readonly workflows = new Map<string, CompiledWorkflow>();
   /** Every registered build by `name\0replayHash`, so executions started on an older build drain on it beside the newer one. */
@@ -1574,6 +1605,28 @@ export class PremierCellRuntime {
     }
     if (upgradeLenses) {
       for (const lens of upgradeLenses) this.registerUpgradeLens(lens);
+    }
+  }
+
+  // Failed attempts discard the snapshot but must still validate closure captures.
+  #verifyStepState(label: string, secrets: Set<string>, shadow: StepShadow, includeSnapshot: boolean): void {
+    const { detached, beforeBytes } = shadow;
+    let snap: Uint8Array | undefined;
+    let orig: Uint8Array | undefined;
+    try {
+      if (includeSnapshot) snap = this.#enc(shadow.snap);
+      if (!detached) orig = this.#enc(shadow.orig);
+    } catch (err) {
+      if (secrets.size && isCodecError(err) && err.code === "SECRET_FORBIDDEN") {
+        throw secretExposed(`ctx.step("${label}")`);
+      }
+      throw stepMutation(label);
+    }
+    if (secrets.size && ((snap && holdsSecret(snap, secrets)) || (orig && holdsSecret(orig, secrets)))) {
+      throw secretExposed(`ctx.step("${label}")`);
+    }
+    if ((snap && !bytesEqual(beforeBytes, snap)) || (orig && !bytesEqual(beforeBytes, orig))) {
+      throw stepMutation(label);
     }
   }
 
@@ -1972,7 +2025,7 @@ export class PremierCellRuntime {
   }
 
   async #load(executionId: string, blob: ArrayLike<number>): Promise<unknown> {
-    const frame = this.#frameReads.getStore();
+    const frame = currentReads(this.instanceEpoch);
     const hydration = this.#hydrate(executionId, blob);
     const pending = frame && !frame.closed && frame.executionId === executionId ? frame.pending : undefined;
     pending?.add(hydration);
@@ -5176,7 +5229,7 @@ export class PremierCellRuntime {
         continue;
       }
 
-      const reads = frameReads(executionId);
+      const reads = frameReads(executionId, this.instanceEpoch);
       try {
       // Unflagged inline frames already contain the complete CDE envelope.
       // Reserve the same bytes as hydration and keep the lease until turn exit.
@@ -5187,7 +5240,7 @@ export class PremierCellRuntime {
       rtIdxPush(reads.releases, release);
       const slots = prepared?.slots ?? this.#dec(slotsRaw) as Record<string, unknown>;
       const pendingCompRaw = fib.pending_comp == null ? null
-        : await this.#frameReads.run(reads, () => this.#decodePendingComp(executionId, fib!.pending_comp));
+        : await frameReadsALS.run(reads, () => this.#decodePendingComp(executionId, fib!.pending_comp));
       const frame: CompiledFrame = {
         $pc: Number(fib.pc),
         $loop: Number(fib.loop_iter),
@@ -5212,7 +5265,7 @@ export class PremierCellRuntime {
       // Every unwind move is written to storage and the loop carries on from there, so an eviction resumes it.
       if (fib.status === "CANCELLING" || fib.pending_comp === "CANCEL") {
         if (root.functions && fib.wait_kind === "Join") {
-          const cleanup = await this.#frameReads.run(reads, () => this.#drainCalls(executionId, root, activeGen, "root."));
+          const cleanup = await frameReadsALS.run(reads, () => this.#drainCalls(executionId, root, activeGen, "root."));
           if (cleanup) {
             this.storage.run("UPDATE _premier_fibers SET status='WAITING', wake_at_ms=? WHERE execution_id=? AND fiber_id='root'",
               [cleanup.wakeAtMs ?? null, executionId]);
@@ -5523,7 +5576,7 @@ export class PremierCellRuntime {
             !frame.$comp && !frame.$unwind && !wf.functions?.length && !callers(frame) &&
             !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
             !this.#capabilityInterceptor && !this.#replayRecorder;
-          suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal, undefined, charge, batch, prepared));
+          suspendResult = await frameReadsALS.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal, undefined, charge, batch, prepared));
         } catch (err) {
           // Promise.all rejects on the first failed admission. Drain already admitted GETs
           // before rollback or retry so they cannot starve the recovery turn.
@@ -6000,7 +6053,7 @@ export class PremierCellRuntime {
 
   // Events are inline, uncompressed encodeSafe values. Charge the decoded value
   // through the checkpoint, including when a sibling in a join is still running.
-  #nextEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root", reads = this.#frameReads.getStore()) {
+  #nextEvent(executionId: string, eventName: string, activeGen: number, fiberId = "root", reads = currentReads(this.instanceEpoch)) {
     const row = this.storage.get(
       `SELECT event_seq, payload_cde FROM _premier_events
        WHERE execution_id = ? AND event_key = ? AND consumed = 0 AND visible_gen <= ?
@@ -7353,45 +7406,12 @@ export class PremierCellRuntime {
         const ac = linkedAbort(branchAbortSignal);
         const t0 = performance.now();
         this.#emit("step_start", executionId, { label, attempt, fiberId });
-        if (!shadowEntry && pendingSnap) {
-          shadowEntry = { orig: frame.s, snap: pendingSnap.snap, beforeBytes: pendingSnap.beforeBytes, depth: 0, detached: false };
+        if (!shadowEntry) {
+          shadowEntry = { orig: frame.s, snap: pendingSnap!.snap, beforeBytes: pendingSnap!.beforeBytes, depth: 0, detached: false };
           this.#stepShadows.set(frame, shadowEntry);
-          frame.s = pendingSnap.snap;
+          frame.s = shadowEntry.snap;
         }
-        shadowEntry!.depth += 1;
-        const enteredShadow = true;
-        const stepOrig = shadowEntry!.orig;
-        const stepSnap = shadowEntry!.snap;
-        const stepBeforeBytes = shadowEntry!.beforeBytes;
-        const verifyOuterUnchanged = () => {
-          const isDetached = shadowEntry!.detached;
-          let afterSnapBytes: Uint8Array;
-          let afterOrigBytes: Uint8Array | null = null;
-          try {
-            afterSnapBytes = this.#enc(stepSnap);
-            if (!isDetached) afterOrigBytes = this.#enc(stepOrig);
-          } catch (encErr) {
-            if (activeSecrets.size > 0 && isCodecError(encErr) && encErr.code === "SECRET_FORBIDDEN") {
-              throw secretExposed(`ctx.step("${label}")`);
-            }
-            throw Object.assign(
-              new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
-              { code: "PREMIER_E221" },
-            );
-          }
-          if (
-            activeSecrets.size > 0 &&
-            (holdsSecret(afterSnapBytes, activeSecrets) || (afterOrigBytes !== null && holdsSecret(afterOrigBytes, activeSecrets)))
-          ) {
-            throw secretExposed(`ctx.step("${label}")`);
-          }
-          if (!bytesEqual(stepBeforeBytes, afterSnapBytes) || (afterOrigBytes !== null && !bytesEqual(stepBeforeBytes, afterOrigBytes))) {
-            throw Object.assign(
-              new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
-              { code: "PREMIER_E221" },
-            );
-          }
-        };
+        shadowEntry.depth++;
         try {
           const runStepBody = () =>
             stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () => {
@@ -7438,33 +7458,12 @@ export class PremierCellRuntime {
           // If the failed attempt mutated `orig` (through an early closure capture) before throwing,
           // fail immediately with E221/E301 instead of retrying on corrupted outer state.
           // Skip when `shadowEntry.detached` (a slow race/any loser whose root already moved on).
-          if (!shadowEntry!.detached) {
-            try {
-              const afterOrigBytes = this.#enc(stepOrig);
-              if (activeSecrets.size > 0 && holdsSecret(afterOrigBytes, activeSecrets)) {
-                failure = secretExposed(`ctx.step("${label}")`);
-                this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
-                break;
-              }
-              if (!bytesEqual(stepBeforeBytes, afterOrigBytes)) {
-                failure = Object.assign(
-                  new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
-                  { code: "PREMIER_E221" },
-                );
-                this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
-                break;
-              }
-            } catch (encErr) {
-              failure =
-                activeSecrets.size > 0 && isCodecError(encErr) && encErr.code === "SECRET_FORBIDDEN"
-                  ? secretExposed(`ctx.step("${label}")`)
-                  : Object.assign(
-                      new TypeError(`PREMIER_E221: step "${label}" mutated outer durable state in place; return updated values from ctx.step`),
-                      { code: "PREMIER_E221" },
-                    );
-              this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
-              break;
-            }
+          try {
+            this.#verifyStepState(label, activeSecrets, shadowEntry, false);
+          } catch (violation) {
+            failure = violation;
+            this.#emit("step_end", executionId, { label, fiberId, attempt, durationMs: performance.now() - t0, status: "error", ...errInfo(recordableError(failure, makeScrubber(activeSecrets))) });
+            break;
           }
           failure = err;
           // Scrubbed: an observer's logs must not get a secret the step resolved.
@@ -7509,12 +7508,9 @@ export class PremierCellRuntime {
           activeSecrets.clear();
           return { parked: true, wakeAtMs: wakeAt };
         } finally {
-          if (enteredShadow && shadowEntry) {
-            shadowEntry.depth -= 1;
-            if (shadowEntry.depth === 0 && !shadowEntry.detached) {
-              frame.s = shadowEntry.orig;
-              this.#stepShadows.delete(frame);
-            }
+          if (--shadowEntry.depth === 0 && !shadowEntry.detached) {
+            frame.s = shadowEntry.orig;
+            this.#stepShadows.delete(frame);
           }
         }
         ac.unlink();
@@ -7522,7 +7518,7 @@ export class PremierCellRuntime {
         this.maybeCrash(`after-run:${label}`);
         // The body ran, so nothing from here on may run it again: a result that cannot be kept fails the step for good.
         try {
-          verifyOuterUnchanged();
+          this.#verifyStepState(label, activeSecrets, shadowEntry, true);
           if (res instanceof Secret) throw new Error("PREMIER_E301: ctx.step cannot return a raw Secret<T>");
           // A sibling may have aborted the group meanwhile; this step still happened, so it is stored like any other.
           const blob = this.#enc(res);
@@ -8609,10 +8605,10 @@ export class PremierCellRuntime {
       let release!: () => void;
       this.#activeComps.set(ck, new Promise<void>((r) => (release = r)));
       let retryAttempt = 0;
-      const reads = frameReads(executionId);
+      const reads = frameReads(executionId, this.instanceEpoch);
       try {
         // A transient failure returns the attempt count (> 0) so we either retry immediately or schedule exponential backoff.
-        retryAttempt = await this.#frameReads.run(reads, () => this.#runCompensation(executionId, wf, row, activeSecrets, secret, raceWhere));
+        retryAttempt = await frameReadsALS.run(reads, () => this.#runCompensation(executionId, wf, row, activeSecrets, secret, raceWhere));
       } finally {
         releaseReads(reads);
         this.#activeComps.delete(ck);

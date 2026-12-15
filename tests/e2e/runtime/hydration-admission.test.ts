@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import test from "node:test";
 import { encode } from "../../../packages/cde/src/index.ts";
 import { createInMemoryBlobStore, createR2BlobStore, IsolateMemoryLeaseTable, spillIfNeeded } from "../../../packages/runtime/src/index.ts";
@@ -10,6 +11,63 @@ const encryption = {
   jurisdiction: "global" as const, cellId: "a".repeat(32), bucketName: "PREMIER_BLOBS",
   activeKid: 1, keys: { 1: new Uint8Array(32).fill(7) },
 };
+
+test("repeated evictions use a bounded number of async context keys", async t => {
+  const { hold } = await load(`
+    export const hold = premier.durable({ name: "hold" }, async ctx => {
+      const value = await ctx.waitEvent("gate", "go");
+      return await ctx.step("read", () => value);
+    });
+  `);
+  // Inspect public run receivers instead of depending on Node internals or a timing limit.
+  const runs = t.mock.method(AsyncLocalStorage.prototype, "run");
+  const keys = new Set<unknown>();
+  for (let i = 0; i < 6; i++) {
+    const rt = await createTestRuntime();
+    try {
+      const h = await rt.start(hold, {}, { executionId: "same" });
+      await rt.simulateEviction(h);
+      await rt.deliverEvent(h, "go", i);
+      assert.equal(await h.result(), i);
+    } finally { rt.close(); }
+    for (const call of runs.mock.calls) {
+      const scope = call.arguments[0] as { executionId?: string } | undefined;
+      if (scope?.executionId === "same") keys.add(call.this);
+    }
+    runs.mock.resetCalls();
+    assert.equal(keys.size, 1);
+  }
+});
+
+test("reading another cell with the same execution ID releases only that cell's leases", async t => {
+  const outer = new IsolateMemoryLeaseTable();
+  const inner = new IsolateMemoryLeaseTable();
+  const a = await createTestRuntime({ memoryLeaseTable: outer });
+  const b = await createTestRuntime({ memoryLeaseTable: inner, blobStore: createInMemoryBlobStore(), spilloverThresholdBytes: 256 });
+  t.after(() => { a.close(); b.close(); });
+  const { read, write } = await load(`
+    export const write = premier.durable({ name: "write" }, async ctx => {
+      return await ctx.step("big", () => "x".repeat(8192));
+    });
+    export const read = premier.durable({ name: "read" }, async ctx => {
+      return await ctx.step("fetch", () => fetchOther());
+    });
+  `, {
+    async fetchOther() {
+      const held = outer.totalBytes();
+      assert.ok(held > 0);
+      const state = await b.runtime.getExecutionStateAsync("same");
+      assert.equal(inner.totalBytes(), 0, "the unrelated read must be released before the step returns");
+      assert.equal(outer.totalBytes(), held);
+      return (state!.result as string).length;
+    },
+  });
+  await b.start(write, {}, { executionId: "same" });
+  const h = await a.start(read, {}, { executionId: "same" });
+  assert.equal(await h.result(), 8192);
+  assert.equal(outer.totalBytes(), 0);
+  assert.equal(inner.totalBytes(), 0);
+});
 
 test("polling reads one snapshot without fetching the input or live slots", async t => {
   const { receive } = await load(`
