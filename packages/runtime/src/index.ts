@@ -1211,18 +1211,21 @@ const SELECT_ROOT = "SELECT * FROM _premier_fibers WHERE execution_id = ? AND fi
 const HAS_LOSER = "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1";
 // Only an isolated root wait may complete in the admission transaction.
 // Leave queued events, detached work and buffered schedules to the ordinary driver.
+// Let SQLite plan just the two unique lookups. CASE defers the four exclusion
+// probes until both rows qualify. A failed or NULL condition admits nothing.
 const TERMINAL_WAIT = `SELECT durable_name, replay_plan_hash, active_generation, effect_scope, wake_count,
     pc, res_slot, loop_iter, rng_seq, slots_cde, wake_at_ms, generation_started_at_ms, created_at_ms, traceparent, total_steps
   FROM _premier_executions e CROSS JOIN _premier_fibers f
-  WHERE e.execution_id=? AND f.execution_id=? AND fiber_id='root' AND e.status='RUNNING' AND retry_at_ms IS NULL AND error_cde IS NULL
+  WHERE e.execution_id=? AND f.execution_id=? AND fiber_id='root'
+  AND CASE WHEN e.status='RUNNING' AND retry_at_ms IS NULL AND error_cde IS NULL
     AND jurisdiction=? AND total_steps < ? AND last_step_label LIKE 'waitEvent:%'
     AND f.status='WAITING' AND wait_kind='WaitEvent' AND wait_event=?
     AND wait_event_token_hash IS NULL AND pending_comp IS NULL AND unwind_cde IS NULL
-    AND NOT EXISTS (
+    THEN NOT EXISTS (
       SELECT 1 FROM _premier_events WHERE execution_id=e.execution_id AND consumed=0
       UNION ALL SELECT 1 FROM _premier_fibers WHERE execution_id=e.execution_id AND fiber_id!='root'
       UNION ALL SELECT 1 FROM _premier_compensations WHERE execution_id=e.execution_id AND status='LOSER'
-      UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL)`;
+      UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL) END`;
 const RESUME_ROOT = `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = ?, wait_label = ?, wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
 const CLAIM_STEP = `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation) VALUES (?, ?, ?, ?, 'RUNNING', 0, 1, ?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
