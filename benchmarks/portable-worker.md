@@ -2,6 +2,30 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Buffer growth after large checkpoint fields
+
+On `c70dc30`, the [CDE encoder](../packages/cde/src/index.ts) reserves at least 512 spare bytes when its buffer grows. A large field followed by a few keys can then fit without another full copy. This can use more temporary memory on small records. Encoded lengths and byte limits stay the same.
+
+The [runner](./wake-comparison.ts) alternated `65363d4` and `c70dc30` within each pair, using the same compiled workflow with one prior step and ordinary dispatch. Each round measured 256 pairs per in-memory case after 32 warmups and 64 pairs per file case after eight warmups. Times below are **p50 / p95 in microseconds**, old → new, with a 64 KiB byte array live across the wait.
+
+| Driver | SQLite | [First round](./growth-pair-1.json) | [Repeat](./growth-pair-2.json) |
+| --- | --- | ---: | ---: |
+| Full | Reused SQL | 1309.0 / 2764.8 → 1122.1 / 1661.3 | 1366.6 / 2295.6 → 1200.1 / 2708.3 |
+| Full | Cleared SQL | 1216.7 / 3218.4 → 1193.2 / 1729.9 | 1738.5 / 3995.0 → 1623.1 / 2254.5 |
+| Preview | Reused SQL | 385.1 / 883.7 → 356.1 / 751.7 | 504.7 / 988.0 → 414.0 / 815.7 |
+| Preview | Cleared SQL | 314.9 / 822.0 → 278.8 / 673.1 | 414.5 / 1023.7 → 374.5 / 779.7 |
+| Full | File reopen | 8761.5 / 13758.9 → 8581.9 / 15406.1 | 7815.4 / 9418.1 → 7633.8 / 10394.4 |
+| Preview | File reopen | 2786.1 / 3738.1 → 2735.9 / 4553.0 | 2650.1 / 3616.9 → 2549.4 / 3359.7 |
+
+At 64 KiB all 12 medians improved. The p95 rose in three of four file comparisons and in the second full-runtime run with reused SQL. With **zero extra bytes**, both p50 and p95 rose twice for the full runtime with cleared SQL and the preview worker with reused SQL. At 1 KiB the full runtime improved at both percentiles twice on file reopen, while the preview worker's file median rose twice. These local revision pairs leave the replay scores below unchanged and establish no hosted performance claim.
+
+To reproduce on `c70dc30`, run the first command twice in separate processes, saving its JSON output as `first.json` and `repeat.json` respectively. Then verify both series.
+
+```sh
+node benchmarks/wake-comparison.ts --growth
+node benchmarks/check-captures.ts --growth first.json repeat.json
+```
+
 ## Repeatable wins after the capture change
 
 On `e0e05f7`, a win still requires Premier to beat the [unchanged replay script](./run.ts) at both p50 and p95 for the same case in two separate processes. Each in-memory case had five warmups and 35 measured trials. The file test had two warmups and 15 trials, so its p95 is the maximum.
