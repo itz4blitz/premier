@@ -28,8 +28,8 @@ async function fixture(t: TestContext, effect: (s: DurableStepContext, input: Re
       });
     });
   `, { effect });
-  assert.equal(Job.firstStep?.isOriginalStep?.(Job.step), true);
-  assert.equal(Retried.firstStep?.isOriginalStep?.(Retried.step), true);
+  assert.equal(Job.isOriginalStep?.(Job.step), true);
+  assert.equal(Retried.isOriginalStep?.(Retried.step), true);
   return { store, Job, Retried };
 }
 
@@ -49,8 +49,8 @@ for (const mode of ["original", "older proof", "no descriptor", "wrapped"] as co
         return Job.step(frame, ...rest);
       },
     };
-    assert.equal(Job.firstStep?.isOriginalStep?.(wrapped.step), false);
-    const older = { ...Job, firstStep: { ...Job.firstStep!, isOriginalStep: undefined } };
+    assert.equal(Job.isOriginalStep?.(wrapped.step), false);
+    const older = { ...Job, isOriginalStep: undefined };
     const disabled = { ...Job, firstStep: undefined };
     const [workflow, recovery] = {
       original: [Job, older],
@@ -143,4 +143,80 @@ test("first-step checkpoint limits reject standalone-valid inputs before creatin
       assert.equal(await store.read("job"), undefined);
     }
   }
+});
+
+// When an ordinary reducer is wrapped, a shallow copy shares nested values
+// with its pre-reducer checkpoint. Retrying that checkpoint would edit twice.
+for (const prior of ["event", "step"]) for (const legacy of [false, true]) {
+  test(`portable wrapped ${prior} preserves the pre-reducer graph (legacy ${legacy})`, async t => {
+    const calls: number[] = [];
+    const { Job } = await load(`
+      export const Job = premier.durable({ name: "wrapped" }, async ctx => {
+        const data = await ctx.${prior === "event" ? 'waitEvent("gate", "go")' : 'step("load", () => ({ part: { n: 40 } }))'};
+        return await ctx.step("publish", () => send(data.part.n));
+      });
+    `, { send(n: number) { calls.push(n); return n; } });
+    const rt = await createTestRuntime();
+    t.after(() => rt.close());
+    const store = createSqliteTransitionStore(rt.storage);
+    const site = Object.values(Job.dispatchSteps!)[0];
+    assert.ok(site.eventSlot);
+    const slot = site.eventSlot;
+    let lookups = 0;
+    const wrapper: typeof Job.step = (frame, ...rest) => {
+      if (frame.$pc && frame.s[slot]) (frame.s[slot] as { part: { n: number } }).part.n++;
+      return Job.step(frame, ...rest);
+    };
+    assert.equal(Job.isOriginalStep?.(wrapper), false);
+    const wrapped = {
+      ...Job, isOriginalStep: legacy ? undefined : Job.isOriginalStep,
+      get step() { lookups++; return wrapper; },
+    };
+    const first = createTransitionWorker({
+      workflows: [wrapped], now: () => 100, recoveryMs: 10,
+      store: { ...store, async commit(change) {
+        const row = await store.commit(change);
+        if (change.intent && (change.eventId || change.receipt)) crash();
+        return row;
+      } },
+    });
+    if (prior === "event") {
+      await first.start("job", Job.name, {});
+      await assert.rejects(first.deliverEvent("job", "id", "go", { part: { n: 40 } }), isCrash);
+    } else await assert.rejects(first.start("job", Job.name, {}), isCrash);
+    assert.deepEqual(calls, []);
+    assert.equal(lookups, 2);
+    const cold = createTransitionWorker({ store, workflows: [wrapped], now: () => 110 });
+    const [wake] = await store.due(110);
+    const done = await cold.alarm(wake);
+    assert.equal(done.result, 41);
+    assert.deepEqual(calls, [41]);
+    assert.equal(lookups, 3);
+  });
+}
+
+test("a pure evaluator cannot bypass a wrapper or read the switch accessor twice", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const store = createSqliteTransitionStore(rt.storage);
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "add" }, async ctx => {
+      const data = await ctx.waitEvent("gate", "go");
+      return await ctx.step("add", () => data.n + 1);
+    });
+  `);
+  assert.ok(Job.terminalSteps);
+  let lookups = 0;
+  const wrapper: typeof Job.step = (frame, ...rest) => {
+    if (frame.$pc) (frame.s.data as { n: number }).n++;
+    return Job.step(frame, ...rest);
+  };
+  const wrapped = { ...Job, get step() { lookups++; return wrapper; } };
+  const worker = createTransitionWorker({ store, workflows: [wrapped] });
+  const wait = await worker.start("job", Job.name, {});
+  const done = await worker.deliverEvent("job", "id", "go", { n: 40 });
+  assert.equal(done.result, 42);
+  assert.equal(done.version, wait.version + 2);
+  assert.equal(lookups, 2);
+  assert.deepEqual(decode((await store.event("job", "id"))!, "STORAGE_LOCAL"), { n: 40 });
 });

@@ -59,7 +59,7 @@ type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFra
   | { kind: "wait"; event: string } | { kind: "sleep"; ms: number } | { kind: "return"; result: unknown };
 
 function unsupported(): never {
-  throw new TypeError("Compact execution supports only steps, untimed event waits, sleeps and returns");
+  throw new TypeError("Compact execution expects step, sleep, untimed waitEvent or return");
 }
 
 function plain(value: unknown) {
@@ -257,7 +257,8 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
   }
   // Keep the original pre-step frame until the callback returns. A crash
   // reconstructs its closure by reducing only that block with the same key.
-  async function drive(h: Head, initial: CompiledFrame, writes: Writes, retry = false): Promise<TransitionSnapshot> {
+  async function drive(h: Head, initial: CompiledFrame, writes: Writes, retry = false,
+    initialStep?: CompiledWorkflow["step"]): Promise<TransitionSnapshot> {
     let frame = initial;
     let count = h.count;
     const base = { format: 1 as const, name: wf.name, plan, scope: h.scope };
@@ -270,15 +271,14 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         // Other blocks can execute arbitrary reducers and need a deep copy.
         // Read step once. A host can replace the switch or expose it via an
         // accessor while retaining descriptors from the original build.
-        const step = wf.step;
-        const dispatch = row.state ? wf.dispatchSteps?.[frame.$pc] : wf.firstStep?.isOriginalStep?.(step);
+        const step = initialStep ?? wf.step;
+        initialStep = undefined;
+        const dispatch = (row.state ? wf.dispatchSteps?.[frame.$pc] : wf.firstStep) && wf.isOriginalStep?.(step);
         saved = dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
-        // The entry input was just detached by start(). A certified switch
-        // leaves the slots untouched until the intent has committed, so the
-        // checkpoint writer can take the independent mutation snapshot too.
-        // Exhausted steps must validate slots before consuming an event.
-        const reuse = dispatch && (!row.state ||
-          count < maxSteps && writes.eventPayload && wf.ordinaryTailV1?.(step, frame.$pc));
+        // A certified entry or no-edit tail can take the mutation snapshot
+        // from the checkpoint on initial dispatch and retry alike. A step
+        // that might hit the limit still validates slots before consuming an event.
+        const reuse = dispatch && count < maxSteps && (!row.state || wf.ordinaryTailV1?.(step, frame.$pc));
         op = advance(wf, step, frame, !!reuse);
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
@@ -318,13 +318,14 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       const stopped = await save(running, now() + recoveryMs, writes, true, capture);
       if (stopped) return stopped;
       const before = op.before ?? capture!.bytes!;
-      let result: Uint8Array;
+      let result: Uint8Array | undefined;
       let rejected = true;
       try {
         const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
         rejected = false;
-        if (compareCaptures(before, pack(op.frame.s))) throw new Error("Step mutated its captures");
-        result = pack(value);
+        // A mutation follows the same permanent failure path as an
+        // unencodable result, even when the step has a retry policy.
+        if (!compareCaptures(before, pack(op.frame.s))) result = pack(value);
       } catch {
         // A backoff keeps the original intent and pre-provider frame. Never
         // retry a mutated capture or an unencodable successful result.
@@ -348,6 +349,8 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
             return await save(pending, deadline, {});
           }
         }
+      }
+      if (!result) {
         return await save({ ...base, count, phase: "failed", failure: "step" }, null,
           { receipt: { key, result: pack(new Error("Step failed")) } });
       }
@@ -371,7 +374,8 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       const eventPayload = encoded ?? pack(payload);
       const frame = h.frame!;
       const tail = wf.terminalSteps?.[frame.$pc];
-      if (tail && tail.eventSlot === frame.$resSlot && h.count < maxSteps) {
+      const step = tail && wf.step;
+      if (tail && wf.isOriginalStep?.(step) && tail.eventSlot === frame.$resSlot && h.count < maxSteps) {
         let result: Uint8Array | undefined;
         try { result = pack(tail.run({ ...frame.s, [tail.eventSlot]: unpack(eventPayload) })); }
         catch { /* Nonprimitive operands use the ordinary generated switch. */ }
@@ -381,16 +385,14 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
             { eventId, eventPayload, intent: key, receipt: { key, result } });
         }
       }
-      return drive(h, assign(frame, unpack(eventPayload)), { eventId, eventPayload });
+      return drive(h, assign(frame, unpack(eventPayload)), { eventId, eventPayload }, false, step);
     },
     alarm(token: number) {
       const h = head();
-      if (!h || token !== row.version || row.alarmAtMs === null || now() < row.alarmAtMs) {
-        throw new TransitionConflict("stale-alarm");
-      }
-      if (h.phase === "running") return drive(h, h.frame!, { alarmToken: token }, true);
-      if (h.phase !== "sleeping") throw new TransitionConflict("stale-alarm");
-      return drive(h, assign(h.frame!, undefined), { alarmToken: token });
+      if (!h || token !== row.version || row.alarmAtMs === null || now() < row.alarmAtMs ||
+          h.phase !== "running" && h.phase !== "sleeping") throw new TransitionConflict("stale-alarm");
+      const retry = h.phase === "running";
+      return drive(h, retry ? h.frame! : assign(h.frame!, undefined), { alarmToken: token }, retry);
     },
   };
 }

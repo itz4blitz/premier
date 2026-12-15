@@ -32,7 +32,7 @@ const { mod, outPath, envelope } = await compileSource(`
 `);
 assert.ok(mod?.Job, JSON.stringify(envelope.diagnostics));
 const { Job } = mod;
-assert.ok(Job.firstStep?.isOriginalStep?.(Job.step));
+assert.ok(Job.firstStep && Job.isOriginalStep?.(Job.step));
 const calls = mod.calls as unknown as string[];
 const sha = (f: string) => createHash("sha256").update(readFileSync(f)).digest("hex");
 const environment = {

@@ -70,7 +70,7 @@ async function compile(steps: number) {
   if (sameBuild) {
     assert.equal(workflow.firstStep?.label, "effect-0");
     assert.equal(workflow.firstStep.pc, 1);
-    assert.ok(workflow.firstStep.isOriginalStep?.(workflow.step));
+    assert.ok(workflow.isOriginalStep?.(workflow.step));
   }
   const calls = mod.calls as unknown;
   assert.ok(Array.isArray(calls));

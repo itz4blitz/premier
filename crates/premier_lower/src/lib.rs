@@ -1125,6 +1125,7 @@ const d = import("../shared/" + x);
         let cp = &module.functions[0].checkpoints;
         assert_eq!(cp.len(), 3);
         assert!(!js.contains("firstStep:"), "{js}");
+        assert!(js.contains("return step === W.step;"));
         assert!(js.contains("terminalSteps: Object.freeze("), "{js}");
         assert!(js.contains("dispatchSteps: Object.freeze("), "{js}");
         assert!(js.contains(&format!(
@@ -1211,8 +1212,9 @@ const d = import("../shared/" + x);
         let cp = &module.functions[0].checkpoints;
         assert_eq!(js.matches("effect(").count(), 2);
         assert_eq!(js.matches("firstStep:").count(), 1, "{js}");
+        assert_eq!(js.matches("return step === Chain.step;").count(), 1);
         assert!(js.contains(&format!(
-            r#"firstStep: Object.freeze({{ label: "effect-0", pc: {}, isOriginalStep(step: unknown): boolean {{ return step === Chain.step; }} }}),"#,
+            r#"firstStep: Object.freeze({{ label: "effect-0", pc: {} }}),"#,
             cp[0].resume_pc
         )));
         assert!(js.contains(&format!(
@@ -1285,7 +1287,7 @@ const d = import("../shared/" + x);
         let js = module.js_code;
         let cp = &module.functions[0].checkpoints;
         assert!(js.contains(&format!(
-            r#"firstStep: Object.freeze({{ label: "reserve", pc: {}, isOriginalStep(step: unknown): boolean {{ return step === Job.step; }} }}),"#,
+            r#"firstStep: Object.freeze({{ label: "reserve", pc: {} }}),"#,
             cp[0].resume_pc
         )));
         for (i, label) in [(1, "notify"), (3, "finish")] {

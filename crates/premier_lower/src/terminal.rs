@@ -33,14 +33,11 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     {
         return;
     }
-    if let Some((label, pc)) = first_step(f) {
-        // A host can copy the descriptor and wrap the switch. Only the
-        // original function constructs the step without first editing input.
-        let name = &f.export_name;
-        let param = if name == "step" { "$step" } else { "step" };
+    let first = first_step(f);
+    if let Some((label, pc)) = first {
         let _ = writeln!(
             out,
-            "  firstStep: Object.freeze({{ label: {}, pc: {pc}, isOriginalStep({param}: unknown): boolean {{ return {param} === {name}.step; }} }}),",
+            "  firstStep: Object.freeze({{ label: {}, pc: {pc} }}),",
             quote(label)
         );
     }
@@ -184,6 +181,16 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         out.push_str("  guardedDispatchSteps: Object.freeze({\n");
         out.push_str(&guarded);
         out.push_str("  }),\n");
+    }
+    if first.is_some() || !dispatch.is_empty() {
+        // A spread can keep every label but replace the reducer. Bind all
+        // static sites to the original switch with one check per workflow.
+        let name = &f.export_name;
+        let param = if name == "step" { "$step" } else { "step" };
+        let _ = writeln!(
+            out,
+            "  isOriginalStep({param}: unknown): boolean {{ return {param} === {name}.step; }},"
+        );
     }
     if !dispatch.is_empty() {
         out.push_str("  dispatchSteps: Object.freeze({\n");
