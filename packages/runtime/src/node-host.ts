@@ -3,9 +3,9 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { startCellAlarms } from "./index.ts";
 import { openCellHost, type CellHostOptions } from "./host.ts";
-import { openNodeSqliteStorage } from "./node-sqlite.ts";
+import { openNodeSqliteStorage, type NodeSqliteOptions } from "./node-sqlite.ts";
 
-export interface NodeHostOptions extends Omit<CellHostOptions, "storage" | "clock"> {
+export interface NodeHostOptions extends Omit<CellHostOptions, "storage" | "clock">, NodeSqliteOptions {
   /** One persistent local SQLite file per cell, including its WAL. */
   filename: string;
   /** Defaults to loopback. Terminate TLS at a trusted reverse proxy. */
@@ -45,7 +45,7 @@ function rpcRequest(req: IncomingMessage, url: URL): Request {
  * workflow plans on every boot. Only signed RPC, CORS preflight (when enabled)
  * and GET /healthz are exposed. The host owns its alarm pump until close(). */
 export async function startNodeHost(options: NodeHostOptions): Promise<NodeHost> {
-  const { filename, cellId, host = "127.0.0.1", port = 8787, rpcKeyRing, onError, ...config } = options;
+  const { filename, newFilePageSize, cellId, host = "127.0.0.1", port = 8787, rpcKeyRing, onError, ...config } = options;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError("Invalid port");
   const path = config.rpcPath ?? "/_premier/rpc";
   if (!path.startsWith("/") || path === "/healthz" || new URL(path, "http://localhost").pathname !== path) {
@@ -57,7 +57,7 @@ export async function startNodeHost(options: NodeHostOptions): Promise<NodeHost>
       else console.error("Premier Node host operation failed");
     } catch { /* a diagnostics failure must not interrupt recovery */ }
   };
-  const storage = openNodeSqliteStorage(filename);
+  const storage = openNodeSqliteStorage(filename, { newFilePageSize });
   try {
     const cell = await openCellHost({ ...config, storage, cellId, rpcKeyRing });
     const runtime = cell.runtime;

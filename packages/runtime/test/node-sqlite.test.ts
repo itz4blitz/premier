@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,6 +25,47 @@ function cellFile(t: TestContext) {
     return handle;
   };
 }
+
+test("newFilePageSize rejects invalid sizes before creating the file", t => {
+  const dir = mkdtempSync(join(tmpdir(), "premier-pages-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "cell.sqlite");
+  for (const newFilePageSize of [-512, 0, 256, 513, 1024.5, 3072, 131072, NaN, Infinity]) {
+    assert.throws(() => openNodeSqliteStorage(path, { newFilePageSize }).close(), RangeError, String(newFilePageSize));
+    assert.equal(existsSync(path), false);
+  }
+});
+
+test("newFilePageSize preserves the existing page size, alarm, data and exclusive WAL ownership on reopen", t => {
+  const dir = mkdtempSync(join(tmpdir(), "premier-pages-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const newFilePageSize of [512, 2048, 65536]) {
+    const path = join(dir, newFilePageSize + ".sqlite");
+    const first = openNodeSqliteStorage(path, { newFilePageSize });
+    try {
+      assert.equal(first.get("PRAGMA page_size")?.page_size, newFilePageSize);
+      first.transactionSync(() => {
+        first.kv.put("progress", { step: 42 });
+        first.setAlarm(1234);
+      });
+    } finally { first.close(); }
+    // SQLite stores 65536 as 1 in the two-byte page size field.
+    const header = () => readFileSync(path).readUInt16BE(16);
+    const stored = header();
+    assert.equal(stored, newFilePageSize === 65536 ? 1 : newFilePageSize);
+    const reopened = openNodeSqliteStorage(path, { newFilePageSize: 4096 });
+    try {
+      assert.equal(reopened.get("PRAGMA page_size")?.page_size, newFilePageSize);
+      assert.equal(reopened.get("PRAGMA journal_mode")?.journal_mode, "wal");
+      assert.equal(reopened.get("PRAGMA synchronous")?.synchronous, 2);
+      assert.equal(reopened.get("PRAGMA locking_mode")?.locking_mode, "exclusive");
+      assert.throws(() => openNodeSqliteStorage(path, { newFilePageSize: 8192 }).close(), /locked|busy/i);
+      assert.equal(reopened.getAlarm(), 1234);
+      assert.deepEqual(reopened.kv.get("progress"), { step: 42 });
+    } finally { reopened.close(); }
+    assert.equal(header(), stored);
+  }
+});
 
 test("Node reopens a WAL after process exit and recovers only committed work", t => {
   const dir = mkdtempSync(join(tmpdir(), "premier-wal-"));

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -31,6 +31,7 @@ function fixture(t: TestContext) {
   });
   return {
     secret,
+    filename: options.filename,
     async start(extra: Partial<NodeHostOptions> = {}) {
       const host = await startNodeHost({ ...options, ...extra });
       hosts.add(host);
@@ -44,6 +45,16 @@ function fixture(t: TestContext) {
     },
   };
 }
+
+test("Node host applies newFilePageSize only when creating its cell", async t => {
+  const { start, filename } = fixture(t);
+  const first = await start({ newFilePageSize: 2048 });
+  await first.close();
+  assert.equal(readFileSync(filename).readUInt16BE(16), 2048);
+  const second = await start({ newFilePageSize: 8192 });
+  await second.close();
+  assert.equal(readFileSync(filename).readUInt16BE(16), 2048);
+});
 
 test("Node HTTP restart resumes a signed event and a persisted alarm without inbound traffic", { timeout: 15_000 }, async t => {
   const { start, client } = fixture(t);

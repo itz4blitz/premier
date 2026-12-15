@@ -9,6 +9,11 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS _premier_node_alarm (slot INTEGER PRIMARY KEY CHECK (slot = 1), deadline INTEGER NOT NULL);
 `;
 
+export interface NodeSqliteOptions {
+  /** Preferred page size in bytes at creation. Existing files keep their original size. */
+  newFilePageSize?: number;
+}
+
 export interface NodeSqliteStorage extends DoStorageAdapter {
   /** Persisted epoch milliseconds. Reading the deadline never consumes it. */
   getAlarm(): number | null;
@@ -118,10 +123,17 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
  * once and recheck the deadline. Retry failures with backoff. Drain before close().
  * No background timer or worker is started by this adapter.
  */
-export function openNodeSqliteStorage(path: string): NodeSqliteStorage {
+export function openNodeSqliteStorage(path: string, options?: NodeSqliteOptions): NodeSqliteStorage {
   if (!path || path === ":memory:") throw new TypeError("Expected a persistent SQLite file path");
+  const size = options?.newFilePageSize;
+  if (size !== undefined && (!Number.isInteger(size) || size < 512 || size > 65536 || (size & (size - 1)))) {
+    throw new RangeError("newFilePageSize must be a power of two from 512 to 65536");
+  }
   const db = new DatabaseSync(path);
   try {
+    // SQLite applies page_size to new files before WAL is enabled.
+    // Resizing an existing database would require a separate offline migration.
+    if (size !== undefined) db.exec("PRAGMA page_size=" + size);
     // EXCLUSIVE locking mode retains the OS lock between commits. A process
     // exit releases it without requiring a separate lock-file recovery protocol.
     // A zero-row query resolves both adapter tables without scanning them or
