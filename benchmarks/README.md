@@ -53,7 +53,7 @@ The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in
 | Ordinary | Reused | 250, 500, 1,000, 10,000 |
 | Ordinary | Cleared | 500, 1,000, 10,000 |
 
-CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 17 calls respectively, including simulated eviction. The ordinary driver runs the actual step, records its receipt and folds an empty return continuation when safe. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 14 calls respectively, including simulated eviction. The ordinary driver runs the actual step, records its receipt and folds an empty return continuation when safe. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
 
 ### Profiling the fixed cost
 
@@ -64,6 +64,8 @@ The profiler calls admission and turn execution separately to time them. It veri
 The [persistent host tests](./hosts.md) also close and reopen real SQLite files and restart local workerd. They use a separate replay control and include host overhead. Compare engines within one host and test methodology.
 
 ### Development runs after 0.1.8
+
+See [portable worker measurements](./portable-worker.md) for the compiler handoff, the full replay gate, the separate worker experiment and the persistent host results. The [architecture study](./resume-research.md) predates these implementations.
 
 #### Checkpoint savepoints and scheduler indexes
 

@@ -1,0 +1,201 @@
+{
+  "base": "5677673",
+  "node": "v24.22.2",
+  "sqlite": "3.53.4",
+  "stepChainSha256": "dc1d380001da6d18ec117e3f728aef7f49f39171a289fd1f003fbe7500f85053",
+  "units": "microseconds",
+  "rows": [
+    {
+      "driver": "full",
+      "cache": "reused",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 98.7,
+        "p95": 139.5
+      },
+      "after": {
+        "p50": 101.8,
+        "p95": 153.2
+      },
+      "medianSavings": -1.4
+    },
+    {
+      "driver": "full",
+      "cache": "reused",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 286.2,
+        "p95": 433.8
+      },
+      "after": {
+        "p50": 284.7,
+        "p95": 482
+      },
+      "medianSavings": 1.8
+    },
+    {
+      "driver": "worker",
+      "cache": "reused",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 87.2,
+        "p95": 142.5
+      },
+      "after": {
+        "p50": 78.9,
+        "p95": 122.1
+      },
+      "medianSavings": 7.5
+    },
+    {
+      "driver": "worker",
+      "cache": "reused",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 108,
+        "p95": 170.6
+      },
+      "after": {
+        "p50": 95.6,
+        "p95": 151.7
+      },
+      "medianSavings": 12.6
+    },
+    {
+      "driver": "full",
+      "cache": "cleared",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 234.1,
+        "p95": 342.6
+      },
+      "after": {
+        "p50": 233.7,
+        "p95": 354.3
+      },
+      "medianSavings": 1.6
+    },
+    {
+      "driver": "full",
+      "cache": "cleared",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 468.7,
+        "p95": 705.9
+      },
+      "after": {
+        "p50": 457.2,
+        "p95": 691.3
+      },
+      "medianSavings": 9.9
+    },
+    {
+      "driver": "worker",
+      "cache": "cleared",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 98.1,
+        "p95": 147.4
+      },
+      "after": {
+        "p50": 89.4,
+        "p95": 139.4
+      },
+      "medianSavings": 8.8
+    },
+    {
+      "driver": "worker",
+      "cache": "cleared",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 135.6,
+        "p95": 183.5
+      },
+      "after": {
+        "p50": 120.6,
+        "p95": 175.6
+      },
+      "medianSavings": 14
+    },
+    {
+      "driver": "full",
+      "cache": "reopen",
+      "terminal": true,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 2699.4,
+        "p95": 3622.4
+      },
+      "after": {
+        "p50": 2475.6,
+        "p95": 3209.5
+      },
+      "medianSavings": 125.3
+    },
+    {
+      "driver": "full",
+      "cache": "reopen",
+      "terminal": false,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 3902.6,
+        "p95": 5181.7
+      },
+      "after": {
+        "p50": 3973,
+        "p95": 4576.4
+      },
+      "medianSavings": 28.2
+    },
+    {
+      "driver": "worker",
+      "cache": "reopen",
+      "terminal": true,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 1608.3,
+        "p95": 2143.8
+      },
+      "after": {
+        "p50": 1611.6,
+        "p95": 2029.1
+      },
+      "medianSavings": 14.1
+    },
+    {
+      "driver": "worker",
+      "cache": "reopen",
+      "terminal": false,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 2248.4,
+        "p95": 2720.4
+      },
+      "after": {
+        "p50": 2145.1,
+        "p95": 2641.8
+      },
+      "medianSavings": 30.1
+    }
+  ]
+}

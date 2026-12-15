@@ -1,0 +1,50 @@
+{
+  "terminal/reused/new": {
+    "park": 1.0932,
+    "resume": 0.0933,
+    "resume95": 0.1509,
+    "combined": 1.1797
+  },
+  "terminal/reused/base": {
+    "park": 1.0764,
+    "resume": 0.0919,
+    "resume95": 0.1506,
+    "combined": 1.1657
+  },
+  "terminal/cleared/new": {
+    "park": 1.0823,
+    "resume": 0.2495,
+    "resume95": 0.3871,
+    "combined": 1.3353
+  },
+  "terminal/cleared/base": {
+    "park": 1.085,
+    "resume": 0.2461,
+    "resume95": 0.4039,
+    "combined": 1.3501
+  },
+  "ordinary/reused/new": {
+    "park": 1.1264,
+    "resume": 0.3431,
+    "resume95": 0.562,
+    "combined": 1.4836
+  },
+  "ordinary/reused/base": {
+    "park": 1.1358,
+    "resume": 0.3242,
+    "resume95": 0.5374,
+    "combined": 1.467
+  },
+  "ordinary/cleared/new": {
+    "park": 1.13,
+    "resume": 0.5699,
+    "resume95": 0.9182,
+    "combined": 1.7227
+  },
+  "ordinary/cleared/base": {
+    "park": 1.1328,
+    "resume": 0.6882,
+    "resume95": 1.1413,
+    "combined": 1.8237
+  }
+}
