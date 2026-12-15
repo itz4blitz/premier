@@ -8,6 +8,8 @@ Reproducible local benchmarks measuring Premier's shipped Rust compiler (`premie
 - Use the [real-engine comparisons](./engines/README.md) to compare caller-visible behavior. Keep the other SDK's compiler, storage, scheduler and normal recovery path. Reduce the application to a shared workload and verify actual effects.
 - Use [persistent host checks](./hosts.md) and [hosted drills](./hosted.md) to test deployment assumptions. A dedicated PostgreSQL container on a workstation does not establish cloud latency or pricing.
 
+Recent measurements cover [concurrent approvals with DBOS](./engines/README.md#concurrent-approvals), [SQLite restarts with Workflow Local World](./engines/README.md#sqlite-process-restart) and [recovery when a provider response is lost](./engines/README.md#lost-provider-response). The separate [discarded-result comparison](./portable-worker.md#consecutive-calls-with-discarded-results) measures the compiler's effect on adjacent provider calls in the full runtime.
+
 Two [fixed rounds on `1dede09`](./portable-worker.md#deferred-exclusion-checks) passed both percentiles in the same **22/40** full runtime cases and **38/40** preview worker cases. Reopening a SQLite file passed **1/6** preview worker cases in both rounds. The strict gates remain open. The [local Workflows emulator](./engines/README.md#full-cells-and-local-cloudflare-workflows) tests the full runtime. [DBOS and self-hosted Workflow](./engines/README.md) test the preview worker on PostgreSQL.
 
 ## Run it yourself

@@ -80,8 +80,19 @@ for (const file of files) {
     }
     continue;
   }
-  assert.equal(db.fsync, "on");
-  assert.equal(db.synchronous_commit, "on");
+  if (environment.worldDriverSha256) {
+    assert.equal(db, undefined);
+    assert.equal(environment.dbos, undefined);
+    assert.deepEqual([environment.smoke, environment.verified, environment.world], [false, true, "5.6.6"]);
+    assert.match(environment.sqlite, /^3\.\d+\.\d+$/);
+    assert.match(environment.workload, /WAL FULL .*WAL NORMAL/);
+    for (const sha of [environment.worldDriverSha256, environment.workflowSha256, environment.moduleSha256, environment.childSha256]) {
+      assert.match(sha, /^[a-f0-9]{64}$/);
+    }
+  } else {
+    assert.equal(db.fsync, "on");
+    assert.equal(db.synchronous_commit, "on");
+  }
   assert.equal(payloadJsonBytes, 1023);
   assert.match(compilerSha256, /^[a-f0-9]{64}$/);
   assert.match(bundleHash, /^sha256:[a-f0-9]{64}$/);
@@ -90,6 +101,7 @@ for (const file of files) {
   const restart = !!environment.childSha256;
   assert.deepEqual([pairs, warmups], restart ? [20, 2] : [100, 12], "Smoke and full runs are distinct");
   const layout = (rows as Row[]).map(r => [r.priorSteps, r.count, !!r.firstSendAck]);
+  if (environment.worldDriverSha256) assert.deepEqual(layout, [[0, 1, false], [16, 1, false]]);
   const queued = !!rows[0]?.firstSendAck;
   assert.deepEqual(layout, rows[0]?.priorSteps === undefined
     ? [[undefined, 1, queued], [undefined, 3, queued]] : [[0, 1, false], [16, 1, false]]);

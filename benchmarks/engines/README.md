@@ -10,6 +10,7 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | What happens when approvals arrive together? | [Concurrent approvals](#concurrent-approvals) | Include connection pool queueing and time through the last result. |
 | What if a provider commits and the caller dies? | [Lost response](#lost-provider-response) | Verify stable keys, repeated requests, persisted receipts and distinct effects. |
 | How does the full runtime handle a persisted wait? | [Local Workflows](#full-cells-and-local-cloudflare-workflows) | Restart workerd between phases and compare caller-visible completion. |
+| How quickly does a fresh Node process recover from disk? | [SQLite restart](#sqlite-process-restart) | Kill a parked worker and time its replacement through caller-visible completion. |
 | What happens if a worker disappears? | [Process restart](#process-restart) | Kill the parked executor. Keep the database. Verify the replacement finishes without rerunning earlier calls. |
 
 The PostgreSQL comparisons use Premier's **preview transition worker**. The local Workflows comparison uses Premier's **full cell runtime**. Each result applies to its workload, durability settings and host. Report those together.
@@ -189,6 +190,27 @@ node benchmarks/engines/restart.ts --fast-queue
 node benchmarks/engines/restart.ts
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-fast-1.json benchmarks/engines/pg-restart-fast-2.json
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-1.json benchmarks/engines/pg-restart-2.json
+```
+
+## SQLite process restart
+
+The [local runner](./vercel/local.ts) compares the Premier preview worker and Workflow 5.10.1 with Local World 5.6.6 on zeppelin. Each engine gets an empty directory and its own database. Both run the same approval workload on Node 24.22.2, keeping a running total through zero or 16 prior calls. Each engine uses its native SQLite settings. Premier uses WAL FULL with exclusive locking. Local World uses WAL NORMAL. [SQLite documents different power-loss guarantees](https://www.sqlite.org/pragma.html#pragma_synchronous) for these settings. Only the application process was terminated.
+
+| Prior calls | Engine | First total p50 / p95, ms | Repeat total p50 / p95, ms | First approval p50 / p95, ms | Repeat approval p50 / p95, ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Premier preview | 151.1 / 175.5 | 136.6 / 171.9 | 5.4 / 6.6 | 5.0 / 6.6 |
+| 0 | Workflow Local World | 985.3 / 1,122.7 | 974.3 / 1,183.1 | 43.5 / 50.6 | 42.0 / 57.1 |
+| 16 | Premier preview | 145.0 / 168.2 | 137.0 / 155.6 | 5.2 / 6.8 | 5.2 / 6.3 |
+| 16 | Workflow Local World | 1,003.5 / 1,276.0 | 997.4 / 1,265.4 | 52.2 / 61.9 | 50.8 / 61.1 |
+
+The [first run](./vercel/local-restart-1.json) and [repeat](./vercel/local-restart-2.json) each used two warmups and 20 measured pairs per history depth with alternating order. The parent kills the [parked worker](./vercel/local-child.ts) after it confirms the committed wait or hook, then waits for exit. **Total** runs from starting the replacement until the parent receives its answer, including imports, startup, recovery and interprocess communication. Startup accounts for much of the difference. The 16-call median time to report readiness ranged from 131 to 137 ms for Premier and 879 to 893 ms for Workflow.
+
+**Approval** starts inside the replacement after the persisted wait or hook has been checked. Premier calls `deliverEvent`. Workflow calls `resumeHook` and awaits `run.returnValue` with an in-process queue handler. Local World schedules recovery asynchronously, so some recovery can overlap approval. Each live provider checks the attempt number. A third process checks the saved completion, event count and step keys without calling providers again. It checks the stored attempts for Workflow and decodes the event and each receipt value for Premier. The comparison includes neither hosted Vercel services nor a remote client.
+
+Run `node benchmarks/engines/vercel/local.ts` twice with the optional Workflow dependencies installed. Keep each `target/benchmarks/local-restart.json` before repeating. Verify both reports with the same paired checker used for PostgreSQL.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/vercel/local-restart-1.json benchmarks/engines/vercel/local-restart-2.json
 ```
 
 ## Lost provider response
