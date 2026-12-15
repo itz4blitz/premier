@@ -44,6 +44,26 @@ node benchmarks/engines/check-pairs.ts benchmarks/engines/workerd-terminal-1.jso
 node benchmarks/engines/check-pairs.ts benchmarks/engines/workerd-ordinary-1.json benchmarks/engines/workerd-ordinary-2.json
 ```
 
+## PostgreSQL startup on an existing schema
+
+By default `createPostgresTransitionStore(pool)` sends four setup statements before the first query. After provisioning the schema once, callers can pass `{ initializeSchema: false }` on subsequent starts. This skips those statements. A new schema still needs setup. The first query that touches a missing table fails. A missing due index can make scans slower.
+
+The [attachment benchmark](./pg-attach.ts) times adapter creation through the first due scan with one persisted deadline. Both modes use an initialized schema. The reusable connection is open before measurement. The new connection includes opening the client and connecting to PostgreSQL. Checks of the exact alarm token, the five or one database requests and the unchanged state happen outside the timer. Connection close is excluded.
+
+Each round on zeppelin used PostgreSQL 17.12 with fsync and synchronous commit enabled, 12 warmup pairs and 100 measured pairs per connection mode, alternating order. This measures PostgreSQL startup overhead before an existing worker's first scan. It excludes process startup, callback execution and network transit to a hosted database.
+
+| Connection | Default p50 / p95, ms | Attach p50 / p95, ms | Default repeat | Attach repeat |
+| --- | ---: | ---: | ---: | ---: |
+| Reused | 3.423 / 3.971 | 0.726 / 0.855 | 3.529 / 3.857 | 0.746 / 0.839 |
+| New | 11.985 / 12.611 | 9.031 / 9.988 | 12.002 / 13.442 | 8.991 / 10.266 |
+
+In the [first run](./pg-attach-1.json) and [repeat](./pg-attach-2.json) on `32701b6`, skipping setup finished first in 400 of 400 pairs. The median dropped about 79% on an open connection and 25% with connection setup included. Both paths read the same deadline. The earlier [DBOS recovery comparison](#overdue-timer-recovery) uses default setup throughout.
+
+```sh
+node benchmarks/engines/pg-attach.ts
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-attach-1.json benchmarks/engines/pg-attach-2.json
+```
+
 ## PostgreSQL checkpoint cost
 
 The [checkpoint runner](./checkpoint.ts) alternates two revisions of Premier's PostgreSQL store on the same connection. Both versions update an execution with a pending intent and change its deadline. Revision `1dede09` uses a conditional update when no events, intents, receipts or alarm deliveries are involved. [PostgreSQL rechecks the update predicate](https://www.postgresql.org/docs/17/transaction-iso.html) after a concurrent update at Read Committed. A stale epoch or version returns no row. The [concurrency test](../../packages/runtime/test/transition.test.ts) covers competing writers, takeover and history preservation.
