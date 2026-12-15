@@ -3,7 +3,7 @@ import type pg from "pg";
 
 // The open-source SDK keeps a warm receiver in PENDING. A returned handle
 // alone is insufficient evidence of parking. Observe the empty queue check
-// in DBOS 5.7.0 after listener registration, outside the measured interval.
+// in DBOS 5.7.0 after listener registration, before approval timing.
 // Fail if the SDK changes this query instead of timing a premature signal.
 export function observeWait(pool: pg.Pool, queued = false) {
   let pending: (PromiseWithResolvers<void> & { id: string }) | undefined;

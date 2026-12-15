@@ -18,7 +18,7 @@ import { createPostgresTransitionStore, createTransitionWorker } from "../../../
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
 import { build } from "./build.ts";
 import { serveEffects } from "../http-effect.ts";
-import { checkPriorSteps, historyApprovalSource, historyCases } from "../history.ts";
+import { activeTime, checkPriorSteps, historyApprovalSource, historyCases, historyTiming } from "../history.ts";
 import { premierProvenance } from "../premier-provenance.ts";
 
 const provenance = premierProvenance();
@@ -190,9 +190,11 @@ const report = await withPostgres(async (url, image) => {
       async vercel(id: string, count: number, priorSteps: number) {
         token = id;
         latch = Promise.withResolvers<void>();
+        const launch = withHistory ? performance.now() : 0;
         const [run] = await bounded(Promise.all([
           start({ workflowId: bundles.workflowId }, [id, withHistory ? priorSteps : count]), latch.promise,
         ]));
+        const toWait = withHistory ? elapsed(launch) : 0;
         latch = undefined;
         token = undefined;
         assert.equal((await getHookByToken(id)).runId, run.runId);
@@ -214,10 +216,12 @@ const report = await withPostgres(async (url, image) => {
           assert.equal(row.attempt, 1);
           assert.ok(effects.has(row.step_id));
         }
-        return { dt, since, acknowledged };
+        return { dt, since, toWait, acknowledged };
       },
       async premier(id: string, count: number, priorSteps: number) {
+        const launch = withHistory ? performance.now() : 0;
         const wait = await worker.start(id, Approval.name, withHistory ? priorSteps : count);
+        const toWait = withHistory ? elapsed(launch) : 0;
         assert.equal(wait.phase, "waiting");
         assert.equal(wait.event, "approval");
         if (withHistory) checkPriorSteps(priorSteps, calls, effects);
@@ -230,20 +234,22 @@ const report = await withPostgres(async (url, image) => {
         assert.deepEqual(await worker.inspect(id), done);
         assert.ok(await store.event(id, id));
         for (const key of effects.keys()) assert.ok((await store.step(id, key))?.result);
-        return { dt, since, acknowledged: undefined };
+        return { dt, since, toWait, acknowledged: undefined };
       },
     };
     const rows = [];
     const cases = withHistory ? historyCases : [1, 3].map(count => ({ priorSteps: 0, count }));
     for (const { priorSteps, count } of cases) {
       const samples: Record<keyof typeof engine, number[]> = { vercel: [], premier: [] };
+      const readyTimes: Record<keyof typeof engine, number[]> = { vercel: [], premier: [] };
       const observed = { hookReceived: [] as number[], enqueue: [] as number[], resumeHook: [] as number[],
         runCompleted: [] as number[], eventAndIntent: [] as number[], finalReceipt: [] as number[] };
       for (let i = -warmups; i < pairs; i++) {
         for (const name of i % 2 ? ["premier", "vercel"] as const : ["vercel", "premier"] as const) {
           effects.clear();
           calls = 0;
-          const { dt, since, acknowledged } = await engine[name](randomUUID(), count, priorSteps);
+          const { dt, since, toWait, acknowledged } = await engine[name](randomUUID(), count, priorSteps);
+          if (withHistory && i >= 0) readyTimes[name].push(toWait);
           assert.equal(calls, priorSteps + count);
           http?.check(priorSteps + count);
           assert.equal(effects.size, priorSteps + count);
@@ -274,7 +280,14 @@ const report = await withPostgres(async (url, image) => {
           }
         }
       }
-      rows.push({ ...(withHistory && { priorSteps }), count, vercel: stats(samples.vercel), premier: stats(samples.premier),
+      rows.push({ ...(withHistory && {
+        priorSteps,
+        toWait: { vercel: stats(readyTimes.vercel), premier: stats(readyTimes.premier) },
+        active: {
+          vercel: stats(activeTime(readyTimes.vercel, samples.vercel)),
+          premier: stats(activeTime(readyTimes.premier, samples.premier)),
+        },
+      }), count, vercel: stats(samples.vercel), premier: stats(samples.premier),
         ...(phases && { phases: {
           vercel: { hookReceivedCommit: stats(observed.hookReceived), hookWakeEnqueued: stats(observed.enqueue),
             resumeHookReturned: stats(observed.resumeHook), completionCommit: stats(observed.runCompleted) },
@@ -290,7 +303,7 @@ const report = await withPostgres(async (url, image) => {
       compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
       workload: "Warm SDK approval to returned result, shared pool. Workflow uses Graphile Worker and " +
         (direct ? "an in-process handler" : "loopback HTTP") + ". Premier runs inline." +
-        (withHistory ? " Before timing, both engines complete priorSteps increments from zero and park at approval. " +
+        (withHistory ? " Both engines complete priorSteps increments from zero and park at approval. " +
           "After approval, both add the amount to the running total and perform one increment." : ""),
       ...(phases && {
         phaseTiming: "Cumulative ms from approval submission. The same samplesMs index identifies a pair across all " +
@@ -298,6 +311,7 @@ const report = await withPostgres(async (url, image) => {
           "times mark successful storage or queue promise resolution in Node. Premier resumes inline without a queue. " +
           "Completion is the run_completed write or the final receipt and completed state in the same commit.",
       }),
+      ...(withHistory && { historyTiming }),
       provider: http?.description ?? { transport: "in-process" },
       queueConcurrency, payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)), warmups, pairs, rows };
   } finally {

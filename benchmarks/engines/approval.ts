@@ -13,7 +13,7 @@ import { createPostgresTransitionStore, createTransitionWorker } from "../../pac
 import { withPostgres } from "./local-pg.ts";
 import { observeWait } from "./dbos-wait.ts";
 import { serveEffects } from "./http-effect.ts";
-import { checkPriorSteps, historyApprovalSource, historyCases } from "./history.ts";
+import { activeTime, checkPriorSteps, historyApprovalSource, historyCases, historyTiming } from "./history.ts";
 import { premierProvenance } from "./premier-provenance.ts";
 
 const provenance = premierProvenance();
@@ -105,7 +105,12 @@ const report = await withPostgres(async (url, image) => {
     await DBOS.launch();
     const engine = {
       async dbos(id: string, count: number, priorSteps: number) {
-        const handle = await ready(id, () => DBOS.startWorkflow(approve, { workflowID: id })(withHistory ? priorSteps : count));
+        let launch = 0;
+        const handle = await ready(id, () => {
+          if (withHistory) launch = performance.now();
+          return DBOS.startWorkflow(approve, { workflowID: id })(withHistory ? priorSteps : count);
+        });
+        const toWait = withHistory ? ms(launch) : 0;
         if (withHistory) checkPriorSteps(priorSteps, calls, effects);
         const start = performance.now();
         await DBOS.send(id, input, topic, id);
@@ -143,10 +148,12 @@ const report = await withPostgres(async (url, image) => {
           assert.ok(!step.error && effects.has(key));
           assert.equal(step.output, effects.get(key));
         }
-        return { dt, firstSend };
+        return { dt, firstSend, toWait };
       },
       async premier(id: string, count: number, priorSteps: number) {
+        const launch = withHistory ? performance.now() : 0;
         const wait = await worker.start(id, Approval.name, withHistory ? priorSteps : count);
+        const toWait = withHistory ? ms(launch) : 0;
         assert.equal(wait.phase, "waiting");
         if (withHistory) {
           assert.equal(wait.event, topic);
@@ -188,19 +195,21 @@ const report = await withPostgres(async (url, image) => {
           assert.ok(result);
           if (inbox || withHistory) assert.equal(decode(result, "STORAGE_LOCAL"), expected);
         }
-        return { dt, firstSend };
+        return { dt, firstSend, toWait };
       },
     };
     const rows = [];
     const cases = withHistory ? historyCases : [1, 3].map(count => ({ priorSteps: 0, count }));
     for (const { priorSteps, count } of cases) {
       const samples: Record<keyof typeof engine, number[]> = { dbos: [], premier: [] };
+      const readyTimes: Record<keyof typeof engine, number[]> = { dbos: [], premier: [] };
       const acknowledgments: Record<keyof typeof engine, number[]> = { dbos: [], premier: [] };
       for (let i = -warmups; i < pairs; i++) {
         for (const name of i % 2 ? ["premier", "dbos"] as const : ["dbos", "premier"] as const) {
           effects.clear();
           calls = 0;
-          const { dt, firstSend } = await engine[name](randomUUID(), count, priorSteps);
+          const { dt, firstSend, toWait } = await engine[name](randomUUID(), count, priorSteps);
+          if (withHistory && i >= 0) readyTimes[name].push(toWait);
           assert.equal(calls, priorSteps + count);
           http?.check(count);
           assert.equal(effects.size, priorSteps + count);
@@ -213,7 +222,14 @@ const report = await withPostgres(async (url, image) => {
           }
         }
       }
-      rows.push({ ...(withHistory && { priorSteps }), count, dbos: stats(samples.dbos), premier: stats(samples.premier),
+      rows.push({ ...(withHistory && {
+        priorSteps,
+        toWait: { dbos: stats(readyTimes.dbos), premier: stats(readyTimes.premier) },
+        active: {
+          dbos: stats(activeTime(readyTimes.dbos, samples.dbos)),
+          premier: stats(activeTime(readyTimes.premier, samples.premier)),
+        },
+      }), count, dbos: stats(samples.dbos), premier: stats(samples.premier),
         ...(queued && { firstSendAck: { dbos: stats(acknowledgments.dbos), premier: stats(acknowledgments.premier) } }) });
     }
     return { date: new Date().toISOString(), node: process.version, db, image, ...provenance,
@@ -221,12 +237,13 @@ const report = await withPostgres(async (url, image) => {
       compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
       workload: withHistory
         ? "Warm approval after priorSteps sequential increments, retaining a scalar total. One increment after approval. " +
-          "Timing starts at approval and ends at the returned result. DBOS receiver stays live. One workflow, shared pool."
+          "DBOS receiver stays live. Readiness follows listener registration and the first empty message check. One workflow, shared pool."
         : queued
         ? "Warm release wait, early approval sent twice with one ID, then release through completed result. " +
           "Premier uses a separate inbox pool and schema on the same database, two inline pumps and inspect. " +
           "First send acknowledgment and caller-visible completion share a start time and paired sample indices."
         : "Warm approval through completed result, local provider, one active workflow, shared pool",
+      ...(withHistory && { historyTiming }),
       provider: http?.description ?? { transport: "in-process" },
       payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)), warmups, pairs, rows };
   } finally {

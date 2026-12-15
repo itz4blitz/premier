@@ -10,7 +10,10 @@ type Restart = {
   trials: { readyMs: number; approvalMs: number; totalMs: number }[];
 };
 type Pair<T> = { premier: T; dbos?: T; vercel?: T };
-type Row = Pair<Samples | Restart> & { count: number; priorSteps?: number; firstSendAck?: Pair<Samples> };
+type Row = Pair<Samples | Restart> & {
+  count: number; priorSteps?: number; firstSendAck?: Pair<Samples>;
+  toWait?: Pair<Samples>; active?: Pair<Samples>;
+};
 
 const files = process.argv.slice(2);
 assert.ok(files.length >= 2, "Supply at least two measurements of one workload against the same comparison");
@@ -83,11 +86,13 @@ for (const file of files) {
     verify(a, left, count);
     verify(b, right, count);
     const totalsForRow = totals.get(name) ?? { faster: 0, tied: 0, samples: 0, wins: 0 };
-    totalsForRow.faster += left.filter((ms, i) => ms < right[i]).length;
+    const faster = left.filter((ms, i) => ms < right[i]).length;
+    totalsForRow.faster += faster;
     totalsForRow.tied += left.filter((ms, i) => ms === right[i]).length;
     totalsForRow.samples += count;
     totalsForRow.wins += Number(a.p50Ms < b.p50Ms && a.p95Ms < b.p95Ms);
     totals.set(name, totalsForRow);
+    return faster;
   }
 
   if (environment.pgVersion && rows?.[0]?.attach) {
@@ -276,8 +281,11 @@ for (const file of files) {
   const queued = !!rows[0]?.firstSendAck;
   assert.deepEqual(layout, rows[0]?.priorSteps === undefined
     ? [[undefined, 1, queued], [undefined, 3, queued]] : [[0, 1, false], [16, 1, false]]);
-  reference ??= { environment, layout };
-  assert.deepEqual({ environment, layout }, reference, "Workload, Premier revision or source, SDK, compiler or database changed");
+  const phases = (rows as Row[]).some(r => "toWait" in r || "active" in r);
+  assert.equal(phases, typeof environment.historyTiming === "string", "Missing history phase data or timing description");
+  if (phases) assert.ok(!restart && rows[0].priorSteps !== undefined, "Active phases require a warm history run");
+  reference ??= { environment, layout, phases };
+  assert.deepEqual({ environment, layout, phases }, reference, "Workload, phases, Premier revision or source, SDK, compiler or database changed");
 
   for (const r of rows as Row[]) {
     const label = peer + " " + (r.priorSteps === undefined ? "" : r.priorSteps + " prior ") + r.count + " after";
@@ -294,7 +302,32 @@ for (const file of files) {
       }
     } else {
       assert.ok("samplesMs" in a && "samplesMs" in b);
-      report(label + " result", a, b, a.samplesMs, b.samplesMs);
+      if (phases) {
+        const { toWait, active } = r;
+        assert.ok(toWait && active, "Every history row must include both toWait and active");
+        const waitPeer = toWait[peer], activePeer = active[peer];
+        const other = peer === "vercel" ? "dbos" : "vercel";
+        assert.ok(toWait.premier && active.premier && waitPeer && activePeer && !(other in toWait) && !(other in active),
+          "History phases must match the result engines");
+        const phase = (name: string, x: Samples, y: Samples) => {
+          const faster = report(label + " " + name, x, y, x.samplesMs, y.samplesMs);
+          console.log(file, label, name, "p50/p95 ms", "premier", x.p50Ms, x.p95Ms, peer, y.p50Ms, y.p95Ms,
+            "Premier faster in", faster + "/" + pairs, "pairs");
+        };
+        // Sum the two intervals of each trial, never the percentiles.
+        for (const [wait, result, total] of [[toWait.premier, a, active.premier], [waitPeer, b, activePeer]]) {
+          for (const [i, ms] of total.samplesMs.entries()) {
+            const before = wait.samplesMs[i], after = result.samplesMs[i];
+            assert.ok(ms >= before && ms >= after && Math.abs(ms - (before + after)) <= 0.00001,
+              "Active latency must equal toWait plus result for each trial");
+          }
+        }
+        phase("toWait", toWait.premier, waitPeer);
+        phase("result", a, b);
+        phase("active", active.premier, activePeer);
+      } else {
+        report(label + " result", a, b, a.samplesMs, b.samplesMs);
+      }
       if (r.firstSendAck) {
         const x = r.firstSendAck.premier, y = r.firstSendAck[peer];
         assert.ok(y);
