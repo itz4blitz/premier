@@ -2,6 +2,25 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The reports record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Consecutive calls with discarded results
+
+An awaited step may have a durable effect even if the application ignores its return value. The compiler now marks adjacent static callbacks in that case. On eligible full cells, the event commits with the first intent, then each receipt commits with the next intent. The final receipt commits with completion. An aborted next intent preserves the prior receipt. [Recovery tests](../tests/e2e/runtime/discarded-dispatch.test.ts) also cover cancellation, replaying a pending key after eviction, and a still-live event in the preview worker.
+
+The [comparison](./dispatch-comparison.ts) keeps the event live through three or eight callbacks, discards all intermediate results and returns the final value. Both variants use one compiled module. The control removes only the dispatch hints. The previous compiler emitted zero hints in these two workflows. Its replay plan and generated step function match the new compiler. Every trial verifies the event, every stored result, unique provider keys, execution status and alarm. Counts come from a separate untimed pass.
+
+| Full cell, ms | Calls | First control p50 / p95 | First enabled | Repeat control p50 / p95 | Repeat enabled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reused SQL | 3 | 0.637 / 1.033 | 0.545 / 0.767 | 0.589 / 0.870 | 0.493 / 0.750 |
+| Cleared SQL | 3 | 0.820 / 1.287 | 0.720 / 1.075 | 0.796 / 1.151 | 0.673 / 0.964 |
+| WAL FULL reopen | 3 | 6.295 / 7.320 | 4.727 / 5.527 | 5.280 / 6.754 | 3.941 / 4.799 |
+| Reused SQL | 8 | 1.101 / 1.678 | 0.908 / 1.316 | 0.886 / 1.368 | 0.749 / 1.257 |
+| Cleared SQL | 8 | 1.595 / 2.080 | 1.378 / 1.724 | 1.169 / 1.882 | 0.990 / 1.629 |
+| WAL FULL reopen | 8 | 9.472 / 11.497 | 6.465 / 8.090 | 8.710 / 10.968 | 6.166 / 8.824 |
+
+Both percentiles improved in all six cases in the [first run](./dispatch-discarded-1.json) and [repeat](./dispatch-discarded-2.json). Three callbacks took four write commits instead of eight. Eight took nine instead of eighteen. Both lengths saved three SQL calls. These in-process increments have no network delay. They measure the cost of dispatch and persistence. The original 40-case fixture uses the final step result and its emitted module hash is unchanged. Its latest results remain [below](#two-independent-rounds).
+
+Run `node benchmarks/dispatch-comparison.ts --discarded` twice in separate processes, saving each JSON report from stdout. Each in-memory case alternates 160 measured pairs after 16 warmups. Reopen uses 48 after eight warmups and includes opening the database. The timed interval ends when `dispatchAndDrive` returns. The runner reopens the file again outside timing to verify durable state.
+
 ## Deferred exclusion checks
 
 Revision `d65ff47` lets SQLite look up the execution and root fiber by primary key before checking for queued events, children, detached compensation and buffered schedules. A [lazy SQL CASE](https://www.sqlite.org/lang_expr.html#the_case_expression) keeps those checks conditional on the wait being eligible. The [rollback and delivery tests](../tests/e2e/runtime/wait-eligibility.test.ts) exercise all four exclusions. The eight and 14 statement limits and the commit boundaries are unchanged. Revision `1dede09` also shares the CDE byte comparator in the preview worker and reduces the cost of [PostgreSQL checkpoints](./engines/README.md#postgresql-checkpoint-cost). The PostgreSQL optimization does not apply to the SQLite rows below.

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/dispatch-comparison.ts [--smoke]
+// node benchmarks/dispatch-comparison.ts [--smoke] [--discarded]
 // Compare identical compiled code with and without the static dispatch hints.
 // SQL and commit counts come from a separate untimed diagnostic pass.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { decode } from "../packages/cde/src/index.ts";
 import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
 import { PremierCellRuntime, SqliteStatements, type CellStorageAdapter, type CompiledWorkflow } from "../packages/runtime/src/index.ts";
 import { openNodeSqliteStorage, type NodeSqliteStorage } from "../packages/runtime/src/node-sqlite.ts";
@@ -13,6 +14,7 @@ import { createTestRuntime } from "../packages/testing/src/index.ts";
 import { compileSource, harnessImport } from "../tests/e2e/compiler/harness.ts";
 
 const smoke = process.argv.includes("--smoke");
+const discarded = process.argv.includes("--discarded");
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const compilerSha256 = sha256(resolveCompilerBinary());
 const id = "dispatch";
@@ -22,8 +24,11 @@ const modes = ["memory-reused", "memory-cleared", "node-reopen"] as const;
 type Mode = typeof modes[number];
 
 async function compile(steps: number) {
-  const lines = Array.from({ length: steps }, (_, i) =>
-    `const r${i} = await ctx.step("effect-${i}", s => effect(${i ? "r" + (i - 1) : "gate.n"}, s.idempotencyKey));`);
+  const lines = Array.from({ length: steps }, (_, i) => {
+    const bind = discarded && i + 1 < steps ? "" : `const r${i} = `;
+    const argument = discarded ? `gate.n + ${i}` : i ? "r" + (i - 1) : "gate.n";
+    return `${bind}await ctx.step("effect-${i}", s => effect(${argument}, s.idempotencyKey));`;
+  });
   const { mod, envelope, outPath } = await compileSource(`
     import { premier } from "${harnessImport("packages/core/src/index.ts")}";
     export const calls: string[] = [];
@@ -39,6 +44,11 @@ async function compile(steps: number) {
   `);
   assert.ok(mod?.Chain, JSON.stringify(envelope.diagnostics));
   assert.equal(Object.keys(mod.Chain.dispatchSteps ?? {}).length, steps, "compiler lacks dispatch hints");
+  if (discarded) {
+    const hints = Object.values(mod.Chain.dispatchSteps!);
+    assert.equal(hints.filter(h => h.resultSlot === null).length, steps - 1);
+    assert.equal(hints.filter(h => h.eventSlot === null).length, steps - 1);
+  }
   assert.equal(mod.Chain.terminalSteps, undefined, "a provider callback cannot use a pure evaluator");
   const calls = mod.calls as unknown;
   assert.ok(Array.isArray(calls));
@@ -92,6 +102,8 @@ function verify(storage: CellStorageAdapter, { calls, steps }: Fixture) {
   const receipts = storage.all("SELECT idempotency_key, status, runs, attempts, result_cde FROM _premier_steps ORDER BY rowid");
   assert.deepEqual(receipts.map(row => row.idempotency_key), calls);
   assert.ok(receipts.every(row => row.status === "COMPLETED" && row.runs === 1 && row.attempts === 1 && row.result_cde != null));
+  assert.deepEqual(receipts.map(row => decode(row.result_cde as Uint8Array, "STORAGE_LOCAL")),
+    Array.from({ length: steps }, (_, i) => payload.n + i + 1));
   assert.deepEqual(storage.all("SELECT consumed FROM _premier_events").map(row => row.consumed), [1]);
   assert.equal(storage.get("SELECT status FROM _premier_executions")?.status, "COMPLETED");
 }
@@ -169,7 +181,7 @@ function summary(samplesMs: number[]) {
 const dir = mkdtempSync(join(import.meta.dirname, "..", "target", "dispatch-"));
 const rows = [];
 try {
-  for (const steps of [1, 3]) {
+  for (const steps of discarded ? [3, 8] : [1, 3]) {
     const fixture = await compile(steps);
     for (const mode of modes) {
       const warmups = smoke ? 0 : mode === "node-reopen" ? 8 : 16;
@@ -188,6 +200,7 @@ try {
           if (i >= 0) samples[variant].push(Number(ms.toFixed(6)));
         }
       }
+      if (discarded) assert.equal(counts.enabled?.writeCommits, steps + 1);
       rows.push({
         mode, steps, moduleSha256: fixture.moduleSha256, warmups, trials, verifiedCallsAndUniqueKeysPerTrial: steps,
         enabled: { ...summary(samples.enabled), counts: counts.enabled },
@@ -196,6 +209,7 @@ try {
     }
   }
   console.log(JSON.stringify({
+    ...(discarded && { date: new Date().toISOString(), workload: "Keep the event live, discard all but the final provider result." }),
     smoke, compilerSha256, node: process.version, sqlite: process.versions.sqlite, platform: process.platform, arch: process.arch,
     timing: "Eviction or file reopen through dispatchAndDrive. Even pairs enabled first. No observers in timed samples.",
     counts: "Separate pass from adapter attachment through dispatch, excluding adapter open and internal savepoint SQL. Write commits include autocommitted row changes.",
