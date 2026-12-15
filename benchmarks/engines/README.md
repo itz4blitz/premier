@@ -8,6 +8,7 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
 | How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
 | What happens when approvals arrive together? | [Concurrent approvals](#concurrent-approvals) | Include connection pool queueing and time through the last result. |
+| How quickly does the backlog drain? | [Fixed arrival rate](#approvals-at-a-fixed-arrival-rate) | Start timing at the scheduled arrival and keep launching even while requests are queued. |
 | What if a provider commits and the caller dies? | [Lost response](#lost-provider-response) | Verify stable keys, repeated requests, persisted receipts and distinct effects. |
 | How does the full runtime handle a persisted wait? | [Local Workflows](#full-cells-and-local-cloudflare-workflows) | Restart workerd between phases and compare caller-visible completion. |
 | How quickly does a fresh Node process recover from disk? | [SQLite restart](#sqlite-process-restart) | Kill a parked worker and time its replacement through caller-visible completion. |
@@ -154,6 +155,27 @@ The [opt-in store](../../packages/runtime/src/postgres-group.ts) shares each dat
 Grouping improved all three percentiles in both concurrent workloads. At 256, throughput rose 5.62× and 4.39×, but grouped p99 varied from 52 to 157 ms. Single-request p99 was worse in both runs. Keep the ordinary store for sparse requests. SQL counts cover calls to `client.query` during delivery only. They exclude verification and do not measure disk syncs. Median WAL bytes at 256 were within 2% of the ordinary store in both runs. The benefit depends on simultaneous delivery and closely timed provider responses. Local increments create more opportunities to share a receipt statement than staggered HTTP calls.
 
 Run `node benchmarks/engines/load.ts --grouped` twice and save `target/benchmarks/pg-load-grouped.json` after each process. Check both with `node benchmarks/engines/check-load.ts benchmarks/engines/pg-load-grouped-1.json benchmarks/engines/pg-load-grouped-2.json`. Only the delivery store changes. The DBOS SDK stays unloaded for this comparison.
+
+### Approvals at a fixed arrival rate
+
+The [runner](./load.ts) at `67a3ec4` scheduled 360 approvals at 200 or 600 per second in each window. Each deadline was relative to the original start, independent of earlier completions. A late timer released all overdue requests. This [open workload model](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/) includes queueing that a caller waiting for the previous result can miss. All three lanes used the same machine, PostgreSQL 17.12, ten connections per pool, a fresh active receiver per request, a 1,024-byte approval and one verified increment.
+
+Each process ran 24 warmups per lane at each rate. Three windows per lane then rotated the order so each ran first, middle and last. The [checker](./check-paced.ts) includes late launches in scheduled-to-result latency and computes the number of outstanding results at the end of each arrival window. All 12,960 measured approvals completed. Parking and verification are outside timing.
+
+| Offered per second | Lane | [First p50 / p95 / p99, ms](./pg-load-paced-1.json) | [Repeat p50 / p95 / p99, ms](./pg-load-paced-2.json) | Outstanding at cutoff across six windows | Median drain, first / repeat, ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 200 | DBOS 5.7.0 | 20.41 / 22.67 / 25.31 | 20.36 / 29.07 / 41.64 | 3–4 | 14.04 / 14.38 |
+| 200 | Premier ordinary | 6.12 / 16.10 / 20.54 | 6.47 / 18.73 / 24.96 | 1–2 | 0.86 / 3.69 |
+| 200 | Premier grouped | 6.37 / 18.32 / 22.89 | 6.38 / 18.27 / 22.19 | 0–1 | 1.56 / 0.94 |
+| 600 | DBOS 5.7.0 | 338.70 / 439.83 / 447.64 | 322.59 / 428.08 / 440.16 | 182–198 | 422.57 / 412.87 |
+| 600 | Premier ordinary | 5.83 / 7.68 / 9.64 | 5.97 / 8.89 / 10.70 | 3–4 | 3.73 / 3.87 |
+| 600 | Premier grouped | 6.00 / 8.59 / 15.66 | 5.92 / 8.51 / 12.20 | 3 | 3.44 / 3.98 |
+
+Both Premier lanes had lower p50, p95 and p99 than DBOS in each comparison. Grouping reduced SQL calls from 1,080 to 846–924 per window at 200 and 963–1,038 at 600. It had no consistent latency advantage over ordinary delivery here. At 600, grouped p99 was higher in both runs.
+
+The load generator shared the application's Node process. At 200, launch lag p95 was 10.21–11.09 ms for Premier and 0.82–1.05 ms for DBOS. Ordinary Premier's invocation-to-result p95 was 6.36 and 9.29 ms there. The larger scheduled-to-result values above retain that delay. At 600, launch lag p95 was below 2 ms throughout. DBOS send acknowledgement p95 was 11.99 and 11.67 ms at 600, well before completion. These 1.8 and 0.6 second windows measure short arrivals on zeppelin. They cannot establish sustained capacity or separate server time from local scheduling.
+
+Run `node benchmarks/engines/load.ts --paced` twice and save `target/benchmarks/pg-load-paced.json` after each process. Use `node benchmarks/engines/check-paced.ts benchmarks/engines/pg-load-paced-1.json benchmarks/engines/pg-load-paced-2.json` to recompute percentiles, backlog, drain, SQL calls, CPU and cluster WAL deltas.
 
 ## Self-hosted Vercel Workflow
 
@@ -432,6 +454,6 @@ Run each command separately. Each writes a different file under `target/benchmar
 | --- | --- | --- |
 | Temporal | Use [regular Activities](https://docs.temporal.io/encyclopedia/retry-policies) and a persistent server. Measure Local Activities separately. | Match attempt limits. Separate worker restart from server restart and record task queue delay. |
 | Restate | Use a [persistent server](https://docs.restate.dev/server/deploy/docker), a workflow promise for approval and its native journal. | Keep its storage topology explicit. Verify duplicate resolution and attach to a completed workflow after restart. |
-| Sustained load | Schedule a fixed arrival rate independent of completions, with the same resource caps. | Compare with the [burst results](#concurrent-approvals). Include queued time, errors, CPU, database writes and unfinished work. |
+| Sustained load | Extend the [short fixed-rate windows](#approvals-at-a-fixed-arrival-rate) over minutes from a separate load generator with matched resource caps. | Track queue growth, retries, errors, CPU, database writes and unfinished work. |
 
 Do not combine different persistence guarantees or count a missing capability as a speed win. Use a separate observer with the same transport when measuring remote clients. Keep the original replay suite as a regression test alongside these runs.
