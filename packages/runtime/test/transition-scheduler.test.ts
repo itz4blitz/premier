@@ -12,7 +12,10 @@ import { startTransitionScheduler } from "../src/transition-scheduler.ts";
 
 function clock(t: TestContext) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
   return async (ms: number) => {
+    elapsed += ms;
     t.mock.timers.tick(ms);
     await new Promise<void>(resolve => setImmediate(resolve));
   };
@@ -219,6 +222,69 @@ test("notifications survive a frozen sweep and a failed continuation without spi
     await tick(1);
     assert.deepEqual(scans, [[2, undefined], [2, cursor], [2, cursor], [2, undefined]]);
   } finally { gate.resolve(); await scheduler.stop(); }
+});
+
+test("wall clock corrections cannot delay recovery sweeps or bypass retry backoff", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let wall = 1_000_000, elapsed = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => elapsed);
+  const tick = async (ms: number) => {
+    elapsed += ms;
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const scans: number[] = [], errors: unknown[] = [];
+  const scheduler = startTransitionScheduler({
+    intervalMs: 100,
+    worker: { supportsPaging: true, async pollPage() {
+      scans.push(Date.now());
+      if (scans.length === 2) throw Error("scan failed");
+      return { outcomes: [], next: undefined };
+    } },
+    onError(error) { errors.push(error); },
+  });
+  try {
+    await tick(0);
+    wall -= 600_000;
+    await tick(100);
+    assert.deepEqual(scans, [1_000_000, 400_000]);
+    assert.equal(errors.length, 1);
+    wall += 800_000;
+    scheduler.notify({ alarmAtMs: 0 });
+    await tick(99);
+    assert.equal(scans.length, 2);
+    wall -= 900_000;
+    await tick(1);
+    assert.deepEqual(scans, [1_000_000, 400_000, 300_000]);
+  } finally { await scheduler.stop(); }
+});
+
+test("an expired cursor gets one retry before a fresh sweep can reach newly due work", async t => {
+  const tick = clock(t);
+  const expired = { throughMs: 1001, cursor: "expired" };
+  const starts: unknown[] = [], errors: unknown[] = [];
+  const scheduler = startTransitionScheduler({
+    intervalMs: 20,
+    worker: { supportsPaging: true, async pollPage(_limit, after) {
+      starts.push(after);
+      if (after) throw Error("invalid continuation");
+      return { outcomes: [], next: starts.length === 1 ? expired : undefined };
+    } },
+    onError(error) { errors.push(error); },
+  });
+  try {
+    await tick(1);
+    await tick(1);
+    scheduler.notify({ alarmAtMs: Date.now() });
+    await tick(20);
+    assert.deepEqual(starts, [undefined, expired, expired]);
+    await tick(19);
+    assert.equal(starts.length, 3);
+    await tick(1);
+    assert.deepEqual(starts, [undefined, expired, expired, undefined]);
+    assert.equal(errors.length, 2);
+  } finally { await scheduler.stop(); }
 });
 
 test("a later timer cannot hide an earlier wake and shutdown drains delivery", async t => {

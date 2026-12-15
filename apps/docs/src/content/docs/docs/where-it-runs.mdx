@@ -141,7 +141,9 @@ async function shutdown() {
 
 Pass the returned state to `scheduler.notify` after `worker.start` and `worker.deliverEvent`. A notification brings the next scan forward. It carries only a deadline. The worker reads the due index and checks the recorded version before advancing a workflow. It follows subsequent sleeps and retries automatically.
 
-A custom store must implement `duePage` to start the scheduler. That lets it scan past overdue alarms for older workflow versions. Stores with only `due` still support manual polling of a single page.
+A custom store must implement `duePage` to start the scheduler. That lets it scan past overdue alarms for older workflow versions. After a failed page read, the scheduler retries the same cursor once. If that continuation fails again, it starts a new sweep after the recovery interval. Stores with only `due` still support manual polling of a single page.
+
+The first scan runs in a microtask after startup. Recovery and error backoff use elapsed time, so setting the system clock back cannot postpone them by the size of the correction. Stored deadlines still use wall time. A worker checks the deadline and token before acting.
 
 The scheduler checks storage on startup and after each recovery interval, even if another instance handled the request or the process lost a notification. The recovery interval defaults to one second. The scheduler keeps up to 1,024 distinct deadlines in memory, coalesces equal deadlines and relies on recovery scans for overflow. Timer delays and delayed index visibility can make delivery late. Use the system wall clock for the worker.
 

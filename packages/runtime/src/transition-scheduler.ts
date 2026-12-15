@@ -34,12 +34,13 @@ export function startTransitionScheduler(options: {
     if (!worker.selectPage || !worker.alarm) throw new TypeError("Concurrent scheduling requires selectPage() and alarm()");
   }
 
-  // One timer, no retained IDs or workflow results. Bound local memory even
-  // when callers submit many years of deadlines. Overflow uses recovery scans.
+  // One timer. Deadline hints carry no IDs or results. Only active calls
+  // retain their wake keys. Overflow uses periodic recovery scans.
   const deadlines = new Set<number>();
   let earliest = Infinity;
   let nextScan = 0;
-  let retryAt = 0;
+  let retrying = false;
+  let failedCursor: Cursor;
   let cursor: Cursor;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let armedAt = Infinity;
@@ -115,16 +116,19 @@ export function startTransitionScheduler(options: {
         else await observe(wake, outcome.value);
       }
     }
-    retryAt = 0;
-    nextScan = cursor ? 0 : Date.now() + intervalMs;
+    retrying = false;
+    failedCursor = undefined;
+    nextScan = cursor ? 0 : performance.now() + intervalMs;
   }
 
   function run() {
     running = Promise.resolve().then(scan).catch(async error => {
-      // Preserve the cursor on a scan failure. Throttle even if new
-      // notifications arrive while the database is unavailable.
-      retryAt = Date.now() + intervalMs;
-      nextScan = 0;
+      // Retry a failed continuation once. A store can expire a cursor,
+      // so a second failure at that position must allow a fresh sweep.
+      if (cursor && cursor === failedCursor) cursor = undefined;
+      failedCursor = cursor;
+      retrying = true;
+      nextScan = performance.now() + intervalMs;
       await report(error);
     }).finally(() => {
       running = undefined;
@@ -134,16 +138,18 @@ export function startTransitionScheduler(options: {
 
   function arm() {
     if (stopped || running || active.size === concurrency) return;
-    const at = Math.max(retryAt, Math.min(nextScan, earliest));
+    // Maintenance and backoff use elapsed time. Only durable deadlines
+    // use the wall clock. A clock correction can cause an extra read, but
+    // the worker still checks the due time and token before delivery.
+    const now = performance.now();
+    const at = retrying ? nextScan : Math.min(nextScan, now + (earliest - Date.now()));
     if (timer !== undefined && armedAt <= at) return;
     clearTimeout(timer);
     armedAt = at;
     timer = setTimeout(() => {
       timer = undefined;
-      if (stopped) return;
-      if (Date.now() < at) return arm();
-      run();
-    }, Math.max(0, Math.min(0x7fff_ffff, at - Date.now())));
+      if (!stopped) run();
+    }, Math.max(0, Math.ceil(at - now)));
   }
 
   // An initial sweep is already due. Yield to the caller, without waiting
