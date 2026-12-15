@@ -2,6 +2,50 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Compiled ordinary delivery at 7fbc9c6
+
+A direct step after an event wait can use the original compiled switch with a context containing only `step`. The compiler checks for a direct return, no frame edits and no callback access to the workflow context. It binds the proof to the exact switch function and parked instruction. The provider still runs outside SQL with the full step context. The runtime reuses the admitted bytes as the capture snapshot, keeps both mutation checks, and avoids encoding a discarded checkpoint for bounded, disjoint records with no active secrets. Cancellation and recovery still use the durable intent and receipt.
+
+### Paired cost of the compiler hint
+
+[First](./direct-dispatch-1.json) and [reverse](./direct-dispatch-2.json) used the same generated code and the same runtime on Windows. Both arms disabled the pure evaluator. Only the baseline removed `ordinaryTailV1`. The chain ran one earlier step and did arithmetic after a 12-byte event. The other workflow called an asynchronous local provider after a 1,024-byte approval, checking the provider key and attempt. Each process alternated 160 pairs per memory case and 48 per file case. The file timer includes reopening the WAL FULL cell. A second reopen verifies the saved state outside the timer.
+
+Median / p95 in microseconds, baseline → candidate. The final column counts individual pairs in which the candidate resumed sooner.
+
+| Case | First | Reverse | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Chain, reused | 339 / 483 → 313 / 436 | 332 / 442 → 322 / 451 | 203/320 |
+| Chain, cleared | 708 / 830 → 699 / 829 | 549 / 765 → 569 / 735 | 184/320 |
+| Chain, reopen | 4,093 / 5,176 → 4,026 / 4,868 | 3,541 / 11,537 → 3,511 / 10,369 | 54/96 |
+| Provider, reused | 456 / 565 → 415 / 529 | 427 / 544 → 366 / 478 | 245/320 |
+| Provider, cleared | 759 / 897 → 725 / 889 | 516 / 786 → 490 / 720 | 227/320 |
+| Provider, reopen | 3,899 / 4,729 → 3,888 / 4,593 | 3,389 / 16,981 → 3,279 / 11,690 | 51/96 |
+
+Resume p50 and p95 both fell twice in **4/6** cases. Adding start through park to each trial's resume time leaves **1/6** repeatable improvements, the file-backed provider. File timings varied considerably. In memory the provider's repeated median improvement was 9–14% with reused statements and 4–5% with cleared statements. For the small chain, reused p95 and cleared p50 increased in the reverse round. The change keeps the admission and completion transactions, alarm checks and SQL counts intact. A subsequent compatibility fix handles accessor-wrapped switches and custom `call` properties. These reports cover the prototype before that fix.
+
+```sh
+node benchmarks/direct-dispatch.ts > target/direct-1.json
+node benchmarks/direct-dispatch.ts --reverse > target/direct-2.json
+node benchmarks/check-direct-dispatch.ts target/direct-1.json target/direct-2.json
+```
+
+### Full runtime against replay
+
+[First](./resume-direct-1.json) and [second](./resume-direct-2.json) passed 24/40 and 23/40 respectively, **23/40** at both percentiles twice. Each comparison uses five warmups and 35 measured samples. The unchanged strict check fails. Compared with the [earlier 22/40](#full-runtime-resume-at-5d1c09e), the extra repeated win came from the pure step at ten prior steps with reused SQL. That case never invokes the new ordinary hint.
+
+| Driver | Prior steps winning p50 and p95 twice |
+| --- | --- |
+| Pure, reused | All measured counts from 5 |
+| Pure, cleared | All measured counts from 100 |
+| Ordinary, reused | All measured counts from 100 |
+| Ordinary, cleared | All measured counts from 250 |
+
+With one prior step, ordinary delivery still makes 14 SQL calls. The cleared median took 634 and 433 µs against replay's 176 and 116 µs. Reducing callback setup alone cannot close that gap. The file and preview worker gates are separate experiments.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-direct-1.json benchmarks/resume-direct-2.json
+```
+
 ## First intent at creation
 
 The compiler now identifies a workflow that starts immediately with a plain, statically named step. The full runtime's `startAndDrive` commits the root, first intent and key, wake and step charges, and recovery alarm together. Only after commit can the original callback run. The previous receipt and next intent can then share each following transaction. Execution of **N** dependent callbacks in the tested chains requires **N + 1** durable commits.
@@ -67,7 +111,7 @@ node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-cells-1.json b
 
 ## Loaded full cells on Windows
 
-Comparing `8c83d27` with `5d1c09e`, ordinary delivery with cleared SQL improved at p50 and p95 in all four loads in both processes. **No other case improved at both percentiles twice.** Each pair ran the same compiler output and inputs, alternating which revision ran first. The [first process](./cells-1.json) and [reverse process](./cells-2.json) kept all 3,200 measured pairs. Times below are p50 / p95 in microseconds.
+Comparing `8c83d27` with `5d1c09e`, ordinary delivery with cleared SQL improved at p50 and p95 in all four loads in both processes. **No other case improved at both percentiles twice.** Each pair ran the same compiler output and inputs, alternating which revision ran first. The [first process](./cells-1.json) and [reverse process](./cells-2.json) kept all 3,200 measured pairs. To reproduce this historical experiment use the compiler at `5d1c09e` via `PREMIER_COMPILE_BIN`. The paired runner checks the prior module byte for byte. A newer compiler that adds an ordinary step hint produces a different module. Times below are p50 / p95 in microseconds.
 
 | One prior step, cleared SQL | First, before → after | Reverse, before → after | New build faster |
 | --- | ---: | ---: | ---: |

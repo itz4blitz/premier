@@ -109,3 +109,13 @@ test("the sparse cell experiment includes setup, park and resume observations", 
   gate.reject(r => { r.rows[2].original.park.samplesMs.pop(); });
   gate.reject(r => { r.rows[3].proof.setup.p50Ms++; });
 });
+
+test("direct dispatch compares identical builds with opposite starting order and matched active intervals", t => {
+  const gate = checker(t, "check-direct-dispatch.ts", "direct-dispatch");
+  assert.equal(gate.strict().status, 1, "recorded rounds include missed percentiles");
+  gate.reject(r => { r.firstMeasured = "baseline"; });
+  gate.reject(r => { r.rows[2].waitPc++; });
+  gate.reject(r => { r.rows[3].moduleSha256 = r.rows[2].moduleSha256; });
+  gate.reject(r => { r.rows[4].candidate.resume.samplesMs.reverse(); });
+  gate.reject(r => { r.rows[5].baseline.active.p95Ms++; });
+});

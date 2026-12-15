@@ -7,7 +7,7 @@ The most useful optimization so far is to **combine work that already has to bec
 | Cost | Evidence on zeppelin | Decision |
 | --- | --- | --- |
 | First effect | [One, three and eight calls](./portable-worker.md#first-intent-at-creation) all got faster at p50 and p95 twice, in memory and on disk. | Keep the first intent with creation. Preserve the split API for deferred execution. |
-| Cold ordinary delivery | [The full runtime](./portable-worker.md#full-runtime-resume-at-5d1c09e) won the same 22 of 40 cases across two rounds. At one prior step with cleared SQL it took 425–675 µs at p50. | Treat full runtime resume as a separate architectural project. |
+| Cold ordinary delivery | [The full runtime](./portable-worker.md#full-runtime-against-replay) won the same 23 of 40 cases across two rounds. At one prior step with cleared SQL it took 433–634 µs at p50. | Treat full runtime resume as a separate architectural project. |
 | Checking for other work | [A durable marker](./portable-worker.md#recording-the-absence-of-secondary-work) saved 18–39 µs on cleared ordinary resumes and regressed both reused cases. | Reject the marker as a standalone schema change. |
 | One compiled plan on different stores | [The preview worker](./portable-worker.md#linux-container-on-zeppelin) won all 40 in-memory medians on Linux but lost three p95s across two rounds. It won one of six file cases twice. | Keep reporting file open, process restart and active-worker latency separately. |
 | SDK overhead | [Whole active workflows](./engines/README.md#start-through-completion-on-postgresql) finished sooner in 800/800 pairs against DBOS and self-hosted Workflow. | The advantage already exists at zero prior steps. Those numbers cannot establish that skipping history replay caused it. |
@@ -25,7 +25,7 @@ The benchmarks use multiple revisions and workloads. Compare each pair within it
 
 ## The next architectural experiment
 
-**Compile the continuation and its storage operation together.** Begin with a single isolated root waiting for an event, followed immediately by an ordinary step and a direct return. This is a testable proposal. It has not shipped.
+**Compile the continuation and its storage operation together.** Begin with a single isolated root waiting for an event, followed immediately by an ordinary step and a direct return. The [first prototype](./portable-worker.md#compiled-ordinary-delivery-at-7fbc9c6) reuses the generated switch as the callback factory, avoiding a second copy of the callback. It keeps the existing storage layout. Consolidating the root and changing the storage operation remain proposals.
 
 1. **Lowering.** Emit a versioned descriptor with the actual callback factory, resume PC, live slots and result projection. Bind it to the exact generated step function. Unsupported code, wrapped functions, exceptions, helpers and unknown versions keep the current interpreter. Keep the ordinary callback outside the transaction even when it happens to do pure arithmetic.
 2. **Parking.** Keep one canonical current root with its program identity, generation, revision, deadline and live captures. Preserve separately addressable events and receipts. A compiler hint may describe how to run the next step. Only committed state can authorize running it. A second, stale copy of the root would make upgrades and cancellation ambiguous.

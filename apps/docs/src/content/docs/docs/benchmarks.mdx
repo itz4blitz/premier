@@ -17,7 +17,7 @@ Each cell counts four comparisons. Premier earns one point for a lower median (p
 
 The full runtime simulates eviction. The [preview worker](/docs/where-it-runs/#one-worker-across-stores-preview) starts a new worker on the existing store. The file comparison reopens the preview worker's database with full synchronization. It includes the time through reading the response. Each uses the same workflow as its replay control. The pure path allows a compiler-proven calculation. The ordinary path disables that optimization and commits an intent before the callback. Neither makes a network call. The file replay script saves the event and receipt together after its callback.
 
-The full runtime results use revision `5d1c09e`. Each round won 23 cases. The same 22 cases won twice. Both preview views use `031ae09`. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+The full runtime results use revision `7fbc9c6`. It won 24 cases in the first round and 23 in the second. The same 23 cases won twice. Both preview views use `031ae09`. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
 
 ## What changes on a fresh start?
 
