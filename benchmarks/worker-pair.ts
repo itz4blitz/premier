@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/worker-pair.ts [--smoke] [--reverse] > report.json
+// node benchmarks/worker-pair.ts [--smoke] [--reverse] [--same-source] > report.json
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,7 +19,8 @@ import { source } from "./host-workflow.ts";
 const smoke = process.argv.includes("--smoke"), reverse = process.argv.includes("--reverse");
 const repo = resolve(import.meta.dirname, "..");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 4e6 });
-const baselineRevision = git("rev-parse", "67a0038").trim();
+const sameSource = process.argv.includes("--same-source");
+const baselineRevision = git("rev-parse", sameSource ? "HEAD" : "67a0038").trim();
 const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const files = [
   "cde/src/index", "core/src/durable-op", "runtime/src/duration", "runtime/src/dynamo-transitions",
@@ -40,30 +41,39 @@ function workerHash(old: boolean) {
 }
 
 // Keep the compiler output and SQLite adapter identical. Only the compact
-// worker and its dependencies are loaded twice, under distinct module URLs.
+// worker and its dependencies are loaded three times, under distinct module URLs.
 async function load() {
   const worker = await import("../packages/runtime/src/transition-driver.ts");
   const { decode } = await import("../packages/cde/src/index.ts");
   return { ...worker, decode };
 }
-const candidate = await load();
-const seen = new Set<string>();
-const hooks = registerHooks({
-  resolve(specifier, context, next) {
-    const r = next(specifier, context);
-    return sources.has(r.url) ? { ...r, url: r.url + "?prior" } : r;
-  },
-  load(url, context, next) {
-    if (!url.endsWith("?prior")) return next(url, context);
-    const path = url.split("?")[0];
-    const source = sources.get(path);
-    assert.ok(source);
-    seen.add(path);
-    return { shortCircuit: true, format: "module-typescript", source };
-  },
-});
-const baseline = await load().finally(() => hooks.deregister());
-assert.equal(seen.size, files.length);
+// Neither timed module does setup or verification. Warming just one of them
+// with every start and inspect creates an apparent win even for identical code.
+async function isolated(suffix: string, old: boolean) {
+  const seen = new Set<string>();
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      const r = next(specifier, context);
+      return sources.has(r.url) ? { ...r, url: r.url + suffix } : r;
+    },
+    load(url, context, next) {
+      if (!url.endsWith(suffix)) return next(url, context);
+      const path = url.split("?")[0];
+      const source = old ? sources.get(path) : readFileSync(new URL(path), 'utf8');
+      assert.ok(source);
+      seen.add(path);
+      return { shortCircuit: true, format: "module-typescript", source };
+    },
+  });
+  const build = await load().finally(() => hooks.deregister());
+  assert.equal(seen.size, files.length);
+  return build;
+}
+const setup = await isolated("?setup", true);
+const baseline = await isolated("?prior", true);
+const candidate = await isolated("?next", false);
+assert.notEqual(baseline.createTransitionWorker, setup.createTransitionWorker);
+assert.notEqual(candidate.createTransitionWorker, setup.createTransitionWorker);
 assert.notEqual(baseline.createTransitionWorker, candidate.createTransitionWorker);
 assert.notEqual(baseline.createSqliteTransitionStore, candidate.createSqliteTransitionStore);
 assert.notEqual(baseline.decode, candidate.decode);
@@ -80,6 +90,7 @@ const provenance = {
   scriptSha256: hash(import.meta.filename), compilerSha256: hash(resolveCompilerBinary()),
   moduleSha256: hash(outPath), bundleHash: workflow.bundleHash, replayPlanHash: workflow.replayPlanHash,
 };
+if (sameSource) assert.equal(provenance.baselineWorkerSha256, provenance.candidateWorkerSha256);
 const id = "job", eventId = "approval", payload = { bonus: 42 }, expected = { steps: 1, total: 42 };
 const now = () => 4_100_000_000_000;
 function worker(build: typeof baseline, store: TransitionStore) {
@@ -97,13 +108,14 @@ async function trial(arm: Arm, cache: Cache, input: { steps: number; note?: Uint
     // Schema initialization can clear the statement cache. Construct the open
     // target store before the baseline parks the run, never between park and wake.
     const open = rt && build.createSqliteTransitionStore(storage);
-    const original = baseline.createSqliteTransitionStore(storage);
-    const wait = await worker(baseline, original).start(id, workflow.name, input);
+    const original = setup.createSqliteTransitionStore(storage);
+    const wait = await worker(setup, original).start(id, workflow.name, input);
     assert.deepEqual([wait.phase, wait.event, wait.count, wait.alarmAtMs], ["waiting", "go", 2, null]);
     const state = storage.get("SELECT state FROM _premier_transition_state WHERE id=?", [id])!.state as Uint8Array;
-    const parked = baseline.decode(state, "STORAGE_LOCAL") as { scope: string; frame: { $pc: number } };
+    const parked = setup.decode(state, "STORAGE_LOCAL") as { scope: string; frame: { $pc: number } };
     assert.ok(parked.scope);
     assert.equal(workflow.dispatchSteps?.[parked.frame.$pc]?.label, "final");
+    assert.ok(workflow.ordinaryTailV1?.(workflow.step, parked.frame.$pc));
     if (input.note) assert.ok(state.byteLength >= input.note.length, "the large input must survive the wait");
     if (!rt) storage.close();
     else if (cache === "cleared") storage.exec("SELECT 1");
@@ -127,14 +139,14 @@ async function trial(arm: Arm, cache: Cache, input: { steps: number; note?: Uint
       assert.equal(storage.get("PRAGMA journal_mode")?.journal_mode, "wal");
       assert.equal(storage.getAlarm(), null);
     }
-    const verify = rt ? original : baseline.createSqliteTransitionStore(storage);
-    assert.deepEqual(await worker(baseline, verify).inspect(id), result);
+    const verify = rt ? original : setup.createSqliteTransitionStore(storage);
+    assert.deepEqual(await worker(setup, verify).inspect(id), result);
     assert.deepEqual(await verify.due(Number.MAX_SAFE_INTEGER), []);
-    assert.deepEqual(baseline.decode((await verify.event(id, eventId))!, "STORAGE_LOCAL"), payload);
+    assert.deepEqual(setup.decode((await verify.event(id, eventId))!, "STORAGE_LOCAL"), payload);
     assert.equal(storage.get("SELECT count(*) AS n FROM _premier_transition_events")?.n, 1);
     const receipts = storage.all("SELECT step_key, result FROM _premier_transition_steps ORDER BY rowid");
     assert.deepEqual(receipts.map(r => r.step_key), [parked.scope + ":1", parked.scope + ":3"]);
-    assert.deepEqual(receipts.map(r => baseline.decode(r.result as Uint8Array, "STORAGE_LOCAL")),
+    assert.deepEqual(receipts.map(r => setup.decode(r.result as Uint8Array, "STORAGE_LOCAL")),
       [{ index: 0, tag: "step-0", checksum: 0 }, expected]);
     return { ms, stateBytes: state.byteLength };
   } finally { if (rt) rt.close(); else storage.close(); }
@@ -162,9 +174,9 @@ try {
   }
   console.log(JSON.stringify({
     date: new Date().toISOString(), ...provenance, node: process.version, sqlite: process.versions.sqlite,
-    platform: process.platform, arch: process.arch, smoke, reverse, firstMeasured: reverse ? "candidate" : "baseline",
+    platform: process.platform, arch: process.arch, smoke, sameSource, reverse, firstMeasured: reverse ? "candidate" : "baseline",
     timing: "Fresh worker through deliverEvent, including WAL FULL SQLite and store reopen for file samples. Parking and verification are outside timing.",
-    comparison: "67a0038 parks every run. Both workers use the same compiled Chain with terminalSteps disabled and one prior step.",
+    comparison: (sameSource ? "HEAD" : "67a0038") + " parks every run. Both workers use the same compiled Chain with terminalSteps disabled and one prior step.",
     rows,
   }, null, 2));
 } finally { rmSync(dir, { recursive: true, force: true }); }
