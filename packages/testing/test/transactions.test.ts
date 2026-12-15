@@ -73,3 +73,15 @@ test("KV rollback includes direct test mutations and preserves reference semanti
   }), /outer/);
   assert.equal(storage.kv.get("key"), 3);
 });
+
+test("a host-owned savepoint cannot contain a test adapter commit", t => {
+  const { storage, close } = createMockCloudflareDoState();
+  t.after(close);
+  storage.exec("SAVEPOINT host");
+  assert.throws(() => storage.transactionSync(() => storage.setAlarm(123)), /transaction/i);
+  assert.equal(storage.alarmAtMs, null);
+  assert.equal(storage.txDepth, 0);
+  storage.exec("RELEASE host");
+  storage.transactionSync(() => storage.setAlarm(456));
+  assert.equal(storage.alarmAtMs, 456);
+});

@@ -122,6 +122,8 @@ const store = createGroupedSqliteTransitionStore(storage, 32);
 const worker = createTransitionWorker({ store, workflows: [Order] });
 ```
 
+Leave transaction boundaries to the adapter. The Node and test adapters reject a top-level `transactionSync` inside a host's open SQL transaction. The host can finish its transaction and retry. This ensures that releasing a savepoint actually commits before a provider runs.
+
 The default limit is 32 executions per transaction. Choose an integer from 1 through 256. A limit of 1 disables grouping. Submissions can share a transaction until the scheduled microtask runs, the limit is reached or an execution ID repeats. This requires nested savepoints. An aborted item can roll back independently. If the whole transaction fails, every member is rejected. Providers run only after their intents commit. Continue passing the stable key to each provider for deduplication.
 
 Await writes before reading their results. Drain all in-flight requests before ownership transfer or `storage.close()`. If deliveries rarely overlap, use `createSqliteTransitionStore` to avoid the extra scheduling and buffer copies. Both stores use the same SQLite tables.

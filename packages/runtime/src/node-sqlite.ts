@@ -71,6 +71,9 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
 
   transactionSync<T>(fn: () => T): T {
     const depth = this.#depth;
+    // Releasing our outermost savepoint must commit. Inside a host-owned
+    // transaction a later rollback could erase an acknowledged intent.
+    if (!depth && this.db.isTransaction) throw new Error("SQLite transaction already open outside transactionSync");
     const ready = this.#ready;
     this.savepoint("SAVEPOINT", depth);
     this.#depth++;

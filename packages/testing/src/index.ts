@@ -74,6 +74,9 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
   // A savepoint per level, as on a Durable Object: a nested transaction that throws loses only its own writes.
   transactionSync<T>(fn: () => T): T {
     const depth = this.txDepth;
+    // Releasing our outermost savepoint must commit. Inside a host-owned
+    // transaction a later rollback could erase an acknowledged intent.
+    if (!depth && this.db.isTransaction) throw new Error("SQLite transaction already open outside transactionSync");
     const outer = this.#kvBaseline;
     const kvBackup = this.#kvExposed ? new Map(this.#kvMap) : this.#kvMap;
     const alarm = this.alarmAtMs;

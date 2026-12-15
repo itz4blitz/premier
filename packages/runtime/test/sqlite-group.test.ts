@@ -224,3 +224,39 @@ test("releasing the group is the provider boundary even after all nested intents
   assert.deepEqual(completed.map(s => s.result), ids);
   assert.equal(new Set(calls).size, 2);
 });
+
+for (const limit of [1, 32]) {
+  test(`worker starts reject inside a host SQL transaction without disturbing it (limit ${limit})`, async t => {
+    const { db, storage, reopen } = file(t, limit);
+    assert.ok(storage instanceof SqliteStatements);
+    const calls: string[] = [];
+    const { Job } = await load(`
+      export const Job = premier.durable({ name: "batch" }, async (ctx, id) => {
+        return await ctx.step("ship", () => ship(id));
+      });
+    `, { ship(id: string) { calls.push(id); return id; } });
+    const worker = createTransitionWorker({ store: db, workflows: [Job] });
+    const ids = ["a", "b"];
+    const starts = () => ids.map(id => worker.start(id, Job.name, id));
+
+    storage.exec("CREATE TEMP TABLE host_work (id INTEGER); BEGIN; INSERT INTO host_work VALUES (1)");
+    const results = await Promise.allSettled(starts());
+    assert.deepEqual(results.map(r => r.status), ["rejected", "rejected"]);
+    assert.deepEqual(calls, []);
+    for (const id of ids) {
+      assert.equal(await db.read(id), undefined);
+      assert.equal(await db.step(id, "ship"), undefined);
+    }
+    assert.equal(storage.db.isTransaction, true);
+    assert.equal(storage.get("SELECT id FROM host_work")?.id, 1);
+    storage.exec("ROLLBACK");
+    assert.equal(storage.db.isTransaction, false);
+    assert.equal(storage.get("SELECT id FROM host_work"), undefined);
+
+    const completed = await Promise.all(starts());
+    assert.deepEqual(completed.map(s => s.result), ids);
+    assert.deepEqual(calls.toSorted(), ids);
+    const recovered = await reopen();
+    for (const id of ids) assert.equal((await recovered.read(id))?.version, 2);
+  });
+}
