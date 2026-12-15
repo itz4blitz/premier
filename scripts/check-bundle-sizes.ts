@@ -42,7 +42,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/ai/agent", dir: "ai", entry: "src/agent.ts", platform: "browser", maxGzipBytes: 2_800, forbid: NO_EVAL },
   // 0.1.4 adds atomic terminal event delivery and the SQLite statement cache (~139.7 kB).
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 143_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 143_500, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 1_800, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.

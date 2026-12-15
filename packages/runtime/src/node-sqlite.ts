@@ -4,6 +4,11 @@ import { deserialize, serialize } from "node:v8";
 import type { DoStorageAdapter } from "./schema.ts";
 import { SqliteStatements } from "./sqlite-statements.ts";
 
+const TABLES = `
+  CREATE TABLE IF NOT EXISTS _premier_node_kv (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS _premier_node_alarm (slot INTEGER PRIMARY KEY CHECK (slot = 1), deadline INTEGER NOT NULL);
+`;
+
 export interface NodeSqliteStorage extends DoStorageAdapter {
   /** Persisted epoch milliseconds. Reading the deadline never consumes it. */
   getAlarm(): number | null;
@@ -16,29 +21,40 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
   readonly transactionalAlarms = true as const;
   #depth = 0;
   #closed = false;
+  #ready: boolean;
+
+  constructor(db: DatabaseSync, ready: boolean) {
+    super(db);
+    this.#ready = ready;
+  }
 
   // KV, schema watermarks, alarms and workflow rows share a single transaction.
   readonly kv = {
     get: (key: string): unknown => {
+      if (!this.#ready && !this.#closed) return undefined;
       const row = this.get("SELECT value FROM _premier_node_kv WHERE key = ?", [key]);
       return row ? deserialize(row.value as Uint8Array) : undefined;
     },
     put: (key: string, value: unknown): void => {
+      if (!this.#ready) return this.transactionSync(() => this.kv.put(key, value));
       this.run(`INSERT INTO _premier_node_kv (key, value) VALUES (?, ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value`, [key, serialize(value)]);
     },
     delete: (key: string): void => {
+      if (!this.#ready && !this.#closed) return;
       this.run("DELETE FROM _premier_node_kv WHERE key = ?", [key]);
     },
   };
 
   getAlarm(): number | null {
+    if (!this.#ready && !this.#closed) return null;
     const row = this.get("SELECT deadline FROM _premier_node_alarm WHERE slot = 1");
     return row ? Number(row.deadline) : null;
   }
 
   setAlarm(tsMs: number): void {
     if (!Number.isSafeInteger(tsMs) || tsMs < 0) throw new RangeError("Expected a non-negative epoch millisecond deadline");
+    if (!this.#ready) return this.transactionSync(() => this.setAlarm(tsMs));
     // Reconciliation often computes the same deadline after a restart or a
     // non-advancing turn. Compare in SQLite so rollback and reopen need no JS cache.
     this.run(`INSERT INTO _premier_node_alarm (slot, deadline) VALUES (1, ?)
@@ -46,14 +62,22 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
   }
 
   deleteAlarm(): void {
+    if (!this.#ready && !this.#closed) return;
     this.run("DELETE FROM _premier_node_alarm WHERE slot = 1");
   }
 
   transactionSync<T>(fn: () => T): T {
     const depth = this.#depth;
+    const ready = this.#ready;
     this.savepoint("SAVEPOINT", depth);
     this.#depth++;
     try {
+      // Bootstrap the adapter alongside the first transaction on a pristine
+      // file. The readiness flag follows the same rollback as both tables.
+      if (!ready) {
+        this.db.exec(TABLES);
+        this.#ready = true;
+      }
       const result = fn();
       if (typeof (result as { then?: unknown } | null)?.then === "function") {
         throw new TypeError("transactionSync requires a synchronous callback");
@@ -63,6 +87,7 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
     } catch (error) {
       const name = "premier_tx_" + depth;
       this.db.exec("ROLLBACK TO " + name + "; RELEASE " + name);
+      this.#ready = ready;
       throw error;
     } finally {
       this.#depth--;
@@ -99,11 +124,10 @@ export function openNodeSqliteStorage(path: string): NodeSqliteStorage {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       BEGIN EXCLUSIVE;
-      CREATE TABLE IF NOT EXISTS _premier_node_kv (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS _premier_node_alarm (slot INTEGER PRIMARY KEY CHECK (slot = 1), deadline INTEGER NOT NULL);
-      COMMIT;
     `);
-    return new FileStorage(db);
+    const existing = !!db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
+    db.exec(existing ? TABLES + "COMMIT" : "COMMIT");
+    return new FileStorage(db, existing);
   } catch (error) {
     db.close();
     throw error;

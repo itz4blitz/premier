@@ -106,6 +106,31 @@ test("reconciling identical alarm and KV values on warm and cold SQLite avoids w
   assert.deepEqual(storage.kv.get("key"), { x: 2n });
 });
 
+test("a pristine file keeps its lock and can retry a rolled-back first transaction", t => {
+  const open = cellFile(t);
+  const storage = open();
+  const tables = () => storage.all("SELECT name FROM sqlite_schema WHERE name GLOB '_premier_node_*'");
+  assert.throws(open, /locked|busy/i);
+  assert.equal(storage.getAlarm(), null);
+  assert.equal(storage.kv.get("first"), undefined);
+  assert.equal(tables().length, 0);
+  assert.throws(() => storage.transactionSync(() => {
+    storage.transactionSync(() => storage.kv.put("first", "discard"));
+    storage.setAlarm(987);
+    assert.equal(tables().length, 2);
+    throw Error("retry");
+  }), /retry/);
+  assert.equal(tables().length, 0);
+  assert.equal(storage.kv.get("first"), undefined);
+  assert.equal(storage.getAlarm(), null);
+  storage.kv.put("first", "saved");
+  storage.setAlarm(321);
+  storage.close();
+  const reopened = open();
+  assert.equal(reopened.kv.get("first"), "saved");
+  assert.equal(reopened.getAlarm(), 321);
+});
+
 test("Node SQLite keeps exclusive ownership between writes and rolls back SQL, KV and alarms together", t => {
   const open = cellFile(t);
   const storage = open();

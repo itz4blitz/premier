@@ -93,6 +93,66 @@ test("transactional wake failure rolls back both READY and the consumed event", 
   assert.deepEqual(await h.result(), { value: 42 });
 });
 
+test("an interrupted first attempt rolls back its step charge before calling the provider", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const calls: number[] = [];
+  const { Pay } = await load(`
+    export const Pay = premier.durable({ name: "charge-intent" }, async ctx => {
+      const event = await ctx.waitEvent<{ amount: number }>("gate", "go");
+      return await ctx.step("pay", () => pay(event.amount));
+    });
+  `, { pay(amount: number) {
+    assert.equal(rt.storage.txDepth, 0);
+    assert.equal(persisted(rt).steps[0].status, "RUNNING");
+    calls.push(amount);
+    return amount;
+  } });
+  const h = await rt.start(Pay, {});
+  const before = persisted(rt).execution;
+  rt.storage.exec("CREATE TEMP TRIGGER stop_intent BEFORE INSERT ON _premier_steps BEGIN SELECT RAISE(ABORT,'intent interrupted'); END");
+  await assert.rejects(rt.deliverEvent(h, "go", { amount: 7 }), /intent interrupted/);
+  const after = persisted(rt);
+  assert.equal(after.execution.total_steps, before.total_steps);
+  assert.equal(after.execution.bill_steps_delta, before.bill_steps_delta);
+  assert.equal(after.steps.length, 0);
+  assert.deepEqual(calls, []);
+  rt.storage.exec("DROP TRIGGER stop_intent");
+  await rt.clock.advance("1m");
+  assert.deepEqual(calls, [7]);
+  assert.equal(await h.result(), 7);
+});
+
+test("alarm deletion rolls back with root completion and the committed receipt survives", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  let calls = 0;
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "finish-alarm" }, async ctx => {
+      await ctx.waitEvent("gate", "go");
+      return await ctx.step("pay", () => pay());
+    });
+  `, { pay() { return ++calls; } });
+  const h = await rt.start(Job, {});
+  const remove = rt.storage.deleteAlarm.bind(rt.storage);
+  const fail = t.mock.method(rt.storage, "deleteAlarm", () => {
+    assert.ok(rt.storage.txDepth > 0);
+    remove();
+    throw new Error("delete interrupted");
+  }, { times: 1 });
+  await assert.rejects(rt.deliverEvent(h, "go", {}), /delete interrupted/);
+  fail.mock.restore();
+  const state = persisted(rt);
+  assert.equal(state.execution.status, "RUNNING");
+  assert.equal(state.steps[0].status, "COMPLETED");
+  assert.notEqual(rt.storage.alarmAtMs, null);
+  await rt.simulateEviction(h);
+  await rt.clock.advance("1m");
+  assert.equal(await h.result(), 1);
+  assert.equal(calls, 1);
+  assert.equal(rt.storage.alarmAtMs, null);
+});
+
 test("direct return folds only the final checkpoint and reuses a receipt after an interrupted commit", async t => {
   const calls: number[] = [];
   const { Bill } = await load(`

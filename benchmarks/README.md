@@ -65,7 +65,31 @@ The [persistent host tests](./hosts.md) also close and reopen real SQLite files 
 
 ### Development runs after 0.1.8
 
-The [latest run](./resume-intent.json) passed 22 of 40 cases at both percentiles. The median alone passed 23. The strict gate failed. The [intermediate scheduler run](./resume-scheduler.json) passed 20. These are separate samples on zeppelin, a shared Windows workstation, and absolute latency varied substantially between runs. Small changes in pass count can be noise.
+#### Grouping durable writes
+
+The [turn benchmark](./resume-turn.json) passed 23 of 40 cases at both percentiles and 24 at the median. The strict gate failed. The pure final step with reusable statements passed every length in this sample. Its one-step p95 was 232.5 µs against replay's 236.9 µs, too close to rely on across runs. With cleared statements, the [diagnostic run](./turn-profile.json) spent a median of 163 µs on preparation for a pure final step and 331 µs for ordinary dispatch.
+
+| Driver | Statements | Cases passing both thresholds | Shortest passing history | Premier / replay at one prior step, p50 (µs) |
+| --- | --- | ---: | ---: | ---: |
+| Pure final step | Reused | 10/10 | 1 | 168 / 187 |
+| Pure final step | Cleared | 5/10 | 100 | 235 / 115 |
+| Ordinary | Reused | 5/10 | 100 | 265 / 128 |
+| Ordinary | Cleared | 3/10 | 500 | 564 / 113 |
+
+The [Node file comparison](./turn-paired-file.json) used the runtime and storage modules from `86a4803` (base) and this change (new). It alternated order over eight warmup pairs and 50 measured pairs per case. Each sample used a fresh SQLite file, closed it after parking, reopened and reconciled alarms before delivery, then verified the completed status, alarm removal and receipt counts. Times are milliseconds. The combined column sums park and resume per sample, excluding the close and verification. This test compares two Premier revisions on zeppelin.
+
+| Driver | Prior steps | Resume p50, base → new | Resume p95, base → new | Combined p50, base → new |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 1 | 5.08 → 4.39 | 8.74 → 8.19 | 18.43 → 16.65 |
+| Ordinary | 10 | 4.88 → 4.36 | 8.76 → 8.58 | 31.07 → 27.55 |
+| Pure final step | 1 | 2.49 → 2.61 | 5.27 → 4.77 | 14.88 → 14.96 |
+| Pure final step | 10 | 2.53 → 2.58 | 4.20 → 5.13 | 29.95 → 24.53 |
+
+The [in-memory comparison](./turn-paired-memory.json) used the same one-step protocol as the earlier alternating test below. All four resume medians improved, with smaller gains on the cleared paths. Three of four p95 values regressed. In the independent persistent [pure final step](./turn-host-terminal.json) and [ordinary](./turn-host-ordinary.json) comparisons, replay won all eight medians across Node and local workerd. All restart and receipt checks passed. No hosted provider was measured.
+
+#### Conditional step intent
+
+The [previous run](./resume-intent.json) passed 22 of 40 cases at both percentiles. The median alone passed 23. The strict gate failed. The [intermediate scheduler run](./resume-scheduler.json) passed 20. These are separate samples on zeppelin, a shared Windows workstation, and absolute latency varied substantially between runs. Small changes in pass count can be noise.
 
 | Driver | Statements | Cases passing both thresholds | Shortest passing history | Premier / replay at one prior step, p50 (µs) |
 | --- | --- | ---: | ---: | ---: |
