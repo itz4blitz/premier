@@ -111,6 +111,23 @@ test("an outer rollback cannot leave a cached alarm that suppresses the next sta
   assert.equal(cold.storage.getAlarm(), 31_000);
 });
 
+test("a rolled-back start cannot hide an earlier debounce deadline", t => {
+  const cell = cellFile(t);
+  const { runtime, storage } = cell;
+  const job = { key: "order", tenantId: runtime.tenantId, targetName: Echo.name, payload: 42 };
+  runtime.schedules.debounce({ ...job, period: "120s" });
+  assert.equal(storage.getAlarm(), 121_000);
+  assert.throws(() => storage.transactionSync(() => {
+    runtime.startExecution("discard", Echo, 1);
+    assert.equal(storage.getAlarm(), 31_000);
+    throw Error("abort outer transaction");
+  }), /abort outer transaction/);
+  assert.equal(storage.getAlarm(), 121_000);
+  const updated = runtime.schedules.debounce({ ...job, period: "60s" });
+  assert.equal(updated.nextFireMs, 61_000);
+  assert.equal(cell.reopen().storage.getAlarm(), updated.nextFireMs);
+});
+
 test("a nontransactional host publishes the start alarm after committing its root", async t => {
   const rt = await createTestRuntime();
   t.after(() => rt.close());

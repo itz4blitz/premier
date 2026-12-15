@@ -14,10 +14,11 @@ import { compileSource, harnessImport } from "../tests/e2e/compiler/harness.ts";
 import { loadDispatchBaseline } from "./dispatch-baseline.ts";
 import { observe, summary } from "./dispatch-metrics.ts";
 
-const current = { PremierCellRuntime, createTestRuntime };
+const current = { PremierCellRuntime, createTestRuntime, openNodeSqliteStorage };
 const baseline = await loadDispatchBaseline("6857870");
 assert.notEqual(baseline.PremierCellRuntime, current.PremierCellRuntime);
 assert.notEqual(baseline.createTestRuntime, current.createTestRuntime);
+assert.notEqual(baseline.openNodeSqliteStorage, current.openNodeSqliteStorage);
 const builds = { current, baseline };
 const smoke = process.argv.includes("--smoke");
 const reverse = process.argv.includes("--reverse");
@@ -97,7 +98,7 @@ async function trial(fixture: Fixture, mode: Mode, build: typeof current, count:
   calls.length = 0;
   const file = join(dir, `${++serial}.sqlite`);
   const memory = mode === "memory" ? await build.createTestRuntime({ clockStartMs: clock.now() }) : undefined;
-  const disk = memory ? undefined : openNodeSqliteStorage(file);
+  const disk = memory ? undefined : build.openNodeSqliteStorage(file);
   const storage = memory?.storage ?? disk!;
   let ms: number, counts: Counts | undefined;
   try {
@@ -123,7 +124,7 @@ async function trial(fixture: Fixture, mode: Mode, build: typeof current, count:
     }
   } finally { memory?.close(); disk?.close(); }
   if (disk) {
-    const reopened = openNodeSqliteStorage(file);
+    const reopened = build.openNodeSqliteStorage(file);
     try {
       verify(reopened, fixture);
       assert.equal(reopened.getAlarm(), null);

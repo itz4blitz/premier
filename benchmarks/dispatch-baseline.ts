@@ -17,7 +17,7 @@ export async function loadDispatchBaseline(revision: "6857870" | "c1f85cf" = "c1
   const entry = "packages/runtime/src/index.ts";
   assert.equal(git("diff", "--name-only", "HEAD", "--", "packages").trim(), "", "Use a clean package build");
   const paths = [entry, "packages/testing/src/index.ts"];
-  if (revision === "6857870") paths.push("packages/runtime/src/schema.ts");
+  if (revision === "6857870") paths.push("packages/runtime/src/schema.ts", "packages/runtime/src/node-sqlite.ts");
   const changed = git("diff", "--name-only", baseline, "--", "packages").trim().split("\n")
     .filter(name => name.includes("/src/"));
   assert.deepEqual(changed, revision === "6857870" ? [...paths].sort() : [entry], "Another runtime dependency changed");
@@ -40,8 +40,9 @@ export async function loadDispatchBaseline(revision: "6857870" | "c1f85cf" = "c1
   try {
     const { createTestRuntime } = await import("../packages/testing/src/index.ts");
     const { PremierCellRuntime } = await import("../packages/runtime/src/index.ts");
+    const { openNodeSqliteStorage } = await import("../packages/runtime/src/node-sqlite.ts");
     assert.equal(used.size, files.size);
-    return { createTestRuntime, PremierCellRuntime, provenance: { baseline, current,
+    return { createTestRuntime, PremierCellRuntime, openNodeSqliteStorage, provenance: { baseline, current,
       runtimeSha256: createHash("sha256").update(readFileSync(resolve(root, entry))).digest("hex") } };
   } finally { hooks.deregister(); }
 }

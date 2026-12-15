@@ -3457,7 +3457,7 @@ export class PremierCellRuntime {
     if (compiledWorkflow.inputSlot) initialSlots[compiledWorkflow.inputSlot] = input;
     const slotsBlob = encodeSafe(initialSlots);
 
-    const deadline = this.storage.transactionSync(() => {
+    this.storage.transactionSync(() => {
       // A user revocation can arrive before its corresponding start. Read both admission guards
       // inside the insert transaction, including on a cold host with no auth service loaded.
       const admission = this.storage.get(
@@ -3478,29 +3478,20 @@ export class PremierCellRuntime {
         `INSERT INTO _premier_fibers (fiber_id, execution_id, status, pc, loop_iter, rng_seq, fencing_token, slots_cde) VALUES ('root', ?, 'READY', 0, 0, 0, ${NEW_FIBER_FENCE}, ?)`,
         [executionId, slotsBlob],
       );
-      // An enclosing RPC or schedule transaction can roll back a previous
-      // start. Check the actual deadline before relying on a cached alarm.
-      if (this.storage.transactionalAlarms) {
-        const armed = this.storage.getAlarm?.();
-        const at = Math.min(this.clock.now() + 30_000, armed ?? Infinity, this.#lastAlarmAtMs ?? Infinity);
-        if (armed !== at || this.#alarmWriteFailed) this.storage.setAlarm(at);
-        return at;
-      }
+      if (this.storage.transactionalAlarms) this.#armTurnRecovery(true);
     });
-    if (deadline === undefined) this.#armTurnRecovery();
-    else this.#lastAlarmAtMs = deadline;
+    if (!this.storage.transactionalAlarms) this.#armTurnRecovery();
   }
 
-  // A newly accepted start may have no other alarm to reconstruct the cell after a crash.
-  // Use a bounded fallback until the turn supplies a checkpoint, preserving any sooner wake.
-  #armTurnRecovery(): number {
+  // A start can be nested in an RPC or schedule transaction. The outer
+  // rollback also reverts its alarm, so do not publish a speculative deadline.
+  #armTurnRecovery(start = false): number {
     const deadline = this.clock.now() + 30_000;
-    if (this.#alarmWriteFailed || this.#lastAlarmAtMs === null || deadline < this.#lastAlarmAtMs) {
-      // A failed write leaves only an intended deadline. Retry it without postponing a sooner wake.
-      const at = Math.min(this.#lastAlarmAtMs ?? deadline, deadline);
-      this.storage.setAlarm(at);
-      this.#lastAlarmAtMs = at;
-    }
+    if (!start && !this.#alarmWriteFailed && this.#lastAlarmAtMs !== null && this.#lastAlarmAtMs <= deadline) return deadline;
+    const armed = this.storage.readAlarmSync?.();
+    const at = Math.min(deadline, armed ?? Infinity, this.#lastAlarmAtMs ?? Infinity);
+    if (this.#alarmWriteFailed || armed !== at) this.storage.setAlarm(at);
+    if (!start) this.#lastAlarmAtMs = at;
     return deadline;
   }
 
@@ -6421,8 +6412,8 @@ export class PremierCellRuntime {
     return { parked: true, wakeAtMs: this.clock.now() };
   }
 
-  // Retain the branch's compensation order on both success and failure.
-  async #settledBranch(executionId: string, prefix: string, memo: Record<string, unknown>, branchComps?: string[]): Promise<OpResult> {
+  // Keep settlement in the caller. Adopting an extra promise can reorder a race.
+  #restoreBranchKeys(executionId: string, prefix: string, branchComps?: string[]): void {
     if (branchComps) {
       const rows = this.storage.all(
         `SELECT comp_key FROM _premier_compensations WHERE execution_id = ? AND fiber_id LIKE ? AND status = 'PENDING' AND comp_key IS NOT NULL ORDER BY comp_seq ASC`,
@@ -6430,10 +6421,6 @@ export class PremierCellRuntime {
       );
       for (let ri = 0; ri < rows.length; ri++) rtIdxPush(branchComps, String(rows[ri].comp_key));
     }
-    if (memo.status === "FAILED") {
-      return { parked: false, threw: true, error: thrown(decodeSafe(memo.unwind_cde as ArrayLike<number>) as RecordedError) };
-    }
-    return { parked: false, value: await this.#load(executionId, memo.slots_cde as ArrayLike<number>) };
   }
 
   async #handleSuspendOp(
@@ -6470,7 +6457,7 @@ export class PremierCellRuntime {
             throw coded("PREMIER_E_INVALID_DURATION", `sleep jitterPct must be in [0, 1], got ${String(jitterPct)}`);
           }
           if (jitterPct > 0 && durMs > 0) {
-            // Deterministic jitter seeded from (executionId, activeGen, frame.$rng++) so crashes never drift.
+            // Root jitter advances the frame sequence. Children use their own stable fiber ID.
             const root = fiberId === "root";
             const seq = root ? frame.$rng++ : 0;
             const u = parseInt(deterministicUuid(`${executionId}:g${activeGen}` + (root ? "" : ":" + fiberId), seq).slice(0, 8), 16) / 0x1_0000_0000;
@@ -7626,7 +7613,11 @@ export class PremierCellRuntime {
           [executionId, joinPrefix],
         );
         if (memo?.status === "COMPLETED" || memo?.status === "FAILED") {
-          return this.#settledBranch(executionId, joinPrefix, memo, branchComps);
+          this.#restoreBranchKeys(executionId, joinPrefix, branchComps);
+          if (memo.status === "FAILED") {
+            return { parked: false, threw: true, error: thrown(decodeSafe(memo.unwind_cde as ArrayLike<number>) as RecordedError) };
+          }
+          return { parked: false, value: await this.#load(executionId, memo.slots_cde as ArrayLike<number>) };
         }
       }
       const ac = linkedAbort(branchAbortSignal);
@@ -7984,7 +7975,11 @@ export class PremierCellRuntime {
           [executionId, mapPrefix],
         );
         if (memo?.status === "COMPLETED" || memo?.status === "FAILED") {
-          return this.#settledBranch(executionId, mapPrefix, memo, branchComps);
+          this.#restoreBranchKeys(executionId, mapPrefix, branchComps);
+          if (memo.status === "FAILED") {
+            return { parked: false, threw: true, error: thrown(decodeSafe(memo.unwind_cde as ArrayLike<number>) as RecordedError) };
+          }
+          return { parked: false, value: await this.#load(executionId, memo.slots_cde as ArrayLike<number>) };
         }
       }
       const results: unknown[] = new Array(items.length);
@@ -8160,7 +8155,11 @@ export class PremierCellRuntime {
         [executionId, retryPrefix],
       );
       if (existing?.status === "COMPLETED" || existing?.status === "FAILED") {
-        return this.#settledBranch(executionId, retryPrefix, existing, branchComps);
+        this.#restoreBranchKeys(executionId, retryPrefix, branchComps);
+        if (existing.status === "FAILED") {
+          return { parked: false, threw: true, error: thrown(decodeSafe(existing.unwind_cde as ArrayLike<number>) as RecordedError) };
+        }
+        return { parked: false, value: await this.#load(executionId, existing.slots_cde as ArrayLike<number>) };
       }
       if (existing?.status === "CANCELLED") return { parked: false, threw: true, error: new Error("Cancelled") };
       if (existing?.status === "WAITING" && existing.wake_at_ms != null) {

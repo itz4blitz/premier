@@ -40,7 +40,7 @@ export interface DoStorageAdapter {
   get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
   /** Return the current deadline without consuming it, including writes in this transaction. */
-  getAlarm?(): number | null;
+  readAlarmSync?(): number | null;
   setAlarm(tsMs: number): void;
   /** Clears the alarm; without it a finished cell keeps a stale alarm that fires once for nothing. */
   deleteAlarm?(): void;

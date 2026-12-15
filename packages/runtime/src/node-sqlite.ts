@@ -54,6 +54,8 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
     },
   };
 
+  readAlarmSync(): number | null { return this.getAlarm(); }
+
   getAlarm(): number | null {
     if (!this.#ready && !this.#closed) return null;
     const row = this.get("SELECT deadline FROM _premier_node_alarm WHERE slot = 1");
