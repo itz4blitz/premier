@@ -1128,6 +1128,10 @@ const d = import("../shared/" + x);
         assert!(js.contains("terminalSteps: Object.freeze("), "{js}");
         assert!(js.contains("dispatchSteps: Object.freeze("), "{js}");
         assert!(js.contains(&format!(
+            "return fn === W.step && (pc === {});",
+            cp[1].resume_pc
+        )));
+        assert!(js.contains(&format!(
             r#"{}: Object.freeze({{ label: "add", pc: {}, eventSlot: "gate", resultSlot: "result" }})"#,
             cp[1].resume_pc, cp[2].resume_pc
         )));
@@ -1137,6 +1141,61 @@ const d = import("../shared/" + x);
         )));
         assert!(js.contains("Object.getOwnPropertyDescriptor("));
         assert!(js.contains("switch ($f.$pc)"));
+    }
+
+    #[test]
+    fn ordinary_tail_uses_the_original_step_and_preserves_the_callback() {
+        for (export, expected) in [
+            ("fn", "return $fn === fn.step && (pc === 1);"),
+            ("pc", "return fn === pc.step && ($pc === 1);"),
+            ("Job", "return fn === Job.step && (pc === 1);"),
+        ] {
+            let module = lower(&format!(
+                r#"export const {export} = premier.durable({{ name: "w" }}, async c => {{
+                    const event = await c.waitEvent("gate", "go");
+                    return await c.step("send", async s => notify(event.id, s.idempotencyKey));
+                }});"#
+            ));
+            let js = module.js_code;
+            assert!(
+                js.contains("ordinaryTailV1(") && js.contains(expected),
+                "{js}"
+            );
+            assert_eq!(js.matches("notify(").count(), 1);
+            assert!(js.contains("dispatchSteps:"));
+            assert!(!js.contains("terminalSteps:"));
+        }
+    }
+
+    #[test]
+    fn ordinary_tail_rejects_context_references_including_nested_callbacks_and_defaults() {
+        // E203 rejects context escapes before lowering. Exercise the emitter
+        // independently with a rewritten operation in an otherwise valid CFG.
+        let src = r#"export const W = premier.durable({ name: "w" }, async c => {
+            const event = await c.waitEvent("gate", "go");
+            return await c.step("send", () => save(event));
+        });"#;
+        let mut cfg = premier_ir::build_cfg_module("w.ts", src);
+        let pc = cfg.functions[0].checkpoints[0].resume_pc;
+        for callback in [
+            "() => save($f.s.event, c)",
+            "() => save($f.s.event, () => c)",
+            "(s = capture(c)) => save($f.s.event, s)",
+            "function send(s) { return save($f.s.event, () => c); }",
+            r#"() => save($f.s.event, () => eval("c"))"#,
+            "() => save($f.s.event, this)",
+            "function send() { return save($f.s.event, arguments); }",
+        ] {
+            let CfgTerminator::Suspend { op_expr_js, .. } = &mut cfg.functions[0].blocks[pc].term
+            else {
+                panic!("missing step");
+            };
+            *op_expr_js = format!(r#"c.step("send", {callback})"#);
+            let module = lower_cfg_module(&cfg, None);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            assert!(module.js_code.contains("dispatchSteps:"), "{callback}");
+            assert!(!module.js_code.contains("ordinaryTailV1("), "{callback}");
+        }
     }
 
     #[test]
@@ -1213,6 +1272,7 @@ const d = import("../shared/" + x);
         let js = module.js_code;
         let cp = &module.functions[0].checkpoints;
         assert!(!js.contains("terminalSteps:"));
+        assert!(!js.contains("ordinaryTailV1("));
         assert_eq!(js.matches("charge(").count(), 1);
         assert_eq!(js.matches("notify(").count(), 1);
         let dispatch = js.split_once("dispatchSteps: Object.freeze({\n").unwrap().1;
@@ -1467,18 +1527,19 @@ const d = import("../shared/" + x);
         let step = cfg.functions[0].checkpoints[0].resume_pc;
         let ret = cfg.functions[0].checkpoints[1].resume_pc;
         cfg.functions[0].blocks[step].dead_in.push("old".into());
-        assert!(
-            !lower_cfg_module(&cfg, None)
-                .js_code
-                .contains("terminalSteps:")
-        );
+        let js = lower_cfg_module(&cfg, None).js_code;
+        assert!(!js.contains("terminalSteps:") && !js.contains("ordinaryTailV1("));
         cfg.functions[0].blocks[step].dead_in.clear();
-        cfg.functions[0].blocks[ret].dead_out.clear();
+        cfg.functions[0].blocks[step].dead_out.push("old".into());
         assert!(
             !lower_cfg_module(&cfg, None)
                 .js_code
-                .contains("terminalSteps:")
+                .contains("ordinaryTailV1(")
         );
+        cfg.functions[0].blocks[step].dead_out.pop();
+        cfg.functions[0].blocks[ret].dead_out.clear();
+        let js = lower_cfg_module(&cfg, None).js_code;
+        assert!(!js.contains("terminalSteps:") && !js.contains("ordinaryTailV1("));
     }
 
     #[test]

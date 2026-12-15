@@ -3,7 +3,9 @@
 //! The normal state machine remains authoritative for ordinary callbacks.
 
 use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
 use oxc_ast::ast::{BinaryOperator, Expression, ObjectPropertyKind, PropertyKey, Statement};
+use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use premier_ir::{CfgFunction, CfgInstr, CfgTerminator, SuspendKind};
@@ -40,6 +42,7 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     }
     let mut dispatch = String::new();
     let mut guarded = String::new();
+    let mut ordinary = Vec::new();
     let mut any = false;
     for prior in &f.checkpoints {
         if !matches!(prior.kind, SuspendKind::WaitEvent | SuspendKind::Step) {
@@ -134,6 +137,11 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         {
             continue;
         }
+        // The ordinary driver still invokes the original switch and callback.
+        // It can supply a step-only context if the callback cannot observe it.
+        if independent_of_context(callback, &f.param_ctx) {
+            ordinary.push(prior.resume_pc);
+        }
         let Some(expr) = evaluator(callback) else {
             continue;
         };
@@ -168,6 +176,45 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         out.push_str(&dispatch);
         out.push_str("  }),\n");
     }
+    if !ordinary.is_empty() {
+        // Compare with the original frozen export, never the receiver. A
+        // spread overriding step must still execute its wrapper normally.
+        let name = &f.export_name;
+        let func = if name == "fn" { "$fn" } else { "fn" };
+        let pc = if name == "pc" { "$pc" } else { "pc" };
+        let sites = ordinary
+            .iter()
+            .map(|site| format!("{pc} === {site}"))
+            .collect::<Vec<_>>()
+            .join(" || ");
+        let _ = writeln!(
+            out,
+            "  ordinaryTailV1({func}: unknown, {pc}: number): boolean {{ return {func} === {name}.step && ({sites}); }},"
+        );
+    }
+}
+
+// Inspect defaults and nested functions too. After slot rewriting we have
+// syntax, not symbol identities, so even a shadowed reference disqualifies.
+fn independent_of_context(callback: &Expression<'_>, ctx: &str) -> bool {
+    struct Scan<'s> {
+        ctx: &'s str,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Scan<'_> {
+        fn enter_node(&mut self, kind: AstKind<'a>) {
+            self.found |= match kind {
+                AstKind::IdentifierReference(id) => {
+                    id.name == self.ctx || matches!(id.name.as_str(), "eval" | "arguments")
+                }
+                AstKind::ThisExpression(_) | AstKind::Super(_) | AstKind::NewTarget(_) => true,
+                _ => false,
+            };
+        }
+    }
+    let mut scan = Scan { ctx, found: false };
+    scan.visit_expression(callback);
+    !scan.found
 }
 
 // Starting a workflow can reserve this intent before running the switch.

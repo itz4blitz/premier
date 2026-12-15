@@ -275,6 +275,8 @@ export interface CompiledFrame {
 export interface CompiledWorkflow {
   /** Entry at PC 0 immediately constructs this plain step, without executing its body. */
   readonly firstStep?: Readonly<{ label: string; pc: number }>;
+  /** The original switch at this wait PC only builds a direct step, without editing the admitted captures. */
+  readonly ordinaryTailV1?: (step: unknown, pc: number) => boolean;
   /** A static step directly following a wait or step. Never runs the callback during admission. */
   readonly dispatchSteps?: Readonly<Record<number, {
     readonly label: string;
@@ -1212,6 +1214,7 @@ interface PreparedStep {
   providerKey: string;
   row: Record<string, unknown>;
   slots?: Record<string, unknown>;
+  unchanged?: boolean;
 }
 interface Admission {
   prepared?: PreparedStep;
@@ -1285,6 +1288,11 @@ const FINISH_ROOT = `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, lo
          ` WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const FINISH_EXECUTION = `UPDATE _premier_executions SET status = 'COMPLETED', retry_at_ms = NULL, drive_failures = 0, result_cde = ?, updated_at_ms = ? WHERE execution_id = ? RETURNING durable_name, status, active_generation, wake_count, error_cde`;
 const EMPTY_SLOTS = encodeSafe({});
+// Used only by a compiler-verified block which calls step once and cannot
+// capture the workflow context. The provider still receives its full context.
+const DIRECT_STEP = Object.freeze({
+  step: (label: string, run: unknown) => new DurableOp("step", { label, run }),
+});
 const CHARGE_STEP = `UPDATE _premier_executions SET total_steps = ?, last_step_label = ?, consecutive_same_label = ?, bill_steps_delta = bill_steps_delta + 1 WHERE execution_id = ?`;
 
 // Only small data records can be joined without re-encoding an intermediate
@@ -5403,13 +5411,21 @@ export class PremierCellRuntime {
         this.maybeCrash(`after-wake:${String(fib.wait_label)}`);
       }
 
-      const ctx = this.#makeDurableCtx(executionId, frame, activeGen);
       let outcome: ReturnType<CompiledWorkflow["step"]>;
       const createdOps: DurableOp[] = [];
       const prevTracker = this.#opTracker;
       this.#opTracker = createdOps;
       try {
-        outcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, undefined, false));
+        // Bind the proof to the exact function we invoke. A host may have
+        // decorated the switch or retained a descriptor from an older build.
+        const step = prepared?.slots && wf.ordinaryTailV1 && wf.step;
+        if (step && wf.ordinaryTailV1!(step, frame.$pc)) {
+          outcome = step.call(wf, frame, DIRECT_STEP, undefined, false);
+          prepared.unchanged = true;
+        } else {
+          const ctx = this.#makeDurableCtx(executionId, frame, activeGen);
+          outcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, undefined, false));
+        }
       } catch (err) {
         this.#opTracker = prevTracker;
         const skipFinally = Boolean(
@@ -5690,14 +5706,23 @@ export class PremierCellRuntime {
             if (resultSlot) frame.s[resultSlot] = value;
             frame.$resSlot = null;
             compEncoded = null;
-            slotsBlob = this.#encFor(executionId, frame.s, "checkpoint");
+            // A direct return normally discards the joined frame. The two
+            // independently decoded small trees cannot alias, have depth <= 9
+            // and fit in 4 KiB including a 128-character key and map header.
+            // If completion loses to cancellation the write below materializes
+            // the frame inside its savepoint. Preserve full validation for
+            // secrets, tagged data, larger values and all other continuations.
+            if (!prepared?.unchanged || !resultSlot || resultSlot.length > 128 || resultSlot === "prototype" || resultSlot in Object.prototype ||
+                turnSecrets.size || inline.encoded[3] !== 0 || inline.encoded.length + slotsRaw.length > 3584 || !smallRecord(value)) {
+              slotsBlob = this.#encFor(executionId, frame.s, "checkpoint");
+            }
           } else {
             compEncoded = frame.$comp ? await this.#encodePendingComp(executionId, frame.$comp) : null;
             slotsBlob = suspendResult.inTx ? undefined : await this.#resumeBlob(executionId, frame, value);
           }
           // A direct return needs no separate READY checkpoint or second frame read.
           const clears = outcome.returnClears;
-          if (clears && resultSlot && slotsBlob && slotsBlob.length <= 4096 && slotsBlob[3] === 0 &&
+          if (clears && resultSlot && (slotsBlob ? slotsBlob.length <= 4096 && slotsBlob[3] === 0 : inline) &&
               op.kind === "step" && fib.status === "READY" && !fib.wait_kind && !frame.$comp && !frame.$unwind &&
               !callers(frame) && !wf.functions?.length && stepsInTurn < this.maxStepsPerTurn &&
               !this.hasStepHooks() && !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
@@ -7292,7 +7317,10 @@ export class PremierCellRuntime {
       // by an unconditional insert. Capture parity before taking ownership.
       // On conflict, recovery must use the stored key and attempt count.
       const snapshot = () => {
-        const beforeBytes = this.#enc(frame.s);
+        // This envelope is the same pre-dispatch snapshot only when the
+        // original switch did no work on the frame. Keep the isolated copy
+        // and verify both copies after the provider, as for a normal step.
+        const beforeBytes = prepared?.unchanged ? prepared.row.slots_cde as Uint8Array : this.#enc(frame.s);
         return { beforeBytes, snap: this.#dec(beforeBytes) as Record<string, unknown> };
       };
       let captured: ReturnType<typeof snapshot> | undefined;
