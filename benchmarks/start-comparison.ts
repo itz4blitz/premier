@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/start-comparison.ts [--eager] [--reverse] [--smoke]
+// node benchmarks/start-comparison.ts [--eager | --retry] [--reverse] [--smoke]
 // Compare direct starts on fresh, initialized cells. No events or evictions.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -17,9 +17,12 @@ import { observe, summary } from "./dispatch-metrics.ts";
 
 const current = { PremierCellRuntime, createTestRuntime, openNodeSqliteStorage };
 const eager = process.argv.includes("--eager");
+const retry = process.argv.includes("--retry");
+assert.ok(!retry || !eager, "Choose one start comparison");
+const sameBuild = eager || retry;
 // Test split and coalesced starts on the same build and exact generated module.
 // Keep the original historical revision comparison available separately.
-const baseline = eager ? undefined : await loadDispatchBaseline("6857870");
+const baseline = sameBuild ? undefined : await loadDispatchBaseline("6857870");
 if (baseline) {
   assert.notEqual(baseline.PremierCellRuntime, current.PremierCellRuntime);
   assert.notEqual(baseline.createTestRuntime, current.createTestRuntime);
@@ -31,9 +34,9 @@ const reverse = process.argv.includes("--reverse");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const compilerSha256 = sha256(resolveCompilerBinary());
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
-if (eager && !smoke) assert.equal(git("diff", "--name-only", "HEAD", "--", "packages", "crates"), "");
+if (sameBuild && !smoke) assert.equal(git("diff", "--name-only", "HEAD", "--", "packages", "crates"), "");
 const provenance = baseline?.provenance ?? {
-  baseline: "split-start", current: git("rev-parse", "HEAD"),
+  baseline: retry ? "retry-no-hints" : "split-start", current: git("rev-parse", "HEAD"),
   runtimeSha256: sha256(join(import.meta.dirname, "../packages/runtime/src/index.ts")),
 };
 const clock = { now: () => 4_100_000_000_000 };
@@ -42,8 +45,11 @@ const modes = ["memory", "node-file"] as const;
 type Mode = typeof modes[number];
 
 async function compile(steps: number) {
-  const lines = Array.from({ length: steps }, (_, i) =>
-    `const r${i} = await ctx.step("effect-${i}", s => effect(${i ? "r" + (i - 1) : "input.n"}, s.idempotencyKey));`);
+  const lines = Array.from({ length: steps }, (_, i) => {
+    const run = `s => effect(${i ? "r" + (i - 1) : "input.n"}, s.idempotencyKey)`;
+    const step = retry ? `{ run: ${run}, retry: { maxAttempts: 3, backoffMs: 20 } }` : run;
+    return `const r${i} = await ctx.step("effect-${i}", ${step});`;
+  });
   const { mod, envelope, outPath } = await compileSource(`
     import { premier } from "${harnessImport("packages/core/src/index.ts")}";
     export const calls: string[] = [];
@@ -60,7 +66,8 @@ async function compile(steps: number) {
   const workflow = mod.Chain;
   assert.equal(Object.keys(workflow.dispatchSteps ?? {}).length, steps - 1, "Expected a hint for each dependent step");
   assert.equal(workflow.terminalSteps, undefined);
-  if (eager) assert.deepEqual(workflow.firstStep, { label: "effect-0", pc: 1 });
+  if (retry) assert.equal(workflow.ordinaryTailV1, undefined);
+  if (sameBuild) assert.deepEqual(workflow.firstStep, { label: "effect-0", pc: 1 });
   const calls = mod.calls as unknown;
   assert.ok(Array.isArray(calls));
   return { steps, workflow, calls: calls as string[], moduleSha256: sha256(outPath) };
@@ -151,6 +158,9 @@ const rows = [];
 try {
   for (const steps of [1, 3, 8]) {
     const fixture = await compile(steps);
+    const control = retry ? { ...fixture, workflow: {
+      ...fixture.workflow, firstStep: undefined, dispatchSteps: undefined,
+    } } : fixture;
     for (const mode of modes) {
       const trials = smoke ? 2 : mode === "memory" ? 160 : 64;
       const warmups = smoke ? 0 : mode === "memory" ? 16 : 8;
@@ -162,11 +172,15 @@ try {
         let keys: string[] | undefined;
         const order = Boolean(i % 2) !== reverse ? [...variants].reverse() : variants;
         for (const variant of order) {
-          const result = await trial(fixture, mode, builds[variant], i === first, eager && variant === "current");
+          const arm = variant === "baseline" ? control : fixture;
+          const result = await trial(arm, mode, builds[variant], i === first, retry || (eager && variant === "current"));
           if (keys) assert.deepEqual(fixture.calls, keys);
           else keys = [...fixture.calls];
           if (result.counts) {
-            const expected = eager ? steps + (variant === "baseline" ? 3 : 1) : (variant === "baseline" ? 2 : 1) * steps + 3;
+            // Without a static claim the driver charges a retryable step
+            // separately, then writes the intent, receipt and checkpoint.
+            const expected = retry ? (variant === "baseline" ? 4 * steps + 2 : steps + 1)
+              : eager ? steps + (variant === "baseline" ? 3 : 1) : (variant === "baseline" ? 2 : 1) * steps + 3;
             assert.equal(result.counts.writeOperations, expected,
               `${mode} ${variant}, ${steps} steps: ${JSON.stringify(result.counts)}`);
             counts[variant] = result.counts;
@@ -183,7 +197,8 @@ try {
   console.log(JSON.stringify({
     date: new Date().toISOString(), ...provenance, compilerSha256, smoke, reverse,
     node: process.version, sqlite: process.versions.sqlite, platform: process.platform, arch: process.arch,
-    timing: eager ? "Split startExecution plus driveTurn versus startAndDrive through completion on initialized cells. File setup and reopen verification excluded."
+    timing: retry ? "Both call startAndDrive on the same module with literal retry options. Only baseline disables firstStep and dispatchSteps. First-attempt successes on initialized cells through completion, excluding reopen verification."
+      : eager ? "Split startExecution plus driveTurn versus startAndDrive through completion on initialized cells. File setup and reopen verification excluded."
       : "Direct startExecution through driveTurn completion on fresh initialized cells. File setup, WAL FULL checks and reopen verification are outside timing.",
     firstMeasured: reverse ? "baseline" : "current",
     counts: "Separate diagnostic pair. Write operations include SQLite commits and independent memory alarm changes. Nested savepoints are excluded from commits.",

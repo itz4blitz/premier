@@ -1260,6 +1260,106 @@ const d = import("../shared/" + x);
     }
 
     #[test]
+    fn literal_retries_reserve_intents_without_specializing_the_callback() {
+        let module = lower(
+            r#"export const Job = premier.durable({ name: "job" }, async (c, input) => {
+                const id = await c.step("reserve", {
+                    run: async s => reserve(input, s.idempotencyKey), retry: { maxAttempts: 3 }
+                });
+                await c.step("notify", {
+                    retry: { backoffMs: 0 }, run: function(s) { return notify(id, s.attempt); }
+                });
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("finish", {
+                    "run": () => event.amount + 1, "retry": { "backoffMs": 1_000, maxAttempts: 2 }
+                });
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert!(js.contains(&format!(
+            r#"firstStep: Object.freeze({{ label: "reserve", pc: {} }}),"#,
+            cp[0].resume_pc
+        )));
+        for (i, label) in [(1, "notify"), (3, "finish")] {
+            assert!(js.contains(&format!(
+                r#"{}: Object.freeze({{ label: "{label}", pc: {},"#,
+                cp[i - 1].resume_pc,
+                cp[i].resume_pc
+            )));
+        }
+        assert!(js.contains("dispatchSteps:"));
+        assert!(!js.contains("ordinaryTailV1(") && !js.contains("terminalSteps:"));
+        assert_eq!(js.matches("reserve(").count(), 1);
+        assert_eq!(js.matches("notify(").count(), 1);
+        assert_eq!(js.matches("$f.s.event.amount + 1").count(), 1);
+
+        let guarded = lower(
+            r#"export const Job = premier.durable({ name: "job" }, async c => {
+                let n = 1;
+                const event = await c.waitEvent("gate", "go");
+                n = n + event.amount;
+                return await c.step("send", { run: () => send(n), retry: { maxAttempts: 2 } });
+            });"#,
+        );
+        assert!(!guarded.js_code.contains("guardedDispatchSteps:"));
+        assert!(!guarded.js_code.contains("dispatchSteps:"));
+    }
+
+    #[test]
+    fn retry_dispatch_rejects_dynamic_or_unsupported_options() {
+        // Start from a valid CFG so earlier diagnostics cannot mask a bad hint.
+        let src = r#"export const W = premier.durable({ name: "w" }, async c => {
+            await c.step("first", () => 1);
+            await c.waitEvent("gate");
+            return await c.step("next", () => 1);
+        });"#;
+        let mut cfg = premier_ir::build_cfg_module("w.ts", src);
+        let next = cfg.functions[0].checkpoints[1].resume_pc;
+        for options in [
+            "{ run: () => 1, retry: {} }",
+            "{ run: () => 1, retry: { maxAttempts: 0 } }",
+            "{ run: () => 1, retry: { maxAttempts: 1.5 } }",
+            "{ run: () => 1, retry: { backoffMs: -1 } }",
+            "{ run: () => 1, retry: { backoffMs: 9007199254740992 } }",
+            "{ run: () => 1, retry: { maxAttempts: attempts() } }",
+            "{ run: () => 1, retry: { backoffMs: 0, backoffMs: 1 } }",
+            "{ run: () => 1, retry: { maxAttempts: 2, jitter: true } }",
+            "{ run: () => 1, retry: { get maxAttempts() { return 2; } } }",
+            "{ run: () => 1, retry: { ['maxAttempts']: 2 } }",
+            "{ run: () => 1, retry: { ...policy } }",
+            "{ run: () => 1, retry: policy }",
+            "{ run: makeCallback(), retry: { maxAttempts: 2 } }",
+            "{ run: function*() {}, retry: { maxAttempts: 2 } }",
+            "{ run() { return 1; }, retry: { maxAttempts: 2 } }",
+            "{ get run() { return () => 1; }, retry: { maxAttempts: 2 } }",
+            "{ set run(v) {}, retry: { maxAttempts: 2 } }",
+            "{ ['run']: () => 1, retry: { maxAttempts: 2 } }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, run: () => 2 }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, ...opts }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, compensate: () => undo() }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, idempotent: true }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, idempotencyKey: 'key' }",
+        ] {
+            for (pc, label) in [(0, "first"), (next, "next")] {
+                let CfgTerminator::Suspend { op_expr_js, .. } =
+                    &mut cfg.functions[0].blocks[pc].term
+                else {
+                    panic!("missing step");
+                };
+                *op_expr_js = format!(r#"c.step("{label}", {options})"#);
+            }
+            let module = lower_cfg_module(&cfg, None);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            let js = module.js_code;
+            assert!(
+                !js.contains("firstStep:") && !js.contains("dispatchSteps:"),
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
     fn dispatch_describes_adjacent_effects_without_emitting_their_bodies_twice() {
         let module = lower(
             r#"export const W = premier.durable({ name: "w" }, async (c, req) => {

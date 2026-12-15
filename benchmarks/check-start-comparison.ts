@@ -34,7 +34,9 @@ function read(path: string, reverseOrder: boolean) {
   assert.equal(firstMeasured, reverseOrder ? "baseline" : "current");
   assert.equal(environment.smoke, false);
   const eager = environment.baseline === "split-start";
-  if (!eager) assert.equal(environment.baseline, "68578706c5e9b2a3874dcb18500792a3294d4525");
+  const retry = environment.baseline === "retry-no-hints";
+  if (retry) assert.match(environment.timing, /^Both call startAndDrive on the same module with literal retry options\./);
+  if (!eager && !retry) assert.equal(environment.baseline, "68578706c5e9b2a3874dcb18500792a3294d4525");
   assert.match(environment.current, /^[a-f0-9]{40}$/);
   assert.notEqual(environment.current, environment.baseline);
   assert.match(environment.compilerSha256, /^[a-f0-9]{64}$/);
@@ -52,6 +54,11 @@ function read(path: string, reverseOrder: boolean) {
     assert.match(row.bundleHash, /^sha256:[a-f0-9]{64}$/);
     assert.equal(row.moduleSha256, data[i - i % 2].moduleSha256);
     assert.equal(row.bundleHash, data[i - i % 2].bundleHash);
+    if (retry) {
+      verify(baseline, trials, 4 * steps + 2, 0);
+      verify(current, trials, steps + 1, 0);
+      return { ...row, oldCounts: baseline.counts, newCounts: current.counts };
+    }
     if (eager) {
       verify(baseline, trials, steps + 3, 0);
       verify(current, trials, steps + 1, 0);

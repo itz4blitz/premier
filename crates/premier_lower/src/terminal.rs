@@ -69,7 +69,7 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let Ok(op) = Parser::new(&alloc, op_expr_js, SourceType::ts()).parse_expression() else {
             continue;
         };
-        let Some(callback) = step_callback(&op, &f.param_ctx, label) else {
+        let Some(argument) = step_argument(&op, &f.param_ctx, label) else {
             continue;
         };
         // A guarded update still runs in the ordinary switch. Only reserve
@@ -82,7 +82,8 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
             .iter()
             .all(|i| matches!(i, CfgInstr::NullSlots(_)))
         {
-            if prior.kind == SuspendKind::WaitEvent
+            if matches!(argument, StepArgument::Plain(_))
+                && prior.kind == SuspendKind::WaitEvent
                 && let (Some(event), Some(result)) = (&prior.result_slot, result_slot)
                 && ret.instrs.is_empty()
                 && matches!(&ret.term, CfgTerminator::Return { expr_js: Some(js), .. } if js == &format!("$f.s.{result}"))
@@ -122,6 +123,11 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
             serde_json::to_string(&prior.result_slot).unwrap(),
             serde_json::to_string(result_slot).unwrap(),
         );
+        // Literal retries can reserve an intent, but the ordinary switch
+        // must construct the options and let the driver apply the policy.
+        let StepArgument::Plain(callback) = argument else {
+            continue;
+        };
         // The terminal evaluator needs both the event and the returned value.
         let (Some(input), Some(result)) = (&prior.result_slot, result_slot) else {
             continue;
@@ -248,7 +254,7 @@ fn first_step(f: &CfgFunction) -> Option<(&str, usize)> {
     let op = Parser::new(&alloc, op_expr_js, SourceType::ts())
         .parse_expression()
         .ok()?;
-    step_callback(&op, &f.param_ctx, label)?;
+    step_argument(&op, &f.param_ctx, label)?;
     Some((label, *resume_pc))
 }
 
@@ -304,13 +310,43 @@ fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
 
+enum StepArgument<'a> {
+    Plain(&'a Expression<'a>),
+    Retry,
+}
+
+fn inline_callback(expr: &Expression<'_>) -> bool {
+    matches!(expr, Expression::ArrowFunctionExpression(_))
+        || matches!(expr, Expression::FunctionExpression(f) if !f.generator && f.body.is_some())
+}
+
+// Accept only unique, non-computed data properties. In particular, a
+// spread or computed key could run user code before the intent exists.
+fn literal_fields<'a>(
+    expr: &'a Expression<'a>,
+    names: [&str; 2],
+) -> Option<[Option<&'a Expression<'a>>; 2]> {
+    let Expression::ObjectExpression(obj) = expr else {
+        return None;
+    };
+    let mut fields = [None, None];
+    for property in &obj.properties {
+        let ObjectPropertyKind::ObjectProperty(p) = property else {
+            return None;
+        };
+        let i = names
+            .iter()
+            .position(|name| p.key.is_specific_literal_name(name))?;
+        if p.shorthand || fields[i].replace(&p.value).is_some() {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
 // Parse after slot rewriting, so references to external names cannot be
 // confused with persisted locals. No source snippets are spliced into run.
-fn step_callback<'a>(
-    expr: &'a Expression<'a>,
-    ctx: &str,
-    label: &str,
-) -> Option<&'a Expression<'a>> {
+fn step_argument<'a>(expr: &'a Expression<'a>, ctx: &str, label: &str) -> Option<StepArgument<'a>> {
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return None;
     };
@@ -326,12 +362,26 @@ fn step_callback<'a>(
     {
         return None;
     }
-    let callback = call.arguments[1].as_expression()?;
-    match callback {
-        Expression::ArrowFunctionExpression(_) => Some(callback),
-        Expression::FunctionExpression(f) if !f.generator && f.body.is_some() => Some(callback),
-        _ => None,
+    let arg = call.arguments[1].as_expression()?;
+    if inline_callback(arg) {
+        return Some(StepArgument::Plain(arg));
     }
+    let [Some(run), Some(retry)] = literal_fields(arg, ["run", "retry"])? else {
+        return None;
+    };
+    let [attempts, backoff] = literal_fields(retry, ["maxAttempts", "backoffMs"])?;
+    if !inline_callback(run) || (attempts.is_none() && backoff.is_none()) {
+        return None;
+    }
+    for (field, min) in [(attempts, 1.0), (backoff, 0.0)] {
+        if let Some(value) = field
+            && !matches!(value, Expression::NumericLiteral(n)
+                if n.value.fract() == 0.0 && (min..=9_007_199_254_740_991.0).contains(&n.value))
+        {
+            return None;
+        }
+    }
+    Some(StepArgument::Retry)
 }
 
 fn evaluator(callback: &Expression<'_>) -> Option<String> {
