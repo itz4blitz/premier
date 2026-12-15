@@ -2,6 +2,69 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Portable capture cost at `87b1c54`
+
+For an ordinary direct-return step after a wait, the compiler can certify that the exact switch leaves the live slots intact. If the previous checkpoint or event is larger than the 512-byte record writer, the worker can extract a **detached** copy of the slots while encoding the pending intent. The copy is compared after the callback. Reference tags require a standalone encoding. Wrapped switches, older builds and exhausted steps follow the original validation path. The on-disk encoding and both durable commits are unchanged. The [recovery tests](../tests/e2e/runtime/portable-tail-capture.test.ts) cover old and current switches, mutation, interruption, shared values and step exhaustion. The last case was fixed after timing in `efdd981`.
+
+### Comparing the worker revisions
+
+The [paired harness](./worker-pair.ts) compares `67a0038` with the changed worker on the same generated ordinary chain after one prior step. Each case has 160 pairs in memory or 48 pairs on separate WAL FULL files. The timer includes opening the file. The old worker reads and verifies the new state on a second open. A third module instance handles parking and verification, so neither timed worker gets those extra calls. Within a process the order alternates. The second process reverses the initial order.
+
+An initial harness used the timed baseline to park every run. Even two identical builds then differed by about 30% at the small cleared median. We discarded that comparison. The table reports the corrected harness. **Same code** measures two copies of the candidate in separate module graphs, with a third candidate copy for setup. **Changed code** uses the old revision for setup. The same-code measurements indicate variability within a process. They are not corrections to subtract from the changed-code deltas.
+
+| Additional input and SQL | Same code p50 change, rounds 1 / 2 | Changed code p50 change, rounds 1 / 2 | Changed p95 in µs, first | Changed p95 in µs, reverse | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0, reused | −0.1% / −1.4% | −1.1% / −1.1% | 204 → 225 | 174 → 170 | 166/320 |
+| 64 KiB, reused | −0.3% / +1.4% | −14.3% / −13.0% | 967 → 630 | 777 → 800 | 264/320 |
+| 0, cleared | −0.3% / +0.4% | +4.9% / +2.6% | 202 → 217 | 253 → 242 | 102/320 |
+| 64 KiB, cleared | −0.5% / −0.5% | −12.4% / −13.9% | 856 → 841 | 1,090 → 835 | 244/320 |
+| 0, reopen | −0.2% / −0.1% | −0.3% / +5.5% | 2,802 → 2,906 | 3,078 → 3,275 | 46/96 |
+| 64 KiB, reopen | −7.4% / +3.4% | −5.6% / <0.1% faster | 3,704 → 3,845 | 7,323 → 8,706 | 52/96 |
+
+The 64 KiB cleared case was the only one to improve at both percentiles in both rounds. With small input and cleared SQL the median grew 7.5 and 3.9 µs. Every file p95 rose. The earlier `59860f7` prototype also extracted small records and improved both percentiles twice only for 64 KiB with reused SQL. It raised small cleared medians by 3.0% and 2.2%.
+
+* Current [first](./worker-large-1.json), [reverse](./worker-large-2.json), [same code first](./worker-large-aa-1.json) and [same code reverse](./worker-large-aa-2.json).
+* Earlier [first](./worker-guard-1.json), [reverse](./worker-guard-2.json), [same code first](./worker-same-1.json) and [same code reverse](./worker-same-2.json).
+
+### Unchanged replay controls
+
+[First](./transition-large-1.json) and [repeat](./transition-large-2.json) both passed **39/40** at p50 and p95. The remaining loss was ordinary delivery with cleared SQL and one prior step. Worker versus replay in µs was 184.5 vs 181.1 at p50 and 214.7 vs 210.1 at p95. On repeat it was 113.6 vs 112.0 at p50 and 190.1 vs 205.0 at p95. The matrix uses small inputs below the large-capture threshold. It times Premier first. Reused SQL lets Premier reuse statements while replay prepares on demand. The paired experiment above uses a separate control.
+
+On WAL FULL file reopen, [first](./reopen-large-1.json) passed 1/6 and [repeat](./reopen-large-2.json) passed 2/6. **0/6** passed twice. With 15 samples the reported p95 is the slowest sample.
+
+```sh
+node benchmarks/worker-pair.ts --same-source > target/same-1.json
+node benchmarks/worker-pair.ts --same-source --reverse > target/same-2.json
+node benchmarks/worker-pair.ts > target/pair-1.json
+node benchmarks/worker-pair.ts --reverse > target/pair-2.json
+node benchmarks/check-worker-pair.ts target/same-1.json target/same-2.json target/pair-1.json target/pair-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-large-1.json benchmarks/transition-large-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-large-1.json benchmarks/reopen-large-2.json
+```
+
+## What the intent costs on file reopen
+
+The [diagnostic](./intent-cost.ts) at `3a93031` compares the original native replay, [replay with an intent](./intent-replay.ts) and the ordinary worker on the same chain. All three run the final callback. The new replay records the event, stable key and recovery deadline before invoking it. The [restart test](../tests/e2e/runtime/intent-replay.test.ts) interrupts both after the intent and during the callback. This control assumes one owner and one run per file. It lacks the worker's general version checks, scheduling and capture enforcement.
+
+Each round rotated the three engines over 48 triples per history after six warmups. A separate instrumented trial confirmed one, two and two write commits respectively. We timed WAL FULL file open through reading the response body. Verification used another reopen. The request was in-process with no network I/O.
+
+| Prior steps | Round | Replay p50 / p95 ms | Replay with intent | Ordinary worker |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | [First](./intent-cost-1.json) | 1.970 / 3.046 | 2.329 / 4.693 | 2.550 / 3.309 |
+| 1 | [Reverse](./intent-cost-2.json) | 1.997 / 2.489 | 2.379 / 3.043 | 2.651 / 3.426 |
+| 5 | First | 1.974 / 3.832 | 2.418 / 4.538 | 2.743 / 4.451 |
+| 5 | Reverse | 1.923 / 2.494 | 2.441 / 3.012 | 2.761 / 3.436 |
+| 500 | First | 2.800 / 3.816 | 3.373 / 5.555 | 2.775 / 5.577 |
+| 500 | Reverse | 2.990 / 3.882 | 3.252 / 4.532 | 2.787 / 3.906 |
+
+At one prior step, adding the event and intent transaction increased replay's median by 0.360 and 0.382 ms. That includes the extra SQL, data and synchronization. The worker still took 0.221 and 0.272 ms longer than replay with intent. At 500 steps, the worker beat both medians twice. It did not beat either p95 twice. This study leaves the original gate unchanged.
+
+```sh
+node benchmarks/intent-cost.ts > target/intent-1.json
+node benchmarks/intent-cost.ts --reverse > target/intent-2.json
+node benchmarks/check-intent-cost.ts target/intent-1.json target/intent-2.json
+```
+
 ## Compiled ordinary delivery at 7fbc9c6
 
 A direct step after an event wait can use the original compiled switch with a context containing only `step`. The compiler checks for a direct return, no frame edits and no callback access to the workflow context. It binds the proof to the exact switch function and parked instruction. The provider still runs outside SQL with the full step context. The runtime reuses the admitted bytes as the capture snapshot, keeps both mutation checks, and avoids encoding a discarded checkpoint for bounded, disjoint records with no active secrets. Cancellation and recovery still use the durable intent and receipt.

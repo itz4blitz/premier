@@ -17,7 +17,13 @@ Each cell counts four comparisons. Premier earns one point for a lower median (p
 
 The full runtime simulates eviction. The [preview worker](/docs/where-it-runs/#one-worker-across-stores-preview) starts a new worker on the existing store. The file comparison reopens the preview worker's database with full synchronization. It includes the time through reading the response. Each uses the same workflow as its replay control. The pure path allows a compiler-proven calculation. The ordinary path disables that optimization and commits an intent before the callback. Neither makes a network call. The file replay script saves the event and receipt together after its callback.
 
-The full runtime results use revision `7fbc9c6`. It won 24 cases in the first round and 23 in the second. The same 23 cases won twice. Both preview views use `031ae09`. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+The full runtime results use revision `7fbc9c6`. It won 24 cases in the first round and 23 in the second. The same 23 cases won twice. Both preview views use `87b1c54`. The worker won 39 cases twice on open stores. It missed the one-step ordinary wake with cleared statements. On file reopen it won one case in the first round and two in the second, with no case winning twice. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+
+### How much does committing before the callback cost?
+
+In a [separate file experiment](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#what-the-intent-costs-on-file-reopen), adding a durable event and intent before replay's callback raised its median by 0.36–0.38 ms at one prior step. The ordinary worker still took another 0.22–0.27 ms. At 500 steps the worker had the lowest median twice. It didn't win both p95 comparisons twice.
+
+The matrix uses small inputs. With an extra 64 KiB in the checkpoint, [a paired comparison with the previous worker](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#comparing-the-worker-revisions) showed a 12–14% lower median on open SQLite stores. Only the 64 KiB cleared-SQL case improved both percentiles in both rounds. Small cleared medians and file p95s increased.
 
 ## What changes on a fresh start?
 
