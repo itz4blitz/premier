@@ -122,6 +122,13 @@ test("combined starts still require a durable intent and a commit per effect", t
   gate.reject(r => { r.rows[5].verifiedCallsAndUniqueKeysPerTrial--; });
 });
 
+test("retry hint reports account for independent charges and receipt writes in the control", t => {
+  const gate = checker(t, "check-start-comparison.ts", "retry-start");
+  gate.reject(r => { r.rows[0].baseline.counts.writeCommits--; });
+  gate.reject(r => { r.rows[5].current.counts.writeOperations++; });
+  gate.reject(r => { r.baseline = "split-start"; });
+});
+
 test("the sparse cell experiment includes setup, park and resume observations", t => {
   const gate = checker(t, "check-sparse-cells.ts", "sparse-cells");
   gate.reject(r => { r.rows[1].proof.active.samplesMs.reverse(); });

@@ -4,6 +4,8 @@ Reproducible local benchmarks measuring Premier's shipped Rust compiler (`premie
 
 ## Current local evidence
 
+[Literal retry policies](./portable-worker.md#starting-steps-with-literal-retry-policies) improved all six paired start comparisons at both percentiles twice. With eight first-attempt successes, file commits fell from 34 to nine and median latency fell 60–63%. These measurements exclude backoff and reopen.
+
 The [Windows preview worker at `2ced4da`](./portable-worker.md#versioned-events-and-cold-controls-at-2ced4da) won **38/40** on open stores and **1/6** on file reopen at p50 and p95 in both rounds. [Versioned wait delivery](./engines/README.md#versioned-approvals-on-postgresql) reduced PostgreSQL requests from three to two with a local copy. On loopback with no simulated delay, the delivery median improved 15–19%. Active p95 increased with sixteen prior steps.
 
 The [Windows preview worker at `87b1c54`](./portable-worker.md#unchanged-replay-controls) won **39/40** cases in memory and **0/6** on file reopen at both percentiles twice. [Large captures](./portable-worker.md#comparing-the-worker-revisions) resumed 12–14% sooner at the median in memory. The small cleared-SQL median and file p95 regressed. [Replay with a durable intent](./portable-worker.md#what-the-intent-costs-on-file-reopen) still led Premier by 0.22–0.27 ms at one prior step on file.

@@ -7,6 +7,7 @@ The most useful optimization so far is to **combine work that already has to bec
 | Cost | Evidence on zeppelin | Decision |
 | --- | --- | --- |
 | Versioned approval | [One fewer PostgreSQL request](./engines/README.md#versioned-approvals-on-postgresql) improved warm delivery p50 and p95 twice. With 16 prior steps total active p95 increased. | Keep wait retention opt-in. Compare cold delivery separately. |
+| Retryable steps | [Compiler-recognized retry policies](./portable-worker.md#starting-steps-with-literal-retry-policies) reduced eight successful calls from 34 file commits to nine. | Preserve the normal retry loop, key and charge on each recovery. |
 | First effect | [One, three and eight calls](./portable-worker.md#first-intent-at-creation) all got faster at p50 and p95 twice, in memory and on disk. | Keep the first intent with creation. Preserve the split API for deferred execution. |
 | Cold ordinary delivery | [The full runtime](./portable-worker.md#isolated-eviction-against-replay) won 20 of 40 cases across two rounds. At one prior step with cleared SQL it took 423–438 µs at p50. | Treat full runtime resume as a separate architectural project. |
 | Durable intent | [One prior step on WAL FULL](./portable-worker.md#what-the-intent-costs-on-file-reopen) added 0.36–0.38 ms to replay's median with a separate intent commit. The worker still took 0.22–0.27 ms longer. | Measure the remaining cost separately from the pre-callback commit. |

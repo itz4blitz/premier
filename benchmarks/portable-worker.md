@@ -2,6 +2,31 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Starting steps with literal retry policies
+
+At `25e2aa9` the Rust compiler can reserve a step at creation, after a wait or with a preceding receipt when the callback and retry policy are both inline literals. The ordinary driver still executes the callback and handles failures. Custom keys, compensation, dynamic options, methods, getters, spreads and computed keys do not take this shortcut. [Compiler checks](../crates/premier_lower/src/terminal.rs) limit the proof to a function plus positive integer attempts or nonnegative integer backoff, both in the JavaScript safe integer range.
+
+The [first](./retry-start-1.json) and [reverse](./retry-start-2.json) rounds compare the same compiled workflow with and without `firstStep` and `dispatchSteps`. Both arms use `startAndDrive` on a fresh initialized cell. Each local callback succeeds on its first attempt with `retry: { maxAttempts: 3, backoffMs: 20 }`. No provider network time, backoff, file setup or reopen is timed. Each round alternates 160 measured pairs in memory after 16 warmups and 64 pairs on separate WAL FULL files after eight warmups.
+
+| Store and steps | Write commits | First p50 / p95, ms | Reverse p50 / p95, ms | Faster pairs |
+| --- | ---: | --- | --- | ---: |
+| Memory, 1 | 6 → 2 | 0.559 / 0.754 → 0.498 / 0.640 | 0.697 / 0.919 → 0.617 / 0.773 | 262/320 |
+| Memory, 3 | 14 → 4 | 1.048 / 1.269 → 0.923 / 1.115 | 0.946 / 1.161 → 0.796 / 1.028 | 266/320 |
+| Memory, 8 | 34 → 9 | 1.280 / 2.081 → 1.097 / 1.669 | 1.664 / 2.615 → 1.433 / 1.910 | 275/320 |
+| File, 1 | 6 → 2 | 2.886 / 8.783 → 1.492 / 3.780 | 3.311 / 5.862 → 1.783 / 2.953 | 128/128 |
+| File, 3 | 14 → 4 | 6.296 / 8.227 → 2.983 / 4.481 | 6.579 / 16.657 → 3.199 / 9.028 | 127/128 |
+| File, 8 | 34 → 9 | 15.769 / 20.095 → 5.857 / 8.198 | 14.809 / 16.761 → 5.967 / 6.728 | 128/128 |
+
+All six cases improved at both percentiles in both rounds. The file arm won **383/384 pairs**. The control charged each retryable step separately from its intent and wrote the receipt separately from the checkpoint. An initial diagnostic expected fewer writes and stopped on the first count mismatch. A separate trace identified the extra commits. The harness now asserts four writes per step plus two up front in the control and one per step plus one up front with hints.
+
+In a separate diagnostic pair the harness counts write commits, including autocommitted changes. Every trial checks billing, wake counts, the result, step keys, attempts, receipts and the final alarm, including a second open for file storage. [Recovery tests](../tests/e2e/runtime/retry-claims.test.ts) cover loss after intent, loss before receipt, a timed retry after eviction and exhausted attempts at all three dispatch sites. An ambiguous external effect may still repeat with the original provider key. Providers must deduplicate it.
+
+```sh
+node benchmarks/start-comparison.ts --retry > target/first.json
+node benchmarks/start-comparison.ts --retry --reverse > target/reverse.json
+node benchmarks/check-start-comparison.ts target/first.json target/reverse.json
+```
+
 ## Versioned events and cold controls at `2ced4da`
 
 The optional [versioned event API](../packages/runtime/src/transition-waits.ts) identifies an individual wait by execution and version. A compatible compiler and a worker holding a private copy of that wait can replace one read with a conditional write. In [paired PostgreSQL delivery](./engines/README.md#versioned-approvals-on-postgresql), the option improved both delivery percentiles in all four cases twice. The no-delay, sixteen-step comparison lost p95 for total active time.
