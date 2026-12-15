@@ -40,6 +40,57 @@ const receive = `
   });
 `;
 
+test("a pending duplicate and uncontended ack reuse the durable queue snapshot", async t => {
+  const f = await fixture(t, receive);
+  const read = f.queue.read.bind(f.queue), event = f.queue.event.bind(f.queue);
+  const inspect = f.worker.inspect.bind(f.worker);
+  let reads = 0, lookups = 0, inspections = 0;
+  f.queue.read = id => { reads++; return read(id); };
+  f.queue.event = (id, key) => { lookups++; return event(id, key); };
+  f.worker.inspect = id => { inspections++; return inspect(id); };
+  assert.equal(await f.inbox.send("o", "a", "go", { amount: 4 }), "accepted");
+  assert.equal(await f.inbox.send("o", "a", "go", { amount: 4 }), "duplicate");
+  await assert.rejects(f.inbox.send("o", "a", "other", { amount: 4 }), /Conflicting/);
+  await assert.rejects(f.inbox.send("o", "a", "go", { amount: 5 }), /Conflicting/);
+  assert.equal(lookups, 0);
+  reads = 0;
+  assert.equal(await f.inbox.pump("o"), "delivered");
+  assert.equal(reads, 1);
+  assert.equal(await f.inbox.send("o", "a", "go", { amount: 4 }), "duplicate");
+  assert.equal(lookups, 1);
+  inspections = 0;
+  assert.equal(await f.inbox.send("o", "b", "go", { amount: 2 }), "accepted");
+  assert.equal(inspections, 1);
+  assert.equal(await f.inbox.pump("o"), "delivered");
+  assert.equal((await f.worker.inspect("o")).result, 42);
+});
+
+test("a stale ack reloads a rival's reservation without consuming the next same-name message", async t => {
+  const f = await fixture(t, receive);
+  await f.inbox.send("o", "a", "go", { amount: 4 });
+  await f.inbox.send("o", "b", "go", { amount: 2 });
+  const commit = f.queue.commit.bind(f.queue);
+  const event = f.executions.event.bind(f.executions);
+  let interrupted = false;
+  f.queue.commit = async c => {
+    if (!interrupted && await event("o", "a")) {
+      interrupted = true;
+      assert.equal(await f.inbox.pump("o"), "delivered");
+      const advance = f.executions.commit.bind(f.executions);
+      f.executions.commit = async () => { throw Error("paused after reservation"); };
+      await assert.rejects(f.inbox.pump("o"), /paused after reservation/);
+      f.executions.commit = advance;
+    }
+    return commit(c);
+  };
+  assert.equal(await f.inbox.pump("o"), "delivered");
+  assert.equal(interrupted, true);
+  assert.equal(await event("o", "b"), undefined);
+  const cold = f.reopen();
+  assert.equal(await cold.inbox.pump("o"), "delivered");
+  assert.equal((await cold.worker.inspect("o")).result, 42);
+});
+
 test("first send atomically records its identity, deadline and pending entry under contention", async t => {
   const f = await fixture(t, receive);
   assert.equal(f.queue.supportsAtomicEnqueue, true);

@@ -23,9 +23,9 @@ function same(a: Uint8Array | null, b: Uint8Array) {
 }
 
 // Retry only queue writes. A failed provider call must never be replayed here.
-async function retry<T>(edit: () => Promise<T>): Promise<T> {
+async function retry<T>(edit: (attempt: number) => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
-    try { return await edit(); }
+    try { return await edit(i); }
     catch (error) {
       if (i >= 7 || !(error instanceof TransitionConflict) ||
           (error.code !== "stale" && error.code !== "duplicate-event")) throw error;
@@ -50,12 +50,9 @@ export function createInbox(options: {
   if (queue === executions) throw new TypeError("Use a separate inbox store");
   if (!Number.isSafeInteger(retryMs) || retryMs < 1) throw new RangeError("Invalid inbox retry delay");
 
-  function save(row: TransitionState, inbox: Inbox, alarmAtMs: number | null,
-    event?: { eventId: string; eventPayload: Uint8Array; matching: boolean }) {
-    const state = encode(inbox, "STORAGE_LOCAL", { maxBytes });
-    if (event && !event.matching && state.length > maxBytes - maxEventBytes) throw new RangeError("Inbox is full");
-    return queue.commit({ id: row.id, epoch: row.epoch, version: row.version, state, alarmAtMs,
-      eventId: event?.eventId, eventPayload: event?.eventPayload });
+  function save(row: TransitionState, inbox: Inbox, alarmAtMs: number | null) {
+    return queue.commit({ id: row.id, epoch: row.epoch, version: row.version,
+      state: encode(inbox, "STORAGE_LOCAL", { maxBytes }), alarmAtMs });
   }
 
   async function send(id: string, eventId: string, name: string, payload: unknown): Promise<"accepted" | "duplicate"> {
@@ -77,7 +74,11 @@ export function createInbox(options: {
           state: encode(initial, "STORAGE_LOCAL", { maxBytes }), alarmAtMs: now() });
         return "accepted";
       }
-      const prior = await queue.event(id, eventId);
+      // The pending entry was committed atomically with the identity record.
+      // Once acknowledged, only the immutable record remains.
+      const current = before && read(before);
+      const pending = current?.pending.find(m => m.eventId === eventId);
+      const prior = pending ? encode(pending, "STORAGE_LOCAL", { maxBytes: maxEventBytes }) : await queue.event(id, eventId);
       if (prior !== undefined) {
         if (!same(prior, eventPayload)) throw new Error("Conflicting inbox event ID");
         return "duplicate";
@@ -85,16 +86,20 @@ export function createInbox(options: {
       if (terminal) throw new Error("Execution is terminal");
       const row = before ?? await queue.initialize(id);
       if (!before && row.state !== null) throw new TransitionConflict("stale");
-      const inbox = read(row);
+      const inbox = current ?? read(row);
       // Reserve one slot and an entire envelope so early approvals cannot
       // prevent the event that opens their gate from entering the queue.
       // The two reads above can finish out of order. Confirm that this is
       // still the matching wait after reading the version we are editing.
-      const matching = snapshot.phase === "waiting" && snapshot.event === name &&
-        !inbox.pending.some(m => m.name === name) && (await worker.inspect(id)).event === name;
-      if (inbox.pending.length >= (matching ? capacity : capacity - 1)) throw new RangeError("Inbox is full");
+      if (inbox.pending.length >= capacity) throw new RangeError("Inbox is full");
       inbox.pending.push(message);
-      await save(row, inbox, now(), { eventId, eventPayload, matching });
+      const state = encode(inbox, "STORAGE_LOCAL", { maxBytes });
+      if (inbox.pending.length === capacity || state.length > maxBytes - maxEventBytes) {
+        const matching = snapshot.phase === "waiting" && snapshot.event === name &&
+          inbox.pending.find(m => m.name === name) === message && (await worker.inspect(id)).event === name;
+        if (!matching) throw new RangeError("Inbox is full");
+      }
+      await queue.commit({ id, epoch: row.epoch, version: row.version, state, alarmAtMs: now(), eventId, eventPayload });
       return "accepted";
     });
   }
@@ -110,7 +115,7 @@ export function createInbox(options: {
   // Persist the selected ID before crossing stores. After a crash the workflow
   // may have moved to another wait or finished, so reconcile this ID first.
   async function reserve(id: string, wake?: TransitionAlarm): Promise<
-    "empty" | "deferred" | "terminal" | { message: Message; delivered: boolean }
+    "empty" | "deferred" | "terminal" | { message: Message; delivered: boolean; row: TransitionState }
   > {
     const row = await queue.read(id);
     if (!row?.state) return "empty";
@@ -121,7 +126,7 @@ export function createInbox(options: {
     const snapshot = await worker.inspect(id);
     // Read proof after inspection so a concurrent completion cannot disarm
     // the queue between a negative proof check and the terminal snapshot.
-    if (active && await proven(id, active)) return { message: active, delivered: true };
+    if (active && await proven(id, active)) return { message: active, delivered: true, row };
     if (snapshot.phase === "completed" || snapshot.phase === "failed") {
       // The execution can finish between admission and enqueue. Retain any
       // unmatched messages for inspection and stop waking a finished run.
@@ -138,8 +143,8 @@ export function createInbox(options: {
     const [message] = inbox.pending.splice(index, 1);
     inbox.pending.unshift(message);
     inbox.sending = true;
-    await save(row, inbox, now() + retryMs);
-    return { message, delivered: false };
+    const saved = await save(row, inbox, now() + retryMs);
+    return { message, delivered: false, row: saved };
   }
 
   async function pumpOne(id: string, wake?: TransitionAlarm): Promise<Outcome> {
@@ -155,8 +160,10 @@ export function createInbox(options: {
       }
       if (!await proven(id, message)) throw failure ?? new Error("Missing execution event receipt");
     }
-    await retry(async () => {
-      const row = await queue.read(id);
+    // A concurrent send, claim or acknowledgment invalidates this version.
+    // Reload on conflict, without delivering the event a second time.
+    await retry(async attempt => {
+      const row = attempt === 0 ? reserved.row : await queue.read(id);
       if (!row?.state) throw new Error("Missing inbox");
       const inbox = read(row);
       if (!inbox.sending || inbox.pending[0].eventId !== message.eventId) return; // Already acknowledged.
