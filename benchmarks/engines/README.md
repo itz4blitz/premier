@@ -138,6 +138,23 @@ Run `node benchmarks/engines/load.ts` twice, saving `target/benchmarks/pg-load.j
 node benchmarks/engines/check-load.ts benchmarks/engines/pg-load-1.json benchmarks/engines/pg-load-2.json
 ```
 
+### Grouping PostgreSQL approvals
+
+The [opt-in store](../../packages/runtime/src/postgres-group.ts) shares each database call across up to 32 independent requests arriving in the same microtask. It keeps the state read, durable provider intent and receipt in separate statements. In the two runs at `877f409`, each Premier lane used the same compiled approval, ordinary-store parking and verification, and separate ten-connection pools on the same PostgreSQL primary. The first lane alternated. Each run checked 5,860 completions per lane with the same input, effect, key and durable result checks as the DBOS comparison.
+
+| Burst | Store | [First p50 / p95 / p99, ms](./pg-load-grouped-1.json) | [Repeat p50 / p95 / p99, ms](./pg-load-grouped-2.json) | SQL calls per burst | First / repeat completions per active second |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Ordinary | 4.53 / 4.92 / 5.31 | 4.62 / 7.43 / 10.09 | 3 | 219 / 195 |
+| 1 | Grouped | 4.57 / 4.92 / 5.59 | 4.59 / 8.73 / 11.91 | 3 | 217 / 195 |
+| 32 | Ordinary | 19.58 / 23.19 / 24.29 | 20.26 / 27.28 / 29.98 | 96 | 1,374 / 1,298 |
+| 32 | Grouped | 13.64 / 17.63 / 18.42 | 13.08 / 15.89 / 16.23 | 3 | 2,279 / 2,373 |
+| 256 | Ordinary | 159.02 / 197.59 / 207.20 | 163.13 / 228.08 / 262.81 | 768 | 1,305 / 1,240 |
+| 256 | Grouped | 30.64 / 44.62 / 52.27 | 35.06 / 88.97 / 156.70 | 24 | 7,331 / 5,446 |
+
+Grouping improved all three percentiles in both concurrent workloads. At 256, throughput rose 5.62× and 4.39×, but grouped p99 varied from 52 to 157 ms. Single-request p99 was worse in both runs. Keep the ordinary store for sparse requests. SQL counts cover calls to `client.query` during delivery only. They exclude verification and do not measure disk syncs. Median WAL bytes at 256 were within 2% of the ordinary store in both runs. The benefit depends on simultaneous delivery and closely timed provider responses. Local increments create more opportunities to share a receipt statement than staggered HTTP calls.
+
+Run `node benchmarks/engines/load.ts --grouped` twice and save `target/benchmarks/pg-load-grouped.json` after each process. Check both with `node benchmarks/engines/check-load.ts benchmarks/engines/pg-load-grouped-1.json benchmarks/engines/pg-load-grouped-2.json`. Only the delivery store changes. The DBOS SDK stays unloaded for this comparison.
+
 ## Self-hosted Vercel Workflow
 
 The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. [Separate observations](./vercel/README.md#approval-and-completion-milestones) cover queue acknowledgment, durable completion and the caller-visible result. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
