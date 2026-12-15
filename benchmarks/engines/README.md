@@ -522,6 +522,8 @@ At `199b659`, we compared the default scheduler with `concurrency: 2`. Times are
 
 With one row per page, concurrency let the second provider start sooner. With two rows per page, both modes started the fast provider promptly. Its result became visible sooner with concurrency, while the median time to report both results rose slightly in each run. The median number of page reads through shutdown rose from two to three with page size one and from one to two with page size two. The concurrent scheduler can follow the cursor while the slow provider is still running. We stopped at the second result, which cancels the default scheduler's pending check for an empty page. A long-lived scheduler would continue. These counts cannot establish a difference in steady-state read costs.
 
+The [store conformance test](../../packages/runtime/test/transition-conformance.ts) also holds one provider open across two pages, reads the completed peer's receipt while the first is still pending, then reopens the store and verifies both receipts and cleared deadlines. It passed on a local SQLite file, PostgreSQL and DynamoDB Local. That check uses no latency threshold. The measurements above predate the subsequent elapsed-time and expired-cursor recovery changes at `25ed7e4`.
+
 ### Starting the first sweep
 
 At `aba6e8b` both arms used two delivery slots and the same worker. The [comparison](./concurrent-wakes.ts) imported the scheduler from `199b659` on the timer side. The new scheduler starts its first scan in a microtask. Subsequent scans still use timers. Times are **p50 / p95 in ms**, timer → microtask. [First report](./concurrent-wakes-startup-1.json) and [repeat](./concurrent-wakes-startup-2.json).

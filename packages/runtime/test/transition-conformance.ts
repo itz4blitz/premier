@@ -75,10 +75,71 @@ async function recoverTimer(db: TransitionStore, reopen: () => Promise<Transitio
   assert.deepEqual(await check.inspect(id), done);
 }
 
+// Read two overdue keys through separate pages on the store's own index.
+// Hold the first provider until the second receipt is visible to the host.
+async function independentWakes(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const keys = new Map<string, string>();
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "overdue" }, async (ctx, id) => {
+      await ctx.sleep("pause", 10);
+      return await ctx.step("send", s => send(id, s.idempotencyKey));
+    });
+  `, {
+    async send(id: string, key: string) {
+      assert.ok(!keys.has(id));
+      keys.set(id, key);
+      if (id === "slow") {
+        entered.resolve();
+        await release.promise;
+      } else await entered.promise;
+      return id;
+    },
+  });
+  let now = 100;
+  const old = createTransitionWorker({ store: db, workflows: [Job], now: () => now });
+  for (const id of ["slow", "fast"]) {
+    assert.equal((await old.start(id, Job.name, id)).alarmAtMs, now + 10);
+    now++;
+  }
+  const store = await reopen();
+  const worker = createTransitionWorker({ store, workflows: [Job], recoveryMs: 120_000 });
+  const fast = Promise.withResolvers<void>(), results: string[] = [], errors: unknown[] = [];
+  const scheduler = startTransitionScheduler({
+    worker, intervalMs: 100, concurrency: 2, pageSize: 1,
+    onError(error) { errors.push(error); fast.reject(error); },
+    onResult(wake, state) {
+      assert.equal(state.result, wake.id);
+      results.push(wake.id);
+      if (wake.id === "fast") fast.resolve();
+    },
+  });
+  const timeout = setTimeout(() => fast.reject(Error("Blocked behind first delivery")), 30_000);
+  try {
+    await fast.promise;
+    assert.equal((await worker.inspect("slow")).phase, "running");
+    assert.equal((await store.step("slow", keys.get("slow")!))?.result, null);
+    assert.equal(decode((await store.step("fast", keys.get("fast")!))!.result!, "STORAGE_LOCAL"), "fast");
+  } finally {
+    clearTimeout(timeout);
+    entered.resolve();
+    release.resolve();
+    await scheduler.stop();
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(results, ["fast", "slow"]);
+  const fresh = await reopen();
+  for (const id of results) {
+    assert.equal(decode((await fresh.step(id, keys.get(id)!))!.result!, "STORAGE_LOCAL"), id);
+    assert.equal((await fresh.read(id))?.alarmAtMs, null);
+  }
+}
+
 export async function conformance(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
   if (db.supportsAtomicStart) db = await atomicStart(db, reopen);
   await compiled(db, reopen);
   await recoverTimer(await reopen(), reopen);
+  await independentWakes(await reopen(), reopen);
   db = await reopen();
   assert.equal(await db.read("job"), undefined);
   const [first, concurrent] = await Promise.all([db.initialize("job"), db.initialize("job")]);
