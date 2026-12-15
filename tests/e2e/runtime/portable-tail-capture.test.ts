@@ -22,6 +22,21 @@ async function fixture<T>(t: TestContext, effect: (s: DurableStepContext, base: 
   return { store, Job };
 }
 
+test("capture validation precedes step exhaustion and leaves an invalid event unconsumed", async t => {
+  const { store, Job } = await fixture(t, () => assert.fail("exhausted step ran"));
+  const worker = createTransitionWorker({ store, workflows: [Job], maxSteps: 1 });
+  const waiting = await worker.start("bound", Job.name, { base: 40 });
+  let payload: unknown = "x".repeat(600);
+  // A standalone event fits at depth 64. The enclosing slots map adds one.
+  for (let i = 0; i < 64; i++) payload = { child: payload };
+  await assert.rejects(worker.deliverEvent("bound", "id", "go", payload),
+    { code: "PREMIER_E_CDE_MAX_DEPTH_EXCEEDED" });
+  assert.deepEqual(await worker.inspect("bound"), waiting);
+  assert.equal(await store.event("bound", "id"), undefined);
+  const exhausted = await worker.deliverEvent("bound", "id", "go", "x".repeat(600));
+  assert.equal(exhausted.failure, "step-limit");
+});
+
 test("portable direct return rejects a provider that mutates a nested event capture", async t => {
   const calls: string[] = [];
   const { store, Job } = await fixture<{ data: { n: number } }>(t, (s, base, event) => {

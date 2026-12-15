@@ -274,7 +274,8 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         saved = dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
         // Keep small records on the single-pass writer. Only a generated
         // no-edit tail can use the parked slots for the mutation guard.
-        op = advance(wf, frame, !!(dispatch && writes.eventPayload &&
+        // An exhausted step still validates its slots before consuming the event.
+        op = advance(wf, frame, !!(dispatch && count < maxSteps && writes.eventPayload &&
           (writes.eventPayload.length > 512 || row.state!.length > 512)));
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
