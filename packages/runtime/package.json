@@ -29,7 +29,8 @@
     "./router": "./src/router.ts",
     "./node-sqlite": "./src/node-sqlite.ts",
     "./host": "./src/host.ts",
-    "./transitions": "./src/transition-driver.ts",
+    "./transitions": "./src/transitions.ts",
+    "./transition-waits": "./src/transition-waits.ts",
     "./transition-scheduler": "./src/transition-scheduler.ts",
     "./sqlite-group": "./src/sqlite-group.ts",
     "./postgres-group": "./src/postgres-group.ts",
@@ -109,8 +110,12 @@
         "default": "./dist/node-sqlite.js"
       },
       "./transitions": {
-        "types": "./dist/transition-driver.d.ts",
-        "default": "./dist/transition-driver.js"
+        "types": "./dist/transitions.d.ts",
+        "default": "./dist/transitions.js"
+      },
+      "./transition-waits": {
+        "types": "./dist/transition-waits.d.ts",
+        "default": "./dist/transition-waits.js"
       },
       "./transition-scheduler": {
         "types": "./dist/transition-scheduler.d.ts",

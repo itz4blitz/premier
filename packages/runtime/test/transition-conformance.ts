@@ -4,6 +4,7 @@ import { decode } from "@premierdev/cde";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
 import { createTransitionWorker, openTransitionExecution, pinTransitionBuild, type TransitionSnapshot } from "../src/transition-driver.ts";
 import { startTransitionScheduler } from "../src/transition-scheduler.ts";
+import { createVersionedWorker } from "../src/transition-waits.ts";
 import { TransitionConflict, type TransitionCommit, type TransitionStore } from "../src/transition.ts";
 export const data = (...bytes: number[]) => Uint8Array.of(...bytes);
 const rejected = (code: TransitionConflict["code"]) =>
@@ -375,5 +376,35 @@ async function compiled(db: TransitionStore, reopen: () => Promise<TransitionSto
     await assert.rejects(closed.deliverEvent("order-1", "pay", { amount: 99 }));
     assert.equal(keys.length, interrupt ? 3 : 1);
     assert.equal(effects.size, interrupt ? 2 : 1);
+  }
+
+  const boot = (store: TransitionStore) => createVersionedWorker({ store, workflows: [Invoice], waitCacheBytes: 65_536 });
+  const cached = boot(db);
+  const hit = "approval-cached", race = "approval-race", takeover = "approval-takeover";
+  const before = keys.length;
+  const parked = await cached.start(hit, Invoice.name, {});
+  assert.equal((await cached.deliverEventAt(hit, parked.version, "approved", "pay", { amount: 10 })).result, 10);
+
+  const competing = await cached.start(race, Invoice.name, {});
+  assert.equal((await boot(db).deliverEventAt(race, competing.version, "winner", "pay", { amount: 20 })).result, 20);
+  await assert.rejects(cached.deliverEventAt(race, competing.version, "late", "pay", { amount: 99 }), rejected("stale"));
+  assert.equal(keys.length, before + 2);
+
+  // The version stays current. Only the epoch in the cached wait fences
+  // this delivery, so silently reloading and retrying would run the effect.
+  const waiting = await cached.start(takeover, Invoice.name, {});
+  assert.equal((await db.claim(takeover)).version, waiting.version);
+  await assert.rejects(cached.deliverEventAt(takeover, waiting.version, "fenced", "pay", { amount: 99 }), rejected("stale"));
+  assert.equal(keys.length, before + 2);
+  db = await reopen();
+  assert.equal(await db.event(race, "late"), undefined);
+  assert.equal(await db.event(takeover, "fenced"), undefined);
+  assert.equal((await boot(db).deliverEventAt(takeover, waiting.version, "fresh", "pay", { amount: 30 })).result, 30);
+  assert.equal(keys.length, before + 3);
+  db = await reopen();
+  for (const [i, id] of [hit, race, takeover].entries()) {
+    const amount = (i + 1) * 10;
+    assert.equal((await boot(db).inspect(id)).result, amount);
+    assert.equal(decode((await db.step(id, keys[before + i]))!.result!, "STORAGE_LOCAL"), amount);
   }
 }

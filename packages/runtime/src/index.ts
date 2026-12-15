@@ -292,6 +292,8 @@ export interface CompiledWorkflow {
     readonly pc: number;
     readonly resultSlot: string;
     readonly eventSlot: string;
+    /** Older emitters cannot certify the switch for speculative admission. */
+    readonly isOriginalStep?: (step: unknown) => boolean;
     readonly check: (slots: Record<string, unknown>, get: typeof Object.getOwnPropertyDescriptor,
       finite: typeof Number.isFinite) => boolean;
   }>>;

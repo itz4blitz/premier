@@ -1350,9 +1350,9 @@ const d = import("../shared/" + x);
 
     #[test]
     fn guarded_dispatch_only_proves_a_numeric_update_after_a_wait() {
-        let compile = |prefix: &str| {
+        let compile = |export: &str, prefix: &str| {
             lower(&format!(
-                r#"export const W = premier.durable({{ name: "w" }}, async (c) => {{
+                r#"export const {export} = premier.durable({{ name: "w" }}, async (c) => {{
                     let n = 1;
                     const event = await c.waitEvent("gate", "go");
                     {prefix}
@@ -1361,13 +1361,19 @@ const d = import("../shared/" + x);
             ))
             .js_code
         };
-        let js = compile("n = n + event.amount;");
-        assert!(js.contains("guardedDispatchSteps:"), "{js}");
-        assert!(js.contains(r#"get(s, "n")"#));
-        assert!(js.contains(r#"get(get(s, "event")?.value ?? {}, "amount")"#));
-        assert!(!js.contains("dispatchSteps:") && !js.contains("terminalSteps:"));
-        assert_eq!(js.matches("publish(").count(), 1);
-        assert_eq!(js.matches("$f.s.n + $f.s.event.amount").count(), 1);
+        for (export, param) in [("W", "step"), ("step", "$step"), ("$step", "step")] {
+            let js = compile(export, "n = n + event.amount;");
+            assert!(js.contains("guardedDispatchSteps:"), "{js}");
+            assert!(js.contains(&format!(
+                "isOriginalStep({param}: unknown): boolean {{ return {param} === {export}.step; }}"
+            )));
+            assert!(js.contains(r#"get(s, "n")"#));
+            assert!(js.contains(r#"get(get(s, "event")?.value ?? {}, "amount")"#));
+            assert!(!js.contains("dispatchSteps:") && !js.contains("terminalSteps:"));
+            assert!(!js.contains("ordinaryTailV1("));
+            assert_eq!(js.matches("publish(").count(), 1);
+            assert_eq!(js.matches("$f.s.n + $f.s.event.amount").count(), 1);
+        }
         for prefix in [
             "n = n + event.amount();",
             "n = n + event[externalKey()];",
@@ -1377,8 +1383,9 @@ const d = import("../shared/" + x);
             "n = n + event.amount; inspect(n);",
             "n = n + event.amount; if (n > 100) return n;",
         ] {
-            let js = compile(prefix);
+            let js = compile("W", prefix);
             assert!(!js.contains("guardedDispatchSteps:"), "{prefix}");
+            assert!(!js.contains("isOriginalStep("), "{prefix}");
         }
     }
 

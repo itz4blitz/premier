@@ -89,9 +89,13 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
                 && ret.dead_out.contains(result)
                 && let Some((target, field)) = numeric_update(step, event)
             {
+                // The guard only describes the switch on the frozen export.
+                let name = &f.export_name;
+                let param = if name == "step" { "$step" } else { "step" };
                 let _ = writeln!(
                     guarded,
                     r#"    {}: Object.freeze({{ label: {}, pc: {resume_pc}, eventSlot: {input}, resultSlot: {},
+      isOriginalStep({param}: unknown): boolean {{ return {param} === {name}.step; }},
       check(s: Record<string, any>, get: (o: any, k: string) => PropertyDescriptor | undefined, finite: (n: unknown) => boolean): boolean {{
         const target = get(s, {});
         const value = get(get(s, {input})?.value ?? {{}}, {})?.value;

@@ -15,7 +15,7 @@ export * from "./transition.ts";
 export * from "./dynamo-transitions.ts";
 
 type Phase = "waiting" | "sleeping" | "running" | "completed" | "failed";
-interface Head {
+export interface Head {
   format: 1;
   name: string;
   plan: string;
@@ -59,7 +59,7 @@ type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFra
   | { kind: "wait"; event: string } | { kind: "sleep"; ms: number } | { kind: "return"; result: unknown };
 
 function unsupported(): never {
-  throw new TypeError("Compact execution supports steps with optional retries, untimed event waits, sleeps and returns only");
+  throw new TypeError("Compact execution supports only steps, untimed event waits, sleeps and returns");
 }
 
 function plain(value: unknown) {
@@ -175,8 +175,8 @@ function planOf(wf: TransitionBuild) {
     : [wf.bundleHash, wf.replayPlanHash, digest]);
 }
 
-function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string) {
-  const { store, now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
+function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string, store = options.store) {
+  const { now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
   const meta = wf.meta as { checkpoints?: Array<{ kind: string }> };
   if (wf.$kind !== "premier.compiled" || wf.exTable.length || wf.functions?.length ||
       wf.compensations && Object.keys(wf.compensations).length ||
@@ -189,7 +189,8 @@ function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string
   return { wf, id, store, now, recoveryMs, maxSteps, plan: planOf(wf) };
 }
 
-function bindExecution(settings: ReturnType<typeof checkExecution>, row: TransitionState, decoded?: Head, create = false) {
+function bindExecution(settings: ReturnType<typeof checkExecution>, row: TransitionState, decoded?: Head, create = false,
+  onWait?: (row: TransitionState) => void) {
   const { wf, id, store, now, recoveryMs, maxSteps, plan } = settings;
   // Consume the freshly read head once. The reducer mutates its frame, so
   // subsequent calls (including retries after a rollback) must decode anew.
@@ -294,7 +295,9 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         return await save({ ...base, count: count - 1, phase: "failed", failure: "step-limit" }, null, writes);
       }
       if (op.kind === "wait") {
-        return await save({ ...base, count, phase: "waiting", frame, event: op.event }, null, writes);
+        const wait = await save({ ...base, count, phase: "waiting", frame, event: op.event }, null, writes);
+        if (onWait && wait.phase === "waiting") onWait(row);
+        return wait;
       }
       if (op.kind === "sleep") {
         return await save({ ...base, count, phase: "sleeping", frame }, now() + op.ms, writes);
@@ -360,10 +363,10 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         s: wf.inputSlot ? { [wf.inputSlot]: unpack(pack(input)) } : {} };
       return drive({ format: 1, name: wf.name, plan, scope: randomUUID(), count: 0, phase: "running" }, frame, {});
     },
-    deliverEvent(eventId: string, name: string, payload: unknown) {
+    deliverEvent(eventId: string, name: string, payload: unknown, encoded?: Uint8Array) {
       const h = head();
       if (h?.phase !== "waiting" || h.event !== name) throw new Error("No matching event wait");
-      const eventPayload = pack(payload);
+      const eventPayload = encoded ?? pack(payload);
       const frame = h.frame!;
       const tail = wf.terminalSteps?.[frame.$pc];
       if (tail && tail.eventSlot === frame.$resSlot && h.count < maxSteps) {
@@ -401,6 +404,11 @@ export function createTransitionWorker(options: WorkerOptions & {
   /** Prior builds and dependencies for persisted runs. Match the name, compiler hashes and optional release digest. */
   retainedWorkflows?: readonly CompiledWorkflow[];
 }) {
+  return buildWorker(options).worker;
+}
+
+// The versioned entry point uses the same registry, pin checks and driver.
+export function buildWorker(options: Parameters<typeof createTransitionWorker>[0], onWait?: (row: TransitionState) => void) {
   const { store, workflows, now = Date.now } = options;
   const registry = new Map<string, CompiledWorkflow>();
   for (const wf of workflows) {
@@ -426,10 +434,10 @@ export function createTransitionWorker(options: WorkerOptions & {
     if (!wf) throw new Error("Workflow not registered");
     return wf;
   }
-  function load(id: string, row: TransitionState | undefined) {
+  function load(id: string, row: TransitionState | undefined, decoded?: Head) {
     if (!row?.state) throw new Error("Unknown transition execution");
-    const h = unpack(row.state) as Head;
-    return bindExecution(checkExecution(options, resolve(h.name, h.plan), id), row, h);
+    const h = decoded ?? unpack(row.state) as Head;
+    return bindExecution(checkExecution(options, resolve(h.name, h.plan), id, store), row, h, false, onWait);
   }
   async function alarm({ id, token }: TransitionAlarm) {
     return await load(id, await store.read(id)).alarm(token);
@@ -454,13 +462,13 @@ export function createTransitionWorker(options: WorkerOptions & {
     }));
     return alarms.map((wake, i) => ({ wake, outcome: settled[i] }));
   }
-  return {
+  const worker = {
     async start(id: string, name: string, input: unknown) {
       const workflow = resolve(name);
       const create = store.supportsAtomicStart;
       const row = create ? { id: checkId(id), version: 0, epoch: 1, state: null, alarmAtMs: null } : await store.initialize(id);
       if (row.state !== null) throw new Error("Execution already exists");
-      return await bindExecution(checkExecution(options, workflow, id), row, undefined, create).start(input);
+      return await bindExecution(checkExecution(options, workflow, id, store), row, undefined, create, onWait).start(input);
     },
     async deliverEvent(id: string, eventId: string, name: string, payload: unknown) {
       return await load(id, await store.read(id)).deliverEvent(eventId, name, payload);
@@ -501,4 +509,5 @@ export function createTransitionWorker(options: WorkerOptions & {
       } finally { gate.resolve(); }
     },
   };
+  return { worker, resolve, load, store };
 }

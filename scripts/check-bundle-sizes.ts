@@ -43,7 +43,8 @@ const GATES: Gate[] = [
   // 0.1.4 adds atomic terminal event delivery and the SQLite statement cache (~139.7 kB).
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
   { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 145_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/transitions", dir: "runtime", entry: "src/transition-driver.ts", platform: "node", maxGzipBytes: 14_500, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime/transition-waits", dir: "runtime", entry: "src/transition-waits.ts", platform: "node", maxGzipBytes: 12_500, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime/transitions", dir: "runtime", entry: "src/transitions.ts", platform: "node", maxGzipBytes: 14_500, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/transition-scheduler", dir: "runtime", entry: "src/transition-scheduler.ts", platform: "browser", maxGzipBytes: 1_200, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/transition-driver.ts", "runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/sqlite-group", dir: "runtime", entry: "src/sqlite-group.ts", platform: "node", maxGzipBytes: 4_000, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/postgres-group", dir: "runtime", entry: "src/postgres-group.ts", platform: "node", maxGzipBytes: 4_700, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
