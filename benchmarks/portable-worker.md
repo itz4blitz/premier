@@ -2,6 +2,73 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Repeatable wins at 031ae09
+
+For each scenario Premier must have **lower p50 and p95 in both independent processes**. Ties fail. Two complete rounds used the unchanged replay and reopen benchmarks and the same compiler binary. SQLite used its default page size. There were 35 measured trials after five warmups per in-memory case, and 15 after two warmups per file case. In a file case the measured p95 is the slowest observation.
+
+| Comparison | First | Repeat | Both | [Previous both](#repeatable-wins-after-the-capture-change) |
+| --- | ---: | ---: | ---: | ---: |
+| Full runtime, simulated eviction | [24/40](./resume-utf8-1.json) | [22/40](./resume-utf8-2.json) | 22/40 | 23/40 |
+| Preview worker on an open store | [40/40](./transition-utf8-1.json) | [39/40](./transition-utf8-2.json) | 39/40 | 35/40 |
+| Preview worker, clean file reopen | [2/6](./reopen-utf8-1.json) | [0/6](./reopen-utf8-2.json) | 0/6 | 1/6 |
+
+The preview worker beat replay at the median in every in-memory case twice. Its only missed p95 was ordinary dispatch after one step with cleared SQL. In the first round its p50 / p95 were 175.7 / 203.9 µs against 180.4 / 206.3 µs. The repeat measured 184.0 / 215.7 µs against 189.1 / 209.2 µs. **All three strict gates still fail.**
+
+The full runtime's repeated wins started at five prior steps for the pure callback with reused SQL, 100 for both pure with cleared SQL and ordinary with reused SQL, and 500 for ordinary with cleared SQL. At one prior step, ordinary with cleared SQL measured 566.3 / 699.4 and 559.9 / 702.8 µs, versus replay at 152.6 / 220.9 and 145.8 / 204.3 µs.
+
+With a fresh file connection, ordinary delivery at one prior step measured 2.679 / 3.891 and 2.267 / 4.335 ms, versus 2.051 / 3.129 and 1.621 / 3.367 ms. The worker commits its event and intent before the callback and commits the receipt afterward. The file replay control commits once after its callback. We kept that control and both worker commits.
+
+These runs compare each driver with the replay script in the same process. Changes in scores across revisions include host noise. They cannot establish a speedup from the UTF-8 change, page-size option or the later scheduler work. The [actual SDK comparisons](./engines/README.md) answer different questions.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-utf8-1.json benchmarks/resume-utf8-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-utf8-1.json benchmarks/transition-utf8-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-utf8-1.json benchmarks/reopen-utf8-2.json
+```
+
+## Short multilingual checkpoints
+
+The [decoder comparison](./decode-checkpoints.ts) loads the previous and current CDE code with the same Node TypeScript loader. In a small unflagged record, a short string containing a multibyte character used to restart decoding at the beginning of the record. Now only that string goes through the fatal UTF-8 decoder. Invalid text still reaches the general reader for diagnostics. The wire bytes are unchanged.
+
+On zeppelin, each pair measured 64 decodes per version and alternated the order. Both rounds used 64 warmup pairs and 256 measured pairs per row. These are **p50 / p95 of batch means in microseconds per decode**, `c9bb69b` → `dd6274d`. They exclude storage, workflow code and provider calls.
+
+| Record | [First](./decode-checkpoints-1.json) | [Repeat](./decode-checkpoints-2.json) |
+| --- | ---: | ---: |
+| ASCII only | 3.025 / 6.259 → 3.025 / 6.255 | 6.128 / 7.769 → 6.219 / 7.777 |
+| Short UTF-8 value | 6.306 / 9.037 → 3.242 / 5.670 | 6.195 / 8.367 → 3.212 / 4.692 |
+| Short UTF-8 key | 6.253 / 10.605 → 3.280 / 6.220 | 6.081 / 10.369 → 3.242 / 5.327 |
+| Leading byte order mark | 6.198 / 9.152 → 3.552 / 4.664 | 6.742 / 13.097 → 3.545 / 7.531 |
+| Long UTF-8 string | 3.223 / 4.169 → 3.222 / 4.275 | 3.237 / 4.158 → 3.233 / 4.209 |
+| Over 512 bytes | 4.084 / 8.153 → 4.283 / 8.041 | 3.994 / 5.756 → 4.066 / 6.458 |
+
+All three short multibyte cases improved at both percentiles in both rounds. The longer small-record string had a slightly higher p95 twice, and the general reader's median increased twice. ASCII timings varied substantially across processes. The replay fixture uses ASCII and cannot demonstrate the multibyte gain.
+
+## SQLite page size
+
+[SQLite WAL frames](https://sqlite.org/fileformat2.html#walformat) contain one database page and a 24-byte header. The [file experiment](./worker-pages.ts) at `dd6274d` compared new 4 KiB and 2 KiB databases on zeppelin. Both had exclusive ownership and full synchronization. The timer covers clean reopen through reading the response. Setup and verification on another reopen were outside the timer. Each run checked every receipt, event, result, scope and deadline. Sizes are **WAL file lengths before close**, which cannot tell us actual SSD writes or cloud charges.
+
+Each process alternated the page order and reversed the initial order in round two. Each case had three warmup pairs, then 96 pairs at one prior step or 12 pairs at 500. With 12 samples, p95 is the maximum. Times are **p50 / p95 in milliseconds**, 4 KiB → 2 KiB. Large events add a 64 KiB byte array.
+
+| Delivery | Prior steps | Event | WAL bytes | [First](./worker-pages-1.json) | [Repeat](./worker-pages-2.json) |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Pure | 1 | Small | 20,632 → 10,392 | 1.801 / 3.944 → 1.775 / 4.043 | 1.789 / 3.028 → 1.769 / 3.302 |
+| Pure | 1 | Large | 90,672 → 78,768 | 2.305 / 5.418 → 2.265 / 4.683 | 2.324 / 2.983 → 2.222 / 3.270 |
+| Pure | 500 | Small | 20,632 → 10,392 | 1.846 / 2.310 → 1.793 / 2.412 | 2.235 / 2.802 → 2.151 / 2.547 |
+| Pure | 500 | Large | 90,672 → 78,768 | 2.192 / 4.425 → 2.350 / 3.097 | 2.758 / 4.251 → 2.606 / 3.394 |
+| Ordinary | 1 | Small | 37,112 → 18,680 | 2.289 / 6.163 → 2.118 / 3.614 | 2.168 / 2.972 → 2.118 / 3.016 |
+| Ordinary | 1 | Large | 181,312 → 157,504 | 3.147 / 6.300 → 3.137 / 5.654 | 3.119 / 4.135 → 3.143 / 4.355 |
+| Ordinary | 500 | Small | 37,112 → 18,680 | 2.456 / 3.036 → 2.306 / 3.004 | 2.934 / 3.991 → 2.472 / 5.311 |
+| Ordinary | 500 | Large | 181,312 → 157,504 | 3.381 / 8.890 → 3.375 / 6.889 | 3.988 / 4.631 → 4.225 / 5.045 |
+
+Smaller pages saved about 50% of WAL bytes with small events and 13% with large events. **No case improved both latency percentiles twice.** The Node adapter keeps SQLite's default. Starting at `031ae09`, hosts can request `newFilePageSize: 2048` for new files before [entering WAL mode](https://sqlite.org/wal.html). The option never rewrites existing files. The standard replay and reopen tests keep their original settings.
+
+```sh
+node benchmarks/decode-checkpoints.ts > first.json
+node benchmarks/decode-checkpoints.ts > repeat.json
+node benchmarks/worker-pages.ts --round=1
+node benchmarks/worker-pages.ts --round=2
+```
+
 ## Consecutive provider calls after an event
 
 A cancellation requested from a synchronous storage callback could arrive after an intent committed but before the provider started. The [regression tests](../tests/e2e/runtime/dispatch-reentry.test.ts) reproduce it at alarm publication, after the first and second commits and while rechecking the intent. The fix at `4a032bc` tracks calls to `requestCancel` across runtimes in the same module. If a cancellation intervenes, the driver checks the durable root, execution and intent before dispatch. An unrelated cancellation can cost one extra read. The signed host callback still requires revalidation. A provider already in flight can still commit an effect and must deduplicate the persisted key.

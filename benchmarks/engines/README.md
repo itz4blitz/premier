@@ -7,6 +7,7 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | Does a new build improve resume latency? | [Paired revision measurements](../portable-worker.md) | Change only the Premier build and alternate their order. |
 | Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
 | How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
+| Can one slow provider hold up an independent result? | [Two overdue executions](#a-slow-provider-beside-a-fast-one) | Compare bounded delivery across pages and isolate the startup timer. |
 | Can a running worker find a retry sooner? | [Notifications on SQLite and PostgreSQL](#notifications-on-a-running-scheduler) | Change only the deadline notification with the same 25 ms recovery interval. |
 | How much delay does a retry scheduler add? | [PostgreSQL alarm discovery](#discovering-a-retry-through-postgresql) | Compare two scan intervals with no deadline hint, under a fixed first-attempt rejection. |
 | What happens when approvals arrive together? | [Concurrent approvals](#concurrent-approvals) | Include connection pool queueing and time through the last result. |
@@ -481,6 +482,43 @@ Run `node benchmarks/engines/rejected.ts --scheduled` twice, saving `target/benc
 
 ```sh
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-scheduled-1.json benchmarks/engines/pg-rejected-scheduled-2.json
+```
+
+### A slow provider beside a fast one
+
+Two independent executions were already due on the same worker. Each requested a single provider call. The first provider waited on a 30 ms local timer, and the second returned immediately. Both workflows had the same zero deadline on a fixed worker clock. Scheduling used real timers. We measured from scheduler startup through the immediate provider's effect, its `onResult` callback and the second result callback. The last measurement is the time to report **both** outcomes. Closing the scheduler and post-run checks are outside it.
+
+Each process alternated the order within 60 pairs per store and page size after six warmups. Both runs used a local SQLite file with WAL and full synchronization and a separate PostgreSQL container with fsync and synchronous commits enabled. Each arm checked the initial and final state, exactly one effect and receipt per workflow, the keys, delivery tokens and an empty due index. We kept the startup clock, recovery interval (1 second) and store settings fixed within each experiment.
+
+At `199b659`, we compared the default scheduler with `concurrency: 2`. Times are **p50 / p95 in ms**, default → concurrent. [First report](./concurrent-wakes-1.json) and [repeat](./concurrent-wakes-2.json).
+
+| Store | Page size | Fast result, first | Fast result, repeat | Both reported, first | Both reported, repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 1 | 62.23 / 76.03 → 15.03 / 16.07 | 62.42 / 64.18 → 15.38 / 16.15 | 62.23 / 76.03 → 45.65 / 60.10 | 62.42 / 64.18 → 46.09 / 60.40 |
+| SQLite | 2 | 46.49 / 61.18 → 15.67 / 16.15 | 46.32 / 61.57 → 15.40 / 16.00 | 46.49 / 61.18 → 46.52 / 61.10 | 46.32 / 61.57 → 46.37 / 61.29 |
+| PostgreSQL | 1 | 72.39 / 83.97 → 10.46 / 22.31 | 72.66 / 74.61 → 10.43 / 22.68 | 72.39 / 83.97 → 53.22 / 64.29 | 72.66 / 74.61 → 53.48 / 64.71 |
+| PostgreSQL | 2 | 54.53 / 55.52 → 10.94 / 11.91 | 54.34 / 55.40 → 10.88 / 11.73 | 54.53 / 55.52 → 54.65 / 55.66 | 54.34 / 55.40 → 54.38 / 55.79 |
+
+With one row per page, concurrency let the second provider start sooner. With two rows per page, both modes started the fast provider promptly. Its result became visible sooner with concurrency, while the median time to report both results rose slightly in each run. The median number of page reads through shutdown rose from two to three with page size one and from one to two with page size two. The scheduler can follow the cursor while the slow provider is still running. Consider this extra read when pricing remote stores.
+
+### Starting the first sweep
+
+At `aba6e8b` both arms used two delivery slots and the same worker. The [comparison](./concurrent-wakes.ts) imported the scheduler from `199b659` on the timer side. The new scheduler starts its first scan in a microtask. Subsequent scans still use timers. Times are **p50 / p95 in ms**, timer → microtask. [First report](./concurrent-wakes-startup-1.json) and [repeat](./concurrent-wakes-startup-2.json).
+
+| Store | Page size | Fast result, first | Fast result, repeat | Both reported, first | Both reported, repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 1 | 15.66 / 16.23 → 1.23 / 1.78 | 15.66 / 16.38 → 1.26 / 1.70 | 46.41 / 60.69 → 46.10 / 46.83 | 46.39 / 47.54 → 45.82 / 46.78 |
+| SQLite | 2 | 15.61 / 16.14 → 1.15 / 1.47 | 15.63 / 16.28 → 1.28 / 1.52 | 46.63 / 60.67 → 45.94 / 46.81 | 46.55 / 62.35 → 45.92 / 47.01 |
+| PostgreSQL | 1 | 11.41 / 11.82 → 6.16 / 6.69 | 11.36 / 11.87 → 6.15 / 6.67 | 54.40 / 55.55 → 38.76 / 40.02 | 54.41 / 55.32 → 38.98 / 40.04 |
+| PostgreSQL | 2 | 11.16 / 11.81 → 5.76 / 6.08 | 11.10 / 11.77 → 5.69 / 6.16 | 54.53 / 55.98 → 39.13 / 41.69 | 54.62 / 55.94 → 39.08 / 39.95 |
+
+All four cases improved for both times at both percentiles in both processes. Page read counts at p50 and p95 stayed the same. The magnitude depends on local timer granularity. This measures a newly started scheduler with overdue work. The [running scheduler test](#notifications-on-a-running-scheduler) measures a different situation.
+
+To reproduce, run `node benchmarks/engines/concurrent-wakes.ts` twice at `199b659` and then `node benchmarks/engines/concurrent-wakes.ts --startup` twice at `aba6e8b`. Save each output from `target/benchmarks` before repeating. Check the stored reports from the current checkout.
+
+```sh
+node benchmarks/engines/check-concurrent-wakes.ts benchmarks/engines/concurrent-wakes-1.json benchmarks/engines/concurrent-wakes-2.json
+node benchmarks/engines/check-concurrent-wakes.ts --startup benchmarks/engines/concurrent-wakes-startup-1.json benchmarks/engines/concurrent-wakes-startup-2.json
 ```
 
 ### Notifications on a running scheduler
