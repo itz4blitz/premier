@@ -13,6 +13,7 @@ import { createTransitionWorker } from "../src/transition-driver.ts";
 import { openNodeSqliteStorage } from "../src/node-sqlite.ts";
 import { createPostgresTransitionStore, createSqliteTransitionStore, type TransitionSqlClient, type TransitionStore } from "../src/transition.ts";
 import { conformance, data } from "./transition-conformance.ts";
+import { approvalConformance } from "../../../examples/portable-client/conformance.ts";
 import { inboxConformance } from "../../../examples/portable-inbox/conformance.ts";
 
 function file(t: TestContext) {
@@ -252,6 +253,17 @@ if (container) test("PostgreSQL alarm pages resume across equal deadlines and a 
     await client.query("DELETE FROM _premier_transition_state WHERE id=$1", [id]);
   });
 });
+if (container) test("four HTTP bindings and a restarted scheduler share PostgreSQL approval state", async t => {
+  const client = pgFixture(t, container);
+  await createPostgresTransitionStore(client);
+  let useGroup = false;
+  await approvalConformance(async () => {
+    useGroup = !useGroup;
+    const open = useGroup ? createGroupedPostgresTransitionStore : createPostgresTransitionStore;
+    return { store: await open(client, { initializeSchema: false }) };
+  });
+});
+
 if (container) test("PostgreSQL compact transition conformance across independent connections", async t => {
   const client = pgFixture(t, container);
   const store = await createPostgresTransitionStore(client);

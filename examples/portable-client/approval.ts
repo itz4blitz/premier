@@ -46,5 +46,7 @@ export function createApprovalService(options: {
       return reply(503, { error: "Check the current status before retrying" });
     }
   });
-  return { ...http, poll: () => worker.poll(16) };
+  // A warm process keeps a sweep cursor inside poll(). Stateless schedulers
+  // should save pollPage().next and supply it on the following invocation.
+  return { ...http, poll: () => worker.poll(16), pollPage: worker.pollPage };
 }

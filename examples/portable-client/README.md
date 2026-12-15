@@ -20,7 +20,22 @@ Replace the relative package imports in the example with package entrypoints whe
 
 The service restricts each authenticated account to four slots. Use `POST /approval/1` to start, `PUT /approval/1?units=4` to approve and `GET /approval/1` to read the status. One minute later, the scheduler can finish the quote for 500 cents. Map the endpoint to `app.lambda`, `app.azure`, `app.express` or `app.fetch`. Map the timer to `app.poll`. No timer runs automatically.
 
-The [local contract test](./contract.test.ts) closes and reopens the same SQLite file between calls, changes the HTTP binding, and verifies duplicate handling and the final result. For this local test each invocation runs alone on the same machine. A fleet of serverless instances needs a shared durable store. The compact worker has a smaller feature set than a cell.
+A worker reused across invocations keeps a cursor inside `app.poll()`. If every invocation starts cold, use `app.pollPage()` with a continuation held by the scheduler. Otherwise unavailable workflow builds at the front of a full page can keep later alarms waiting indefinitely. Keep this continuation private to one store and routing namespace. A scheduler that can invoke overlapping consumers needs to serialize updates to its cursor.
+
+```ts
+// Run from a trusted scheduler. These functions belong to the application.
+const cursor = await loadSweep();
+const { outcomes, next } = await app.pollPage(16, cursor);
+for (const { wake, outcome } of outcomes) {
+  if (outcome.status === "rejected") reportFailedWake(wake.id, outcome.reason);
+}
+if (next) await saveSweep(next);
+else await clearSweep();
+```
+
+Persist `next` even when some deliveries fail. The original deadline stays armed until an eligible worker commits it. If page selection itself throws, retain the previous cursor. Start a new sweep when the continuation ends, and keep the old workflow version available during upgrades.
+
+The [shared contract](./conformance.ts) creates a fresh service for each call. It starts an approval through the Lambda binding, approves through the Azure binding, advances a JSON-serialized cursor beyond an incompatible build and reads the completed quote through Express and Fetch. It checks that the earlier build can still finish its alarm. The [SQLite test](./contract.test.ts) closes and reopens a file, the [PostgreSQL test](../../packages/runtime/test/transition.test.ts) alternates ordinary and grouped stores on one schema, and the [DynamoDB Local check](../../packages/runtime/test/transition-ddb-check.ts) creates a disposable table. These are local storage tests with request fixtures. A fleet of serverless instances needs a shared durable store. The compact worker has a smaller feature set than a cell.
 
 ## Call a full cell over signed HTTP
 

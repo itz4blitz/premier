@@ -9,47 +9,22 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { startNodeHost } from "../../packages/runtime/src/node-host.ts";
 import { compileSource, harnessImport } from "../../tests/e2e/compiler/harness.ts";
 import { createQuoteRoutes } from "./routes.ts";
-import { createApprovalService } from "./approval.ts";
+import { approvalConformance } from "./conformance.ts";
 import { openNodeSqliteStorage } from "../../packages/runtime/src/node-sqlite.ts";
 import { createSqliteTransitionStore } from "../../packages/runtime/src/transition-driver.ts";
 
 test("a function can execute directly on a shared store across four independent host bindings", async t => {
   const dir = mkdtempSync(join(tmpdir(), "premier-approval-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const source = readFileSync(new URL("./approval.cell.ts", import.meta.url), "utf8");
-  const { mod, envelope } = await compileSource(source.replace("../../packages/core/src/index.ts", harnessImport("packages/core/src/index.ts")));
-  assert.ok(mod?.Approval, JSON.stringify(envelope.diagnostics));
-  const workflow = mod.Approval;
-  const headers = { authorization: "Bearer fixture" };
-  let now = 100;
-  async function invoke<T>(fn: (app: ReturnType<typeof createApprovalService>) => Promise<T>) {
+  await approvalConformance(async () => {
     const storage = openNodeSqliteStorage(join(dir, "approval.sqlite"));
     try {
-      return await fn(createApprovalService({
-        workflow, store: createSqliteTransitionStore(storage), now: () => now,
-        async authorize(header) { return header === headers.authorization ? "demo" : null; },
-      }));
-    } finally { storage.close(); }
-  }
-  const path = "/approval/1";
-  const url = "https://example.invalid" + path;
-  const start = await invoke(app => app.lambda({ requestContext: { http: { method: "POST" } }, headers,
-    rawPath: path, rawQueryString: "" }));
-  assert.equal(start.statusCode, 200);
-  assert.equal(JSON.parse(start.body).phase, "waiting");
-  const approve = () => invoke(app => app.azure(new Request(url + "?units=4", { method: "PUT", headers })));
-  assert.equal(JSON.parse((await approve()).body).phase, "sleeping");
-  assert.equal((await approve()).status, 409);
-  assert.deepEqual(await invoke(app => app.poll()), []);
-  now += 60_000;
-  assert.equal((await invoke(app => app.poll()))[0].outcome.status, "fulfilled");
-  let response = "";
-  await invoke(app => app.express({ method: "GET", originalUrl: path, headers }, {
-    status(code) { assert.equal(code, 200); }, set() {}, send(body) { response = body; },
-  }));
-  assert.deepEqual(JSON.parse(response), { phase: "completed", result: { cents: 500 } });
-  assert.equal((await invoke(app => app.fetch(new Request(url)))).status, 403);
-  assert.equal(await (await invoke(app => app.fetch(new Request(url, { headers })))).text(), response);
+      return { store: createSqliteTransitionStore(storage), close: () => storage.close() };
+    } catch (error) {
+      storage.close();
+      throw error;
+    }
+  });
 });
 
 // Compile the actual example. The compiler harness copies it into a temporary directory.

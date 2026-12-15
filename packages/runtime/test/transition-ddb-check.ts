@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { DynamoTransitionStore, type DynamoDocumentClient } from "../src/dynamo-transitions.ts";
 import { conformance } from "./transition-conformance.ts";
+import { approvalConformance } from "../../../examples/portable-client/conformance.ts";
 import { inboxConformance } from "../../../examples/portable-inbox/conformance.ts";
 
 // Optional real DynamoDB Local integration. The isolated LocalStack image supplies
@@ -64,6 +65,14 @@ await create(tableName);
 try {
   await conformance(await open(),open);
   console.log("DynamoDB Local passed compact transition conformance");
+  const approvals = tableName + "_approvals";
+  await create(approvals);
+  try {
+    await approvalConformance(async () => ({ store: new DynamoTransitionStore({ client, tableName: approvals }) }));
+    console.log("DynamoDB Local passed four HTTP bindings with a restarted approval scheduler");
+  } finally {
+    await request("delete_table", { TableName: approvals });
+  }
   const queue = tableName + "_inbox";
   await create(queue);
   try {
