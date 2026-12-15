@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import { Buffer } from "node:buffer";
+import { types } from "node:util";
 import type { TransitionCommit, TransitionState } from "./transition.ts";
 
 export class TransitionConflict extends Error {
@@ -18,8 +19,8 @@ export function key(s: string): string {
   return s;
 }
 
-export function integer(n: number, min = 0): number {
-  if (!Number.isSafeInteger(n) || n < min) throw new RangeError("Invalid transition counter or deadline");
+export function integer(n: number, min = 0, message = "Invalid transition counter or deadline"): number {
+  if (!Number.isSafeInteger(n) || n < min) throw new RangeError(message);
   return n;
 }
 
@@ -52,8 +53,8 @@ export function parseAlarmCursor(cursor: string, scope?: string[]) {
 }
 
 export function bytes(value: unknown): Uint8Array {
-  if (value instanceof Uint8Array) return value;
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (types.isUint8Array(value)) return value;
+  if (types.isArrayBuffer(value)) return new Uint8Array(value);
   throw new TypeError("Expected binary transition data");
 }
 

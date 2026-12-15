@@ -6,7 +6,7 @@ import { compareCdeKeyBytes, decode } from "@premierdev/cde";
 import { pack } from "./transition-record.ts";
 import { DurableOp, type DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
-import { key as checkId } from "./transition-validation.ts";
+import { key as checkId, integer } from "./transition-validation.ts";
 import type { CompiledFrame, CompiledWorkflow } from "./index.ts";
 import { TransitionConflict, type TransitionAlarm, type TransitionCommit, type TransitionState, type TransitionStore } from "./transition.ts";
 export * from "./transition.ts";
@@ -73,8 +73,8 @@ function stepOptions(opts: { run: Provider; retry?: Partial<Retry> }) {
   if (!plain(p) ||
       Reflect.ownKeys(p).some(k => k !== "maxAttempts" && k !== "backoffMs")) unsupported();
   const { maxAttempts = 1, backoffMs = 0 } = p;
-  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 ||
-      !Number.isSafeInteger(backoffMs) || backoffMs < 0) throw new RangeError("Invalid step retry policy");
+  integer(maxAttempts, 1, "Invalid step retry policy");
+  integer(backoffMs, 0, "Invalid step retry policy");
   return { maxAttempts, backoffMs };
 }
 
@@ -154,9 +154,8 @@ function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string
   for (const { kind } of meta.checkpoints) {
     if (kind !== "Step" && kind !== "WaitEvent" && kind !== "Sleep") unsupported();
   }
-  if (!Number.isSafeInteger(maxSteps) || maxSteps <= 0 || !Number.isSafeInteger(recoveryMs) || recoveryMs <= 0) {
-    throw new RangeError("Invalid execution bounds");
-  }
+  integer(maxSteps, 1, "Invalid execution bounds");
+  integer(recoveryMs, 1, "Invalid execution bounds");
   // Layout compatibility alone cannot authorize rerunning a pending provider
   // with different code. Pin both the workflow bundle and its checkpoint plan.
   const plan = JSON.stringify([wf.bundleHash, wf.replayPlanHash]);
@@ -190,7 +189,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
   async function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing = false) {
     let state: Uint8Array;
     try {
-      if (alarmAtMs !== null && (!Number.isSafeInteger(alarmAtMs) || alarmAtMs < 0)) throw new RangeError("Invalid deadline");
+      if (alarmAtMs !== null) integer(alarmAtMs, 0, "Invalid deadline");
       state = pack(h);
     } catch (error) {
       // Reject deterministic checkpoint errors before sending a transaction.

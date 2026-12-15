@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { DynamoTransitionStore, type DynamoDocumentClient } from "../src/dynamo-transitions.ts";
 import { TransitionConflict } from "../src/transition.ts";
 
@@ -172,7 +173,7 @@ test("commit bumps version, rewrites alarm, and fences stale epoch and version",
   assert.equal(client.rows.get("c#a\u0000cell")!.dueShard, undefined, "cleared alarm leaves the sparse index");
 });
 
-for (const kind of ["ArrayBuffer", "Uint8Array", "Buffer"]) {
+for (const kind of ["ArrayBuffer", "Uint8Array", "Buffer", "foreign ArrayBuffer", "foreign Uint8Array"]) {
   test(`state, event and receipt reads detach bytes from SDK ${kind} values`, async () => {
     const { store, client } = setup();
     const initial = await store.initialize("a");
@@ -188,11 +189,14 @@ for (const kind of ["ArrayBuffer", "Uint8Array", "Buffer"]) {
       for (const field of ["state", "payload", "result"]) {
         const raw = item[field];
         if (!(raw instanceof Uint8Array)) continue;
-        const padded = b(99, ...raw, 99);
-        const view = kind === "ArrayBuffer" ? raw : kind === "Buffer"
-          ? Buffer.from(padded.buffer, 1, raw.length) : padded.subarray(1, -1);
+        const foreign = kind.startsWith("foreign ");
+        const bare = kind.endsWith("ArrayBuffer");
+        const bytes = bare ? raw : b(99, ...raw, 99);
+        const source: Uint8Array = foreign ? runInNewContext("new Uint8Array(bytes)", { bytes }) : bytes;
+        const view = bare ? source : kind === "Buffer"
+          ? Buffer.from(source.buffer, 1, raw.length) : source.subarray(1, -1);
         sdk.push(view);
-        item[field] = kind === "ArrayBuffer" ? view.buffer : view;
+        item[field] = bare ? view.buffer : view;
       }
       return response;
     };
