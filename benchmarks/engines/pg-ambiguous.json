@@ -1,0 +1,878 @@
+{
+  "date": "2026-12-15T07:27:31.256Z",
+  "node": "v24.22.2",
+  "dbos": "5.7.0",
+  "pg": "8.23.1",
+  "compilerSha256": "ef549929369b2e0eef01f74cd44868cf587eedafa2eb0e4882d1a5d678f793d9",
+  "bundleHash": "sha256:dd56ebe9b6062f36f548a0007856a429ae2cc0c9684c2fc063e8632159b8c1b8",
+  "moduleSha256": "3894cd9e8b55d09a87afa00bdae76f53207cb3987ae203c969d6ddb822aa2b43",
+  "childSha256": "704546efce5c18d948eeb23542879ca8e52c15bb09c21dffbca0bf416cec217f",
+  "runnerSha256": "98c53cb4992232273914e9125527e7682dbf2d75154d0e898423170d82f1d39c",
+  "workload": "One increment. The parent HTTP receiver deduplicates by provider key in a separate schema and transaction on the same local cluster. In fault cases the executor is killed after receiver COMMIT with the response withheld. DBOS launch recovers the same executor. Premier delivers the stored 100 ms recovery alarm. The receiver and database stay up. Results require receiver deduplication.",
+  "rounds": 4,
+  "rows": [
+    {
+      "round": 1,
+      "id": "ec68e186-1791-4ab3-bb21-71bd2dd63631",
+      "engine": "premier",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "a47d16b1-cde8-4a89-aa04-5f0e0c54bdb8:1",
+            "result": {
+              "value": 42,
+              "receipt": "acbe4ac7-8c84-4d9d-a31e-220538ef41dd"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "acbe4ac7-8c84-4d9d-a31e-220538ef41dd"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "a47d16b1-cde8-4a89-aa04-5f0e0c54bdb8:1",
+          "applied": true,
+          "receipt": "acbe4ac7-8c84-4d9d-a31e-220538ef41dd"
+        }
+      ],
+      "effects": [
+        {
+          "key": "a47d16b1-cde8-4a89-aa04-5f0e0c54bdb8:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "acbe4ac7-8c84-4d9d-a31e-220538ef41dd"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "id": "a832292b-c721-4077-b979-e3533051170d",
+      "engine": "dbos",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "a832292b-c721-4077-b979-e3533051170d:0",
+            "result": {
+              "value": 42,
+              "receipt": "c8379f9a-d28a-4f54-8eaa-ed38345ea48b"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "c8379f9a-d28a-4f54-8eaa-ed38345ea48b"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "a832292b-c721-4077-b979-e3533051170d:0",
+          "applied": true,
+          "receipt": "c8379f9a-d28a-4f54-8eaa-ed38345ea48b"
+        }
+      ],
+      "effects": [
+        {
+          "key": "a832292b-c721-4077-b979-e3533051170d:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "c8379f9a-d28a-4f54-8eaa-ed38345ea48b"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "id": "4c7376dd-a3b2-4c01-81bc-7026f2e2e8a8",
+      "engine": "premier",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "91713694-30bc-467d-90e3-833992100e59:1",
+            "result": {
+              "value": 42,
+              "receipt": "978d5125-5ab5-434b-a817-cd00982922ca"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "978d5125-5ab5-434b-a817-cd00982922ca"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "version": 1,
+          "armed": true,
+          "key": "91713694-30bc-467d-90e3-833992100e59:1",
+          "pending": true
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "91713694-30bc-467d-90e3-833992100e59:1",
+          "applied": true,
+          "receipt": "978d5125-5ab5-434b-a817-cd00982922ca"
+        },
+        {
+          "phase": "recover",
+          "key": "91713694-30bc-467d-90e3-833992100e59:1",
+          "applied": false,
+          "receipt": "978d5125-5ab5-434b-a817-cd00982922ca"
+        }
+      ],
+      "effects": [
+        {
+          "key": "91713694-30bc-467d-90e3-833992100e59:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "978d5125-5ab5-434b-a817-cd00982922ca"
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "id": "b7c8eeaf-a5a3-45ce-bcae-b635862c2c6f",
+      "engine": "dbos",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "b7c8eeaf-a5a3-45ce-bcae-b635862c2c6f:0",
+            "result": {
+              "value": 42,
+              "receipt": "ae00483f-771e-4123-9874-b9054123b343"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "ae00483f-771e-4123-9874-b9054123b343"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "status": "PENDING",
+          "receipts": 0
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "b7c8eeaf-a5a3-45ce-bcae-b635862c2c6f:0",
+          "applied": true,
+          "receipt": "ae00483f-771e-4123-9874-b9054123b343"
+        },
+        {
+          "phase": "recover",
+          "key": "b7c8eeaf-a5a3-45ce-bcae-b635862c2c6f:0",
+          "applied": false,
+          "receipt": "ae00483f-771e-4123-9874-b9054123b343"
+        }
+      ],
+      "effects": [
+        {
+          "key": "b7c8eeaf-a5a3-45ce-bcae-b635862c2c6f:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "ae00483f-771e-4123-9874-b9054123b343"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "id": "ec7a2c35-cfe6-4d6d-98c1-2c0e07592c04",
+      "engine": "dbos",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "ec7a2c35-cfe6-4d6d-98c1-2c0e07592c04:0",
+            "result": {
+              "value": 42,
+              "receipt": "baac11b8-833c-40b7-8eed-2f7614f1e848"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "baac11b8-833c-40b7-8eed-2f7614f1e848"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "ec7a2c35-cfe6-4d6d-98c1-2c0e07592c04:0",
+          "applied": true,
+          "receipt": "baac11b8-833c-40b7-8eed-2f7614f1e848"
+        }
+      ],
+      "effects": [
+        {
+          "key": "ec7a2c35-cfe6-4d6d-98c1-2c0e07592c04:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "baac11b8-833c-40b7-8eed-2f7614f1e848"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "id": "155a36aa-125f-48b7-8103-99ca53a83f39",
+      "engine": "premier",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "e4880d75-897d-419a-a19a-2663696e429a:1",
+            "result": {
+              "value": 42,
+              "receipt": "40da77fc-b030-4324-bdf2-6098a477ca7e"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "40da77fc-b030-4324-bdf2-6098a477ca7e"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "e4880d75-897d-419a-a19a-2663696e429a:1",
+          "applied": true,
+          "receipt": "40da77fc-b030-4324-bdf2-6098a477ca7e"
+        }
+      ],
+      "effects": [
+        {
+          "key": "e4880d75-897d-419a-a19a-2663696e429a:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "40da77fc-b030-4324-bdf2-6098a477ca7e"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "id": "af95b6c6-f3d1-4441-95eb-f269e1eb5c15",
+      "engine": "dbos",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "af95b6c6-f3d1-4441-95eb-f269e1eb5c15:0",
+            "result": {
+              "value": 42,
+              "receipt": "57a2e969-3136-471b-ba83-102dd55600fb"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "57a2e969-3136-471b-ba83-102dd55600fb"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "status": "PENDING",
+          "receipts": 0
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "af95b6c6-f3d1-4441-95eb-f269e1eb5c15:0",
+          "applied": true,
+          "receipt": "57a2e969-3136-471b-ba83-102dd55600fb"
+        },
+        {
+          "phase": "recover",
+          "key": "af95b6c6-f3d1-4441-95eb-f269e1eb5c15:0",
+          "applied": false,
+          "receipt": "57a2e969-3136-471b-ba83-102dd55600fb"
+        }
+      ],
+      "effects": [
+        {
+          "key": "af95b6c6-f3d1-4441-95eb-f269e1eb5c15:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "57a2e969-3136-471b-ba83-102dd55600fb"
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "id": "071172f0-ba6e-4b16-91a7-e4d7611f5384",
+      "engine": "premier",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "3041c680-aa1b-4e14-97fb-7b07dc2774e9:1",
+            "result": {
+              "value": 42,
+              "receipt": "2eb81c7f-992a-4b31-aabe-487e15257511"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "2eb81c7f-992a-4b31-aabe-487e15257511"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "version": 1,
+          "armed": true,
+          "key": "3041c680-aa1b-4e14-97fb-7b07dc2774e9:1",
+          "pending": true
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "3041c680-aa1b-4e14-97fb-7b07dc2774e9:1",
+          "applied": true,
+          "receipt": "2eb81c7f-992a-4b31-aabe-487e15257511"
+        },
+        {
+          "phase": "recover",
+          "key": "3041c680-aa1b-4e14-97fb-7b07dc2774e9:1",
+          "applied": false,
+          "receipt": "2eb81c7f-992a-4b31-aabe-487e15257511"
+        }
+      ],
+      "effects": [
+        {
+          "key": "3041c680-aa1b-4e14-97fb-7b07dc2774e9:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "2eb81c7f-992a-4b31-aabe-487e15257511"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "id": "b6d6a1cc-1dbe-4d65-85f7-cd6dff8824d9",
+      "engine": "premier",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "7404ccaf-621e-4899-8261-190d676deabe:1",
+            "result": {
+              "value": 42,
+              "receipt": "0afa7ad0-b0f2-4ff6-9334-398db4de2bca"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "0afa7ad0-b0f2-4ff6-9334-398db4de2bca"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "7404ccaf-621e-4899-8261-190d676deabe:1",
+          "applied": true,
+          "receipt": "0afa7ad0-b0f2-4ff6-9334-398db4de2bca"
+        }
+      ],
+      "effects": [
+        {
+          "key": "7404ccaf-621e-4899-8261-190d676deabe:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "0afa7ad0-b0f2-4ff6-9334-398db4de2bca"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "id": "96dbe64b-fe96-4e33-aca8-f36da4a99022",
+      "engine": "dbos",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "96dbe64b-fe96-4e33-aca8-f36da4a99022:0",
+            "result": {
+              "value": 42,
+              "receipt": "ffdf2fce-c9b3-478e-91cc-ffff24a785d1"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "ffdf2fce-c9b3-478e-91cc-ffff24a785d1"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "96dbe64b-fe96-4e33-aca8-f36da4a99022:0",
+          "applied": true,
+          "receipt": "ffdf2fce-c9b3-478e-91cc-ffff24a785d1"
+        }
+      ],
+      "effects": [
+        {
+          "key": "96dbe64b-fe96-4e33-aca8-f36da4a99022:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "ffdf2fce-c9b3-478e-91cc-ffff24a785d1"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "id": "67594f49-02bf-4bb9-af18-63ab022886e0",
+      "engine": "premier",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "203ff129-a6d7-45d9-b723-250f293cc9f3:1",
+            "result": {
+              "value": 42,
+              "receipt": "57f84990-3ee9-4f59-ae7c-80ca683d86da"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "57f84990-3ee9-4f59-ae7c-80ca683d86da"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "version": 1,
+          "armed": true,
+          "key": "203ff129-a6d7-45d9-b723-250f293cc9f3:1",
+          "pending": true
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "203ff129-a6d7-45d9-b723-250f293cc9f3:1",
+          "applied": true,
+          "receipt": "57f84990-3ee9-4f59-ae7c-80ca683d86da"
+        },
+        {
+          "phase": "recover",
+          "key": "203ff129-a6d7-45d9-b723-250f293cc9f3:1",
+          "applied": false,
+          "receipt": "57f84990-3ee9-4f59-ae7c-80ca683d86da"
+        }
+      ],
+      "effects": [
+        {
+          "key": "203ff129-a6d7-45d9-b723-250f293cc9f3:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "57f84990-3ee9-4f59-ae7c-80ca683d86da"
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "id": "e0eb77e8-7263-4f05-867d-6509d89d559f",
+      "engine": "dbos",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "e0eb77e8-7263-4f05-867d-6509d89d559f:0",
+            "result": {
+              "value": 42,
+              "receipt": "7c07df8f-2deb-405f-976d-ff5d2f27e2ec"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "7c07df8f-2deb-405f-976d-ff5d2f27e2ec"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "status": "PENDING",
+          "receipts": 0
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "e0eb77e8-7263-4f05-867d-6509d89d559f:0",
+          "applied": true,
+          "receipt": "7c07df8f-2deb-405f-976d-ff5d2f27e2ec"
+        },
+        {
+          "phase": "recover",
+          "key": "e0eb77e8-7263-4f05-867d-6509d89d559f:0",
+          "applied": false,
+          "receipt": "7c07df8f-2deb-405f-976d-ff5d2f27e2ec"
+        }
+      ],
+      "effects": [
+        {
+          "key": "e0eb77e8-7263-4f05-867d-6509d89d559f:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "7c07df8f-2deb-405f-976d-ff5d2f27e2ec"
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "id": "e1a06088-3153-4c68-b13a-41b4d8e75c38",
+      "engine": "dbos",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "e1a06088-3153-4c68-b13a-41b4d8e75c38:0",
+            "result": {
+              "value": 42,
+              "receipt": "cdd01528-fb57-488c-852a-2c33ca8b7106"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "cdd01528-fb57-488c-852a-2c33ca8b7106"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "e1a06088-3153-4c68-b13a-41b4d8e75c38:0",
+          "applied": true,
+          "receipt": "cdd01528-fb57-488c-852a-2c33ca8b7106"
+        }
+      ],
+      "effects": [
+        {
+          "key": "e1a06088-3153-4c68-b13a-41b4d8e75c38:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "cdd01528-fb57-488c-852a-2c33ca8b7106"
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "id": "60988d37-f6b0-49c0-9884-ca6015661664",
+      "engine": "premier",
+      "lostResponse": false,
+      "processes": [
+        {
+          "phase": "control",
+          "killed": false,
+          "proof": {
+            "key": "944d9ef3-7e1b-485a-83a8-76d8de9fe564:1",
+            "result": {
+              "value": 42,
+              "receipt": "39ae5fca-7684-4cea-a7b0-bc0fcb4e7bf0"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "39ae5fca-7684-4cea-a7b0-bc0fcb4e7bf0"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "requests": [
+        {
+          "phase": "control",
+          "key": "944d9ef3-7e1b-485a-83a8-76d8de9fe564:1",
+          "applied": true,
+          "receipt": "39ae5fca-7684-4cea-a7b0-bc0fcb4e7bf0"
+        }
+      ],
+      "effects": [
+        {
+          "key": "944d9ef3-7e1b-485a-83a8-76d8de9fe564:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "39ae5fca-7684-4cea-a7b0-bc0fcb4e7bf0"
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "id": "d466f830-a74e-4689-b370-4e455068eb51",
+      "engine": "dbos",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "d466f830-a74e-4689-b370-4e455068eb51:0",
+            "result": {
+              "value": 42,
+              "receipt": "fe5887a6-82d5-44b3-91c2-07fd7937d124"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "fe5887a6-82d5-44b3-91c2-07fd7937d124"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "status": "PENDING",
+          "receipts": 0
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "d466f830-a74e-4689-b370-4e455068eb51:0",
+          "applied": true,
+          "receipt": "fe5887a6-82d5-44b3-91c2-07fd7937d124"
+        },
+        {
+          "phase": "recover",
+          "key": "d466f830-a74e-4689-b370-4e455068eb51:0",
+          "applied": false,
+          "receipt": "fe5887a6-82d5-44b3-91c2-07fd7937d124"
+        }
+      ],
+      "effects": [
+        {
+          "key": "d466f830-a74e-4689-b370-4e455068eb51:0",
+          "input": 41,
+          "value": 42,
+          "receipt": "fe5887a6-82d5-44b3-91c2-07fd7937d124"
+        }
+      ]
+    },
+    {
+      "round": 4,
+      "id": "d75e6143-3f8c-498e-9a44-e5d1024546db",
+      "engine": "premier",
+      "lostResponse": true,
+      "processes": [
+        {
+          "phase": "interrupt",
+          "killed": true,
+          "exit": {
+            "code": null,
+            "signal": "SIGKILL"
+          }
+        },
+        {
+          "phase": "recover",
+          "killed": false,
+          "proof": {
+            "key": "8357f97d-ad84-49e6-be6a-0d49dc5f2051:1",
+            "result": {
+              "value": 42,
+              "receipt": "25af3911-8dc7-4193-8cf8-6a80fb97bc79"
+            },
+            "receipt": {
+              "value": 42,
+              "receipt": "25af3911-8dc7-4193-8cf8-6a80fb97bc79"
+            }
+          },
+          "exit": {
+            "code": 0,
+            "signal": null
+          }
+        }
+      ],
+      "interruptedState": [
+        {
+          "version": 1,
+          "armed": true,
+          "key": "8357f97d-ad84-49e6-be6a-0d49dc5f2051:1",
+          "pending": true
+        }
+      ],
+      "requests": [
+        {
+          "phase": "interrupt",
+          "key": "8357f97d-ad84-49e6-be6a-0d49dc5f2051:1",
+          "applied": true,
+          "receipt": "25af3911-8dc7-4193-8cf8-6a80fb97bc79"
+        },
+        {
+          "phase": "recover",
+          "key": "8357f97d-ad84-49e6-be6a-0d49dc5f2051:1",
+          "applied": false,
+          "receipt": "25af3911-8dc7-4193-8cf8-6a80fb97bc79"
+        }
+      ],
+      "effects": [
+        {
+          "key": "8357f97d-ad84-49e6-be6a-0d49dc5f2051:1",
+          "input": 41,
+          "value": 42,
+          "receipt": "25af3911-8dc7-4193-8cf8-6a80fb97bc79"
+        }
+      ]
+    }
+  ],
+  "db": {
+    "version": "17.12",
+    "fsync": "on",
+    "synchronous_commit": "on"
+  },
+  "image": "sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73",
+  "failures": 0
+}

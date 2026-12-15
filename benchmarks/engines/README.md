@@ -191,6 +191,23 @@ node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-fast-1.json
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-1.json benchmarks/engines/pg-restart-2.json
 ```
 
+## Lost provider response
+
+The [fault runner](./ambiguous.ts) executed four controls and four interruptions for each engine on zeppelin. All [16 trials](./pg-ambiguous.json) passed on PostgreSQL 17.12 with fsync and synchronous commit. The provider runs in a separate process from the executor and commits to a separate schema in the same PostgreSQL cluster. This is a recovery test. There is no speed ranking.
+
+| Engine | Trials | Provider requests | Distinct effects | Completed workflow receipts |
+| --- | --- | ---: | ---: | ---: |
+| Premier preview | 4 controls | 4 | 4 | 4 |
+| Premier preview | 4 lost responses | 8 | 4 | 4 |
+| DBOS 5.7.0 | 4 controls | 4 | 4 | 4 |
+| DBOS 5.7.0 | 4 lost responses | 8 | 4 | 4 |
+
+The HTTP receiver stores the increment and its own receipt before terminating the executor with the response withheld. The parent checks for an unfinished workflow and no completed receipt before it launches a replacement. DBOS recovers under the same executor ID. Premier recovers from the persisted alarm with a 100 ms deadline. The replacement gets the workflow ID and receiver address. It must recover the provider key itself.
+
+**Each interrupted workflow sent two requests with one stable key.** The receiver's unique key prevented a second increment. Both engines persisted the original receiver receipt and returned the same result. This requires durable deduplication at the provider. The test keeps PostgreSQL and the receiver online. It does not cover an expired deduplication key, database failure, power loss or network partitions.
+
+Run `node benchmarks/engines/ambiguous.ts` with the local PostgreSQL prerequisites above. The report under `target/benchmarks` includes every process exit, interruption state, receiver request and receipt. A failed run writes a separate timestamped file and exits nonzero.
+
 ## Provider time and queueing
 
 The earlier workload performs the effect immediately. These experiments use the same PostgreSQL settings and compiler and exercise two additional cases. Each row has 12 warmup pairs and 100 measured pairs in alternating order. Each pair compares Premier with a single engine in a fresh local database for that run. Times below are p50 / p95 in milliseconds.
@@ -247,7 +264,7 @@ Run each command separately. Each writes a different file under `target/benchmar
 | --- | --- | --- |
 | Temporal | Use [regular Activities](https://docs.temporal.io/encyclopedia/retry-policies) and a persistent server. Measure Local Activities separately. | Match attempt limits. Separate worker restart from server restart and record task queue delay. |
 | Restate | Use a [persistent server](https://docs.restate.dev/server/deploy/docker), a workflow promise for approval and its native journal. | Keep its storage topology explicit. Verify duplicate resolution and attach to a completed workflow after restart. |
-| Provider faults | Add a no-delay HTTP control, 1% transient errors and termination just after provider acceptance. Use independent durable deduplication. | Count requests, distinct effects and key changes. Separate ambiguous crashes from known failures. |
-| Throughput and tails | Fixed offered load at 1, 32 and 256 active workflows, same resource caps | Report achieved requests per second, errors, p50, p95, p99, CPU and durable writes separately. Include queued time and unfinished work. |
+| Provider rejections | Add 1% transient HTTP failures and compare retry policies with the same budgets. | Compare known failures separately from the [lost-response experiment](#lost-provider-response). |
+| Sustained load | Schedule a fixed arrival rate independent of completions, with the same resource caps. | Compare with the [burst results](#concurrent-approvals). Include queued time, errors, CPU, database writes and unfinished work. |
 
 Do not combine different persistence guarantees or count a missing capability as a speed win. Use a separate observer with the same transport when measuring remote clients. Keep the original replay suite as a regression test alongside these runs.
