@@ -183,7 +183,11 @@ export interface DecodeOptions {
 
 export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeOptions = {}): Uint8Array {
   const lim = prof(profile, opts.maxBytes), tick = mkTick(lim), tick1 = mkTick(lim);
-  const cnt = new Map<object, number>(), tags = new Map<object, [number, unknown]>(), ids = new Map<object, number>(), inTag = new Set<object>();
+  const cnt = new Map<object, number>();
+  // Small checkpoints often contain neither tags nor shared references.
+  let tags: Map<object, [number, unknown]> | undefined;
+  let ids: Map<object, number> | undefined;
+  let inTag: Set<object> | undefined;
   // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
   // writes these, and never runs a getter, iterator or instanceof check on the live value again.
   const snap = new Map<object, { k: "arr" | "set" | "map" | "obj"; es: unknown[] } | { k: "u8"; b: Uint8Array }>();
@@ -205,7 +209,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     if (!isObj(v)) return;
     if (opts.isProxy?.(v)) fail("PROXY_FORBIDDEN");
     if (WIRE_SYM in v) fail("SECRET_FORBIDDEN");
-    let s = snap.get(v), lt = tags.get(v);
+    let s = snap.get(v), lt = tags?.get(v);
     if (s?.k === "u8") return;
     // A value reached twice (a DAG) runs its tag getter or extractor once.
     if (!s && !lt) {
@@ -214,10 +218,11 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       try { bt = tagOf(v); } catch (e) { if (e instanceof CdeError) throw e; fail("BAD_TAG_PAYLOAD", 0); }
       if (bt) chkTag(bt[0], bt[1], lim, !d);
       lt = bt ?? leafTag(v) ?? undefined;
-      if (lt) tags.set(v, lt);
+      if (lt) (tags ??= new Map()).set(v, lt);
     } else if (lt?.[0] === 40966 && d) fail("FORBIDDEN_NESTED_SPILLOVER");
     // cached so pass 2 writes exactly the payload that was checked here
     if (lt) {
+      inTag ??= new Set();
       if (inTag.has(v)) fail("CYCLES_FORBIDDEN");
       inTag.add(v);
       try { scan(lt[1], d + 1); } finally { inTag.delete(v); }
@@ -323,11 +328,12 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       head(3, b.length); put(b); return;
     }
     if (!isObj(v)) fail("UNSUPPORTED_TYPE", typeof v);
-    const lt = tags.get(v), sn = snap.get(v);
+    const lt = tags?.get(v), sn = snap.get(v);
     if (lt) { head(6, lt[0]); return w(lt[1], d + 1); }
     if (!sn) return fail("UNSUPPORTED_TYPE", "unscanned");
     if (sn.k === "u8") { head(2, sn.b.length); put(sn.b); return; }
     if ((cnt.get(v) ?? 0) > 1) {
+      ids ??= new Map();
       const id = ids.get(v);
       if (id !== undefined) { head(6, 29); return w(id, d + 1); }
       ids.set(v, ids.size); head(6, 28); tick(++d);
@@ -337,15 +343,21 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     if (sn.k !== "obj") { head(6, set ? 40960 : 40961); tick(++d); }
     const es = (set ? sn.es.map((x) => [x]) : sn.es) as unknown[][];
     head(set ? 4 : 5, es.length);
+    if (!lim.sorted) {
+      for (let i = 0; i < es.length; i++) {
+        w(es[i][0], d + 1);
+        if (!set) w(es[i][1], d + 1);
+      }
+      return;
+    }
     const start = pos, offs: number[][] = [];
     for (const e of es) {
       const s = pos;
       w(e[0], d + 1);
       const ke = pos;
       if (!set) w(e[1], d + 1);
-      if (lim.sorted) offs.push([s - start, ke - start, pos - start]);
+      offs.push([s - start, ke - start, pos - start]);
     }
-    if (!lim.sorted) return;
     // Wire: each entry was encoded once above; put the entries in canonical key order.
     const seg = buf.slice(start, pos), ps = offs.map(([s, ke, e]) => [seg.subarray(s, ke), seg.subarray(s, e)]).sort(kCmp);
     pos = start;
@@ -359,7 +371,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   w(value, 0);
   if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
   buf.set(MAGIC);
-  buf[3] = (tags.get(value as object)?.[0] === 40966 ? FLAG_SPILLOVER : 0) | (ids.size ? FLAG_CYCLES : 0);
+  buf[3] = (tags?.get(value as object)?.[0] === 40966 ? FLAG_SPILLOVER : 0) | (ids?.size ? FLAG_CYCLES : 0);
   return buf.slice(0, pos);
 }
 
@@ -442,7 +454,9 @@ export function decode(
         if (typeof k !== "string") fail("NON_STRING_OBJECT_KEY", st);
         if (BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
         if (Object.hasOwn(obj, k)) fail("DUPLICATE_KEY", k);
-        Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true });
+        // Never invoke an inherited setter, including on a modified prototype.
+        if (k in obj) Object.defineProperty(obj, k, { value: v, enumerable: true, writable: true, configurable: true });
+        else obj[k] = v;
       });
       return obj;
     }

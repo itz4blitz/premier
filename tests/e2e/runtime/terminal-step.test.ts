@@ -43,10 +43,34 @@ test("a terminal wake commits the same rows as ordinary delivery and a separate 
   const start = rt.storage.sqlLog.length;
   assert.equal(await rt.deliverEvent(h, "go", { amount: 2 }), true);
   assert.equal(tx.mock.callCount(), 1, "one commit covers admission and the final step");
-  assert.ok(rt.storage.sqlLog.length - start <= 7, "check cell mode, wait and receipt, then four writes");
+  assert.ok(rt.storage.sqlLog.length - start <= 6, "check cell mode and wait, then four writes including conditional receipt");
   assert.deepEqual(await h.result(), { value: 42 });
   assert.deepEqual(persisted(rt), persisted(control.rt));
   assert.equal(rt.storage.alarmAtMs, control.rt.storage.alarmAtMs);
+});
+
+test("ordinary admission rolls back with the event and survives eviction before the next step", async (t) => {
+  const rt = await createTestRuntime({ doId: "ordinary-cell" });
+  t.after(() => rt.close());
+  const h = await rt.start({ ...Add, terminalSteps: undefined }, { amount: 40 }, { executionId: "ordinary" });
+  await rt.simulateEviction(h);
+  const before = persisted(rt);
+  rt.storage.exec("CREATE TEMP TRIGGER interrupt_write AFTER INSERT ON _premier_events BEGIN SELECT RAISE(ABORT, 'interrupted write'); END");
+  assert.throws(() => rt.runtime.dispatchEvent(h.executionId, "go", { amount: 1 }), /interrupted write/);
+  rt.storage.exec("DROP TRIGGER interrupt_write");
+  assert.deepEqual(persisted(rt), before);
+  const { woke, completed } = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });
+  assert.equal(woke, true);
+  assert.equal(completed, undefined);
+  const admitted = persisted(rt);
+  assert.equal(admitted.fibers[0].status, "READY");
+  assert.equal(admitted.steps.length, 0);
+  assert.deepEqual(admitted.events.map(e => e.consumed), [1]);
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(rt.runtime.dispatchEvent(h.executionId, "go", { amount: 4 }).woke, false);
+  assert.equal(persisted(rt).steps.length, 1);
+  assert.equal(persisted(rt).events.length, 1);
 });
 
 test("atomic delivery returns the persisted snapshot and schedules retention", async (t) => {
@@ -198,14 +222,14 @@ test("a different plan or jurisdiction cannot be completed by a terminal evaluat
   }
 });
 
-test("a timed wait retains ordinary wake and alarm handling", async (t) => {
+test("a timed wait completes atomically and removes the alarm", async (t) => {
   const { rt, h } = await parked(t);
   rt.storage.run("UPDATE _premier_fibers SET wake_at_ms = ?", [rt.clock.now() + 1000]);
   rt.runtime.syncAlarm();
   const admission = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });
-  assert.equal(admission.completed, undefined);
+  assert.equal(admission.completed?.status, "COMPLETED");
   assert.ok(admission.woke);
-  await rt.runtime.driveTurn(h.executionId);
+  assert.equal(h.status()?.wakeAtMs, null);
   assert.deepEqual(await h.result(), { value: 42 });
   assert.equal(rt.storage.alarmAtMs, null);
 });
@@ -228,4 +252,40 @@ test("a large terminal input is delivered once through ordinary checkpointing", 
   await rt.simulateEviction(h);
   assert.deepEqual(await h.result(), { value: 42 });
   assert.equal(persisted(rt).events.length, 1);
+});
+
+test("an expired generation cannot complete using the terminal evaluator", async t => {
+  const { rt, h } = await parked(t, { maxExecutionDurationMs: 10 });
+  await rt.clock.advance(11);
+  const sent = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });
+  assert.ok(sent.woke);
+  assert.equal(sent.completed, undefined);
+  await rt.runtime.driveTurn(h.executionId);
+  assert.equal(h.status()?.error?.code, "PREMIER_E_CIRCUIT_BREAKER_DURATION");
+  assert.equal(persisted(rt).steps.length, 0);
+});
+
+test("failed service deadlines back off without logging the provider error", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const log = t.mock.method(console, "error", () => {});
+  const start = rt.clock.now();
+  let attempts = 0;
+  const unregister = rt.runtime.registerAlarmService({
+    nextDueMs() {
+      if (++attempts <= 2) throw Error("provider detail");
+      return null;
+    },
+    async pump() { throw Error("unexpected pump"); },
+  });
+  assert.equal(rt.storage.alarmAtMs, start + 5000);
+  rt.runtime.syncAlarm();
+  assert.equal(attempts, 1);
+  await rt.clock.advance(5000);
+  assert.equal(rt.storage.alarmAtMs, start + 15000);
+  await rt.clock.advance(10000);
+  assert.equal(rt.storage.alarmAtMs, null);
+  assert.equal(log.mock.callCount(), 2);
+  assert.ok(log.mock.calls.every(call => !String(call.arguments).includes("provider detail")));
+  unregister();
 });

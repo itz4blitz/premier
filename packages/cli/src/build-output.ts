@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import fs from "node:fs";
 import path from "node:path";
+import type { Plugin } from "esbuild";
+
+export function stagedCells(staged: ReturnType<typeof stageBuild>): Plugin {
+  return {
+    name: "premier-staged-cells",
+    setup(build) {
+      // On a clean build the generated modules don't exist at their final paths yet.
+      // Resolve them before esbuild checks the filesystem, keeping imports relative
+      // to the eventual module location.
+      build.onResolve({filter:/\.ts$/}, ({path: file, resolveDir}) => {
+        if (!file.startsWith(".") && !path.isAbsolute(file)) return;
+        const destination = path.resolve(resolveDir, file);
+        return staged.stagedFile(destination) ? { path: destination } : undefined;
+      });
+      build.onLoad({filter:/\.ts$/}, ({path: file}) => {
+        const source = staged.stagedFile(file);
+        return source ? { contents: fs.readFileSync(source,"utf8"), loader: "ts", resolveDir: path.dirname(file) } : undefined;
+      });
+    },
+  };
+}
 
 /** Keep the staging directory beside generated/ so relative module specifiers remain correct. */
 export function stageBuild(root: string) {

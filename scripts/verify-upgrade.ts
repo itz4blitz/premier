@@ -106,7 +106,7 @@ async function verifyWorkerUpgrade(dir: string, version: string) {
   }
 }
 
-const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6"];
+const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"];
 const versions = process.argv.length > 2 ? process.argv.slice(2) : previousReleases;
 const packages = ["cli", "core", "runtime", "testing"];
 for (const version of versions) {
@@ -139,7 +139,51 @@ for (const version of versions) {
     const testing = createRequire(file("package.json")).resolve("@premierdev/testing");
     const { createTestRuntime } = await import(pathToFileURL(testing).href) as { createTestRuntime: typeof createCurrentTestRuntime };
 
-    if (["0.1.3", "0.1.4", "0.1.5", "0.1.6"].includes(version)) {
+    if (version === "0.1.7") {
+      // The old compiler omitted the hidden array's element type from the plan.
+      // Park a real numeric array before replacing the executable and runtime.
+      const loop = `
+        import { premier } from "@premierdev/core";
+        export const Each = premier.durable({ name: "each" }, async ctx => {
+          let i = 0;
+          for (const item of [12, 34]) {
+            const result: string = item.toFixed(2);
+            await ctx.waitEvent("go", "go");
+            if (++i === 2) return result;
+          }
+        });`;
+      writeFileSync(file("loop.ts"), loop);
+      execFileSync(process.execPath, ["node_modules/@premierdev/cli/dist/cli.js", "compile", "loop.ts", "--strict", "-o", "old-loop.ts"], { cwd: dir, env, stdio: "inherit" });
+      const { Each: oldLoop } = await load("old-loop.ts");
+      const same = compileFile(file("loop.ts"), file("same-loop.ts"));
+      assert.ok(same.ok, JSON.stringify(same.diagnostics));
+      const { Each: sameLoop } = await load("same-loop.ts");
+      assert.notEqual(oldLoop.replayPlanHash, sameLoop.replayPlanHash);
+      writeFileSync(file("loop.ts"), loop.replace("[12, 34]", '["12", "34"]').replace("toFixed(2)", "toUpperCase()"));
+      const changed = compileFile(file("loop.ts"), file("new-loop.ts"));
+      assert.ok(changed.ok, JSON.stringify(changed.diagnostics));
+      const { Each: newLoop } = await load("new-loop.ts");
+      assert.notEqual(sameLoop.replayPlanHash, newLoop.replayPlanHash);
+      const legacy = await createTestRuntime();
+      try {
+        const h = await legacy.start(oldLoop, {});
+        assert.equal(h.status()?.waitKind, "WaitEvent");
+        const current = new PremierCellRuntime({ storage: legacy.storage, clock: legacy.clock });
+        current.registerVersion(newLoop);
+        current.deliverEvent(h.executionId, "go", {});
+        const blocked = await current.driveTurn(h.executionId);
+        assert.equal(blocked?.error?.code, "PREMIER_E_VERSION_MISMATCH");
+        current.registerVersion(oldLoop);
+        assert.equal((await current.driveTurn(h.executionId))?.waitKind, "WaitEvent");
+        current.deliverEvent(h.executionId, "go", {});
+        assert.equal((await current.driveTurn(h.executionId))?.result, "34.00");
+        console.log(version, "suspended loop blocked incompatible plan and finished on retained plan");
+      } finally {
+        legacy.close();
+      }
+    }
+
+    if (["0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"].includes(version)) {
       // Both compilers see the same source. The new continuation must be able to
       // finish an old checkpoint without registering the original workflow.
       writeFileSync(file("terminal.ts"), terminalWorkflow);

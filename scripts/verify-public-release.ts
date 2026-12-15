@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { PACKAGE_TARGETS } from "../packages/compiler-binaries/generate.ts";
+import { afterPropagation, PendingPublication } from "./verify-propagation.ts";
 
 const [directory, version, commit] = process.argv.slice(2);
 if (process.argv.length !== 5 || !/^\d+\.\d+\.\d+(?:-[\w-]+(?:\.[\w-]+)*)?$/.test(version) || !/^[a-f0-9]{40}$/i.test(commit)) {
@@ -24,7 +25,7 @@ const packages = [
   ...["cde", "core", "client", "ai", "runtime", "testing", "cli", "vite"].map((pkg) => `@premierdev/${pkg}`),
   ...PACKAGE_TARGETS.map((target) => `@premierdev/compiler-${target}`),
 ];
-const deadline = AbortSignal.timeout(90_000);
+const deadline = AbortSignal.timeout(180_000);
 
 interface Manifest {
   name: string;
@@ -51,13 +52,17 @@ interface Statement {
   };
 }
 
-// Every request uses a locally constructed npm registry URL. No redirects, retries or polling.
+// Every request uses a locally constructed npm registry URL. Never follow redirects.
 async function get(url: string, limit = 1024 * 1024): Promise<Buffer> {
   const response = await fetch(url, {
     signal: AbortSignal.any([deadline, AbortSignal.timeout(30_000)]),
     headers: { "cache-control": "no-cache" },
     redirect: "error",
   });
+  if (response.status === 404) {
+    await response.body?.cancel();
+    throw new PendingPublication(`HTTP 404 from ${url}`);
+  }
   if (!response.ok || !response.body) throw new Error(`HTTP ${response.status} from ${url}`);
   const chunks: Uint8Array[] = [];
   let length = 0;
@@ -102,7 +107,10 @@ async function verify(name: string) {
   assert.equal(packed.version, version, "Wrong version in Actions tarball");
   const manifest: Manifest = JSON.parse((await get(`${registry}/${name}/${tag}`)).toString("utf8"));
   assert.equal(manifest.name, name, "Wrong npm package name");
-  assert.equal(manifest.version, version, `npm ${tag} points to ${manifest.version}, expected ${version}`);
+  if (manifest.version !== version) {
+    assert.equal(typeof manifest.version, "string", "Malformed npm manifest");
+    throw new PendingPublication(`npm ${tag} points to ${manifest.version}, expected ${version}`);
+  }
   for (const [dep, range] of Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies })) {
     if (packages.includes(dep)) assert.equal(range, version, `Unexpected dependency ${dep}@${range}`);
   }
@@ -115,13 +123,14 @@ async function verify(name: string) {
   assert.equal(dist.integrity, `sha512-${digest.toString("base64")}`, "npm integrity mismatch");
   assert.equal(dist.shasum, createHash("sha1").update(bytes).digest("hex"), "npm shasum mismatch");
   const url = `${registry}/-/npm/v1/attestations/${name.replace("/", "%2f")}@${version}`;
-  assert.equal(dist.attestations?.url, url, "Missing or unexpected npm attestation URL");
+  if (!dist.attestations) throw new PendingPublication("Missing npm attestation metadata");
+  assert.equal(dist.attestations.url, url, "Unexpected npm attestation URL");
   const { attestations }: { attestations: Attestation[] } = JSON.parse((await get(url)).toString("utf8"));
   checkStatement(attestations, name, digest.toString("hex"));
   return bytes.length;
 }
 
-const results = await Promise.allSettled(packages.map(verify));
+const results = await Promise.allSettled(packages.map(name => afterPropagation(() => verify(name), deadline)));
 let passed = 0;
 for (const [i, result] of results.entries()) {
   if (result.status === "fulfilled") {

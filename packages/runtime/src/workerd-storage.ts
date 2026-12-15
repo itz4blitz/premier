@@ -176,18 +176,29 @@ export function createWorkerdStorageAdapter(
     try {
       res = call();
     } catch (err) {
-      // A synchronous throw is reported like an asynchronous one: the caller never sees a sync throw either way.
-      return recordFailure(name, err);
+      if (name !== "setAlarm") return recordFailure(name, err);
+      // Keep synchronous adapters synchronous, with the same one-retry budget.
+      try {
+        res = call();
+      } catch (retryErr) {
+        return recordFailure(name, retryErr);
+      }
+      if (res) return enqueue(name, () => res);
+      alarmFailure = undefined;
+      return;
     }
     if (res && typeof (res as Promise<void>).then === "function") enqueue(name, () => res, call);
     else alarmFailure = undefined;
   };
   const fallbackKv = new WsMap<string, unknown>();
+  // Preserve bootstrap watermarks in their original location. Application keys
+  // never read through to metadata, even when the new table is empty.
+  const table = (key: string) => key.startsWith("_premier") ? "_premier_meta" : "_premier_app_kv";
   const isMissingTable = (err: unknown): boolean => err instanceof Error && /no such table/i.test(err.message);
   const kv = storage.kv ?? {
     get: (k: string) => {
       try {
-        const rows = storage.sql.exec(`SELECT value FROM _premier_meta WHERE key = ?`, k).toArray();
+        const rows = storage.sql.exec(`SELECT value FROM ${table(k)} WHERE key = ?`, k).toArray();
         if (rows.length > 0) {
           const parsed = JSON.parse(String(rows[0].value));
           fallbackKv.set(k, parsed);
@@ -203,7 +214,7 @@ export function createWorkerdStorageAdapter(
     put: (k: string, v: unknown) => {
       try {
         storage.sql.exec(
-          `INSERT INTO _premier_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+          `INSERT INTO ${table(k)} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
           k,
           JSON.stringify(v),
         );
@@ -218,7 +229,7 @@ export function createWorkerdStorageAdapter(
     },
     delete: (k: string) => {
       try {
-        storage.sql.exec(`DELETE FROM _premier_meta WHERE key = ?`, k);
+        storage.sql.exec(`DELETE FROM ${table(k)} WHERE key = ?`, k);
         fallbackKv.delete(k);
       } catch (err) {
         if (isMissingTable(err)) {
@@ -232,6 +243,7 @@ export function createWorkerdStorageAdapter(
 
   return {
     kv,
+    canToggleForeignKeys: false,
     exec(sql: string): void {
       const stmts = splitSqlStatements(sql);
       for (let i = 0; i < stmts.length; i++) {

@@ -1,10 +1,10 @@
 # Security Policy
 
-Premier is early v0.1 software. Nothing is published to npm and it has not run in production. Treat it accordingly.
+Premier is early v0.1 software. The [release history](https://github.com/itz4blitz/premier/releases) and [published starter](https://www.npmjs.com/package/create-premier) identify available releases.
 
 ## Supported versions
 
-Only the `main` branch is supported. There are no released versions yet, so there is nothing to backport to.
+We maintain `main` and publish fixes in new releases. Please report issues in published packages with the affected version and platform. Upgrade to the latest patch for fixes. We do not maintain separate backport branches for earlier releases.
 
 ## Reporting a vulnerability
 

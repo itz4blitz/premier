@@ -1,9 +1,58 @@
 ---
 title: Where Does It Run?
-description: The DoStorageAdapter storage boundary, Cloudflare Durable Objects, and local Node tests.
+description: Run compiled workflows with SQLite on Node, workerd or Cloudflare Durable Objects. Call them from any server.
 ---
 
-Your application can stay where it runs today. Its server calls a Premier Worker over signed HTTP. The Worker routes each call to a cell. **Cloudflare Durable Objects** are the supported production host. **Node 24+** runs the local test harness.
+Compile a workflow once and register it with a cell on your chosen host. A cell owns its SQLite database and wake schedule. Your application can live elsewhere and call a deployed Worker over signed HTTP.
+
+## Persistent Node service (preview)
+
+Use Node 24+ with one long-running process per group of cells, one file per cell and a persistent local filesystem with SQLite locking. No Cloudflare account or workerd process is required. The example opens an existing cell or creates an empty one.
+
+```ts title="service.ts"
+import { PremierCellRuntime, startCellAlarms } from "@premierdev/runtime";
+import { openNodeSqliteStorage } from "@premierdev/runtime/node-sqlite";
+import { RefundAgent } from "./.premier/generated/RefundCell.compiled.ts";
+
+const storage = openNodeSqliteStorage("./refunds.sqlite");
+const runtime = new PremierCellRuntime({
+  storage, clock: { now: Date.now }, doId: "refunds",
+  secrets: { STRIPE_KEY: process.env.STRIPE_KEY! },
+});
+// Register retained versions first, then the current one.
+runtime.registerVersion(RefundAgent);
+runtime.syncAlarm();
+const alarms = startCellAlarms({
+  getAlarm: () => storage.getAlarm(),
+  deliver: () => runtime.alarm(),
+  onError: () => console.error("Cell alarm failed, retry scheduled"),
+});
+
+export async function startRefund(id: string, input: unknown) {
+  try {
+    runtime.startExecution(id, RefundAgent, input);
+    return await runtime.driveTurn(id);
+  } finally {
+    alarms.refresh();
+  }
+}
+
+// Stop accepting requests and drain outstanding calls before shutdown.
+export async function shutdown() {
+  await alarms.stop();
+  storage.close();
+}
+```
+
+Call `alarms.refresh()` after each external operation that can change the deadline, including event delivery and cancellation. The database persists the deadline. The process delivers it when running and picks up overdue work on restart. Run under a supervisor. Back up the database and retained plans together, test restores, and route a cell to exactly one owner. This adapter supplies no replication or automatic failover.
+
+The Node adapter uses SQLite write-ahead logging with full synchronization. Keep the database and its `-wal` file together after an interruption. For a file backup, drain the process and close the connection cleanly first. Copying just the main file while the cell is live can lose committed work.
+
+### Choosing a deployment
+
+- **AWS** — A Node service on an EC2 instance with an [EBS volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html) can own the file. Fence the old instance before moving a cell. Lambda handlers can call a deployed service.
+- **Vercel** — Use a server-side route or action to call a deployed Worker with the signed client below. Keep the cell and its durable timers on a persistent host. This integration does not run the cell inside a Vercel Function.
+- **Other clouds and private infrastructure** — The same Node service needs a durable volume, correct file locking and a supervisor. Treat this as a deployment pattern until you have tested the target environment. Do not put the database on ephemeral function storage.
 
 ## Local tests: Node
 
@@ -66,9 +115,9 @@ await workflows.call(
 
 Keep the signing key server-side. See [Calling from your app](/docs/calling-from-your-app/).
 
-## Custom hosts (`DoStorageAdapter`)
+## Custom hosts (`CellStorageAdapter`)
 
-`PremierCellRuntime` talks to storage strictly through `DoStorageAdapter`:
+`PremierCellRuntime` uses `CellStorageAdapter`, also exported under the original name `DoStorageAdapter`.
 
 ```ts title="DoStorageAdapter"
 export interface DoStorageAdapter {
@@ -94,5 +143,6 @@ A custom host must preserve SQLite semantics, synchronous transactions, durable 
 | :--- | :--- | :--- | :--- | :--- |
 | Cloudflare Durable Objects | Built-in (`createWorkerdStorageAdapter`) | DO SQLite + KV | Durable Object key | DO alarm |
 | [Self-hosted workerd](/docs/hosting/) | Same Worker and cell classes | Local data directory | Durable Object key | Native alarm |
+| Node service (preview) | `openNodeSqliteStorage` | Local SQLite file | Exclusive connection | Persisted deadline and `startCellAlarms` |
 | Node (tests) | Built-in (`@premierdev/testing`) | In-memory `node:sqlite` | Single process | Simulated clock |
 | Other hosts | You implement `DoStorageAdapter` | SQLite + KV | Per-cell routing | Durable scheduler |

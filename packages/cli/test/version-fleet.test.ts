@@ -37,11 +37,13 @@ test("a multi-cell drain fences unused cells, checks all references, and enforce
   query(files[1], db => db.prepare(active).run(hash));
   const before = run(0, 1, "ls");
   assert.equal(before.versions[0].status, "incomplete");
+  assert.deepEqual(before.versions[0].missingCells.map((cell: { file: string }) => cell.file), [fs.realpathSync(files[0])]);
   assert.equal(before.versions[0].references.executions, 1);
   assert.equal(run(0, 2, "reconcile").cells.length, 2);
   query(files[1], db => db.exec("UPDATE _premier_version_config SET sync_interval_ms=60000"));
   const result = run(0, 10, "drain", hash);
   assert.equal(result.versions[0].status, "draining");
+  assert.deepEqual(result.versions[0].missingCells, []);
   assert.equal(result.versions[0].retireAfterMs, 120010);
   query(files[0], db => assert.throws(() => db.prepare(active).run(hash), /DRAINING/));
   assert.match(run(3, 120010, "prune", hash), /REFERENCES/);

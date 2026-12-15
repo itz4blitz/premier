@@ -1,7 +1,43 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertSameAsNative, compileSource } from "./harness.ts";
+import { assertSameAsNative, compileSource, runNative } from "./harness.ts";
+import { runCompiler } from "../../../packages/cli/src/index.ts";
+
+test("an imported method accessor must never run after its argument's durable effect", async () => {
+  const files = { "billing.ts": `
+    export const billing = {
+      get capture(): (n: number) => number { throw new Error("lookup failed"); }
+    };
+  ` };
+  for (const call of ["billing.capture", 'billing["capture"]', "billing?.capture", "billing.capture?.", "alias.capture", "[billing][0].capture"]) {
+    const source = `
+      import { billing } from "./billing.ts";
+      export const W = premier.durable({ name: "w" }, async (ctx) => {
+        const alias = billing;
+        try { return ${call}(await ctx.step("hold", () => 3)); }
+        catch { return "lookup failed"; }
+      });`;
+    assert.deepEqual(await runNative(source, {}, { files, exportName: "W" }),
+      { ok: true, value: "lookup failed", steps: [] });
+    const { envelope, srcPath } = await compileSource(source, files);
+    assert.ok(envelope.diagnostics.some(d => d.code === "PREMIER_E105"), call);
+    const strict = runCompiler(["compile", srcPath, "--strict", "--json"]);
+    assert.notEqual(strict.exitCode, 0);
+    assert.match(strict.stdout, /PREMIER_E105/, call);
+  }
+});
+
+test("direct and computed array methods keep the original receiver across eviction", async () => {
+  const outcome = await assertSameAsNative(workflow(`
+    const items: number[] = [];
+    const original = items;
+    items.push(await ctx.step("one", () => 1));
+    items["push"](await ctx.step("two", () => 2));
+    return [original === items, original];
+  `), {});
+  assert.deepEqual(outcome, { ok: true, value: [true, [1, 2]], steps: ["one", "two"] });
+});
 
 const workflow = (body: string) => `
   function collect(...values: unknown[]) { return values; }
@@ -60,15 +96,14 @@ test("replay hashes distinguish ordinary operands, spread snapshots and template
   const elements = await hash('[...input.items, await ctx.step("end", () => 1)]');
   const properties = await hash('{ ...input.items, value: await ctx.step("end", () => 1) }');
   const template = await hash('`${input.items}:${await ctx.step("end", () => 1)}`');
-  // Opaque results retain the historical shape-only hash. A newly known receipt
-  // type must block an exchange with a pre-typed deployment.
+  // Opaque generated operands can no longer resume on the old untyped plan.
   const unknown = await hash('[input.items, await ctx.step("end", () => 1 as unknown)]');
-  assert.equal(unknown, "rplan:c542429e1c2ab55b1703c7ef0800c425");
+  assert.notEqual(unknown, "rplan:c542429e1c2ab55b1703c7ef0800c425");
   assert.notEqual(ordinary, unknown);
   assert.equal(new Set([ordinary, elements, properties, template]).size, 4);
-  assert.equal(ordinary, await hash('[input.items, await ctx.step("end", () => 2)]'));
+  assert.notEqual(ordinary, await hash('[input.items, await ctx.step("end", () => 2)]'));
   assert.equal(template, await hash('`${input.items}:${await ctx.step("end", () => 2)}`'));
-  assert.equal(elements, await hash('collect(...input.items, await ctx.step("end", () => 1))'));
+  assert.notEqual(elements, await hash('collect(...input.items, await ctx.step("end", () => 1))'));
 });
 
 test("a failed template conversion skips the next step, including after an earlier resume", async () => {

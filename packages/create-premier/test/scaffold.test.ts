@@ -95,6 +95,9 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   for (const next of ["cd my-app", "pnpm install", "pnpm run check", "pnpm run compile", "pnpm test"]) assert.ok(created.stdout.includes(next), `prints "${next}"`);
 
   const app = path.join(TMP, "my-app");
+  const workerSource = fs.readFileSync(path.join(app, "src/worker.ts"), "utf8");
+  assert.match(workerSource, /\.\.\.PRODUCTION_CIRCUIT_BREAKERS,/);
+  assert.match(workerSource, /secretNames: \["STRIPE_KEY"\]/);
   // The demo models a provider that can recover a receipt from the original operation key.
   const { stripe } = await import(pathToFileURL(path.join(app, "src", "lib.ts")).href);
   const providerKey = new Secret("sk_test_scaffold");

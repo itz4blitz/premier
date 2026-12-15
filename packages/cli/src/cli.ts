@@ -335,7 +335,7 @@ if (args[0] === "build") {
     const synthesized = target === "self-host"
       ? await (await import("./host.ts")).bundleHost(projectRoot, loaded.config, compiledCells, staged)
       : writeSynthesizedConfig(projectRoot, loaded.config, { compiledCells }, staged.write);
-    deployment?.finish(staged, synthesized.artifact);
+    await deployment?.finish(staged, synthesized.artifact);
     staged.publish();
     const envelope = {
       schemaVersion: "2.0",

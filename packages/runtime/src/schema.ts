@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// DO SQLite runtime schema and its versioned migrations (ADR-0010, ADR-0017)
-// Uses synchronous ctx.storage.kv("_premier:schema_watermark") - never unsupported DO SQLite pragmas!
+// SQLite cell schema and versioned migrations (ADR-0010, ADR-0017).
+// Store the schema watermark in transactional KV for hosts that restrict PRAGMAs.
 
 import { computeMigrationChainChecksum, REPO_LIMITS, type CompiledAppMigration } from "@premierdev/core";
 import { isReservedInternalName, tokenizeSqlite, type SqlToken } from "./repo.ts";
@@ -9,7 +9,14 @@ import { BOOTSTRAP_SQL, BOOTSTRAP_VERSION } from "./bootstrap-schema.ts";
 export const SCHEMA_WATERMARK_KEY = "_premier:schema_watermark";
 export const APP_SCHEMA_WATERMARK_KEY = "_premier:app_schema_watermark";
 
+/** Host contract for a SQLite cell. SQL and KV must share the synchronous transaction.
+ * The host owns routing, exclusive access, alarm delivery and recovery after restart. */
+export type CellStorageAdapter = DoStorageAdapter;
+
+/** Original public name retained for existing adapters and declaration merging. */
 export interface DoStorageAdapter {
+  /** False on managed hosts that prohibit changing SQLite foreign key enforcement. */
+  readonly canToggleForeignKeys?: boolean;
   /** Compile parameterized SQL for a known continuation, if the connection caches statements.
    * No execution state is retained. Correctness must never depend on this hint. */
   prepare?(sql: string): void;
@@ -470,6 +477,15 @@ CREATE TABLE _premier_mutation_chunks (
   (s) => s.exec(`
 ALTER TABLE _premier_executions ADD COLUMN effect_scope TEXT;
 CREATE INDEX idx_comp_loser ON _premier_compensations (execution_id, comp_seq DESC) WHERE status = 'LOSER';
+`),
+  // Tickets issued by earlier builds lack scope and must be reissued after upgrade.
+  (s) => s.exec(`
+ALTER TABLE _premier_channel_tickets ADD COLUMN auth_scope TEXT;
+ALTER TABLE _premier_timers ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE _premier_app_kv (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `),
 ];
 export const SCHEMA_VERSION = MIGRATIONS.length;

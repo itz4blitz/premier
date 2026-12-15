@@ -12,7 +12,7 @@
 
 **Premier is a TypeScript framework for workflows that outlive a request.** A refund can wait a week for approval. A trial can send a reminder on day three. Write the sequence as one async function, even when a different worker will finish it.
 
-The compiler turns supported TypeScript into a state machine. Each checkpoint in SQLite holds the next instruction and the variables the workflow still needs. A fresh worker resumes there without replaying the function from the top.
+The compiler turns supported TypeScript into a state machine. Each checkpoint in SQLite holds the next instruction and the variables the workflow still needs. A fresh worker resumes there without replaying the function from the top. [Choose a host](https://premier.dev/docs/where-it-runs/) for the cell that owns those checkpoints.
 
 ## Run a refund locally
 
@@ -118,8 +118,10 @@ The assertion checks that the timestamp still belongs to the original request, t
 Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
 
 - **Local tests** use [`@premierdev/testing`](packages/testing) with Node’s built-in SQLite, a simulated clock and crash injection.
-- **The included adapter** runs cells on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/) and [self-hosted workerd](https://premier.dev/docs/hosting/). Other hosts need a [`DoStorageAdapter`](https://premier.dev/docs/where-it-runs/) and their own routing and wake-up guarantees.
-- **Upgrades** need a compatible checkpoint layout. The 0.1.2 starter’s [deployment lock](https://premier.dev/docs/deploy/#4-run-and-deploy) records the reviewed build. Check changes against that baseline and keep older builds available until waiting executions finish.
+- **Node.js 24+** can run a single-owner cell backed by a SQLite file. Your application manages process restarts, routing and wake-ups.
+- **Worker deployments** run on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/) or [self-hosted workerd](https://premier.dev/docs/hosting/). The starter includes a Worker entry point.
+- **Other hosts** can implement [`CellStorageAdapter`](https://premier.dev/docs/where-it-runs/). The host must commit SQLite and key-value changes together, route each cell to one owner and deliver alarms after a restart.
+- **Upgrades** need a compatible checkpoint layout. The starter’s [deployment lock](https://premier.dev/docs/deploy/#4-run-and-deploy) records the reviewed build. Check changes against that baseline and keep older builds available until [all references have drained](https://premier.dev/docs/production-operations/#step-3-verify-drain-and-remove-the-old-version).
 
 ## Explore Premier
 

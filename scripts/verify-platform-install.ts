@@ -8,8 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { PACKAGE_TARGETS } from "../packages/compiler-binaries/generate.ts";
 
-const [directory, target] = process.argv.slice(2);
-assert.ok(directory && target, "Usage: node scripts/verify-platform-install.ts <tarballs-dir> <os-arch>");
+const [directory, target, thirdParty] = process.argv.slice(2);
+assert.ok(directory && target && thirdParty, "Usage: node scripts/verify-platform-install.ts <tarballs-dir> <os-arch> <install-deps-dir>");
 assert.equal(process.platform + "-" + process.arch, target, "Run on the requested platform with a native Node binary");
 const root = mkdtempSync(path.join(os.tmpdir(), "premier-platform-"));
 const env = { ...process.env, npm_config_cache: path.join(root, "cache") } as NodeJS.ProcessEnv;
@@ -29,11 +29,15 @@ const run = (file: string, args: string[], cwd = root, input?: string) =>
 try {
   const dependencies = Object.fromEntries(js.map(dependency));
   const overrides = Object.fromEntries(PACKAGE_TARGETS.map(t => dependency("compiler-" + t)));
+  overrides.esbuild = "file:" + path.resolve(thirdParty, "esbuild.tgz").replaceAll("\\", "/");
+  overrides["@esbuild/" + target] = "file:" + path.resolve(thirdParty, "esbuild-" + target + ".tgz").replaceAll("\\", "/");
   writeFileSync(path.join(root, "package.json"), JSON.stringify({ private: true, type: "module", dependencies, overrides }));
   execSync("npm install --offline --include=optional --ignore-scripts --no-fund --no-audit", { cwd: root, env, stdio: "inherit", timeout: 90_000 });
   const cli = path.join(modules, "@premierdev/cli/dist/cli.js");
   const manifest = (name: string) => JSON.parse(readFileSync(path.join(modules, name, "package.json"), "utf8"));
   const version = manifest("@premierdev/cli").version;
+  assert.equal(manifest("esbuild").version, manifest("@premierdev/cli").dependencies.esbuild);
+  assert.equal(manifest("@esbuild/" + target).version, manifest("esbuild").version);
   assert.equal(manifest(compiler).version, version);
   const native = path.join(modules, compiler, target === "win32-arm64" ? "arm64" : "");
   writeFileSync(path.join(root, "resolve.mjs"), `

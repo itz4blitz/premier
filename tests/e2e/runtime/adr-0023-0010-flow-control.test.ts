@@ -806,6 +806,7 @@ test("ADR-0023/0010 re-audit regressions: oversized/corrupt outbox never jams al
   {
     let releaseWebhook!: () => void;
     const webhookGate = new Promise<void>((r) => (releaseWebhook = r));
+    const started = Promise.withResolvers<void>();
     let timerCompletedBeforeWebhook = false;
 
     const mod = await compileOrFail(`
@@ -819,13 +820,12 @@ test("ADR-0023/0010 re-audit regressions: oversized/corrupt outbox never jams al
     const rt = await createTestRuntime({
       clockStartMs: Date.now(),
       outboxDispatcher: async () => {
+        started.resolve();
         await webhookGate;
       },
     });
     // Use real wall clock for this concurrency timing proof
     (rt.runtime as unknown as { clock: { now(): number } }).clock = realClock;
-    const h = await rt.start(mod.QuickSleep, {});
-    assert.equal(h.status()?.status, "RUNNING");
 
     // Enqueue slow webhook due right now, start alarm(), and verify QuickSleep completes while webhook is STILL blocked!
     rt.runtime.outbox.enqueue("exec-wh", {
@@ -835,6 +835,10 @@ test("ADR-0023/0010 re-audit regressions: oversized/corrupt outbox never jams al
       payload: { slow: true },
     });
     const alarmPromise = rt.runtime.alarm();
+    await started.promise;
+    // No timer existed when the alarm began waiting for the provider.
+    const h = await rt.start(mod.QuickSleep, {});
+    assert.equal(h.status()?.status, "RUNNING");
     await new Promise((r) => setTimeout(r, 80));
     timerCompletedBeforeWebhook = h.status()?.status === "COMPLETED";
     releaseWebhook();

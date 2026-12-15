@@ -76,20 +76,21 @@ export const stripe = {
   },
 };
 
-// Local model stub.
 export async function riskModel(opts: { prompt?: string }) {
   return { output: { score: 0.1, summary: \`Low risk (\${opts.prompt?.length ?? 0} characters assessed)\` }, costNanos: 120_000n };
 }
 `;
 
-const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premierdev/runtime";
+const WORKER = `import { createPremierCellClass, createPremierWorkerHandler, PRODUCTION_CIRCUIT_BREAKERS, type KeyRing } from "@premierdev/runtime";
 import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
 
 const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
   typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined;
 
-// Sign RPC with PREMIER_RPC_KEY. Missing keys return 401.
+// Unsigned calls return 401.
 export const RefundCell = createPremierCellClass({
+  ...PRODUCTION_CIRCUIT_BREAKERS,
+  secretNames: ["STRIPE_KEY"],
   workflows: [RefundAgent],
   rpcKeyRing,
 });

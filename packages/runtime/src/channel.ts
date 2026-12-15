@@ -113,6 +113,8 @@ export interface AuthRefreshResult {
 
 export interface ChannelHubOptions {
   actorName: string;
+  /** Scope fields a host requires on both direct connections and ticket credentials. */
+  requiredAuthFields?: readonly ("kind" | "tenantId" | "jurisdiction")[];
   storage: DoStorageAdapter;
   state: ChannelStateLike;
   clock?: { now(): number };
@@ -245,6 +247,22 @@ export class PremierChannelHub {
     return fresh;
   }
 
+  #validAuth(auth: ChannelAuthContext): boolean {
+    const present = (field: unknown) => typeof field === "string" && field.trim().length > 0;
+    return present(auth.principalId) && present(auth.sessionId) &&
+      Number.isSafeInteger(auth.authEpoch) && auth.authEpoch >= 0 && Number.isFinite(auth.authExpMs) &&
+      (auth.kind === undefined || auth.kind === "user" || auth.kind === "apikey") &&
+      (auth.tenantId === undefined || present(auth.tenantId)) &&
+      (auth.jurisdiction === undefined || present(auth.jurisdiction)) &&
+      (this.#opts.requiredAuthFields ?? []).every(field => present(auth[field]));
+  }
+
+  #assertAuth(auth: ChannelAuthContext): void {
+    if (!this.#validAuth(auth)) {
+      throw Object.assign(new Error("Incomplete channel identity"), { code: "PREMIER_E_UNAUTHORIZED" });
+    }
+  }
+
   /** Mint a single-use 30s opaque channel handshake ticket (Zero-JWT-in-URL, ADR-0019 §1.1). */
   async mintTicket(
     actorKind: string,
@@ -252,11 +270,14 @@ export class PremierChannelHub {
     auth: ChannelAuthContext,
     ttlMs = CHANNEL_LIMITS.ticketTtlMs,
   ): Promise<{ ticket: string; expiresAtMs: number }> {
+    this.#assertAuth(auth);
+    const scope = JSON.stringify({ kind: auth.kind ?? "user", tenantId: auth.tenantId, jurisdiction: auth.jurisdiction });
+    const { principalId, sessionId, authEpoch, authExpMs } = auth;
     const now = this.#clock.now();
     const ticket = randomBase64Url(24);
     const hash = await sha256Hex(enc.encode(ticket));
     const effectiveTtl = Math.max(1_000, Math.min(CHANNEL_LIMITS.ticketTtlMs, ttlMs));
-    const expiresAtMs = Math.min(auth.authExpMs, now + effectiveTtl);
+    const expiresAtMs = Math.min(authExpMs, now + effectiveTtl);
     if (expiresAtMs <= now) {
       throw Object.assign(new Error("PREMIER_E_AUTH_EXPIRED: cannot mint ticket for expired auth"), {
         code: "PREMIER_E_AUTH_EXPIRED",
@@ -266,9 +287,9 @@ export class PremierChannelHub {
       this.#opts.storage.run(`DELETE FROM _premier_channel_tickets WHERE expires_at_ms <= ?`, [now]);
       this.#opts.storage.run(
         `INSERT INTO _premier_channel_tickets
-           (ticket_hash, actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [hash, actorKind, actorId, auth.principalId, auth.sessionId, auth.authEpoch, auth.authExpMs, expiresAtMs],
+           (ticket_hash, actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms, auth_scope)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [hash, actorKind, actorId, principalId, sessionId, authEpoch, authExpMs, expiresAtMs, scope],
       );
     });
     return { ticket, expiresAtMs };
@@ -282,7 +303,7 @@ export class PremierChannelHub {
     let auth: ChannelAuthContext | null = null;
     this.#opts.storage.transactionSync(() => {
       const row = this.#opts.storage.get(
-        `SELECT actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms
+        `SELECT actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms, auth_scope
            FROM _premier_channel_tickets WHERE ticket_hash = ?`,
         [hash],
       );
@@ -295,13 +316,20 @@ export class PremierChannelHub {
       const uid = String(row.principal_id);
       const ep = Number(row.auth_epoch);
       if (this.isSessionRevoked(sid, now) || ep < this.getMinAuthEpoch(uid)) return;
-      auth = {
+      if (typeof row.auth_scope !== "string") return;
+      let scope: Pick<ChannelAuthContext, "kind" | "tenantId" | "jurisdiction">;
+      try { scope = JSON.parse(row.auth_scope); } catch { return; }
+      if (!scope || (scope.kind !== "user" && scope.kind !== "apikey")) return;
+      const restored: ChannelAuthContext = {
         principalId: uid,
         sessionId: sid,
         authEpoch: ep,
         authExpMs: Number(row.auth_exp_ms),
-        kind: "user",
+        kind: scope.kind,
+        ...(scope.tenantId !== undefined ? { tenantId: scope.tenantId } : {}),
+        ...(scope.jurisdiction !== undefined ? { jurisdiction: scope.jurisdiction } : {}),
       };
+      if (this.#validAuth(restored)) auth = restored;
     });
     return auth;
   }
@@ -383,6 +411,7 @@ export class PremierChannelHub {
     auth: ChannelAuthContext,
     opts: { codec?: "json" | "cde"; leaseExpMs?: number; connId?: string } = {},
   ): WsChannelAttachment {
+    this.#assertAuth(auth);
     const now = this.#clock.now();
     if (this.isSessionRevoked(auth.sessionId, now) || auth.authEpoch < this.getMinAuthEpoch(auth.principalId)) {
       ws.close?.(WS_CLOSE.SESSION_REVOKED, "SessionRevoked");

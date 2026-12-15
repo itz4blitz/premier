@@ -66,7 +66,7 @@ Run `npx premier check src/refund.cell.ts` from the [starter](/docs/quickstart/)
 | `PREMIER_E102` | A durable operation was called inside a step, mutation or compensation callback. Move the operation into the workflow body or a separate branch. |
 | `PREMIER_E103` | The file has a syntax error. |
 | `PREMIER_E104` | Declare a workflow or [durable function](/docs/workflows/#durable-functions) with a top-level `const`, a literal name and an inline handler. Avoid default exports and aliases. Also reported for a file without a durable declaration. |
-| `PREMIER_E105` | Unsupported suspension behind `?.`, in `x[await k]++`, in a tagged template or an un-awaited `return ctx.step(...)` inside `try`. An operation in a `ctx.all([...])` list also cannot be held across a later await. Await the value into a `const` first. |
+| `PREMIER_E105` | Unsupported suspension behind `?.`, in `x[await k]++`, in a tagged template or an un-awaited `return ctx.step(...)` inside `try`. A method lookup such as `billing.capture(await ctx.step(...))` may also fail this check. JavaScript can run a getter before evaluating the step. Await into a local first only if the lookup can safely happen later. An operation in a `ctx.all([...])` list also cannot be held across a later await. |
 | `PREMIER_E_STACK_DEPTH` | The workflow and its active durable helpers exceeded 64 frames. Use a loop for repeated work. |
 | `PREMIER_E106` | A statement that is not supported in a handler: a nested function, class or enum declaration, an unusual `for..of` target, a stray `break` or `continue`. |
 | `PREMIER_E107` | The context parameter is destructured. |
@@ -220,6 +220,7 @@ Other failures:
 | `PREMIER_E_UNKNOWN_WORKFLOW` | per call | `premier.start` names a workflow the cell does not have. |
 | `PREMIER_E_EXECUTION_EXISTS` | per call | `premier.start` with an execution id that already exists in the cell. |
 | `PREMIER_E_EXECUTION_NOT_FOUND` | per call | `premier.deliverEvent` for an execution id the cell does not have. |
+| `PREMIER_E_WORKFLOW_MISMATCH` | per call | The execution belongs to a different workflow. Check the cell, workflow name and execution ID before sending an event or cancelling again. |
 | `PREMIER_E_INVALID_EVENT` | per call | Use a nonempty event name up to 256 characters. |
 | `PREMIER_E_EVENT_QUEUE_FULL` | per call | The execution reached its pending event limit (default 1,000). Check names and consumption before sending more. |
 | `PREMIER_E_RPC_RESULT` | per call | The method ran, but its result could not be sent back. |

@@ -111,6 +111,7 @@ const offlinePremier = (dir: string) => {
 // 3. An empty project that installs every tarball, imports each package by name, and runs the create-premier bin.
 const empty = path.join(tmp, "empty");
 fs.mkdirSync(empty);
+fs.writeFileSync(path.join(empty, "pnpm-workspace.yaml"), "allowBuilds:\n  esbuild: true\n");
 const manifests = PACKAGES.map((pkg) => readJson(path.join(ROOT, "packages", pkg, "package.json")));
 fs.writeFileSync(
   path.join(empty, "package.json"),
@@ -139,6 +140,15 @@ for (const { name, version, exports: sourceExports } of manifests) {
     entries[specifier] = fs.realpathSync(path.join(installedDir, target.default));
   }
 }
+// A public example can name a subpath missing from both source and publishConfig.
+const docs = path.join(ROOT, "apps/docs/src/content/docs/docs");
+for (const name of fs.readdirSync(docs, { recursive: true, encoding: "utf8" })) {
+  if (!name.endsWith(".mdx")) continue;
+  const source = fs.readFileSync(path.join(docs, name), "utf8");
+  for (const match of source.matchAll(/\b(?:from\s+|import\s*\(\s*)["'](@premierdev\/[\w/-]+)["']/g)) {
+    assert.ok(entries[match[1]], `${name} imports an unpublished path: ${match[1]}`);
+  }
+}
 fs.writeFileSync(
   path.join(empty, "import-all.js"),
   `import assert from "node:assert/strict";
@@ -149,6 +159,9 @@ for (const [name, target] of Object.entries(${JSON.stringify(entries)})) {
   assert.ok(count > 0, name + " has no runtime exports");
   console.log(name, count, "exports");
 }
+assert.equal(typeof (await import("@premierdev/runtime/router")).createAppRouter, "function");
+assert.equal(typeof (await import("@premierdev/runtime/node-sqlite")).openNodeSqliteStorage, "function");
+assert.equal(typeof (await import("@premierdev/runtime")).startCellAlarms, "function");
 const { createCompilerSession, resolveCompilerBinary, resolveLspBinary } = await import("@premierdev/cli");
 assert.ok(createCompilerSession(), "packaged Node-API addon unavailable");
 console.log("compiler:", resolveCompilerBinary());
@@ -200,6 +213,26 @@ sh(app, "pnpm exec premier build --deployment-lock init");
 sh(app, "pnpm exec premier build --deployment-lock check");
 const lock = readJson(path.join(app, "premier.deployment.lock.json"));
 assert.ok(lock.sources["cloudflare.config.ts"], "starter tracks the config used by cf deploy");
+assert.match(lock.deployment.workerSha256, /^[a-f0-9]{64}$/);
+const workerFile = path.join(app, "src/worker.ts");
+const workerSource = fs.readFileSync(workerFile, "utf8");
+const helper = path.join(app, "src/routing.ts");
+fs.writeFileSync(workerFile, 'import { route } from "./routing.ts";\n' + workerSource.replace(
+  "createPremierWorkerHandler({", "createPremierWorkerHandler({ resolveCellKey: route,",
+));
+fs.writeFileSync(helper, 'export const route = () => "orders-1";');
+sh(app, "pnpm exec premier build --deployment-lock candidate");
+const candidate = readJson(path.join(app, ".premier/generated/premier.deployment.lock.json"));
+assert.ok(candidate.sources["src/routing.ts"]);
+fs.writeFileSync(path.join(app, "premier.deployment.lock.json"), JSON.stringify(candidate));
+sh(app, "pnpm exec premier build --deployment-lock check");
+fs.writeFileSync(helper, 'export const route = () => "orders-2";');
+assert.throws(() => execSync("node node_modules/@premierdev/cli/dist/cli.js build --deployment-lock check --json", { cwd: app, env, stdio: "pipe" }),
+  (error: { status?: number; stdout?: Buffer }) => error.status === 3 && Boolean(error.stdout?.includes("routing.ts")));
+fs.writeFileSync(workerFile, workerSource);
+fs.rmSync(helper);
+fs.writeFileSync(path.join(app, "premier.deployment.lock.json"), JSON.stringify(lock));
+sh(app, "pnpm exec premier build --deployment-lock check");
 sh(app, "pnpm run doctor");
 // With the real cf installed, so cloudflare.config.ts is checked against its types too.
 sh(app, "pnpm run typecheck");

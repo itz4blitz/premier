@@ -38,8 +38,27 @@ This runs all three benchmarks end-to-end, verifies that Premier and the event-s
 
 Every combination runs the same five history lengths. After timing, the harness verifies the result against replay, checks that one event was consumed and counts the single-attempt step receipts. The replay reference runs alongside each combination. Use repeated runs on an idle machine to assess small differences. A process restart, a remote database or a provider request adds work outside this measurement.
 
+## Performance acceptance test
+
+Run `node benchmarks/run.ts --resume-matrix --require-wins` on an idle host. It runs 35 measured pairs after five warmups for each driver and cache combination at 1, 5, 10, 25, 50, 100, 250, 500, 1,000 and 10,000 prior steps. It increases the turn budget so the setup loop can finish in a single turn. It writes `target/benchmarks/resume-matrix.json` before exiting with a failure if any Premier median or p95 is greater than or equal to its paired replay measurement. Omit `--require-wins` to collect observations only.
+
+The controls deliberately disable the generated evaluator or clear the statement cache. Both engines keep their in-memory SQLite connection. The replay reference prepares statements on demand. This experiment measures resume latency for a synthetic workflow. Use the [approval drill](./hosted.md) for provider, queue and recovery behavior.
+
+The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in 21 of 40 cases. Release checks ran concurrently on the same Windows desktop, so use the sample to identify the remaining gaps and repeat it on an idle host before drawing conclusions about small differences. No hosted provider was measured.
+
+| Driver | Statements | Prior step counts where Premier won both p50 and p95 |
+| --- | --- | --- |
+| Pure final step | Reused | 5, 10, 25, 50, 100, 250, 500, 1,000, 10,000 |
+| Pure final step | Cleared | 100, 250, 500, 1,000, 10,000 |
+| Ordinary | Reused | 250, 500, 1,000, 10,000 |
+| Ordinary | Cleared | 500, 1,000, 10,000 |
+
+CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 28 calls respectively, including simulated eviction. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+
+The [persistent host tests](./hosts.md) also close and reopen real SQLite files and restart local workerd. They use a separate replay control and include host overhead. Compare engines within one host and test methodology.
+
 ## Files
 
 - [run.ts](./run.ts) — single-command benchmark harness (pure TypeScript, runs natively on Node 24+).
-- [results.json](./results.json) — exact machine-readable output from the latest run.
+- [results.json](./results.json) — historical output behind the 0.1.4 chart.
 - [docs/benchmarks.mdx](../apps/docs/src/content/docs/docs/benchmarks.mdx) — Starlight documentation page presenting the measured results and methodology.

@@ -57,6 +57,7 @@ interface LogicalSub {
   scopeHash: string;
   params?: unknown;
   lastCursor?: string;
+  requestId?: number;
   listeners: Set<SubscribeOptions<any>>;
   unsubTimer: ReturnType<typeof setTimeout> | null;
   activeOnServer: boolean;
@@ -244,9 +245,9 @@ export class ActorSocketPool {
           const sub = this.#findSubById(conn, String(msg.subId ?? ""));
           if (!sub) return;
           const cursor = String(msg.cursor ?? "");
-          if (cursor) sub.lastCursor = cursor;
           const item: ChannelEventItem = { cursor, ts: Number(msg.ts ?? 0), payload: msg.payload };
           for (const l of sub.listeners) l.onEvent(item);
+          if (cursor) sub.lastCursor = cursor;
           if (cursor && conn.ws?.readyState === 1) {
             conn.ws.send(JSON.stringify({ t: "ack", subId: sub.subId, cursor }));
           }
@@ -268,7 +269,6 @@ export class ActorSocketPool {
           const sub = this.#findSubById(conn, String(msg.subId ?? ""));
           if (!sub) return;
           const latestCursor = String(msg.latestCursor ?? "");
-          if (latestCursor) sub.lastCursor = latestCursor;
           const gap: GapResyncEvent = {
             subId: sub.subId,
             channel: String(msg.channel ?? sub.channel),
@@ -280,7 +280,9 @@ export class ActorSocketPool {
           for (const l of sub.listeners) l.onGapResync?.(gap);
         } else if (t === "sub_ok") {
           const sub = this.#findSubById(conn, String(msg.subId ?? ""));
-          if (sub && typeof msg.cursor === "string") sub.lastCursor = msg.cursor;
+          // sub_ok advertises the head *before* replay or a gap notice. Only a new
+          // live subscription without a requested cursor starts at that head.
+          if (sub && !sub.lastCursor && typeof msg.cursor === "string") sub.lastCursor = msg.cursor;
         } else if (t === "auth_required" && this.#opts.refreshAuth) {
           void Promise.resolve(this.#opts.refreshAuth())
             .then((token) => {
@@ -299,13 +301,15 @@ export class ActorSocketPool {
               }
             });
         } else if (t === "error") {
-          const sub = msg.subId ? this.#findSubById(conn, String(msg.subId)) : undefined;
+          const sub = msg.subId ? this.#findSubById(conn, String(msg.subId))
+            : typeof msg.id === "number" ? [...conn.subs.values()].find(s => s.requestId === msg.id) : undefined;
           const errObj = {
             code: String(msg.code ?? "PREMIER_E_CHANNEL"),
             message: String(msg.message ?? "Channel error"),
             retryable: Boolean(msg.retryable),
           };
           if (sub) {
+            if (sub.requestId === msg.id) sub.activeOnServer = false;
             for (const l of sub.listeners) l.onError?.(errObj);
           }
         }
@@ -362,10 +366,11 @@ export class ActorSocketPool {
   #sendSub(conn: PooledConnection, sub: LogicalSub): void {
     if (!conn.ws || conn.ws.readyState !== 1) return;
     sub.activeOnServer = true;
+    sub.requestId = conn.nextReqId++;
     conn.ws.send(
       JSON.stringify({
         t: "sub",
-        id: conn.nextReqId++,
+        id: sub.requestId,
         subId: sub.subId,
         channel: sub.channel,
         scopeHash: sub.scopeHash,

@@ -55,6 +55,12 @@ test("typed handles use real signed RPC, stable receipts and fresh reads for SSR
   const receipt = await h.start(2500);
   assert.equal(receipt.waitKind, "WaitEvent");
   assert.equal(batches[0][0].idempotencyKey, "refund:001:start");
+  const wrong = createWorkflowClient(client, { name: "another", events: { "manager-approval": approved } }).get(h.executionId);
+  const before = () => ["executions", "events", "idempotency"].map(table => state.storage.all("SELECT * FROM _premier_" + table));
+  const original = before();
+  await assert.rejects(wrong.cancel(), { code: "PREMIER_E_WORKFLOW_MISMATCH" });
+  await assert.rejects(wrong.send("manager-approval", false, { idempotencyKey: "approval:1" }), { code: "PREMIER_E_WORKFLOW_MISMATCH" });
+  assert.deepEqual(before(), original);
   const action = createActionHandler({
     schema: approved, authorize: req => req.headers.get("x-test-role") === "manager",
     run: (ok, request) => h.send("manager-approval", ok, { idempotencyKey: "approval:1", signal: request.signal }),

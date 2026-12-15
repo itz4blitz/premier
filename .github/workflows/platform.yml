@@ -86,6 +86,14 @@ jobs:
         env:
           PREMIER_CHECK_LATENCY: "1"
         run: node --test --test-name-pattern "VS-01:|Hero Demo End-to-End" tests/e2e/vertical-slice/vs01-to-vs10.test.ts
+      - name: Check both resume paths with warm and cleared SQLite statements
+        if: matrix.suite == 'Framework'
+        run: node benchmarks/run.ts --check-resume-sql
+      - name: Verify persisted resumes on Node SQLite and workerd
+        if: matrix.suite == 'Framework' && runner.os == 'Linux'
+        run: |
+          node benchmarks/hosts.ts --smoke
+          node benchmarks/hosts.ts --smoke --ordinary
       - name: Differential fuzzing with cold starts
         if: matrix.suite == 'Framework'
         run: node scripts/fuzz-differential.ts

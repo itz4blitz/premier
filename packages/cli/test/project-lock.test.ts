@@ -187,6 +187,40 @@ test("deployment lock checks the starter's root Cloudflare config before deploy"
   assert.equal(build().ok, true);
 });
 
+test("deployment lock covers Worker re-exports, installed packages and pending generated modules", t => {
+  const root = mkdtempSync(join(tmpdir(), "premier-worker-graph-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (file: string, text: string) => writeFileSync(join(root, file), text);
+  write("premier.config.json", JSON.stringify({
+    appId: "shop", cells: [{ className: "Orders", binding: "ORDERS", entry: "order.ts" }],
+  }));
+  write("order.ts", 'export const Order = premier.durable({ name: "order" }, async (ctx) => { await ctx.sleep("wait", "1s"); return 1; });');
+  write("worker.ts", 'export { route } from "./barrel"; import "./.premier/generated/Orders.compiled.ts";');
+  write("barrel.ts", 'export { route } from "./routing.js";');
+  const routing = 'import { suffix } from "routing"; export const route = () => "orders-" + suffix;';
+  write("routing.ts", routing);
+  mkdirSync(join(root, "node_modules/routing"), { recursive: true });
+  write("node_modules/routing/index.js", "export const suffix = 1;");
+  const build = (mode = "check") => run(root, "build", "--deployment-lock", mode);
+  const first = build("init");
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(build().ok, true);
+  const lock = readFileSync(join(root, "premier.deployment.lock.json"), "utf8");
+  assert.doesNotMatch(lock, /orders-|\.build-/);
+  write("routing.ts", routing.replace("orders-", "other-"));
+  assert.equal(build().exitCode, 3);
+  rmSync(join(root, "routing.ts"));
+  assert.equal(build().exitCode, 3);
+  write("routing.ts", routing);
+  write("node_modules/routing/index.js", "export const suffix = 2;");
+  assert.equal(build().exitCode, 3);
+  write("node_modules/routing/index.js", "export const suffix = 1;");
+  assert.equal(build().ok, true);
+  write("package-lock.json", "{}");
+  assert.equal(build().exitCode, 3);
+  assert.equal(readFileSync(join(root, "premier.deployment.lock.json"), "utf8"), lock);
+});
+
 test("the deployment lock compares the staged static asset directory before publishing the driver", t => {
   const root = mkdtempSync(join(tmpdir(), "premier-assets-lock-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

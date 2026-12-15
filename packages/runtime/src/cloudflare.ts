@@ -224,6 +224,7 @@ const REFUSED_BEFORE_ANY_EFFECT = new Set([
   "PREMIER_E_RPC_ARGS",
   "PREMIER_E_RPC_METHOD",
   "PREMIER_E_UNKNOWN_WORKFLOW",
+  "PREMIER_E_WORKFLOW_MISMATCH",
   "PREMIER_E_EXECUTION_EXISTS",
   "PREMIER_E_EXECUTION_NOT_FOUND",
   "PREMIER_E_RESTORED_PAUSED",
@@ -319,21 +320,32 @@ export class SingleAlarmMultiplexer {
       this.storage.run(
         `INSERT INTO _premier_timers (timer_id, execution_id, kind, due_at_ms, payload_cde, fired)
          VALUES (?, ?, ?, ?, ?, 0)
-         ON CONFLICT(timer_id) DO UPDATE SET due_at_ms = excluded.due_at_ms, fired = 0, payload_cde = excluded.payload_cde`,
+         ON CONFLICT(timer_id) DO UPDATE SET execution_id = excluded.execution_id, kind = excluded.kind,
+           due_at_ms = excluded.due_at_ms, fired = 0, payload_cde = excluded.payload_cde, generation = generation + 1`,
         [timerId, executionId, kind, dueAtMs, blob],
       );
     });
     this.#syncAlarm();
   }
 
-  drainDue(nowMs: number, onFire: (timer: MultiplexedTimer) => void): number {
+  *#due(nowMs: number): Generator<Record<string, unknown>> {
     const due = this.storage.all(
-      `SELECT timer_id, execution_id, kind, due_at_ms, payload_cde FROM _premier_timers
+      `SELECT timer_id, generation FROM _premier_timers
        WHERE fired = 0 AND due_at_ms <= ? ORDER BY due_at_ms ASC, timer_id ASC`,
       [nowMs],
     );
+    // Earlier handlers may have replaced another timer in the same batch, even at the same deadline.
+    for (const { timer_id, generation } of due) {
+      const row = this.storage.get(
+        "SELECT * FROM _premier_timers WHERE timer_id = ? AND generation = ? AND fired = 0", [timer_id, generation],
+      );
+      if (row) yield row;
+    }
+  }
+
+  drainDue(nowMs: number, onFire: (timer: MultiplexedTimer) => void): number {
     let firedCount = 0;
-    for (const row of due) {
+    for (const row of this.#due(nowMs)) {
       const payload = row.payload_cde ? cdeDecode(new Uint8Array(row.payload_cde as ArrayLike<number>), "STORAGE_LOCAL") : null;
       onFire({
         timerId: String(row.timer_id),
@@ -349,22 +361,17 @@ export class SingleAlarmMultiplexer {
     return firedCount;
   }
 
-  /** Matches the due time it was read with, so a handler that rescheduled its own timer keeps the new one. */
+  /** A handler can replace its own timer before acknowledging the original. */
   #markFired(row: Record<string, unknown>): void {
     this.storage.transactionSync(() => {
-      this.storage.run(`UPDATE _premier_timers SET fired = 1 WHERE timer_id = ? AND due_at_ms = ?`, [row.timer_id, row.due_at_ms]);
+      this.storage.run(`UPDATE _premier_timers SET fired = 1 WHERE timer_id = ? AND generation = ?`, [row.timer_id, row.generation]);
     });
   }
 
   /** Like `drainDue`, but a timer that throws is logged and marked fired: it never holds back the others. */
   async drainDueAsync(nowMs: number, onFire: (timer: MultiplexedTimer) => Promise<void> | void): Promise<number> {
-    const due = this.storage.all(
-      `SELECT timer_id, execution_id, kind, due_at_ms, payload_cde FROM _premier_timers
-       WHERE fired = 0 AND due_at_ms <= ? ORDER BY due_at_ms ASC, timer_id ASC`,
-      [nowMs],
-    );
     let firedCount = 0;
-    for (const row of due) {
+    for (const row of this.#due(nowMs)) {
       try {
         const payload = row.payload_cde ? cdeDecode(new Uint8Array(row.payload_cde as ArrayLike<number>), "STORAGE_LOCAL") : null;
         await onFire({
@@ -481,6 +488,7 @@ export interface PremierCellClassOptions {
     authenticate?: (request: Request, env: Record<string, unknown>) => ChannelAuthContext | null | Promise<ChannelAuthContext | null>;
     /** CSWSH Origin allowlist for browser WebSocket upgrades (`Origin ∈ allowedOrigins`). */
     allowedOrigins?: readonly string[];
+    requiredAuthFields?: ChannelHubOptions["requiredAuthFields"];
     authorizeSubscribe?: ChannelHubOptions["authorizeSubscribe"];
     onAuthRefresh?: ChannelHubOptions["onAuthRefresh"];
     matchAuthzTag?: ChannelHubOptions["matchAuthzTag"];
@@ -762,6 +770,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           state: this.state,
           clock: this.#clock,
           authorizeSubscribe: opts.channels?.authorizeSubscribe,
+          requiredAuthFields: opts.channels?.requiredAuthFields,
           onAuthRefresh: opts.channels?.onAuthRefresh,
           matchAuthzTag: opts.channels?.matchAuthzTag,
           maxActorRingBytes: opts.channels?.maxActorRingBytes,
@@ -1080,7 +1089,8 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           const minted = await this.channels.mintTicket(actorKind, boundActorId, auth);
           return new Response(JSON.stringify(minted), { status: 200, headers: { "content-type": "application/json" } });
         } catch (err) {
-          return refuse(401, "PREMIER_E_AUTH_EXPIRED", (err as Error).message);
+          return refuse(401, (err as { code?: string }).code === "PREMIER_E_UNAUTHORIZED"
+            ? "PREMIER_E_UNAUTHORIZED" : "PREMIER_E_AUTH_EXPIRED", (err as Error).message);
         }
       }
       // Dual-Gate immediate session revocation endpoint: `POST /__premier/ch-revoke` (ADR-0019 §1.1)
@@ -1503,8 +1513,15 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
       };
       // The effect and the claim commit together, so a crash leaves both or neither.
       const apply = (effect: () => void): void => {
-        if (resume) return;
         this.runtime.storage.transactionSync(() => {
+          // Untyped callers may omit workflow. Typed handles bind the expected name to the mutation.
+          if ((method === "premier.deliverEvent" || method === "premier.cancel") && Object.hasOwn(a, "workflow")) {
+            const name = str("workflow");
+            const row = this.runtime.storage.get("SELECT durable_name FROM _premier_executions WHERE execution_id = ?", [str("executionId")]);
+            if (!row) throw rpcError("PREMIER_E_EXECUTION_NOT_FOUND", "Execution not found");
+            if (row.durable_name !== name) throw rpcError("PREMIER_E_WORKFLOW_MISMATCH", "Execution belongs to another workflow");
+          }
+          if (resume) return;
           effect();
           claim?.();
         });

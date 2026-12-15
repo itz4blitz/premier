@@ -40,6 +40,18 @@ test("F16: a fresh database has the same schema and seed rows as all incremental
   assert.ok(!storage.sqlLog.some(sql => /\b(?:ALTER|DROP) TABLE\b/i.test(sql)), "empty cells should create the final tables directly");
 });
 
+test("migration 17 keeps queued timers and separates application KV from runtime metadata", t => {
+  const { storage, close } = createMockCloudflareDoState();
+  t.after(close);
+  ensureRuntimeSchema(storage, MIGRATIONS.slice(0, 16));
+  storage.run("INSERT INTO _premier_timers(timer_id, execution_id, kind, due_at_ms) VALUES ('t', 'one', 'notify', 10)");
+  ensureRuntimeSchema(storage);
+  assert.equal(storage.get("SELECT generation FROM _premier_timers WHERE timer_id='t' AND fired=0")?.generation, 0);
+  assert.ok(columns(storage, "_premier_channel_tickets").includes("auth_scope"));
+  storage.run("INSERT INTO _premier_app_kv (key, value) VALUES ('test', 'app')");
+  assert.equal(storage.get("SELECT value FROM _premier_meta WHERE key='test'"), undefined);
+});
+
 test("a database at migration 13 keeps pending outbox work through upgrades and a restart", t => {
   const { storage, close } = createMockCloudflareDoState();
   t.after(close);

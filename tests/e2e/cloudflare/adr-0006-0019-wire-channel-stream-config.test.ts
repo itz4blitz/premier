@@ -333,6 +333,35 @@ test("ADR-0006: 1-RTT HTTP batch promise pipelining, resolved authz re-check, de
   assert.equal(((await deepRes.json()) as { error: { code: string } }).error.code, "PREMIER_E_RPC_DEPTH");
 });
 
+test("channel ticket identity survives redemption, scope checks and hibernation", async () => {
+  const { storage } = await createTestRuntime();
+  const observed: unknown[] = [];
+  const makeHub = () => new PremierChannelHub({
+    storage, actorName: "room", state: {}, clock: { now: () => 1000 },
+    requiredAuthFields: ["kind", "tenantId", "jurisdiction"],
+    authorizeSubscribe(att) {
+      observed.push([att.uid, att.k, att.tid, att.j]);
+      return true;
+    },
+  });
+  const hub = makeHub();
+  const auth = {
+    principalId: "client", sessionId: "session", authEpoch: 3, authExpMs: 50000,
+    kind: "apikey" as const, tenantId: "org", jurisdiction: "eu",
+  };
+  await assert.rejects(hub.mintTicket("room", "42", { ...auth, tenantId: undefined }), { code: "PREMIER_E_UNAUTHORIZED" });
+  const legacy = await hub.mintTicket("room", "42", auth);
+  storage.run("UPDATE _premier_channel_tickets SET auth_scope = NULL");
+  assert.equal(await hub.redeemTicket(legacy.ticket, "room", "42"), null);
+  const { ticket } = await hub.mintTicket("room", "42", auth);
+  const restored = await makeHub().redeemTicket(ticket, "room", "42");
+  assert.deepEqual(restored, auth);
+  const { server } = createMockWsPair(hub);
+  hub.acceptConnection(server, restored!);
+  await makeHub().handleMessage(server, JSON.stringify({ t: "sub", channel: "room", id: 1 }));
+  assert.deepEqual(observed, [["client", "apikey", "org", "eu"]]);
+});
+
 test("ADR-0006 & ADR-0019: hibernatable WS channel v2 hub, Dual-Gate revocation, ring buffer, gap_resync & ActorSocketPool", async () => {
   const rt = await createTestRuntime();
   let now = 1_700_000_000_000;

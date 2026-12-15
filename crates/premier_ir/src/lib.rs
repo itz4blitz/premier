@@ -2836,6 +2836,7 @@ fn slot_type_fingerprint(
     arena: &TypeIrArena,
     root: PremierTypeId,
     fields: Option<&FxHashSet<String>>,
+    require_known_children: bool,
 ) -> Option<String> {
     match arena.get(root) {
         PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_)) => return None,
@@ -2861,6 +2862,9 @@ fn slot_type_fingerprint(
             });
         };
         match &mut node {
+            PremierTypeIR::WireOpaque(WireOpaqueKind::UnknownWire(_)) if require_known_children => {
+                return None;
+            }
             PremierTypeIR::Object {
                 props, index_sig, ..
             } => {
@@ -2929,6 +2933,12 @@ struct CfgBuilder<'a> {
     input_slots: Vec<String>,
     /// The entry input and unnamed await results have no corresponding live symbol.
     stored_values: BTreeMap<String, Span>,
+    /// Compiler-created storage, keyed by allocated identity (user names can start with $__).
+    temp_kinds: BTreeMap<String, &'static str>,
+    /// Unreassigned data bindings whose methods come from the durable value's prototype.
+    data_receivers: FxHashSet<SymbolId>,
+    /// An array literal has native methods even when an element is opaque.
+    array_receivers: FxHashSet<SymbolId>,
     input_fields: Option<FxHashSet<String>>,
     rollback_types: BTreeMap<String, BTreeMap<String, String>>,
     slots_order: Vec<String>,
@@ -3065,6 +3075,9 @@ impl<'a> CfgBuilder<'a> {
             param_input: None,
             input_slots: Vec::new(),
             stored_values: BTreeMap::new(),
+            temp_kinds: BTreeMap::new(),
+            data_receivers: FxHashSet::default(),
+            array_receivers: FxHashSet::default(),
             input_fields: None,
             rollback_types: BTreeMap::new(),
             slots_order: Vec::new(),
@@ -3171,9 +3184,17 @@ impl<'a> CfgBuilder<'a> {
         name
     }
 
-    fn alloc_temp(&mut self, prefix: &str) -> String {
+    fn alloc_temp(&mut self, prefix: &'static str) -> String {
         self.temp_counter += 1;
-        self.unique_slot(&format!("$__{prefix}_{}", self.temp_counter))
+        let slot = self.unique_slot(&format!("$__{prefix}_{}", self.temp_counter));
+        self.temp_kinds.insert(slot.clone(), prefix);
+        slot
+    }
+
+    fn value_temp(&mut self, prefix: &'static str, span: Span) -> String {
+        let slot = self.alloc_temp(prefix);
+        self.stored_values.insert(slot.clone(), span);
+        slot
     }
 
     fn declare_binding_ident(&mut self, id: &oxc_ast::ast::BindingIdentifier<'_>) -> String {
@@ -3432,6 +3453,7 @@ impl<'a> CfgBuilder<'a> {
         span: Span,
         argument: bool,
         fields: Option<&FxHashSet<String>>,
+        generated: bool,
     ) -> Option<String> {
         let ty = self.oracle.type_of_span(self.file_path, span).ok()?;
         self.oracle.with_arena(|arena| {
@@ -3453,7 +3475,7 @@ impl<'a> CfgBuilder<'a> {
                 }
                 _ => ty,
             };
-            slot_type_fingerprint(arena, ty, fields)
+            slot_type_fingerprint(arena, ty, fields, generated)
         })
     }
 
@@ -3536,14 +3558,14 @@ impl<'a> CfgBuilder<'a> {
                     let mut types = BTreeMap::new();
                     for (name, _, sym) in &site.captures {
                         if let Some(ty) = sym.and_then(|s| {
-                            self.persisted_type(self.scoping.symbol_span(s), false, None)
+                            self.persisted_type(self.scoping.symbol_span(s), false, None, false)
                         }) {
                             types.insert(name.clone(), ty);
                         }
                     }
                     if let Some(ty) = site
                         .argument
-                        .and_then(|span| self.persisted_type(span, true, None))
+                        .and_then(|span| self.persisted_type(span, true, None, false))
                     {
                         types.insert(String::new(), ty);
                     }
@@ -4003,6 +4025,59 @@ impl<'a> CfgBuilder<'a> {
         }
     }
 
+    /// A method value cannot itself be checkpointed. Only defer lookup on plain
+    /// data, the durable context and unshadowed intrinsics. In particular an
+    /// import can have an accessor even if its declared type is a plain method.
+    fn data_receiver(&self, expr: &Expression<'_>) -> bool {
+        match expr.get_inner_expression() {
+            Expression::Identifier(id) => {
+                let sym = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id());
+                sym.is_some_and(|s| self.data_receivers.contains(&s))
+                    || self
+                        .slot_of(id)
+                        .is_some_and(|slot| self.input_slots.contains(&slot))
+            }
+            Expression::StaticMemberExpression(m) => self.data_receiver(&m.object),
+            Expression::ComputedMemberExpression(m) => self.data_receiver(&m.object),
+            Expression::ArrayExpression(arr) => arr.elements.iter().all(|element| match element {
+                ArrayExpressionElement::SpreadElement(spread) => {
+                    self.data_receiver(&spread.argument)
+                }
+                ArrayExpressionElement::Elision(_) => true,
+                other => self.data_receiver(other.to_expression()),
+            }),
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::AwaitExpression(_) => true,
+            Expression::ObjectExpression(obj) => obj.properties.iter().all(|prop| match prop {
+                ObjectPropertyKind::ObjectProperty(p) => self.data_receiver(&p.value),
+                ObjectPropertyKind::SpreadProperty(p) => self.data_receiver(&p.argument),
+                ObjectPropertyKind::MethodProperty(_) => false,
+            }),
+            _ => false,
+        }
+    }
+
+    fn stable_method_receiver(&self, expr: &Expression<'_>) -> bool {
+        let expr = expr.get_inner_expression();
+        self.op_ctx.is_ctx_expr(expr)
+            || matches!(expr, Expression::ArrayExpression(_))
+            || self.data_receiver(expr)
+            || matches!(expr, Expression::Identifier(id)
+                if id.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id())
+                    .is_some_and(|sym| self.array_receivers.contains(&sym)))
+            || matches!(expr, Expression::Identifier(id)
+                if matches!(id.name.as_str(), "Math" | "JSON" | "Object" | "Array" | "Number" | "String" | "Boolean" | "BigInt" | "Reflect")
+                && id.reference_id.get().is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_none()))
+    }
+
     /// Lower an operand that runs before a later operand's suspend. `None` leaves its source
     /// text in place (see `is_stable`); otherwise it is evaluated now, into a temp slot.
     fn lower_early(
@@ -4084,7 +4159,7 @@ impl<'a> CfgBuilder<'a> {
             OperandKind::TemplateSubstitution => ("template_string", format!("`${{({js})}}`")),
             _ => ("t", js),
         };
-        let tmp = self.alloc_temp(prefix);
+        let tmp = self.value_temp(prefix, expr.span());
         self.blocks[self.current_pc]
             .instrs
             .push(CfgInstr::BindSlot {
@@ -4193,7 +4268,7 @@ impl<'a> CfgBuilder<'a> {
                 (format!("$f.s.{tmp}"), vec![tmp])
             }
             Expression::LogicalExpression(log) => {
-                let res_slot = self.alloc_temp("log");
+                let res_slot = self.value_temp("log", log.span);
                 let (left_js, left_used) = self.lower_expr_to_js(&log.left);
                 self.blocks[self.current_pc]
                     .instrs
@@ -4236,7 +4311,7 @@ impl<'a> CfgBuilder<'a> {
                 (format!("$f.s.{res_slot}"), vec![res_slot])
             }
             Expression::ConditionalExpression(cond) => {
-                let res_slot = self.alloc_temp("cond");
+                let res_slot = self.value_temp("cond", cond.span);
                 let (test_js, test_used) = self.lower_expr_to_js(&cond.test);
                 let then_pc = self.new_block();
                 let else_pc = self.new_block();
@@ -4296,6 +4371,22 @@ impl<'a> CfgBuilder<'a> {
                         && let Some(member) =
                             call.callee.get_inner_expression().as_member_expression()
                     {
+                        if !self.stable_method_receiver(member.object())
+                            && call.arguments.iter().any(|arg| {
+                                self.has_durable_await(match arg {
+                                    Argument::SpreadElement(spread) => &spread.argument,
+                                    other => other.to_expression(),
+                                })
+                            })
+                        {
+                            self.refuse(
+                                "PREMIER_E105",
+                                call.callee.span(),
+                                "A method lookup can run a getter before its arguments, and the resulting function cannot be kept across a durable await",
+                                "Validate the receiver before the step. If lookup may safely happen later, await the argument into a const first, then call the method",
+                            );
+                            return ("undefined".into(), Vec::new());
+                        }
                         let mut writes = MemberWriteFinder {
                             name: member.static_property_name().and_then(|n| n.as_str()),
                             found: false,
@@ -4387,7 +4478,18 @@ impl<'a> CfgBuilder<'a> {
             ),
             _ => return self.refuse_await(assign.span),
         };
-        let old = self.alloc_temp("t");
+        // Assignment targets are not expression nodes in the type oracle. The
+        // saved accumulator has the binding's type, including in shadowed scopes.
+        let previous_span = match &assign.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => id
+                .reference_id
+                .get()
+                .and_then(|r| self.scoping.get_reference(r).symbol_id())
+                .map(|symbol| self.scoping.symbol_span(symbol))
+                .unwrap_or(id.span),
+            target => target.span(),
+        };
+        let old = self.value_temp("t", previous_span);
         self.blocks[self.current_pc]
             .instrs
             .push(CfgInstr::BindSlot {
@@ -4838,6 +4940,17 @@ impl<'a> CfgBuilder<'a> {
             return;
         }
         for decl in &vd.declarations {
+            if vd.kind == VariableDeclarationKind::Const
+                && let BindingPattern::BindingIdentifier(id) = &decl.id
+                && let Some(sym) = id.symbol_id.get()
+                && let Some(init) = &decl.init
+            {
+                if self.data_receiver(init) {
+                    self.data_receivers.insert(sym);
+                } else if matches!(init.get_inner_expression(), Expression::ArrayExpression(_)) {
+                    self.array_receivers.insert(sym);
+                }
+            }
             let Some(ref init) = decl.init else {
                 // Explicitly reset uninitialized `let x;` to `undefined` so loop iterations never
                 // leak prior values; uninitialized `var x;` preserves any prior value per JS spec.
@@ -4909,7 +5022,7 @@ impl<'a> CfgBuilder<'a> {
                         used_slots: used,
                     });
             } else {
-                let pat_slot = self.alloc_temp("pat");
+                let pat_slot = self.value_temp("pat", init.span());
                 if let Expression::AwaitExpression(aw) = init
                     && let Some((kind, label)) = self.classify_suspend(&aw.argument)
                 {
@@ -5351,7 +5464,7 @@ impl<'a> CfgBuilder<'a> {
                 if self.native_for_of(fo) { return; }
                 // A loop that can suspend needs a serializable array and integer cursor.
                 let labels = std::mem::take(&mut self.pending_labels);
-                let items_slot = self.alloc_temp("it");
+                let items_slot = self.value_temp("it", fo.right.span());
                 let idx_slot = self.alloc_temp("idx");
                 let (rhs_js, rhs_used) = self.lower_expr_to_js(&fo.right);
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
@@ -5456,7 +5569,7 @@ impl<'a> CfgBuilder<'a> {
             Statement::SwitchStatement(sw) => {
                 let labels = std::mem::take(&mut self.pending_labels);
                 self.set_pos(sw.span);
-                let disc_slot = self.alloc_temp("sw");
+                let disc_slot = self.value_temp("sw", sw.discriminant.span());
                 let (disc_js, disc_used) = self.lower_expr_to_js(&sw.discriminant);
                 self.blocks[self.current_pc].instrs.push(CfgInstr::BindSlot {
                     slot: disc_slot.clone(),
@@ -6340,7 +6453,7 @@ impl<'a> CfgBuilder<'a> {
                     .type_of_span(self.file_path, self.scoping.symbol_span(*sym))
                 && let Some(fingerprint) = self
                     .oracle
-                    .with_arena(|arena| slot_type_fingerprint(arena, ty, None))
+                    .with_arena(|arena| slot_type_fingerprint(arena, ty, None, false))
             {
                 slot_types.insert(slot.clone(), fingerprint);
             }
@@ -6354,10 +6467,44 @@ impl<'a> CfgBuilder<'a> {
             };
             if (input || stored_slots.contains(slot.as_str()))
                 && !slot_types.contains_key(slot)
-                && let Some(ty) = self.persisted_type(*span, false, fields)
+                && let Some(ty) = self.persisted_type(
+                    *span,
+                    false,
+                    fields,
+                    !input && self.temp_kinds.contains_key(slot),
+                )
             {
                 slot_types.insert(slot.clone(), ty);
             }
+        }
+        // A generated slot has no binding for the symbol walk above. Distinguish the
+        // representation from the source type (an array snapshot and a raw value
+        // can have the same source type). Without a resolved type, conservatively
+        // bind the plan to this source revision instead of declaring edits safe.
+        let mut temp_types = BTreeMap::new();
+        let mut source_fingerprint = None;
+        for (slot, &kind) in &self.temp_kinds {
+            if !stored_slots.contains(slot.as_str()) || self.param_input.as_ref() == Some(slot) {
+                continue;
+            }
+            let shape = match kind {
+                "idx" | "fin" => "number".to_owned(),
+                "template_string" => "string".to_owned(),
+                "key" | "object_key" => "property-key".to_owned(),
+                _ => slot_types.get(slot).cloned().unwrap_or_else(|| {
+                    source_fingerprint
+                        .get_or_insert_with(|| {
+                            format!(
+                                "opaque:{}",
+                                hex::encode(Sha256::digest(self.source.as_bytes()))
+                            )
+                        })
+                        .clone()
+                }),
+            };
+            let ty = format!("{kind}:{shape}");
+            temp_types.insert(slot.clone(), ty.clone());
+            slot_types.insert(slot.clone(), ty);
         }
         for b in &self.blocks {
             if let CfgTerminator::Suspend { used_slots, .. } = &b.term {
@@ -6403,6 +6550,10 @@ impl<'a> CfgBuilder<'a> {
         if !slot_types.is_empty() {
             replay.update(b"\0premier:slot-types:v1\0");
             replay.update(serde_json::to_vec(&slot_types).unwrap());
+        }
+        if !temp_types.is_empty() {
+            replay.update(b"\0premier:generated-slots:v1\0");
+            replay.update(serde_json::to_vec(&temp_types).unwrap());
         }
         if !self.rollback_types.is_empty() {
             replay.update(b"\0premier:rollback-types:v1\0");
@@ -7754,10 +7905,70 @@ mod tests {
     }
 
     #[test]
+    fn typed_loop_and_accumulator_resolve_every_saved_temp() {
+        let m = build_cfg_module(
+            "w.ts",
+            r#"
+            export const Batch = premier.durable({ name: "deploy-batch" }, async (ctx, req: { xs: number[] }) => {
+              let total = 0;
+              for (const i of req.xs) { total += await ctx.step(`item-${i}`, () => i * 2); }
+              return total;
+            });
+        "#,
+        );
+        let slots = &m.functions[0].slot_types;
+        assert!(
+            !slots.values().any(|shape| shape.contains("opaque:")),
+            "{slots:?}"
+        );
+    }
+
+    #[test]
+    fn generated_iterator_and_early_operand_track_element_shape() {
+        let build = |body: &str| {
+            let m = module_of(body);
+            assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+            m.functions.into_iter().next().unwrap()
+        };
+        for (kind, body) in [
+            (
+                "$__it_",
+                r#"for (const item of VALUES) { await ctx.waitEvent("go", "go"); }"#,
+            ),
+            (
+                "$__t_",
+                r#"return [VALUES, await ctx.waitEvent("go", "go")];"#,
+            ),
+        ] {
+            let numbers = build(&body.replace("VALUES", "[12, 34]"));
+            let strings = build(&body.replace("VALUES", r#"["12", "34"]"#));
+            let (slot, shape) = numbers
+                .slot_types
+                .iter()
+                .find(|(k, _)| k.starts_with(kind))
+                .unwrap();
+            assert!(!shape.contains("opaque:"), "{slot} should resolve: {shape}");
+            assert_ne!(Some(shape), strings.slot_types.get(slot));
+            assert_ne!(numbers.replay_plan_hash, strings.replay_plan_hash);
+        }
+        let opaque = build(
+            r#"for (const x of (input.values as unknown[])) { await ctx.waitEvent("go", "go"); }"#,
+        );
+        assert!(
+            opaque
+                .slot_types
+                .iter()
+                .any(|(slot, shape)| { slot.starts_with("$__it_") && shape.contains("opaque:") }),
+            "{:?}",
+            opaque.slot_types
+        );
+    }
+
+    #[test]
     fn template_labels_are_checkpoint_labels_and_their_text_is_in_the_replay_plan() {
         let hash = |label: &str| {
             module_of(&format!(
-                "for (const i of input.xs) {{ await ctx.step({label}, () => i); }} return 1;"
+                "for (const i of [1, 2]) {{ await ctx.step({label}, () => i); }} return 1;"
             ))
             .functions[0]
                 .replay_plan_hash
