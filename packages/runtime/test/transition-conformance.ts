@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { decode } from "@premierdev/cde";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
-import { createTransitionWorker, openTransitionExecution, type TransitionSnapshot } from "../src/transition-driver.ts";
+import { createTransitionWorker, openTransitionExecution, pinTransitionBuild, type TransitionSnapshot } from "../src/transition-driver.ts";
 import { startTransitionScheduler } from "../src/transition-scheduler.ts";
 import { TransitionConflict, type TransitionCommit, type TransitionStore } from "../src/transition.ts";
 export const data = (...bytes: number[]) => Uint8Array.of(...bytes);
@@ -176,12 +176,69 @@ async function retainedBuilds(db: TransitionStore, reopen: () => Promise<Transit
   assert.deepEqual(charges, [102, 101]);
 }
 
+function interruptReceipt(store: TransitionStore): TransitionStore {
+  return {
+    supportsAtomicStart: store.supportsAtomicStart,
+    initialize: id => store.initialize(id),
+    claim: id => store.claim(id),
+    read: id => store.read(id),
+    due: (now, n) => store.due(now, n),
+    event: (id, event) => store.event(id, event),
+    step: (id, k) => store.step(id, k),
+    async commit(c) {
+      if (c.receipt) throw new Error("crash before receipt");
+      return store.commit(c);
+    },
+  };
+}
+
+// An imported provider can change without changing either compiler hash.
+// Simulate losing the response to an accepted effect on the old release.
+async function pinnedProviders(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  const calls: [string, string, number][] = [];
+  async function build(name: string) {
+    const { Payment } = await load(`
+      export const Payment = premier.durable({ name: "payment" }, async ctx => {
+        return await ctx.step("charge", s => charge(s.idempotencyKey, s.attempt));
+      });
+    `, { charge(key: string, attempt: number) {
+      calls.push([name, key, attempt]);
+      return name;
+    } });
+    return pinTransitionBuild(Payment, "sha256:" + name.repeat(64));
+  }
+  const old = await build("a"), active = await build("b");
+  assert.equal(old.bundleHash, active.bundleHash);
+  assert.equal(old.replayPlanHash, active.replayPlanHash);
+  const worker = createTransitionWorker({
+    workflows: [old], now: () => 100, recoveryMs: 20,
+    store: interruptReceipt(db),
+  });
+  await assert.rejects(worker.start("pinned-old", "payment", {}), /crash before receipt/);
+  const key = calls[0][1];
+  const store = await reopen();
+  const state = (await store.read("pinned-old"))!;
+  const wake = { id: state.id, atMs: 120, token: state.version };
+  assert.equal(state.alarmAtMs, wake.atMs);
+  const options = { store, workflows: [active], now: () => 120 };
+  await assert.rejects(createTransitionWorker(options).alarm(wake), /Incompatible compact workflow/);
+  assert.equal((await store.step(state.id, key))?.result, null);
+  const restored = createTransitionWorker({ ...options, retainedWorkflows: [{ ...old }] });
+  assert.equal((await restored.alarm(wake)).result, "a");
+  assert.deepEqual(calls, [["a", key, 1], ["a", key, 2]]);
+  assert.equal((await restored.start("pinned-new", "payment", {})).result, "b");
+  assert.notEqual(calls[2][1], key);
+  assert.equal(calls[2][2], 1);
+  assert.equal((await store.read(state.id))?.alarmAtMs, null);
+}
+
 export async function conformance(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
   if (db.supportsAtomicStart) db = await atomicStart(db, reopen);
   await compiled(db, reopen);
   await recoverTimer(await reopen(), reopen);
   await independentWakes(await reopen(), reopen);
   await retainedBuilds(await reopen(), reopen);
+  await pinnedProviders(await reopen(), reopen);
   db = await reopen();
   assert.equal(await db.read("job"), undefined);
   const [first, concurrent] = await Promise.all([db.initialize("job"), db.initialize("job")]);
@@ -290,18 +347,7 @@ async function compiled(db: TransitionStore, reopen: () => Promise<TransitionSto
     db = await reopen();
     const store = db;
     if (interrupt) {
-      db = {
-        initialize: id => store.initialize(id),
-        claim: id => store.claim(id),
-        read: id => store.read(id),
-        due: (now, n) => store.due(now, n),
-        event: (id, event) => store.event(id, event),
-        step: (id, k) => store.step(id, k),
-        async commit(c) {
-          if (c.receipt) throw new Error("crash before receipt");
-          return store.commit(c);
-        },
-      };
+      db = interruptReceipt(store);
     }
     const active = await open();
     const pending = active.deliverEvent("order-1", "pay", { amount: 42 });

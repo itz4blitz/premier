@@ -115,7 +115,21 @@ const worker = createTransitionWorker({
 
 New starts use only the current build. An existing execution selects its original build by workflow name, bundle hash and replay plan hash, even when the checkpoint layout stayed the same. This also applies to `inspect()` on completed runs. A missing build rejects the request and leaves the checkpoint intact. Registering the same identity twice fails at startup.
 
-Keep previous modules **and their dependencies** together. Imported provider code can change without changing either compiler hash. Drain outstanding calls or route the new version to a separate store namespace if two incompatible versions share an identity. Retaining a build lets old runs finish on their original code. Moving a live execution to new code still requires the full runtime's upgrade mechanism.
+Keep previous modules **and their dependencies** together. Imported provider code can change without changing either compiler hash. For example, sending a payment retry to a replacement provider can duplicate a charge even when the retry has the same key.
+
+Use `pinTransitionBuild` to include the exact release digest in the checkpoint identity. The host supplies the SHA-256 digest of the deployed workflow **including the provider code and dependencies**. Use the prefix `sha256:` and 64 lowercase hex digits. Premier checks the format and matches the supplied identity. Your release process must bind that identity to the actual artifacts.
+
+```ts
+import { createTransitionWorker, pinTransitionBuild } from "@premierdev/runtime/transitions";
+
+const worker = createTransitionWorker({
+  store,
+  workflows: [pinTransitionBuild(Order, currentDigest)],
+  retainedWorkflows: [pinTransitionBuild(PreviousOrder, previousDigest)],
+});
+```
+
+When adopting pins, keep the original unpinned build in `retainedWorkflows` for any executions that started without a digest. A missing pin or a different digest prevents execution before the provider is called. Keep the corresponding code available for inspection after completion. Pins require no store migration. Moving a live execution to new code still requires the full runtime's upgrade mechanism.
 
 ### Choose the store
 

@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import type { DurableStepContext } from "@premierdev/core";
 import type { CompiledWorkflow } from "../src/index.ts";
 import { openNodeSqliteStorage } from "../src/node-sqlite.ts";
-import { createSqliteTransitionStore, createTransitionWorker } from "../src/transition-driver.ts";
+import { createSqliteTransitionStore, createTransitionWorker, pinTransitionBuild } from "../src/transition-driver.ts";
 
 function database(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "premier-retained-"));
@@ -123,4 +123,75 @@ test("duplicate active names and ambiguous retained identities fail at registrat
   assert.throws(() => createTransitionWorker({ store, workflows: [v1, v2] }), /Duplicate workflow name/);
   assert.throws(() => createTransitionWorker({ store, workflows: [v2], retainedWorkflows: [{ ...v2 }] }), /duplicate|ambiguous/i);
   assert.throws(() => createTransitionWorker({ store, workflows: [v2], retainedWorkflows: [v1, { ...v1 }] }), /duplicate|ambiguous/i);
+});
+
+const originalDigest = "sha256:" + "a".repeat(64);
+const currentDigest = "sha256:" + "b".repeat(64);
+
+test("a missing provider digest leaves its retry intact while the next deadline completes", async t => {
+  const db = database(t);
+  const calls: Call[] = [];
+  // The imported provider changed without changing either compiler hash.
+  const original = pinTransitionBuild({ ...job("original", calls), bundleHash: "same" }, originalDigest);
+  const current = pinTransitionBuild({ ...job("current", calls), bundleHash: "same" }, currentDigest);
+  const first = createTransitionWorker({
+    workflows: [original], now: () => 100, recoveryMs: 10,
+    store: { ...db.store, async commit(change) {
+      if (change.receipt) throw new Error("lost receipt");
+      return db.store.commit(change);
+    } },
+  });
+  await assert.rejects(first.start("payment", "job", "pay"), /lost receipt/);
+  const key = calls[0][1];
+  const store = db.reopen();
+  const before = await store.read("payment");
+  let now = 101;
+  const missing = createTransitionWorker({ store, workflows: [current], now: () => now });
+  await missing.start("healthy", "job", "sleep");
+  now = 111;
+  const [blocked] = await missing.poll(1);
+  assert.equal(blocked.wake.id, "payment");
+  assert.equal(blocked.outcome.status, "rejected");
+  assert.deepEqual(await store.read("payment"), before);
+  assert.deepEqual(calls, [["original", key, 1]]);
+  const [healthy] = await missing.poll(1);
+  assert.equal(healthy.wake.id, "healthy");
+  assert.equal(healthy.outcome.status, "fulfilled");
+  assert.deepEqual((await missing.inspect("healthy")).result, ["current", undefined]);
+  assert.deepEqual(await store.due(now), [blocked.wake]);
+
+  const worker = createTransitionWorker({ store, workflows: [current], retainedWorkflows: [original], now: () => now });
+  assert.deepEqual((await worker.alarm(blocked.wake)).result, ["original", 42]);
+  assert.deepEqual(calls, [["original", key, 1], ["original", key, 2]]);
+  assert.ok((await store.step("payment", key))?.result);
+  assert.deepEqual((await worker.start("next", "job", "pay")).result, ["current", 42]);
+  assert.equal(calls.length, 3);
+  const [provider, nextKey, attempt] = calls[2];
+  assert.deepEqual([provider, attempt], ["current", 1]);
+  assert.notEqual(nextKey, key);
+  assert.ok((await store.step("next", nextKey))?.result);
+  assert.deepEqual(await store.due(now), []);
+});
+
+test("pinned and untagged checkpoints with the same compiler hashes require their own builds", async t => {
+  const db = database(t);
+  const legacy = job("legacy");
+  const pinned = pinTransitionBuild({ ...job("current"), bundleHash: legacy.bundleHash }, currentDigest);
+  await createTransitionWorker({ store: db.store, workflows: [legacy] }).start("old", "job", "event");
+  const store = db.reopen();
+  const tagged = createTransitionWorker({ store, workflows: [pinned] });
+  await tagged.start("new", "job", "event");
+  const untagged = createTransitionWorker({ store, workflows: [legacy] });
+  await assert.rejects(tagged.deliverEvent("old", "e", "go", 1), /Incompatible compact workflow/);
+  await assert.rejects(untagged.deliverEvent("new", "e", "go", 2), /Incompatible compact workflow/);
+  const mixed = createTransitionWorker({ store, workflows: [pinned], retainedWorkflows: [legacy] });
+  assert.deepEqual((await mixed.deliverEvent("old", "e", "go", 1)).result, ["legacy", 1]);
+  assert.deepEqual((await mixed.deliverEvent("new", "e", "go", 2)).result, ["current", 2]);
+});
+
+test("provider build digests require sha256 and exactly 64 lowercase hex digits", () => {
+  for (const digest of ["", "a".repeat(64), "sha256:" + "A".repeat(64), "sha256:" + "g".repeat(64),
+    originalDigest.slice(0, -1), originalDigest + "0", currentDigest + "\n"]) {
+    assert.throws(() => pinTransitionBuild(job("bad"), digest));
+  }
 });

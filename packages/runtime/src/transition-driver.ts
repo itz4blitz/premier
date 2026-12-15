@@ -146,8 +146,26 @@ export async function openTransitionExecution(options: TransitionExecutionOption
   };
 }
 
-// Checkpoint layout alone cannot authorize rerunning a provider with new code.
-const planOf = (wf: CompiledWorkflow) => JSON.stringify([wf.bundleHash, wf.replayPlanHash]);
+// Symbol.for keeps the pin across package instances. A normal object spread
+// copies it too, e.g. when a host disables the pure-step evaluator.
+const buildDigest = Symbol.for("@premierdev/runtime/transition-build/v1");
+type TransitionBuild = CompiledWorkflow & { readonly [buildDigest]?: string };
+
+/** Bind the host's release digest (workflow and provider dependencies) to
+ * new executions. Supply the original digest and code to resume them. */
+export function pinTransitionBuild(workflow: CompiledWorkflow, digest: string): CompiledWorkflow {
+  if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(digest)) {
+    throw new TypeError("Invalid transition build digest");
+  }
+  return Object.freeze({ ...workflow, [buildDigest]: digest });
+}
+
+// Preserve the exact two-element identity of unpinned and older checkpoints.
+function planOf(wf: TransitionBuild) {
+  const digest = wf[buildDigest];
+  return JSON.stringify(digest === undefined ? [wf.bundleHash, wf.replayPlanHash]
+    : [wf.bundleHash, wf.replayPlanHash, digest]);
+}
 
 function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string) {
   const { store, now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
@@ -361,7 +379,7 @@ const wakeKey = (wake: TransitionAlarm) => wake.token + ":" + wake.id;
 export function createTransitionWorker(options: WorkerOptions & {
   /** One active build per workflow name. Only active builds accept new starts. */
   workflows: readonly CompiledWorkflow[];
-  /** Prior builds and their dependencies for persisted runs. Routed by name and both compiler hashes. */
+  /** Prior builds and dependencies for persisted runs. Match the name, compiler hashes and optional release digest. */
   retainedWorkflows?: readonly CompiledWorkflow[];
 }) {
   const { store, workflows, now = Date.now } = options;
