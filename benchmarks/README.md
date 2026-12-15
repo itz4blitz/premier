@@ -57,15 +57,15 @@ CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic que
 
 ### Profiling the fixed cost
 
-Run `node benchmarks/run.ts --profile-resume` separately to measure one prior step in all four configurations. The profiler uses 20 warmups and 100 samples. It records eviction, event admission, ordinary turn execution and total time. The SQLite preparation timer overlaps these phases and includes savepoint statements. The per-statement details in `target/benchmarks/resume-profile.json` include only statements compiled during the measured wake. Reused connections can pay for preparation when parking. The cleared configuration discards those statements before eviction.
+Run `node benchmarks/run.ts --profile-resume` separately to measure one prior step in all four configurations. The profiler uses 20 warmups and 100 samples. It records eviction, combined event delivery and execution, SQL calls and total time. The SQLite preparation timer overlaps these phases and includes savepoint statements. The per-statement details in `target/benchmarks/resume-profile.json` include only statements compiled during the measured wake. Reused connections can pay for preparation when parking. The cleared configuration discards those statements before eviction.
 
-The profiler calls admission and turn execution separately to time them. It verifies the result and durable rows. Instrumentation changes the timings, so use the uninstrumented matrix for comparisons with replay.
+The profiler follows the same combined dispatch as the matrix and verifies the result and durable rows. Earlier profiles separated admission and execution, which bypassed the compiler handoff. Instrumentation changes the timings, so use the uninstrumented matrix for comparisons with replay.
 
 The [persistent host tests](./hosts.md) also close and reopen real SQLite files and restart local workerd. They use a separate replay control and include host overhead. Compare engines within one host and test methodology.
 
 ### Development runs after 0.1.8
 
-See [portable worker measurements](./portable-worker.md) for the compiler handoff, the full replay gate, the separate worker experiment and the persistent host results. The [architecture study](./resume-research.md) predates these implementations.
+See [portable worker measurements](./portable-worker.md) for atomic startup, the full replay gate, the separate worker experiment and the persistent host results. The [comparison with DBOS](./engines/README.md) uses actual SDKs and one shared PostgreSQL instance. The [architecture study](./resume-research.md) predates these implementations.
 
 #### Checkpoint savepoints and scheduler indexes
 

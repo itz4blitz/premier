@@ -1,0 +1,13 @@
+{
+  "name": "premier-engine-comparison",
+  "private": true,
+  "type": "module",
+  "description": "Optional local benchmark dependencies, isolated from the Premier workspace",
+  "dependencies": {
+    "@dbos-inc/dbos-sdk": "5.7.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

@@ -4,6 +4,32 @@ All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2
 
 ## Latest results
 
+The [full runtime](./resume-startup-matrix.json) won **21 of 40** and the [preview worker](./transition-startup-matrix.json) won **37 of 40** against local SQLite replay. Both totals are unchanged. These measurements cover the compiler and SQL changes through `0bfdae0`. The preview measurement preceded a final fix to retry policy validation, duplicate start errors and zero-delay poll fairness. Its benchmark used plain steps and event delivery. All three [profile](./resume-fused-profile.json) and matrix runs used the same compiler binary and generated module.
+
+| Driver | Final, reused | Final, cleared | Ordinary, reused | Ordinary, cleared |
+| --- | ---: | ---: | ---: | ---: |
+| Full runtime | 9/10 | 5/10 | 4/10 | 3/10 |
+| Preview worker | 10/10 | 10/10 | 9/10 | 8/10 |
+
+The worker lost at one prior step with reused SQL by 0.6 µs at p95. With cleared SQL it lost by 10.9 µs at the median with one prior step and 0.2 µs with five. The latter difference is too small to interpret as a reliable ranking. Every miss still counts. On the full path with one prior step and cleared SQL, ordinary dispatch measured 460.1 µs versus 110.9 µs for replay.
+
+The profiler now measures the actual combined dispatch. With one prior step, the warm ordinary path compiled no statements during delivery. Preparation happens when parking and must be accounted for in end-to-end comparisons. With cleared SQL, preparation cost 259.8 µs at p50, including 74.1 µs for wait admission and 48.9 µs for the post-completion idle check. Instrumented time overlaps execution. The full path still makes 14 calls, versus six for the preview. The full check covers cancellation, buffered schedules, other fibers and pending work. Removing those checks without an equivalent durable invariant would change the contract.
+
+### Starting a new workflow
+
+Run `node benchmarks/transition-start.ts` for a [paired startup comparison](./transition-start.json). It toggles the store's atomic-start capability in the same worker, alternates order for 20 warmup and 100 measured pairs per workload, and verifies results, intent keys, receipt data and the initial version. SQLite used one open disk file with WAL and FULL synchronization. The local provider returns immediately.
+
+| Initial workload | Durable writes before → after | Median before → after | p95 before → after |
+| --- | ---: | ---: | ---: |
+| Park on an event | 2 → 1 | 0.635 → 0.332 ms | 0.844 → 0.503 ms |
+| Complete one provider step | 3 → 2 | 1.047 → 0.750 ms | 1.319 → 0.959 ms |
+
+The counts are outer committed operations. A single commit can write several rows. The built-in stores insert version one with its first checkpoint, optional deadline and first intent. Existing rows reject conditional creation. The provider still runs outside the transaction after its intent commits. PostgreSQL 17 and DynamoDB Local passed the same creation and collision checks. Only SQLite was timed for startup.
+
+The [DBOS comparison](./engines/README.md) measures a separate warm PostgreSQL approval-to-result workload. It also describes which delivery contracts differ and what the next cross-framework tests need to establish.
+
+## Previous revision
+
 Revision `1123416` **fails the 40-case gate**. A win requires lower p50 and p95 in the same case.
 
 | Driver | Final, reused | Final, cleared | Ordinary, reused | Ordinary, cleared | Overall |
