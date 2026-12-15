@@ -229,6 +229,21 @@ Run `node benchmarks/engines/load.ts --paced` twice and save `target/benchmarks/
 
 The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. [Separate observations](./vercel/README.md#approval-and-completion-milestones) cover queue acknowledgment, durable completion and the caller-visible result. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
 
+### Lost HTTP response with PostgreSQL World
+
+Two independent [first](./vercel-loss-1.json) and [repeat](./vercel-loss-2.json) runs on zeppelin used the portable worker at `9743e14`, self-hosted Workflow 5.10.1 and PostgreSQL World 5.6.3. Both engines used one local PostgreSQL 17.12 cluster per round, with fsync and synchronous commit enabled. A separate provider connection committed the increment and a random receipt before the first HTTP socket closed without a response. The retry used the same key and returned the saved receipt. The receiver counted duplicate requests without applying another increment.
+
+The time starts at approval of an already waiting execution and ends at the returned result. Each round used 10 warmup pairs and 100 measured pairs, alternating order. Both engines allowed one retry after 1,000 ms. Premier used a live notified scheduler with a 1,000 ms recovery sweep. Workflow used its generated in-process handler, its retry mechanism and a two-slot queue. The SDK warned about a fallback HTTP port on Windows. Handler delivery stayed in process. Both provider requests used real loopback HTTP.
+
+| Engine | First p50 / p95, ms | Repeat p50 / p95, ms | First / repeat faster pairs |
+| --- | ---: | ---: | ---: |
+| Premier preview | 1024.34 / 1033.46 | 1023.18 / 1033.80 | 100 / 100 |
+| Self-hosted Workflow | 1143.81 / 1665.75 | 1189.34 / 2178.14 | 0 / 0 |
+
+All 400 measured executions made two requests and recovered the correct receipt for one applied effect. The receiver must durably deduplicate the key. The [checker](./vercel/check-retry.ts) passed with the existing one-millisecond tolerance on interval comparisons. The separate constant-offset diagnostic found two changes in round one and four in round two. Use the monotonic elapsed times for latency. The results cover this local retry policy, handler configuration and fault. Hosted Vercel, speculation, remote network latency and expired receiver keys remain unmeasured.
+
+Run `node benchmarks/engines/vercel/retry.ts --lost-response` twice, saving `target/benchmarks/vercel-retry-lost-response.json` after each. Check the retained reports with `node benchmarks/engines/vercel/check-retry.ts benchmarks/engines/vercel-loss-1.json benchmarks/engines/vercel-loss-2.json`.
+
 ### Native retries with PostgreSQL World
 
 **The timing audit failed for two Premier requests.** The table includes every sample from both completed runs. Treat these as observations. The strict checker still exits nonzero.

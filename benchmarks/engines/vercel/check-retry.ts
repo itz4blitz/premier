@@ -9,7 +9,11 @@ type Stamp = { beforeMs: number; wallMs: number; afterMs: number; widthMs: numbe
 type Clocks = { startMs: number; first: Stamp; rejected: Stamp; second: Stamp; completed: Stamp };
 type Sample = {
   id: string; runId: string; key: string; retryKey: string; receiptKey: string;
-  attempts: number[]; statuses: number[]; effects: number; result: number;
+  attempts: number[]; statuses: (number | null)[]; effects: number; result: number | { value: number; receipt: string };
+  loss?: {
+    committedMs: number; droppedMs: number; replayedMs: number; code: string; firstReceipt: string; retryReceipt: string;
+    provider: { key: string; amount: number; value: number; receipt: string; requests: number };
+  };
   elapsedMs: number; requestGapMs: number; rejectedMs: number; retryAtMs: number; secondMs: number; completedMs: number;
   clocks?: Clocks;
 };
@@ -17,6 +21,7 @@ type Pair = { first: Engine } & Record<Engine, Sample>;
 
 const trials = 100, backoffMs = 1000;
 const ids = new Set<string>(), keys = new Set<string>(), series = new Set<string>();
+const receipts = new Set<string>();
 function unique(seen: Set<string>, value: string, label: string) {
   assert.ok(typeof value === "string" && value.trim() && !seen.has(value), "Missing or repeated " + label);
   seen.add(value);
@@ -84,21 +89,38 @@ function reportClockOffsets(pairs: Pair[]) {
 // check cannot hide the other engine, the second run or any outliers.
 const mismatches: { id: string; engine: Engine; gapDiffMs: number; completionDiffMs: number;
   gap?: ReturnType<typeof diagnose>; completion?: ReturnType<typeof diagnose> }[] = [];
-function verify(engine: Engine, sample: Sample, previous: Previous, bracketed: boolean) {
+function verify(engine: Engine, sample: Sample, previous: Previous, bracketed: boolean, lost: boolean) {
   const { id, runId, key, retryKey, receiptKey, attempts, statuses, effects, result,
     elapsedMs, requestGapMs, rejectedMs, retryAtMs, secondMs, completedMs } = sample;
   unique(ids, id, "execution ID");
   if (engine === "premier") assert.equal(runId, id);
   else unique(ids, runId, "Workflow run ID");
   unique(keys, key, "provider key");
-  assert.deepEqual([retryKey, receiptKey, attempts, statuses, effects, result], [key, key, [1, 2], [503, 200], 1, 42]);
+  assert.deepEqual([retryKey, receiptKey, attempts, statuses, effects], [key, key, [1, 2], [lost ? null : 503, 200], 1]);
   for (const t of [rejectedMs, retryAtMs, secondMs, completedMs]) assert.ok(Number.isSafeInteger(t) && t > 0);
   assert.ok(previous.wall <= rejectedMs && rejectedMs + backoffMs <= retryAtMs, "Overlapping trial or short backoff");
   assert.ok(retryAtMs <= secondMs && secondMs <= completedMs, "Early retry or completion");
   assert.ok(Number.isFinite(elapsedMs) && Number.isFinite(requestGapMs) && requestGapMs > 0 && requestGapMs <= elapsedMs);
   if (bracketed) verifyClocks(sample, previous);
   else assert.equal(sample.clocks, undefined, "Clock brackets require a format marker");
-  // The first request arrives before the rejection is consumed. Allow 1 ms
+  if (lost) {
+    const { loss, clocks } = sample;
+    assert.ok(loss && clocks);
+    assert.match(loss.firstReceipt, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    unique(receipts, loss.firstReceipt, "provider receipt");
+    assert.equal(loss.retryReceipt, loss.firstReceipt);
+    assert.deepEqual(loss.provider, { key, amount: 41, value: 42, receipt: loss.firstReceipt, requests: 2 });
+    assert.deepEqual(result, { value: 42, receipt: loss.firstReceipt });
+    assert.ok(loss.code === "UND_ERR_SOCKET" || loss.code === "ECONNRESET");
+    assert.ok([loss.committedMs, loss.droppedMs, loss.replayedMs].every(Number.isFinite));
+    assert.ok(clocks.first.afterMs <= loss.committedMs && loss.committedMs <= loss.droppedMs &&
+      loss.droppedMs <= clocks.rejected.beforeMs && clocks.second.afterMs <= loss.replayedMs &&
+      loss.replayedMs <= clocks.completed.beforeMs, "Provider commit, socket drop or replay out of order");
+  } else {
+    assert.equal(sample.loss, undefined);
+    assert.equal(result, 42);
+  }
+  // The first request arrives before the failure is observed. Allow 1 ms
   // for clock granularity only when comparing wall and monotonic durations.
   const gapDiffMs = secondMs - rejectedMs - requestGapMs;
   const completionDiffMs = completedMs - rejectedMs - elapsedMs;
@@ -130,13 +152,15 @@ function read(file: string) {
   const measured: Pair[] = pairs;
   const bracketed = env.clockFormat !== undefined;
   if (bracketed) assert.equal(env.clockFormat, "bracketed-v1", "Unknown clock format");
+  const lost = env.lostResponse === true;
+  if (lost) assert.ok(bracketed);
   let previous = { wall: 0, monotonic: 0 };
   for (const [i, pair] of measured.entries()) {
     const first = i % 2 ? "premier" : "workflow";
     assert.equal(pair.first, first);
-    previous = verify(first, pair[first], previous, bracketed);
+    previous = verify(first, pair[first], previous, bracketed, lost);
     const second = first === "premier" ? "workflow" : "premier";
-    previous = verify(second, pair[second], previous, bracketed);
+    previous = verify(second, pair[second], previous, bracketed, lost);
   }
   if (bracketed) reportClockOffsets(measured);
   for (const name of engines) unique(series, JSON.stringify(measured.map(p => p[name].elapsedMs).sort()), "latency series");
@@ -153,6 +177,7 @@ assert.equal(files.length, 2, "Supply the first and repeat reports");
 const [first, repeat] = files.map(read);
 assert.notEqual(first.date, repeat.date);
 assert.deepEqual(first.env, repeat.env, "Workload or environment changed");
+if (first.env.lostResponse) console.log("Lost response after provider commit, two requests per effect.");
 console.log("Times are p50/p95 in ms. Faster counts paired completions.");
 console.table([first, repeat].flatMap(({ pairs }, i) => engines.map(engine => {
   const other = engine === "premier" ? "workflow" : "premier";

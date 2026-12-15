@@ -5,6 +5,7 @@ import { createWorld } from "@workflow/world-postgres";
 import { getHookByToken, getRun, resumeHook, start, type Run } from "workflow/api";
 import { setWorld } from "workflow/runtime";
 import { build } from "./build.ts";
+import type { RetryResult } from "./retry-workflow.ts";
 
 async function bounded<T>(work: Promise<T>, ms: number, stage: string) {
   const timeout = Promise.withResolvers<never>();
@@ -14,11 +15,11 @@ async function bounded<T>(work: Promise<T>, ms: number, stage: string) {
 }
 
 export async function openWorkflowRetry(pool: pg.Pool,
-  provider: (key: string, attempt: number, amount: number) => Promise<number>, backoffMs: number) {
+  provider: (key: string, attempt: number, amount: number) => Promise<RetryResult>, backoffMs: number) {
   assert.ok(Number.isSafeInteger(backoffMs) && backoffMs >= 0);
   const { flow, workflowId } = await build("approveRetry");
   const world = createWorld({ pool, queueConcurrency: 2, applicationManagedShutdown: true });
-  const runs = new Map<string, { run: Run<number>; expected?: number }>();
+  const runs = new Map<string, { run: Run<RetryResult>; expected?: number }>();
   const registrations = new Map<string, PromiseWithResolvers<void>>();
   Object.assign(globalThis, { retryProvider: provider });
   const create = world.events.create;
@@ -65,14 +66,14 @@ export async function openWorkflowRetry(pool: pg.Pool,
     registrations.set(id, ready);
     try {
       const [run] = await bounded(Promise.all([
-        start<[string, number], number>({ workflowId }, [id, backoffMs]), ready.promise,
+        start<[string, number], RetryResult>({ workflowId }, [id, backoffMs]), ready.promise,
       ]), 20_000, "registration");
       assert.equal((await getHookByToken(id)).runId, run.runId);
       runs.set(id, { run });
     } finally { registrations.delete(id); }
   }
 
-  async function deliver(id: string, input: { amount: number; note: string }): Promise<number> {
+  async function deliver(id: string, input: { amount: number; note: string }): Promise<RetryResult> {
     const entry = runs.get(id);
     assert.ok(entry && entry.expected === undefined);
     entry.expected = input.amount + 1;
@@ -80,13 +81,13 @@ export async function openWorkflowRetry(pool: pg.Pool,
     return await bounded(entry.run.returnValue, 20_000 + backoffMs, "completion");
   }
 
-  async function verify(id: string, key: string) {
+  async function verify(id: string, key: string, receipt?: string) {
     const entry = runs.get(id);
     assert.ok(entry && entry.expected !== undefined);
     const { runId } = entry.run;
-    const persisted = getRun<number>(runId);
+    const persisted = getRun<RetryResult>(runId);
     assert.equal(await persisted.status, "completed");
-    assert.equal(await persisted.returnValue, entry.expected);
+    assert.deepEqual(await persisted.returnValue, receipt === undefined ? entry.expected : { value: entry.expected, receipt });
     const events = await world.events.list({ runId });
     assert.ok(!events.hasMore);
     const hooks = events.data.filter(e => e.eventType === "hook_created");

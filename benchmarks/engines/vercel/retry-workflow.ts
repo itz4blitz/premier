@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import { createHook, FatalError, getStepMetadata, RetryableError } from "workflow";
 
-async function increment(amount: number, backoffMs: number): Promise<number> {
+export type RetryResult = number | { value: number; receipt: string };
+
+async function increment(amount: number, backoffMs: number): Promise<RetryResult> {
   "use step";
   const { stepId, attempt, maxAttempts } = getStepMetadata();
   if (maxAttempts !== 2) throw new FatalError("Expected exactly one retry");
   const host = globalThis as typeof globalThis & {
-    retryProvider(key: string, attempt: number, amount: number): Promise<number>;
+    retryProvider(key: string, attempt: number, amount: number): Promise<RetryResult>;
   };
   try {
     return await host.retryProvider(stepId, attempt, amount);
@@ -19,7 +21,7 @@ async function increment(amount: number, backoffMs: number): Promise<number> {
 }
 increment.maxRetries = 1;
 
-export async function approveRetry(token: string, backoffMs: number): Promise<number> {
+export async function approveRetry(token: string, backoffMs: number): Promise<RetryResult> {
   "use workflow";
   using hook = createHook<{ amount: number; note: string }>({ token });
   const event = await hook;
