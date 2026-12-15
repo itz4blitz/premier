@@ -2,8 +2,9 @@
 // Opt-in, compact execution protocol. All durable boundaries use TransitionStore.
 // The SQL cell runtime remains responsible for the full workflow language.
 import { randomUUID } from "node:crypto";
-import { decode } from "@premierdev/cde";
-import { compareCaptures, pack, type Capture } from "./transition-record.ts";
+import { types } from "node:util";
+import { decode, encode, type EncodeOptions } from "@premierdev/cde";
+import { compareCaptures, pack } from "./transition-record.ts";
 import { DurableOp } from "@premierdev/core/internal/durable-op";
 import type { DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
@@ -51,6 +52,7 @@ export interface TransitionExecutionOptions {
 }
 
 const unpack = (value: Uint8Array) => decode(value, "STORAGE_LOCAL");
+type Capture = NonNullable<EncodeOptions["capture"]>;
 type Provider = (ctx: DurableStepContext) => unknown;
 type Retry = { maxAttempts: number; backoffMs: number };
 type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFrame; before: Uint8Array | undefined; directReturn: boolean }
@@ -81,14 +83,14 @@ function stepOptions(opts: { run: Provider; retry?: Partial<Retry> }) {
 
 // Constructing the operation must never start a provider. Reject dropped
 // operations and options instead of silently changing the requested contract.
-function advance(wf: CompiledWorkflow, frame: CompiledFrame, step: CompiledWorkflow["step"], reuse: boolean): Dispatch {
+function advance(wf: CompiledWorkflow, frame: CompiledFrame, capture: boolean): Dispatch {
   let op: DurableOp | undefined;
   let retry: Retry | undefined;
   const create = (kind: string, value: unknown) => {
     if (op) unsupported();
     return op = new DurableOp(kind, value);
   };
-  const result = Reflect.apply(step, wf, [frame, {
+  const ctx = {
     step(label: string, run: Provider | { run: Provider; retry?: Partial<Retry> }, ...extra: unknown[]) {
       if (!label || extra.length) unsupported();
       if (typeof run === "function") return create("step", run);
@@ -103,7 +105,13 @@ function advance(wf: CompiledWorkflow, frame: CompiledFrame, step: CompiledWorkf
       if (extra.length) unsupported();
       return create("sleep", Math.ceil(parseDurationMs(delay)));
     },
-  }, undefined, false]);
+  };
+  // Bind the certificate to the exact function called, including for hosts
+  // wrapping a workflow or exposing its switch via an accessor.
+  const step = capture && wf.step;
+  const reuse = step && wf.ordinaryTailV1?.(step, frame.$pc);
+  const result = step ? Reflect.apply(step, wf, [frame, ctx, undefined, false])
+    : wf.step(frame, ctx, undefined, false);
   if (result.kind === "RETURN" && !op) return { kind: "return", result: result.value };
   if (result.kind !== "SUSPEND" || !op || op !== result.op) unsupported();
   if (op.kind === "wait") return { kind: "wait", event: op.payload as string };
@@ -209,7 +217,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
     let state: Uint8Array;
     try {
       if (alarmAtMs !== null) integer(alarmAtMs, 0, "Invalid deadline");
-      state = pack(h, undefined, capture);
+      state = capture ? encode(h, "STORAGE_LOCAL", { isProxy: types.isProxy, capture }) : pack(h);
       // Shared-reference tags can depend on the enclosing graph. Fall back
       // before commit, so the provider never runs without an isolated copy.
       if (capture) capture.bytes ??= pack(capture.target);
@@ -263,12 +271,11 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         // closure. Copy those two containers, preserving all value aliases.
         // Other blocks can execute arbitrary reducers and need a deep copy.
         const dispatch = wf.dispatchSteps?.[frame.$pc];
-        const step = wf.step;
-        // Only this exact generated switch proves the pre-provider block
-        // leaves the live slots intact. Preserve the pre-step PC either way.
-        const reuse = !!(dispatch && writes.eventId !== undefined && wf.ordinaryTailV1?.(step, frame.$pc));
-        saved = dispatch ? { ...frame, s: reuse ? frame.s : { ...frame.s } } : pack(frame);
-        op = advance(wf, frame, step, reuse);
+        saved = dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
+        // Keep small records on the single-pass writer. Only a generated
+        // no-edit tail can use the parked slots for the mutation guard.
+        op = advance(wf, frame, !!(dispatch && writes.eventPayload &&
+          (writes.eventPayload.length > 512 || row.state!.length > 512)));
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
         // A failed timer continuation must consume that wake or every poll
@@ -298,9 +305,10 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       // First commit includes the event. Each following commit pairs the
       // preceding receipt with the next intent. No provider runs under a lock.
       const parked = saved instanceof Uint8Array ? unpack(saved) as CompiledFrame : saved;
+      if (!op.before) parked.s = op.frame.s;
       const running: Head = { ...base, count, phase: "running", frame: parked, key, attempt };
       if (retry && h.failures) running.failures = h.failures;
-      const capture: Capture | undefined = op.before ? undefined : { target: op.frame.s };
+      const capture: Capture | undefined = op.before ? undefined : { target: parked.s };
       const stopped = await save(running, now() + recoveryMs, writes, true, capture);
       if (stopped) return stopped;
       const before = op.before ?? capture!.bytes!;

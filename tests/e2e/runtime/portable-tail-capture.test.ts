@@ -56,7 +56,7 @@ test("portable capture checks use the slot value set by a wrapped switch before 
   };
   async function run(id: string, workflow: typeof Job) {
     const worker = createTransitionWorker({ store, workflows: [workflow] });
-    await worker.start(id, Job.name, { base: 40 });
+    await worker.start(id, Job.name, { base: 40, bytes: new Uint8Array(4096) });
     const end = await worker.deliverEvent(id, "evt", "go", { n: 1 });
     assert.equal(end.phase, "completed");
     assert.deepEqual(decode((await store.event(id, "evt"))!, "STORAGE_LOCAL"), { n: 1 });
@@ -72,8 +72,8 @@ test("portable capture checks use the slot value set by a wrapped switch before 
   assert.deepEqual(calls, [1, 1, 2, 2]);
 });
 
-for (const legacy of [false, true]) for (const shared of [false, true]) {
-  const shape = shared ? "shared binary" : "small nested";
+for (const legacy of [false, true]) for (const shape of ["small nested", "binary", "shared binary"]) {
+  const shared = shape === "shared binary";
   test(`portable recovery with the ${legacy ? "older" : "original"} switch preserves the intent and ${shape} event`, async t => {
     type Part = { value: number | Uint8Array };
     const calls: { key: string; attempt: number; shared: boolean }[] = [];
@@ -95,7 +95,7 @@ for (const legacy of [false, true]) for (const shared of [false, true]) {
       } },
     });
     await first.start("job", Job.name, { base: 40 });
-    const part: Part = { value: shared ? new Uint8Array(4097) : 2 };
+    const part: Part = { value: shape === "small nested" ? 2 : new Uint8Array(4097) };
     if (part.value instanceof Uint8Array) part.value[4096] = 2;
     const event = { a: part, b: shared ? part : { value: 3 } };
     await assert.rejects(first.deliverEvent("job", "evt", "go", event), isCrash);
