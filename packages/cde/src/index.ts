@@ -180,7 +180,13 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
 }
 
 /** `maxBytes` overrides the byte cap of STORAGE_LOCAL only; the wire profiles ignore it. */
-export interface EncodeOptions { isProxy?: (v: unknown) => boolean; maxBytes?: number }
+export interface EncodeOptions {
+  isProxy?: (v: unknown) => boolean;
+  maxBytes?: number;
+  /** On successful STORAGE_LOCAL encoding, optionally return detached bytes
+   * for an embedded record. Unsupported or shared graphs yield undefined. */
+  capture?: { target: object; bytes?: Uint8Array };
+}
 export interface EncodeFramedOptions extends EncodeOptions {
   /** Set `false` to skip inline deflate-raw compression. Default: true for profiles allowing deflate. */
   compress?: boolean;
@@ -313,6 +319,10 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     else { buf[pos++] = p | 27; u32(Math.floor(n / 4294967296)); u32(n); }
   }
 
+  // STORAGE_LOCAL preserves entry order. Without reference tags an embedded
+  // record encodes identically on its own, apart from the four-byte header.
+  const capture = opts.capture, target = capture?.target;
+  let from = 0, to = 0;
   // Pass 2: emission.
   function w(v: unknown, d: number): void {
     tick(d);
@@ -368,12 +378,14 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     const set = sn.k === "set";
     if (sn.k !== "obj") { head(6, set ? 40960 : 40961); tick(++d); }
     const es = (set ? sn.es.map((x) => [x]) : sn.es) as unknown[][];
+    const at = pos;
     head(set ? 4 : 5, es.length);
     if (!lim.sorted) {
       for (let i = 0; i < es.length; i++) {
         w(es[i][0], d + 1);
         if (!set) w(es[i][1], d + 1);
       }
+      if (v === target && sn.k === "obj") { from = at; to = pos; }
       return;
     }
     const start = pos, offs: number[][] = [];
@@ -401,6 +413,11 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
   buf.set(MAGIC);
   buf[3] = (tags?.get(value as object)?.[0] === 40966 ? FLAG_SPILLOVER : 0) | (ids?.size ? FLAG_CYCLES : 0);
+  if (capture) {
+    const bytes = to && !buf[3] ? buf.slice(from - 4, to) : undefined;
+    if (bytes) bytes.set(buf.subarray(0, 4));
+    capture.bytes = bytes;
+  }
   return buf.slice(0, pos);
 }
 

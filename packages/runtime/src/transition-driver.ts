@@ -3,7 +3,7 @@
 // The SQL cell runtime remains responsible for the full workflow language.
 import { randomUUID } from "node:crypto";
 import { decode } from "@premierdev/cde";
-import { compareCaptures, pack } from "./transition-record.ts";
+import { compareCaptures, pack, type Capture } from "./transition-record.ts";
 import { DurableOp } from "@premierdev/core/internal/durable-op";
 import type { DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
@@ -53,7 +53,7 @@ export interface TransitionExecutionOptions {
 const unpack = (value: Uint8Array) => decode(value, "STORAGE_LOCAL");
 type Provider = (ctx: DurableStepContext) => unknown;
 type Retry = { maxAttempts: number; backoffMs: number };
-type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFrame; before: Uint8Array; directReturn: boolean }
+type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFrame; before: Uint8Array | undefined; directReturn: boolean }
   | { kind: "wait"; event: string } | { kind: "sleep"; ms: number } | { kind: "return"; result: unknown };
 
 function unsupported(): never {
@@ -81,14 +81,14 @@ function stepOptions(opts: { run: Provider; retry?: Partial<Retry> }) {
 
 // Constructing the operation must never start a provider. Reject dropped
 // operations and options instead of silently changing the requested contract.
-function advance(wf: CompiledWorkflow, frame: CompiledFrame): Dispatch {
+function advance(wf: CompiledWorkflow, frame: CompiledFrame, step: CompiledWorkflow["step"], reuse: boolean): Dispatch {
   let op: DurableOp | undefined;
   let retry: Retry | undefined;
   const create = (kind: string, value: unknown) => {
     if (op) unsupported();
     return op = new DurableOp(kind, value);
   };
-  const result = wf.step(frame, {
+  const result = Reflect.apply(step, wf, [frame, {
     step(label: string, run: Provider | { run: Provider; retry?: Partial<Retry> }, ...extra: unknown[]) {
       if (!label || extra.length) unsupported();
       if (typeof run === "function") return create("step", run);
@@ -103,12 +103,12 @@ function advance(wf: CompiledWorkflow, frame: CompiledFrame): Dispatch {
       if (extra.length) unsupported();
       return create("sleep", Math.ceil(parseDurationMs(delay)));
     },
-  }, undefined, false);
+  }, undefined, false]);
   if (result.kind === "RETURN" && !op) return { kind: "return", result: result.value };
   if (result.kind !== "SUSPEND" || !op || op !== result.op) unsupported();
   if (op.kind === "wait") return { kind: "wait", event: op.payload as string };
   if (op.kind === "sleep") return { kind: "sleep", ms: op.payload as number };
-  return { kind: "step", run: op.payload as Provider, retry, frame, before: pack(frame.s),
+  return { kind: "step", run: op.payload as Provider, retry, frame, before: reuse ? undefined : pack(frame.s),
     directReturn: result.returnClears !== undefined && !!frame.$resSlot };
 }
 
@@ -204,12 +204,15 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
   // End-of-turn commits can return their snapshot directly. A continuing
   // turn only needs one if checkpointing failed and the turn must stop.
   function save(h: Head, alarmAtMs: number | null, writes: Writes): Promise<TransitionSnapshot>;
-  function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing: true): Promise<TransitionSnapshot | undefined>;
-  async function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing = false) {
+  function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing: true, capture?: Capture): Promise<TransitionSnapshot | undefined>;
+  async function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing = false, capture?: Capture) {
     let state: Uint8Array;
     try {
       if (alarmAtMs !== null) integer(alarmAtMs, 0, "Invalid deadline");
-      state = pack(h);
+      state = pack(h, undefined, capture);
+      // Shared-reference tags can depend on the enclosing graph. Fall back
+      // before commit, so the provider never runs without an isolated copy.
+      if (capture) capture.bytes ??= pack(capture.target);
     } catch (error) {
       // Reject deterministic checkpoint errors before sending a transaction.
       // Preserve the preceding effect, without starting or charging another.
@@ -259,8 +262,13 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         // Static dispatch blocks only clear dead slots and construct the
         // closure. Copy those two containers, preserving all value aliases.
         // Other blocks can execute arbitrary reducers and need a deep copy.
-        saved = wf.dispatchSteps?.[frame.$pc] ? { ...frame, s: { ...frame.s } } : pack(frame);
-        op = advance(wf, frame);
+        const dispatch = wf.dispatchSteps?.[frame.$pc];
+        const step = wf.step;
+        // Only this exact generated switch proves the pre-provider block
+        // leaves the live slots intact. Preserve the pre-step PC either way.
+        const reuse = !!(dispatch && writes.eventId !== undefined && wf.ordinaryTailV1?.(step, frame.$pc));
+        saved = dispatch ? { ...frame, s: reuse ? frame.s : { ...frame.s } } : pack(frame);
+        op = advance(wf, frame, step, reuse);
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
         // A failed timer continuation must consume that wake or every poll
@@ -292,14 +300,16 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       const parked = saved instanceof Uint8Array ? unpack(saved) as CompiledFrame : saved;
       const running: Head = { ...base, count, phase: "running", frame: parked, key, attempt };
       if (retry && h.failures) running.failures = h.failures;
-      const stopped = await save(running, now() + recoveryMs, writes, true);
+      const capture: Capture | undefined = op.before ? undefined : { target: op.frame.s };
+      const stopped = await save(running, now() + recoveryMs, writes, true, capture);
       if (stopped) return stopped;
+      const before = op.before ?? capture!.bytes!;
       let result: Uint8Array;
       let rejected = true;
       try {
         const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
         rejected = false;
-        if (compareCaptures(op.before, pack(op.frame.s))) throw new Error("Step mutated its captures");
+        if (compareCaptures(before, pack(op.frame.s))) throw new Error("Step mutated its captures");
         result = pack(value);
       } catch {
         // A backoff keeps the original intent and pre-provider frame. Never
@@ -308,7 +318,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         if (rejected && op.retry && failures < op.retry.maxAttempts) {
           const deadline = now() + op.retry.backoffMs;
           let unchanged = false;
-          try { unchanged = !compareCaptures(op.before, pack(op.frame.s)); } catch { /* invalid captures */ }
+          try { unchanged = !compareCaptures(before, pack(op.frame.s)); } catch { /* invalid captures */ }
           if (unchanged && Number.isSafeInteger(deadline) && deadline >= 0) {
             const pending = head()!;
             pending.failures = failures;
