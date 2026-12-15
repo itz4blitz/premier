@@ -2,6 +2,67 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Repeatable wins after the capture change
+
+On `e0e05f7`, a win still requires Premier to beat the [unchanged replay script](./run.ts) at both p50 and p95 for the same case in two separate processes. Each in-memory case had five warmups and 35 measured trials. The file test had two warmups and 15 trials, so its p95 is the maximum.
+
+| Driver | First | Repeat | Same cases won twice |
+| --- | ---: | ---: | ---: |
+| Full, in memory | [23/40](./resume-capture-1.json) | [23/40](./resume-capture-2.json) | **23/40** |
+| Preview worker, in memory | [36/40](./transition-capture-1.json) | [38/40](./transition-capture-2.json) | **35/40** |
+| Preview worker, WAL FULL file reopen | [2/6](./reopen-capture-1.json) | [1/6](./reopen-capture-2.json) | **1/6** |
+
+The previous [queue experiment](#queue-and-checkpoint-cost) recorded 22, 37 and 2 repeated wins respectively. The strict gates still fail. The separate processes and reverted encoder experiment limit attribution. Use the paired revision experiment below to evaluate the code change.
+
+- **Full runtime.** Pure final steps won from five prior steps with reused SQL and from 100 with cleared SQL. Ordinary steps won from 100 and 250 respectively. With one prior step and cleared statements, ordinary p50 was 425.4 and 428.9 µs against 112.4 and 113.4 µs. With 10,000 steps in the same lane it was 0.496 and 0.483 ms against 14.804 and 15.503 ms.
+- **Preview worker.** The median won in 39 of 40 cases twice. With one prior step and cleared statements, ordinary p50 was 114.2 and 157.8 µs against 110.5 and 138.8 µs. Four more cases missed on p95 in one run. Those were pure cleared at ten steps, ordinary cleared at five and ten, and ordinary reused at one.
+- **File reopen.** Only pure delivery at 500 steps won twice. Ordinary delivery at 500 won both medians but missed the second p95 at 17.168 ms against 6.986 ms. One-step ordinary p95 reached 76.678 ms against 39.520 ms on the repeat. The timer includes opening the connection and reading the response. Ordinary Premier commits an intent before the callback and completion afterward. The file replay script persists the event and result together afterward.
+
+The [interactive matrix](../apps/docs/src/components/ResumeMatrix.astro) reads these six reports. Recompute each strict gate with the following commands. They exit nonzero if even one case ties or loses.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-capture-1.json benchmarks/resume-capture-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-capture-1.json benchmarks/transition-capture-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-capture-1.json benchmarks/reopen-capture-2.json
+```
+
+## Cost of checking step captures
+
+The [paired runner](./wake-comparison.ts) alternates `dde1ec9` and `e0e05f7` using the same compiler output and one prior step. It measures ordinary dispatch with the pure final evaluator disabled. The input carries an optional byte array that stays live through the last step. Before timing, the runner checks that the parked record contains at least the additional byte count. Before accepting a result it checks the output and two completed steps. The full in-memory run includes simulated eviction. The preview run creates a new worker against an open store. Reopen includes opening a fresh file connection before delivery.
+
+The new code takes a reference to [Node's native byte comparator](https://nodejs.org/docs/latest-v24.x/api/buffer.html#static-method-buffercomparebuf1-buf2) when loading the module. It tests for equality on the same separately encoded frames as before. Canonical key ordering and stored bytes are unchanged. The full runtime also shortens whitespace in one step claim statement, so full-runtime deltas cover both changes. The [mutation regression](../tests/e2e/runtime/step-capture-bytes.test.ts) changes only the last byte of a 16 KiB capture and confirms both drivers reject it.
+
+Each in-memory row has 256 pairs after 32 warmup pairs. Each file row has 64 pairs after eight warmups. All times are **microseconds**. Paired savings are the median of the old time minus the new time for each pair. Negative values favor the old code. They can differ from the change in individual medians.
+
+| Driver | SQL | Additional bytes | [First p50 / p95, old → new](./capture-pair-1.json) | [Repeat p50 / p95, old → new](./capture-pair-2.json) | Paired savings |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Full | reused | 0 | 247.1 / 389.6 → 245.3 / 396.1 | 246.8 / 430.2 → 247.7 / 420.8 | 0.1 / 0.3 |
+| Full | reused | 1 KiB | 539.0 / 789.4 → 527.9 / 795.8 | 533.3 / 740.1 → 515.9 / 734.5 | 12.3 / 16.5 |
+| Full | reused | 64 KiB | 2350.8 / 3349.4 → 1507.4 / 2928.1 | 2033.7 / 3083.7 → 1313.3 / 2498.4 | 818.5 / 715.8 |
+| Worker | reused | 0 | 109.6 / 183.0 → 114.3 / 176.6 | 98.9 / 157.2 → 100.9 / 161.7 | -2.9 / -2.6 |
+| Worker | reused | 1 KiB | 148.2 / 224.9 → 152.7 / 237.8 | 115.9 / 189.0 → 118.0 / 191.1 | -2.3 / -1.6 |
+| Worker | reused | 64 KiB | 546.5 / 1184.3 → 477.6 / 1047.6 | 459.7 / 1043.4 → 388.4 / 916.2 | 92.0 / 58.6 |
+| Full | cleared | 0 | 455.5 / 569.0 → 453.9 / 544.4 | 478.5 / 743.2 → 481.7 / 745.2 | 0.6 / 4.5 |
+| Full | cleared | 1 KiB | 920.2 / 1333.2 → 905.4 / 1330.0 | 1413.7 / 1595.6 → 1385.9 / 1603.8 | 12.2 / 18.6 |
+| Full | cleared | 64 KiB | 2066.7 / 3689.3 → 1324.3 / 2365.8 | 2699.3 / 3861.6 → 1656.2 / 2808.0 | 735.6 / 922.8 |
+| Worker | cleared | 0 | 119.1 / 189.6 → 123.9 / 197.0 | 123.4 / 181.7 → 124.0 / 185.1 | -4.5 / -0.7 |
+| Worker | cleared | 1 KiB | 164.4 / 284.2 → 166.1 / 288.7 | 157.7 / 254.0 → 158.6 / 248.1 | -1.5 / 1.3 |
+| Worker | cleared | 64 KiB | 458.4 / 1006.4 → 364.7 / 887.0 | 439.4 / 975.3 → 414.5 / 935.9 | 65.7 / 62.8 |
+| Full | reopen | 0 | 2948.0 / 3698.0 → 3015.3 / 3966.3 | 2945.1 / 3848.3 → 2944.7 / 3956.6 | -91.3 / -18.6 |
+| Full | reopen | 1 KiB | 5484.2 / 7165.4 → 5453.7 / 7047.2 | 5765.9 / 9257.4 → 5408.1 / 9360.4 | -162.0 / 8.8 |
+| Full | reopen | 64 KiB | 8348.5 / 16884.4 → 8278.7 / 20584.3 | 8680.4 / 11247.7 → 8760.6 / 13643.7 | -56.3 / -144.7 |
+| Worker | reopen | 0 | 2834.2 / 11933.9 → 2772.8 / 10444.0 | 2287.2 / 5138.9 → 2386.9 / 5512.7 | 141.4 / -62.5 |
+| Worker | reopen | 1 KiB | 4933.2 / 21024.6 → 4504.8 / 14409.6 | 2250.4 / 5596.7 → 2207.0 / 9467.9 | 233.4 / -21.8 |
+| Worker | reopen | 64 KiB | 3411.1 / 7135.7 → 3199.0 / 8482.3 | 2831.4 / 8233.0 → 2862.2 / 8903.6 | 90.8 / -4.6 |
+
+With **64 KiB in memory**, both drivers improved at both percentiles in both rounds. The full runtime's median fell by 35–39%. With zero extra bytes the worker median rose in both cache modes in both rounds. With 1 KiB the worker medians also rose, while the full runtime's fell. On **file reopen**, neither driver had a repeatable advantage at both percentiles at any size. The 64 KiB p95 got worse in all four file comparisons. These tests use local Node SQLite. They give no timing evidence for workerd or other hosts.
+
+Run `node benchmarks/wake-comparison.ts --captures` twice on the revision being evaluated and save each JSON report separately. The [checker](./check-captures.ts) verifies both series, warmups, sample sizes, workload shape, dates and summary arithmetic.
+
+```sh
+node benchmarks/check-captures.ts benchmarks/capture-pair-1.json benchmarks/capture-pair-2.json
+```
+
 ## Queue and checkpoint cost
 
 Revision `6bf512c` tested a full-runtime queue change and a separate preview-worker encoder change. These are the two planned rounds against the [unchanged replay controls](./README.md#performance-acceptance-test). Each win requires both a lower p50 and a lower p95 for that case. A repeated win must pass in both rounds.

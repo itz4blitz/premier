@@ -1,18 +1,46 @@
 ---
 title: Benchmarks
-description: Hosted approval latency on SQLite Durable Objects, local cold-eviction resume measurements, frame pruning and build-time deploy checks.
+description: Explore repeated SQLite resume measurements, PostgreSQL approval latency, hosted results, checkpoint size and deployment checks.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 import ResumeChart from "../../../components/ResumeChart.astro";
+import ResumeMatrix from "../../../components/ResumeMatrix.astro";
 
-The main chart and tables come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.4/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
+## Which cases beat replay?
+
+A short workflow can finish sooner with replay. As the history grows, Premier can resume from its checkpoint while the replay script reads prior steps. The table shows how that tradeoff changes with the driver, the SQL statement cache and the cost of reopening a file.
+
+Each cell counts four comparisons. Premier earns one point for a lower median (p50) and one for a lower p95 in each of two runs. **4/4** is a repeated win. A tie earns no point. Select a cell to see the actual times.
+
+<ResumeMatrix />
+
+The full runtime simulates eviction. The [preview worker](/docs/where-it-runs/#one-worker-across-stores-preview) starts a new worker on the existing store. The file comparison reopens the preview worker's database with full synchronization. It includes the time through reading the response. Each uses the same workflow as its replay control. The pure path allows a compiler-proven calculation. The ordinary path disables that optimization and commits an intent before the callback. Neither makes a network call. The file replay script saves the event and receipt together after its callback.
+
+These development results use revision `e0e05f7`, Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+
+## How do applications compare?
+
+Replay isolates the cost of reading history. To compare products, run the same application through each engine's SDK, persistence and scheduling. The [engine comparisons](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md) include DBOS, self-hosted Vercel Workflow and local Cloudflare Workflows emulation.
+
+For example, on local PostgreSQL 17.12, a waiting workflow received an approval and performed one loopback HTTP increment. One percent of approvals encountered an HTTP 503 before any effect and retried once. Each engine produced one effect per approval in all 2,000 pairs.
+
+| Approval to completed result | First p50 / p95 | Repeat p50 / p95 |
+| --- | ---: | ---: |
+| Premier preview worker | 5.39 / 6.74 ms | 5.44 / 6.78 ms |
+| DBOS 5.7.0 | 19.60 / 21.72 ms | 19.80 / 23.06 ms |
+
+Each round contains 990 immediate successes and ten retries per engine. The overall p95 largely reflects successful first attempts. Premier received a direct alarm at the persisted deadline. DBOS used an in-process timer. See [retry measurements](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#one-percent-of-approvals-need-a-retry) for the slower subset. Managed service performance remains unmeasured here.
+
+## Historical release measurements
+
+The following line chart and frame measurements come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.4/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
 
 <Aside type="note" title="About the replay baseline">
 These measurements compare two local implementations on the same machine. The baseline reruns the same uncompiled workflow from the top and uses recorded results for completed steps. Neither side includes network latency or a remote orchestrator. The results describe this harness only. [Read the benchmark code](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts) or [download the sample data](https://github.com/itz4blitz/premier/blob/main/benchmarks/results.json).
 </Aside>
 
-## Read the results
+### Reading the line chart
 
 The chart is a historical result. The 0.1.8 runtime can also complete an eligible pure final step before a wait timeout. A provider request still follows the ordinary execution path. Short histories can favor replay, especially when SQL statements need preparing.
 

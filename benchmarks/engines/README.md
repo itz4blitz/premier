@@ -404,7 +404,7 @@ On zeppelin, two separate processes each measured 1,000 pairs after 12 warmups o
 
 | Population per round | Engine | [First p50 / p95, ms](./pg-rejected-mixed-1.json) | [Repeat p50 / p95, ms](./pg-rejected-mixed-2.json) |
 | --- | --- | ---: | ---: |
-| All 1,000 | Premier preview | 5.39 / 6.75 | 5.44 / 6.78 |
+| All 1,000 | Premier preview | 5.39 / 6.74 | 5.44 / 6.78 |
 | All 1,000 | DBOS 5.7.0 | 19.60 / 21.72 | 19.80 / 23.06 |
 | 990 immediate | Premier preview | 5.38 / 6.53 | 5.43 / 6.66 |
 | 990 immediate | DBOS 5.7.0 | 19.59 / 21.60 | 19.79 / 22.88 |
