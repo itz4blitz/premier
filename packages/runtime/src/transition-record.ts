@@ -48,8 +48,7 @@ function record(value: unknown, buf: Uint8Array): Uint8Array | undefined {
       const k = keys[i];
       if (k === "__proto__" || k === "constructor" || k === "prototype") return false;
       const pd = Object.getOwnPropertyDescriptor(v, k);
-      pos = writeCdeAscii(buf, pos, k);
-      if (pos < 0 || !pd || !Object.hasOwn(pd, "value") || !write(pd.value, depth + 1)) return false;
+      if (!pd || !Object.hasOwn(pd, "value") || !write(k, depth + 1) || !write(pd.value, depth + 1)) return false;
     }
     return true;
   }
