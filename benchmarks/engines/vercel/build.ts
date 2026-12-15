@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { StandaloneBuilder } from "@workflow/builders";
 
-export async function build(entry: "approve" | "approveHistory" = "approve") {
+export async function build(entry: "approve" | "approveHistory" | "approveRetry" = "approve") {
   const root = join(import.meta.dirname, "target");
   mkdirSync(root, { recursive: true });
   const workingDir = mkdtempSync(join(root, "approval-"));
-  copyFileSync(join(import.meta.dirname, "workflow.ts"), join(workingDir, "workflow.ts"));
+  const source = entry === "approveRetry" ? "retry-workflow.ts" : "workflow.ts";
+  copyFileSync(join(import.meta.dirname, source), join(workingDir, "workflow.ts"));
   const routes = join(workingDir, ".well-known/workflow/v1");
   const workflowsBundlePath = join(routes, "flow.mjs");
   const builder = new StandaloneBuilder({
