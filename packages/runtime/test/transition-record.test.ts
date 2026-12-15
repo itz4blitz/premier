@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import test from "node:test";
 import { types } from "node:util";
 import { CDE_TAG, CdeError, encode, PROFILES, Tagged } from "@premierdev/cde";
-import { pack } from "../src/transition-record.ts";
+import { compareCaptures, pack } from "../src/transition-record.ts";
 
 const reference = (value: unknown) => encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy });
 function outcome(write: () => Uint8Array) {
@@ -17,6 +18,29 @@ function parity(value: unknown, message?: string) {
   const expected = outcome(() => reference(value));
   assert.deepEqual(outcome(() => pack(value)), expected, message);
 }
+
+test("capture equality respects view offsets, lengths and late differences", () => {
+  const a = Uint8Array.of(8, 1, 2, 3, 9).subarray(1, 4);
+  const b = Uint8Array.of(7, 6, 1, 2, 3, 5).subarray(2, 5);
+  assert.equal(compareCaptures(a, b), 0);
+  assert.notEqual(compareCaptures(a, b.subarray(0, 2)), 0);
+  assert.notEqual(compareCaptures(a.subarray(0, 2), b), 0);
+  b[2] = 4;
+  assert.notEqual(compareCaptures(a, b), 0);
+});
+
+test("reassigning Buffer.compare cannot hide a change at the end of a 64 KiB capture", () => {
+  const a = new Uint8Array(64 * 1024), b = a.slice();
+  const original = Buffer.compare;
+  try {
+    Buffer.compare = () => 0;
+    assert.equal(compareCaptures(a, b), 0);
+    b[b.length - 1] = 1;
+    assert.notEqual(compareCaptures(a, b), 0);
+  } finally {
+    Buffer.compare = original;
+  }
+});
 
 test("explicit byte limits keep the storage encoder's validation and diagnostics", () => {
   for (const value of [1, { a: { b: 65536 } }, "a".repeat(500), { value: new Uint8Array(600) }]) {

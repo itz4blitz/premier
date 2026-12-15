@@ -7,7 +7,7 @@ import { changed } from "./sql-changes.ts";
 export { parseDurationMs };
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto, { createHash } from "node:crypto";
-import { pack } from "./transition-record.ts";
+import { compareCaptures, pack } from "./transition-record.ts";
 import { inflateRawSync } from "node:zlib";
 export { SqliteStatements } from "./sqlite-statements.ts";
 export { startCellAlarms } from "./alarm-driver.ts";
@@ -61,7 +61,7 @@ import {
   coerceErrorCause,
   getRegisteredError,
 } from "@premierdev/core";
-import { CdeError, compareCdeKeyBytes, decode as cdeDecode, deflateRawStream, PROFILES, tagOf } from "@premierdev/cde";
+import { CdeError, decode as cdeDecode, deflateRawStream, PROFILES, tagOf } from "@premierdev/cde";
 import {
   APP_SCHEMA_WATERMARK_KEY,
   SCHEMA_WATERMARK_KEY,
@@ -1229,7 +1229,7 @@ const TERMINAL_WAIT = `SELECT durable_name, replay_plan_hash, active_generation,
       UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL) END`;
 const RESUME_ROOT = `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = ?, wait_label = ?, wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
-const CLAIM_STEP = `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation) VALUES (?, ?, ?, ?, 'RUNNING', 0, 1, ?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
+const CLAIM_STEP = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,generation) VALUES (?,?,?,?,'RUNNING',0,1,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
 const CHARGE_WAKE = `UPDATE _premier_executions SET updated_at_ms=?, wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
 const TERMINAL_RECEIPT = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,result_cde,generation) VALUES (?,'root',?,?,'COMPLETED',1,1,?,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
 const COMPLETE_EXECUTION = `UPDATE _premier_executions SET status='COMPLETED', result_cde=?, updated_at_ms=?, wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
@@ -1619,7 +1619,7 @@ export class PremierCellRuntime {
     if (secrets.size && ((snap && holdsSecret(snap, secrets)) || (orig && holdsSecret(orig, secrets)))) {
       throw secretExposed(`ctx.step("${label}")`);
     }
-    if ((snap && compareCdeKeyBytes(beforeBytes, snap)) || (orig && compareCdeKeyBytes(beforeBytes, orig))) {
+    if ((snap && compareCaptures(beforeBytes, snap)) || (orig && compareCaptures(beforeBytes, orig))) {
       throw stepMutation(label);
     }
   }

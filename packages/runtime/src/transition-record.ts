@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+import { Buffer } from "node:buffer";
 import { types } from "node:util";
 import { CDE_TAG, MAGIC, encode, writeCdeAscii } from "@premierdev/cde";
+
+// Captures only require byte equality. Keep the original native comparator
+// across callbacks. Canonical key ordering still belongs to CDE.
+export const compareCaptures = Buffer.compare;
 
 const wire = Symbol.for("premier.wire");
 let scratch: Uint8Array | undefined = new Uint8Array(512);

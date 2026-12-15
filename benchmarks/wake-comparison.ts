@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/wake-comparison.ts [--validation | --queue] [--promises] [--smoke] > report.json
+// node benchmarks/wake-comparison.ts [--validation | --queue | --captures] [--promises] [--smoke] > report.json
 // Diagnostic before/after pairs at one prior step. Replay has its own gates.
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
@@ -16,8 +16,9 @@ import type { WorkflowHandle } from "../packages/testing/src/index.ts";
 
 const validation = process.argv.includes("--validation");
 const queue = process.argv.includes("--queue");
-assert.ok(!(validation && queue), "Choose one baseline");
-const base = queue ? "31271a7" : validation ? "a584438" : "ab5664f";
+const captures = process.argv.includes("--captures");
+assert.ok([validation, queue, captures].filter(Boolean).length <= 1, "Choose one baseline");
+const base = captures ? "dde1ec9" : queue ? "31271a7" : validation ? "a584438" : "ab5664f";
 const smoke = process.argv.includes("--smoke");
 // Count promise initializations in a separate process from latency runs.
 // Enabling async hooks changes scheduling overhead, so never report its times.
@@ -80,10 +81,10 @@ async function fixture() {
   return { chain, stepChainSha256 };
 }
 
-const clock = { now: () => 1000 }, id = "exec_1", input = { steps: 1 }, payload = { bonus: 42 };
+const clock = { now: () => 1000 }, id = "exec_1", payload = { bonus: 42 };
 const check = { steps: 1, total: 42 };
 let serial = 0;
-async function run(build: typeof current, driver: string, cache: string, workflow: CompiledWorkflow) {
+async function run(build: typeof current, driver: string, cache: string, workflow: CompiledWorkflow, input: { steps: number; note?: Uint8Array }) {
   const { createTestRuntime, PremierCellRuntime, openNodeSqliteStorage, createSqliteTransitionStore, createTransitionWorker } = build;
   const path = join(root, "cell-" + (++serial) + ".sqlite");
   const file = cache === "reopen";
@@ -108,6 +109,11 @@ async function run(build: typeof current, driver: string, cache: string, workflo
     } else {
       handle = await rt!.start(workflow, input, { executionId: id });
       assert.equal(handle.status()?.waitKind, "WaitEvent");
+    }
+    if (input.note) {
+      const sql = driver === "worker" ? "SELECT length(state) AS n FROM _premier_transition_state"
+        : "SELECT length(slots_cde) AS n FROM _premier_fibers";
+      assert.ok(Number(storage.get(sql)!.n) >= input.note.length, "missing live capture");
     }
     if (cache === "cleared") storage.exec("SELECT 1");
     if (file) storage.close();
@@ -152,25 +158,32 @@ try {
   const { chain, stepChainSha256 } = await fixture();
   const ordinary = { ...chain, terminalSteps: undefined };
   type Latency = { p50: number; p95: number };
-  const rows: { driver: string; cache: string; terminal: boolean; trials: number; warmups: number;
+  const rows: { driver: string; cache: string; terminal: boolean; captureBytes?: number; trials: number; warmups: number;
     before: Latency; after: Latency; medianSavings: number }[] = [];
   const report = { base, revision: git("rev-parse", "--short", "HEAD").trim(), date: new Date().toISOString(),
     node: process.version, sqlite: process.versions.sqlite, stepChainSha256, units: countPromises ? "PROMISE initializations" : "microseconds", smoke, rows };
   for (const cache of ["reused", "cleared", "reopen"]) {
     for (const driver of validation ? ["worker"] : ["full", "worker"]) {
-      for (const terminal of [true, false]) {
+      const cases = captures
+        ? [0, 1024, 65536].map(captureBytes => ({ terminal: false, captureBytes }))
+        : [true, false].map(terminal => ({ terminal, captureBytes: 0 }));
+      for (const { terminal, captureBytes } of cases) {
+        // Keep the historical workflow and result. The extra bytes travel
+        // inside req, which remains live across the wait and final callback.
+        const input = captureBytes ? { steps: 1, note: new Uint8Array(captureBytes).fill(42) } : { steps: 1 };
         const trials = smoke ? 2 : countPromises ? 8 : cache === "reopen" ? 64 : 256;
         const warmups = smoke ? 0 : trials / 8;
         const samples: number[][] = [[], []];
         for (let i = -warmups; i < trials; i++) {
           for (const index of i % 2 ? [1, 0] : [0, 1]) {
-            const t = await run(index ? current : prior, driver, cache, terminal ? chain : ordinary);
+            const t = await run(index ? current : prior, driver, cache, terminal ? chain : ordinary, input);
             if (i >= 0) samples[index].push(t);
           }
         }
         const [before, after] = samples.map(a => ({ p50: percentile(a, .5), p95: percentile(a, .95) }));
         const medianSavings = percentile(samples[0].map((v, i) => v - samples[1][i]), .5);
-        rows.push({ driver, cache, terminal, trials, warmups, before, after, medianSavings });
+        rows.push({ driver, cache, terminal, trials, warmups, before, after, medianSavings,
+          ...(captures && { captureBytes, samples }) });
       }
     }
   }

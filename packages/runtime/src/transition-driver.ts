@@ -2,8 +2,8 @@
 // Opt-in, compact execution protocol. All durable boundaries use TransitionStore.
 // The SQL cell runtime remains responsible for the full workflow language.
 import { randomUUID } from "node:crypto";
-import { compareCdeKeyBytes, decode } from "@premierdev/cde";
-import { pack } from "./transition-record.ts";
+import { decode } from "@premierdev/cde";
+import { compareCaptures, pack } from "./transition-record.ts";
 import { DurableOp, type DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
 import { key as checkId, integer } from "./transition-validation.ts";
@@ -280,7 +280,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       try {
         const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
         rejected = false;
-        if (compareCdeKeyBytes(op.before, pack(op.frame.s)) !== 0) throw new Error("Step mutated its captures");
+        if (compareCaptures(op.before, pack(op.frame.s))) throw new Error("Step mutated its captures");
         result = pack(value);
       } catch {
         // A backoff keeps the original intent and pre-provider frame. Never
@@ -289,7 +289,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         if (rejected && op.retry && failures < op.retry.maxAttempts) {
           const deadline = now() + op.retry.backoffMs;
           let unchanged = false;
-          try { unchanged = compareCdeKeyBytes(op.before, pack(op.frame.s)) === 0; } catch { /* invalid captures */ }
+          try { unchanged = !compareCaptures(op.before, pack(op.frame.s)); } catch { /* invalid captures */ }
           if (unchanged && Number.isSafeInteger(deadline) && deadline >= 0) {
             const pending = head()!;
             pending.failures = failures;
