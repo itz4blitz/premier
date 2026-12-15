@@ -71,10 +71,14 @@ function summary(cells: Cell[], rows: VersionInventory[][]) {
       versions.set(row.bundleHash, item);
     }
   }
-  for (const item of versions.values()) if (item.cells !== cells.length) item.status = "incomplete";
+  const coverage = rows.map(inventory => new Set(inventory.map(row => row.bundleHash)));
   return {
     cells: cells.map(({ file, cellId }, index) => ({ file, cellId, versions: rows[index] })),
-    versions: [...versions.values()].sort((a, b) => a.bundleHash.localeCompare(b.bundleHash)),
+    versions: [...versions.values()].sort((a, b) => a.bundleHash.localeCompare(b.bundleHash)).map(item => ({
+      ...item,
+      status: item.cells === cells.length ? item.status : "incomplete",
+      missingCells: cells.flatMap(({ file, cellId }, i) => coverage[i].has(item.bundleHash) ? [] : [{ file, cellId }]),
+    })),
   };
 }
 

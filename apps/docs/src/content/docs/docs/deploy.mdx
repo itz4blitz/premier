@@ -43,7 +43,7 @@ For an existing project that manages its own Cloudflare config, `premier compile
 ## 2. The Worker and the cell
 
 ```ts title="src/worker.ts"
-import { createPremierCellClass, createPremierWorkerHandler, type KeyRing } from "@premierdev/runtime";
+import { createPremierCellClass, createPremierWorkerHandler, PRODUCTION_CIRCUIT_BREAKERS, type KeyRing } from "@premierdev/runtime";
 import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
 
 // The key callers sign with. The Worker and the cell both check it.
@@ -53,12 +53,16 @@ const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
     : undefined;
 
 export const RefundCell = createPremierCellClass({
+  ...PRODUCTION_CIRCUIT_BREAKERS,
+  secretNames: ["STRIPE_KEY"],
   workflows: [RefundAgent],
   rpcKeyRing,
 });
 
 export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcKeyRing });
 ```
+
+The starter exposes only `STRIPE_KEY` to workflow code. Without `secretNames`, other eligible string bindings can also be read. The production preset limits a run to 1,000 steps, 25 consecutive steps at the same label and 30 days per generation. Those three limits default to `Infinity` without the preset. For a workflow that needs longer, override `maxExecutionDurationMs` after the spread.
 
 `createPremierCellClass(options)` returns the Durable Object class:
 
@@ -122,7 +126,7 @@ npx cf build
 npm run dev
 ```
 
-Stop the local server. For a **new app generated with 0.1.2**, sign in and create its first deployment.
+Stop the local server. For a **new starter app**, sign in and create its first deployment.
 
 ```bash title="first deployment"
 npx cf auth login
@@ -168,7 +172,9 @@ It exits 1 when the new build cannot resume the old one's executions, and lists 
 
 Run this comparison explicitly to explain differences. The starter's deployment check separately compares Worker and cell identities, compiled plan and bundle hashes, and content hashes for the Worker entry, cell entries and local dependencies reported by the compiler. It also tracks the root `cloudflare.config.ts` and the `wrangler.config.ts` that selects the static asset directory when present. If your existing lock omits either file in use, review a candidate before deploying the upgrade.
 
-The check catches a change to a provider implementation with the same frame layout. It cannot inspect external providers, deployed registrations, every transitive dependency or environment settings. Calling `cf deploy` directly bypasses the check.
+The Cloudflare check bundles the Worker in memory with esbuild against the pending generated modules. It hashes the result, local imports and re-exports, and the project manifest, dependency lock and TypeScript config when present. Use a reproducible install. When upgrading from an older lock, review a candidate to add the Worker digest.
+
+The digest covers the statically resolved Worker graph. Cloudflare can apply additional transforms. Review the final deployment artifact, external providers, runtime-selected imports, environment settings and registrations separately. Calling `cf deploy` directly bypasses the check.
 
 For a planned upgrade, run `npx premier build --deployment-lock candidate`. Review `.premier/generated/premier.deployment.lock.json` against the deployed copy. The review command writes a local build and leaves the root baseline intact. Check the contract, exercise an old execution on the new Worker and address any incompatible plans. Only then copy the reviewed candidate over the project-root lock, commit it and run `npm run deploy`. A lock file records a reviewed build. Keep the release artifact and deployment history to establish which build is live.
 

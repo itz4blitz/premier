@@ -5,6 +5,22 @@ import { createWorkerdStorageAdapter, PremierCellRuntime } from "../../../packag
 import { load } from "../runtime/helpers.ts";
 import { createWorkerdShapedState } from "./helpers.ts";
 
+test("a transient synchronous alarm failure gets one retry", async () => {
+  const state = createWorkerdShapedState();
+  let calls = 0;
+  const adapter = createWorkerdStorageAdapter({
+    ...state.storage,
+    setAlarm(at) {
+      if (++calls === 1) throw new Error("transient");
+      return state.storage.setAlarm(at);
+    },
+  });
+  adapter.setAlarm(1234);
+  await adapter.flushAlarms();
+  assert.equal(calls, 2);
+  assert.equal(state.alarmAtMs, 1234);
+});
+
 for (const mode of ["synchronous", "asynchronous"] as const) {
   test(`all flush waiters see ${mode} alarm failures until a newer write succeeds`, async (t) => {
     t.mock.method(console, "error", () => {});

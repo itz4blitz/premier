@@ -71,7 +71,7 @@ export function createWorkflowClient<Input = unknown, Result = unknown, Events e
     async function mutate(method: string, data: object, key: string, signal?: AbortSignal) {
       if (typeof key !== "string" || !key || key.length > 256) throw new TypeError("A stable idempotency key of 1 to 256 characters is required");
       const receipt = await client.call<WorkflowSnapshot<Result>>(
-        method, [{ executionId, ...data }], { signal, idempotencyKey: key },
+        method, [{ executionId, workflow, ...data }], { signal, idempotencyKey: key },
       );
       return checked(receipt);
     }
@@ -84,7 +84,7 @@ export function createWorkflowClient<Input = unknown, Result = unknown, Events e
       },
       async start(value, { signal, idempotencyKey = executionId + ":start" } = {}) {
         const data = input ? await validateStandardSchema(input, value) : value;
-        return mutate("premier.start", { workflow, input: data }, idempotencyKey, signal);
+        return mutate("premier.start", { input: data }, idempotencyKey, signal);
       },
       async send(eventName, payload, options) {
         if (!eventName || (events && !Object.hasOwn(events, eventName))) throw new TypeError(`Unknown workflow event "${eventName}"`);

@@ -258,6 +258,9 @@ importers:
       '@premierdev/runtime':
         specifier: workspace:*
         version: link:../runtime
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
     optionalDependencies:
       '@premierdev/compiler-darwin-arm64':
         specifier: workspace:*

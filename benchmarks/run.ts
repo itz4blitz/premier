@@ -21,6 +21,7 @@ import { createTestRuntime } from "../packages/testing/src/index.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const STEP_COUNTS = [10, 50, 100, 250, 500] as const;
+const RESUME_COUNTS = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 10000] as const;
 
 // ---------------------------------------------------------------------------
 // Statistics helpers
@@ -389,8 +390,9 @@ async function runBenchmark1(workDir: string, control?: ResumeControl): Promise<
   compileMs: number;
   rows: ResumeBenchmarkRow[];
 }> {
-  const WARMUP = 5;
-  const TRIALS = 35;
+  const sqlCheck = process.argv.includes("--check-resume-sql");
+  const WARMUP = sqlCheck ? 0 : 5;
+  const TRIALS = sqlCheck ? 1 : 35;
 
   const { compiled, uncompiled, compileMs } = await compileAndLoadWorkflow<{ steps: number }, { steps: number; total: number }>(
     workDir,
@@ -405,7 +407,8 @@ async function runBenchmark1(workDir: string, control?: ResumeControl): Promise<
   const workflow = control?.driver === "ordinary" ? { ...compiled, terminalSteps: undefined } : compiled;
   const rows: ResumeBenchmarkRow[] = [];
 
-  for (const steps of STEP_COUNTS) {
+  const extended = process.argv.includes("--resume-matrix");
+  for (const steps of extended ? RESUME_COUNTS : STEP_COUNTS) {
     const premierSamples: number[] = [];
     const replaySamples: number[] = [];
     let frameBytesAtPark = 0;
@@ -415,7 +418,7 @@ async function runBenchmark1(workDir: string, control?: ResumeControl): Promise<
 
     for (let t = 0; t < WARMUP + TRIALS; t++) {
       // --- Premier (shipped compiler + runtime + simulateEviction) ---
-      const rt = await createTestRuntime();
+      const rt = await createTestRuntime(extended ? { maxStepsPerTurn: 20_010 } : {});
       const h = await rt.start(workflow, { steps });
       assert.equal(h.status()?.waitKind, "WaitEvent");
 
@@ -886,11 +889,25 @@ async function main(): Promise<void> {
   prepareWorkspaceDir(workDir);
 
   try {
-    if (process.argv.includes("--resume-controls")) {
+    const matrix = process.argv.includes("--resume-matrix");
+    const sqlCheck = process.argv.includes("--check-resume-sql");
+    if (sqlCheck && (matrix || process.argv.includes("--require-wins"))) {
+      throw new Error("Run the SQL budget check separately from latency measurements");
+    }
+    if (matrix || sqlCheck || process.argv.includes("--resume-controls") || process.argv.includes("--require-wins")) {
       const runs = [];
       for (const driver of ["terminal", "ordinary"] as const) {
         for (const cache of ["reused", "cleared"] as const) {
           const run = await runBenchmark1(workDir, { driver, cache });
+          if (sqlCheck) {
+            const budget = driver === "terminal" ? 8 : 34;
+            for (const { steps, premier } of run.rows) {
+              assert.ok(premier.sqlQueriesOnResume <= budget,
+                `${driver}/${cache}/${steps} used ${premier.sqlQueriesOnResume} SQL calls on resume, budget ${budget}`);
+            }
+            console.log(`${driver}/${cache} passed the ${budget}-call resume budget`);
+            continue;
+          }
           runs.push({ driver, cache, ...run });
           console.log(driver, cache);
           console.table(run.rows.map(({ steps, premier, replayBaseline }) => ({
@@ -899,10 +916,17 @@ async function main(): Promise<void> {
           })));
         }
       }
-      const out = path.join(ROOT, "target", "benchmarks", "resume-controls.json");
+      if (sqlCheck) return;
+      const out = path.join(ROOT, "target", "benchmarks", matrix ? "resume-matrix.json" : "resume-controls.json");
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.writeFileSync(out, JSON.stringify({ environment: envInfo, runs }, null, 2) + "\n");
       console.log(`Wrote ${path.relative(ROOT, out)}`);
+      if (process.argv.includes("--require-wins")) {
+        const losses = runs.flatMap(({driver, cache, rows}) => rows
+          .filter(r => r.premier.p50Ms >= r.replayBaseline.p50Ms || r.premier.p95Ms >= r.replayBaseline.p95Ms)
+          .map(r => `${driver}/${cache}/${r.steps}`));
+        assert.deepEqual(losses, [], "Premier must beat replay at both p50 and p95");
+      }
       return;
     }
     // Benchmark 1

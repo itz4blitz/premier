@@ -1,7 +1,7 @@
 {
   "name": "@premierdev/runtime",
-  "version": "0.1.7",
-  "description": "Runs compiled Premier workflows on Cloudflare Durable Objects with SQLite storage.",
+  "version": "0.1.8",
+  "description": "SQLite runtime for durable TypeScript workflows on Node.js, workerd and Cloudflare Durable Objects.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -26,6 +26,8 @@
     "./dr": "./src/dr.ts",
     "./security": "./src/security.ts",
     "./uploads": "./src/uploads.ts",
+    "./router": "./src/router.ts",
+    "./node-sqlite": "./src/node-sqlite.ts",
     "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
     "./search": "./src/search.ts",
@@ -91,6 +93,14 @@
       "./security": {
         "types": "./dist/security.d.ts",
         "default": "./dist/security.js"
+      },
+      "./router": {
+        "types": "./dist/router.d.ts",
+        "default": "./dist/router.js"
+      },
+      "./node-sqlite": {
+        "types": "./dist/node-sqlite.d.ts",
+        "default": "./dist/node-sqlite.js"
       },
       "./uploads": {
         "types": "./dist/uploads.d.ts",

@@ -297,4 +297,9 @@ export const RefundCell = createPremierCellClass({
 
 ### Step 3: Verify drain and remove the old version
 
-Once every `RefundV1` execution has completed (check `premier.list({ status: "RUNNING" })` and `premier.list({ status: "BLOCKED" })`, or wait longer than the workflow's maximum sleep/timeout window), remove `RefundV1` from `workflows` in a follow-up deploy.
+Keep `RefundV1` and its adapters available until every cell has released the bundle. A timeout or an empty execution list can miss deferred work.
+
+1. Compare the deployment's complete cell inventory with the reporting cells. Include idle shards and every jurisdiction. For self-hosted SQLite, run `premier versions ls --db a.sqlite --db b.sqlite --json` with one `--db` per cell. Each bundle's `missingCells` lists supplied databases without an inventory row. The CLI cannot discover an omitted database. On hosted cells, collect the equivalent version inventories through your operator interface.
+2. Drain the old bundle everywhere. Stop assigning new work to it, reconcile stale presence records and wait for the longest retirement grace period. Resolve missing cells, partial updates and mixed statuses before proceeding.
+3. Verify zero references from executions, fibers, compensations, outbox deliveries and schedules in every cell. Include failed compensations that still need redrive. Recheck immediately before pruning. Abort if the inventory is incomplete or a reference returns.
+4. Test rollback with the retained code, provider adapters and compatible database schema. After the registry permits retirement across the fleet, remove `RefundV1` in a follow-up deploy. Keep the rollback artifacts and inventory evidence outside the deployment.

@@ -3,9 +3,11 @@
 // (ADR-0004, ADR-0005, ADR-0010, ADR-0014, ADR-0015, ADR-0021)
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import util from "node:util";
 import { inflateRawSync } from "node:zlib";
 export { SqliteStatements } from "./sqlite-statements.ts";
+export { startCellAlarms } from "./alarm-driver.ts";
 
 // Module-load primordials immune to prototype/iterator tampering in strict ADR-0017 execution paths.
 const rtIdxFnCall = Function.prototype.call;
@@ -58,6 +60,8 @@ import {
 import { CdeError, decode as cdeDecode, deflateRawStream, encode as cdeEncode, PROFILES, tagOf } from "@premierdev/cde";
 import {
   APP_SCHEMA_WATERMARK_KEY,
+  SCHEMA_WATERMARK_KEY,
+  SCHEMA_VERSION,
   REAP_CHUNK_LIMIT,
   ensureAppSchema,
   ensureRuntimeSchema,
@@ -177,6 +181,7 @@ export {
   SCHEMA_VERSION,
   SCHEMA_WATERMARK_KEY,
   type AppSchemaWatermark,
+  type CellStorageAdapter,
   type DoStorageAdapter,
   type Migration,
 } from "./schema.ts";
@@ -803,13 +808,13 @@ export interface PremierCellRuntimeOptions {
   jurisdiction?: Jurisdiction;
   /** Shared isolate memory lease table (defaults to the module-scoped singleton enforcing 8 MiB/DO and 32 MiB/isolate). */
   memoryLeaseTable?: IsolateMemoryLeaseTable;
-  /** Per-execution total step circuit breaker (ADR-0015 §2.4, default 1_000; pass `Infinity` for eternal actors). */
+  /** Per-execution total step limit. Defaults to Infinity. PRODUCTION_CIRCUIT_BREAKERS sets 1,000. */
   maxExecutionSteps?: number;
-  /** Consecutive steps with the identical label before tripping the spin-loop breaker (ADR-0015 §2.4, default 25; `Infinity` disables). */
+  /** Consecutive steps with an identical label. Defaults to Infinity. PRODUCTION_CIRCUIT_BREAKERS sets 25. */
   maxConsecutiveSameLabel?: number;
   /** Per-execution cumulative spilled-bytes circuit breaker (ADR-0015 §2.4, default 50 MiB). */
   maxSpilledBytesPerExecution?: number;
-  /** Per-execution wall-clock lifetime breaker (ADR-0015 §2.4, default 30 days; `Infinity` disables). */
+  /** Per-generation wall-clock limit. Defaults to Infinity. PRODUCTION_CIRCUIT_BREAKERS sets 30 days. */
   maxExecutionDurationMs?: number;
   /** Max zero-progress alarms within 60 seconds before applying exponential cooldown (ADR-0015 §2.4, default 120). */
   alarmSpinLimit?: number;
@@ -1156,14 +1161,14 @@ const RECOVERY_BATCH_SIZE = 32;
 const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
 const MAX_EVENT_NAME_LENGTH = 256;
 
-// Only an isolated, untimed root wait may complete in the admission transaction.
-// Leave queued events, timers, detached work and buffered schedules to the ordinary driver.
+// Only an isolated root wait may complete in the admission transaction.
+// Leave queued events, detached work and buffered schedules to the ordinary driver.
 const TERMINAL_WAIT = `SELECT e.durable_name, e.replay_plan_hash, e.active_generation, e.effect_scope, e.wake_count,
-    f.pc, f.res_slot, f.loop_iter, f.slots_cde
+    f.pc, f.res_slot, f.loop_iter, f.slots_cde, f.wake_at_ms, e.generation_started_at_ms, e.created_at_ms
   FROM _premier_executions e JOIN _premier_fibers f ON f.execution_id=e.execution_id AND f.fiber_id='root'
   WHERE e.execution_id=? AND e.status='RUNNING' AND e.retry_at_ms IS NULL AND e.error_cde IS NULL
     AND e.jurisdiction=? AND e.total_steps < ? AND e.last_step_label LIKE 'waitEvent:%'
-    AND f.status='WAITING' AND f.wait_kind='WaitEvent' AND f.wait_event=? AND f.wake_at_ms IS NULL
+    AND f.status='WAITING' AND f.wait_kind='WaitEvent' AND f.wait_event=?
     AND f.wait_event_token_hash IS NULL AND f.pending_comp IS NULL AND f.unwind_cde IS NULL
     AND NOT EXISTS (SELECT 1 FROM _premier_events WHERE execution_id=e.execution_id AND consumed=0)
     AND NOT EXISTS (SELECT 1 FROM _premier_fibers WHERE execution_id=e.execution_id AND fiber_id!='root')
@@ -1171,12 +1176,13 @@ const TERMINAL_WAIT = `SELECT e.durable_name, e.replay_plan_hash, e.active_gener
     AND NOT EXISTS (SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL)`;
 const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
 const TERMINAL_RECEIPT = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,result_cde,generation)
-  VALUES (?,'root',?,?,'COMPLETED',1,1,?,?)`;
+  VALUES (?,'root',?,?,'COMPLETED',1,1,?,?)
+  ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING RETURNING 1 AS inserted`;
 const COMPLETE_EXECUTION = `UPDATE _premier_executions SET status='COMPLETED', result_cde=?, updated_at_ms=?,
   wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1,
   last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
 const COMPLETE_ROOT = `UPDATE _premier_fibers SET status='COMPLETED', pc=?, res_slot=NULL, wait_kind=NULL,
-  wait_label=NULL, wait_event=NULL, slots_cde=? WHERE execution_id=? AND fiber_id='root'`;
+  wait_label=NULL, wait_event=NULL, wake_at_ms=NULL, slots_cde=? WHERE execution_id=? AND fiber_id='root'`;
 const EMPTY_SLOTS = encodeSafe({});
 
 // Only small data records can be joined without re-encoding an intermediate
@@ -1332,7 +1338,8 @@ export class PremierCellRuntime {
   readonly #drizzleRead: PremierDrizzleReadDb | undefined;
   readonly #drizzleWrite: PremierDrizzleWriteDb | undefined;
   readonly #outboxDispatcher?: OutboxDispatcher;
-  readonly #alarmServices = new Map<AlarmService, { retry: number; wake: number }>();
+  readonly #alarmServices = new Map<AlarmService, { retry: number; wake: number; failures: number }>();
+  readonly #alarmWaiters = new Set<() => void>();
   readonly #replayKeyRing?: KeyRing;
   readonly #replayRecorder?: ReplayRecorder;
   readonly #capabilityInterceptor?: CapabilityInterceptor;
@@ -3152,7 +3159,7 @@ export class PremierCellRuntime {
   /** Physically wipe ALL runtime & user SQLite tables inside this Cell (dropping triggers & bypassing FK order, retaining only the immutable `SHREDDED` tombstone). */
   purgeAllData(): number {
     let purged = 0;
-    const fkRow = this.storage.get(`PRAGMA foreign_keys`);
+    const fkRow = this.storage.canToggleForeignKeys === false ? undefined : this.storage.get(`PRAGMA foreign_keys`);
     const fkWasOn = fkRow ? Number(Object.values(fkRow)[0] ?? 0) === 1 : false;
     if (fkWasOn) this.storage.exec(`PRAGMA foreign_keys = OFF`);
     try {
@@ -3199,6 +3206,11 @@ export class PremierCellRuntime {
           `INSERT INTO _premier_meta (key, value) VALUES ('op_mode', 'SHREDDED')
            ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
         );
+        // SQL-backed KV was cleared along with user data. The schema itself
+        // remains installed and a cold boot must reach the tombstone.
+        if (this.storage.kv.get(SCHEMA_WATERMARK_KEY) == null) {
+          this.storage.kv.put(SCHEMA_WATERMARK_KEY, SCHEMA_VERSION);
+        }
       });
     } finally {
       if (fkWasOn) this.storage.exec(`PRAGMA foreign_keys = ON`);
@@ -3478,34 +3490,42 @@ export class PremierCellRuntime {
     const eligible = drive && this.#hasTerminalSteps && !this.#turnQueues.has(executionId) && !this.hasStepHooks()
       && !stepBarrierALS.getStore()?.inAtomicStep
       && !this.blobStore && !this.compressCheckpoints && !this.#metering && !this.#capabilityInterceptor && !this.#replayRecorder
-      && !this.onLifecycleEvent && this.maxStepsPerTurn >= 2 && !Number.isFinite(this.maxExecutionDurationMs);
+      && !this.onLifecycleEvent && this.maxStepsPerTurn >= 2 && this.maxPendingEvents > 0;
+    let removeDeadline = false;
     const { woke, completed } = this.storage.transactionSync(() => {
-      const completed = eligible ? this.#completeTerminalWait(executionId, eventName, blob) : undefined;
+      const completed = eligible ? this.#completeTerminalWait(executionId, eventName, blob, () => { removeDeadline = true; }) : undefined;
       return { completed, woke: !!completed || this.#deliverEventInTx(executionId, eventName, blob) };
     });
     if (completed) {
       // An untimed wait had no deadline to remove. Preserve the cell's existing alarm unless this
       // completion creates a retention deadline or a service needs to recalculate its own work.
-      if (this.retentionMs || this.#alarmWriteFailed || this.#alarmServices.size) this.syncAlarm();
+      if (removeDeadline || this.retentionMs || this.#alarmWriteFailed || this.#alarmServices.size) this.syncAlarm();
       return { woke, completed };
     }
-    if (woke) this.#scheduleWakeup(executionId);
+    if (woke && drive && !this.#turnQueues.has(executionId) && this.#alarmCooldownUntilMs <= this.clock.now()) {
+      // READY is due now. Persist that recovery wake without scanning every service
+      // twice. The turn still computes the complete next deadline when it exits.
+      const now = this.clock.now();
+      this.storage.setAlarm(now);
+      this.#lastAlarmAtMs = now;
+      for (const notify of this.#alarmWaiters) notify();
+    } else if (woke) this.#scheduleWakeup(executionId);
     return { woke };
   }
 
-  #completeTerminalWait(id: string, event: string, payload: Uint8Array): ExecutionSnapshot | undefined {
+  #completeTerminalWait(id: string, event: string, payload: Uint8Array, timed: () => void): ExecutionSnapshot | undefined {
     const row = this.storage.get(TERMINAL_WAIT, [id, this.jurisdiction, Math.min(this.maxExecutionSteps, Number.MAX_SAFE_INTEGER), event]);
     if (!row) return;
+    if (row.wake_at_ms != null) {
+      if (Number(row.wake_at_ms) <= this.clock.now()) return;
+      timed();
+    }
     const wf = this.#workflowFor(row);
     if (!wf || row.replay_plan_hash !== replayHashOf(wf)) return;
     const tail = wf.terminalSteps?.[Number(row.pc)];
     if (!tail || !tail.label || tail.eventSlot !== row.res_slot) return;
     const generation = Number(row.active_generation);
     const key = deterministicStepKey(id, generation, "root", tail.pc, Number(row.loop_iter), tail.label);
-    if (this.storage.get(
-      `SELECT status, attempts, runs, result_cde, error_cde, idempotency_key FROM _premier_steps WHERE execution_id = ? AND fiber_id = ? AND step_key = ?`,
-      [id, "root", key],
-    )) return;
     const raw = row.slots_cde instanceof Uint8Array ? row.slots_cde : new Uint8Array(row.slots_cde as ArrayBuffer);
     const slot = tail.eventSlot;
     if (raw[3] !== 0 || payload[3] !== 0 || raw.length + payload.length > 4096 ||
@@ -3533,9 +3553,13 @@ export class PremierCellRuntime {
       if (isFatalTurnAbort(error)) throw error;
       return;
     }
+    // Keep the ordinary driver's generation duration limit, including time spent evaluating.
+    if (this.clock.now() - Number(row.generation_started_at_ms ?? row.created_at_ms) > this.maxExecutionDurationMs) return;
     const providerKey = this.#scopedKey("idem", row.effect_scope, "root", key);
+    // The guarded evaluator is pure. On a conflict the driver must use the
+    // persisted receipt, so do not consume the event until the insert wins.
+    if (!this.storage.get(TERMINAL_RECEIPT, [id, key, providerKey, encoded, generation])) return;
     this.storage.run(CONSUMED_EVENT, [id, event, generation, payload]);
-    this.storage.run(TERMINAL_RECEIPT, [id, key, providerKey, encoded, generation]);
     this.storage.run(COMPLETE_EXECUTION, [encoded, this.clock.now(), "step:" + tail.label, id]);
     this.storage.run(COMPLETE_ROOT, [tail.pc, EMPTY_SLOTS, id]);
     return {
@@ -3996,6 +4020,8 @@ export class PremierCellRuntime {
     const next = previous.then(work).finally(() => {
       if (this.#turnQueues.get(executionId) !== tail) return;
       this.#turnQueues.delete(executionId);
+      // Until the queue drained this execution was excluded from deadline selection.
+      for (const notify of this.#alarmWaiters) notify();
       if (this.#pendingWakeups.delete(executionId) && this.isOperational()) this.syncAlarm();
     });
     const tail = next.catch(() => {});
@@ -4052,7 +4078,7 @@ export class PremierCellRuntime {
   /** Register on every cold start. Call syncAlarm after changing the service's persisted deadlines. */
   registerAlarmService(service: AlarmService): () => void {
     if (this.#alarmServices.has(service)) throw new Error("Alarm service already registered");
-    const state = { retry: 0, wake: 0 };
+    const state = { retry: 0, wake: 0, failures: 0 };
     this.#alarmServices.set(service, state);
     if (this.isOperational()) this.syncAlarm();
     return () => {
@@ -4063,7 +4089,7 @@ export class PremierCellRuntime {
     };
   }
 
-  #serviceDue(service: AlarmService, state: { retry: number; wake: number }, now: number): number | null {
+  #serviceDue(service: AlarmService, state: { retry: number; wake: number; failures: number }, now: number): number | null {
     if (state.wake) {
       if (state.wake <= now) state.wake = now + 30_000;
       return state.wake;
@@ -4071,11 +4097,16 @@ export class PremierCellRuntime {
     if (state.retry > now) return state.retry;
     try {
       const due = service.nextDueMs();
-      if (due === null || (Number.isSafeInteger(due) && due >= 0)) return due;
+      if (due === null || (Number.isSafeInteger(due) && due >= 0)) {
+        state.failures = 0;
+        return due;
+      }
     } catch (e) {
       if (isCrash(e)) throw e;
     }
-    return state.retry = now + 5_000;
+    const delay = Math.min(300_000, 5000 * 2 ** Math.min(state.failures++, 6));
+    console.error("Premier alarm service deadline unavailable, retrying in %d ms", delay);
+    return state.retry = now + delay;
   }
 
   // Keep ordinary recovery independent of the undo table while no terminal work is old enough.
@@ -4188,6 +4219,8 @@ export class PremierCellRuntime {
       at = this.#alarmCooldownUntilMs;
     }
     this.#lastAlarmAtMs = at;
+    // An in-flight alarm may be sleeping on a provider with no previous deadline.
+    for (const notify of this.#alarmWaiters) notify();
     if (at === null) this.storage.deleteAlarm?.();
     else this.storage.setAlarm(at);
   }
@@ -4244,11 +4277,13 @@ export class PremierCellRuntime {
     let progressed = driven;
     let crashed: unknown;
     const max = this.maxConcurrentAlarmTurns;
-    const candidate = (id: string): boolean => !this.#turnQueues.has(id) && !deferred.has(id);
+    // A deadline notification can arrive between queue cleanup and the alarm's
+    // completion handler. Keep ownership through yield/crash bookkeeping.
+    const candidate = (id: string): boolean => !mine.has(id) && !this.#turnQueues.has(id) && !deferred.has(id);
     // Limit executions, not fibers. A busy or deferred fan-out can otherwise
     // fill every slot with its timers and hide unrelated due executions.
     const dueRows = (bound: number, limit: number) =>
-      this.storage.all(`SELECT MIN(t) AS t, id FROM (${DUE_SQL}) GROUP BY id ORDER BY t, id LIMIT ?`, [bound, bound, limit + this.#turnQueues.size + deferred.size]);
+      this.storage.all(`SELECT MIN(t) AS t, id FROM (${DUE_SQL}) GROUP BY id ORDER BY t, id LIMIT ?`, [bound, bound, limit + this.#turnQueues.size + deferred.size + mine.size]);
     const launch = (id: string): void => {
       driven++;
       active++;
@@ -4366,8 +4401,15 @@ export class PremierCellRuntime {
       if (nextDue !== null) {
         racers.push(new Promise((wake) => (timer = setTimeout(wake, Math.min(Math.max(0, nextDue - nowLoop), 0x7fffffff)))));
       }
-      await Promise.race(racers);
-      clearTimeout(timer);
+      let notify!: () => void;
+      racers.push(new Promise<void>(resolve => { notify = resolve; }));
+      this.#alarmWaiters.add(notify);
+      try {
+        await Promise.race(racers);
+      } finally {
+        this.#alarmWaiters.delete(notify);
+        clearTimeout(timer);
+      }
       if (!crashed) {
         const moreSched = this.schedules.pumpSchedules();
         const moreReap = this.limiters.reapExpiredLeases();
@@ -4771,13 +4813,7 @@ export class PremierCellRuntime {
     const turnSecrets = new Set<string>();
     this.#turnSecrets.set(executionId, turnSecrets);
     try {
-    this.storage.transactionSync(() => {
-      this.storage.run(
-        `UPDATE _premier_executions SET wake_count = wake_count + 1, bill_turns_delta = bill_turns_delta + 1, updated_at_ms = ? WHERE execution_id = ?`,
-        [this.clock.now(), executionId],
-      );
-    });
-
+    let firstPass = true;
     let stepsInTurn = 0;
     while (true) {
       // Every pass of this loop starts from what is stored, so the turn can stop at any pass: past the cap it yields
@@ -4785,7 +4821,14 @@ export class PremierCellRuntime {
       let exec: Record<string, unknown> | undefined;
       let fib: Record<string, unknown> | undefined;
       this.storage.transactionSync(() => {
-        exec = this.storage.get(`SELECT * FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+        // Count a wake exactly once, reading that same version of the row.
+        exec = firstPass
+          ? this.storage.get(
+              `UPDATE _premier_executions SET wake_count = wake_count + 1, bill_turns_delta = bill_turns_delta + 1, updated_at_ms = ? WHERE execution_id = ? RETURNING *`,
+              [this.clock.now(), executionId],
+            )
+          : this.storage.get(`SELECT * FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+        firstPass = false;
         fib = this.storage.get(`SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
       });
       if (!exec || !fib || exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
@@ -4820,7 +4863,8 @@ export class PremierCellRuntime {
         return this.#readSnapshot(executionId);
       }
       let wf: CompiledWorkflow = root;
-      const upgradeStatus = await this.#tryUpgradeFrame(executionId, exec, fib, wf);
+      const upgradeStatus = exec.replay_plan_hash === replayHashOf(wf) ? "matched"
+        : await this.#tryUpgradeFrame(executionId, exec, fib, wf);
       if (upgradeStatus === "upgraded") {
         stepsInTurn--;
         continue;
@@ -6253,7 +6297,7 @@ export class PremierCellRuntime {
       const slotsBlob = await this.#store(executionId, frame.s, "checkpoint");
       // On a connection that supports preparing SQL, compile the known continuation
       // when parking. A reopened connection simply prepares the same SQL on demand.
-      if (this.storage.prepare && wakeAt === null && wf.terminalSteps?.[frame.$pc]) {
+      if (this.storage.prepare && wf.terminalSteps?.[frame.$pc]) {
         try {
           for (const sql of [TERMINAL_WAIT, CONSUMED_EVENT, TERMINAL_RECEIPT, COMPLETE_EXECUTION, COMPLETE_ROOT]) {
             this.storage.prepare(sql);
@@ -8136,7 +8180,7 @@ export class PremierCellRuntime {
 
   #scopedKey(kind: string, scope: unknown, fiberId: string, key: string): string {
     if (scope == null) return `${kind}:${key}`;
-    return `${kind}:v2:${sha256HexSync(JSON.stringify([scope, fiberId, key]))}`;
+    return `${kind}:v2:${createHash("sha256").update(JSON.stringify([scope, fiberId, key])).digest("hex")}`;
   }
 
   /** Store a compensation. `key` is where in the run it was registered, so doing it again after a crash changes nothing. */

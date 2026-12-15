@@ -180,13 +180,12 @@ export function createStreamClient(opts: StreamClientOptions) {
   // Shared multiplexed WebSocket session (`sid` multiplexing across concurrent `stream()` calls, ADR-0019 §2)!
   let sharedWs: ClientWebSocketLike | null = null;
   let sharedWsConnecting: Promise<ClientWebSocketLike> | null = null;
-  const activeWsListeners = new Map<
-    string,
-    {
-      onMessage: (msg: Record<string, unknown>) => void;
-      onClose: () => void;
-    }
-  >();
+  type StreamListener = {
+    onMessage: (msg: Record<string, unknown>) => void;
+    onClose: () => void;
+  };
+  const listenersBySocket = new WeakMap<ClientWebSocketLike, Map<string, StreamListener>>();
+  let acquiring = 0;
 
   async function acquireSharedWs(): Promise<ClientWebSocketLike> {
     if (sharedWs && sharedWs.readyState === 1) return sharedWs;
@@ -195,6 +194,8 @@ export function createStreamClient(opts: StreamClientOptions) {
       .then((ws) => {
         sharedWs = ws;
         sharedWsConnecting = null;
+        const activeWsListeners = new Map<string, StreamListener>();
+        listenersBySocket.set(ws, activeWsListeners);
         ws.addEventListener("message", (ev: { data: unknown }) => {
           if (typeof ev.data !== "string") return;
           let msg: Record<string, unknown>;
@@ -226,6 +227,7 @@ export function createStreamClient(opts: StreamClientOptions) {
     credits: number,
     signal?: AbortSignal,
   ): AsyncGenerator<T, void, void> {
+    const activeWsListeners = listenersBySocket.get(ws)!;
     const sid = `s_${++seq}`;
     const lowWater = Math.max(1, Math.floor(credits / 2));
     let consumedSinceReplenish = 0;
@@ -274,9 +276,8 @@ export function createStreamClient(opts: StreamClientOptions) {
       },
     });
 
-    ws.send(JSON.stringify({ t: "open", sid, proc, input, credits }));
-
     try {
+      ws.send(JSON.stringify({ t: "open", sid, proc, input, credits }));
       while (true) {
         while (queue.length > 0) {
           const item = queue.shift()!;
@@ -298,15 +299,14 @@ export function createStreamClient(opts: StreamClientOptions) {
       signal?.removeEventListener("abort", onAbort);
       activeWsListeners.delete(sid);
       if (!ended && ws.readyState === 1) ws.send(JSON.stringify({ t: "cancel", sid }));
-      if (activeWsListeners.size === 0 && sharedWs === ws) {
-        sharedWs = null;
-        try {
-          ws.close(1000, "StreamIdle");
-        } catch {
-          // ignore
-        }
-      }
+      closeIdle(ws);
     }
+  }
+
+  function closeIdle(ws: ClientWebSocketLike) {
+    if (acquiring || sharedWs !== ws || listenersBySocket.get(ws)?.size) return;
+    sharedWs = null;
+    try { ws.close(1000, "StreamIdle"); } catch { /* already closed */ }
   }
 
   /** Open a stream procedure, preferring credit-based WS (multiplexed by `sid`) and automatically falling back to SSE on proxy failure/timeout. */
@@ -315,6 +315,7 @@ export function createStreamClient(opts: StreamClientOptions) {
     input?: unknown,
     callOpts: { credits?: number; signal?: AbortSignal } = {},
   ): AsyncGenerator<T, void, void> {
+    if (callOpts.signal?.aborted) return;
     if (isSsePreferred()) {
       yield* openViaSse<T>(proc, input, callOpts.signal);
       return;
@@ -324,14 +325,19 @@ export function createStreamClient(opts: StreamClientOptions) {
       typeof rawCredits === "number" && Number.isFinite(rawCredits)
         ? Math.max(4, Math.min(256, Math.trunc(rawCredits)))
         : defaultCredits;
-    let ws: ClientWebSocketLike | null = null;
+    let ws: ClientWebSocketLike;
+    acquiring++;
     try {
       ws = await acquireSharedWs();
     } catch {
+      acquiring--;
+      if (callOpts.signal?.aborted) return;
       markSseFallback();
       yield* openViaSse<T>(proc, input, callOpts.signal);
       return;
     }
+    acquiring--;
+    if (callOpts.signal?.aborted) return closeIdle(ws);
     yield* openViaWs<T>(ws, proc, input, safeCredits, callOpts.signal);
   }
 

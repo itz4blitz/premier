@@ -58,6 +58,17 @@ jobs:
           done
           crate=$(sed -n '/^\[workspace\.package\]/,/^\[workspace\.dependencies\]/ s/^version = "\(.*\)"/\1/p' Cargo.toml)
           [[ "$crate" == "$expected" ]] || { echo "::error::Cargo.toml is at $crate but expected $expected"; exit 1; }
+      - name: Check current release guidance
+        run: |
+          if grep -Ei 'Nothing is published to npm|there are no released versions' SECURITY.md; then
+            echo "::error::Update the published release policy in SECURITY.md"
+            exit 1
+          fi
+          version=$(node -p "require('./package.json').version")
+          if grep -E 'The [0-9]+\.[0-9]+\.[0-9]+ starter' README.md apps/docs/src/content/docs/docs/quickstart.mdx | grep -Fv "The $version starter"; then
+            echo "::error::The README or quickstart describes an older starter as current"
+            exit 1
+          fi
       - uses: ./.github/actions/rust
       - run: cargo build --locked -p premier_compiler_cli -p premier_cde --example fuzz_batch --example conformance
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

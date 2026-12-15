@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import { DatabaseSync } from "node:sqlite";
+import { deserialize, serialize } from "node:v8";
+import type { DoStorageAdapter } from "./schema.ts";
+import { SqliteStatements } from "./sqlite-statements.ts";
+
+export interface NodeSqliteStorage extends DoStorageAdapter {
+  /** Persisted epoch milliseconds. Reading the deadline never consumes it. */
+  getAlarm(): number | null;
+  deleteAlarm(): void;
+  /** Release exclusive ownership after the host has drained in-flight work. */
+  close(): void;
+}
+
+class FileStorage extends SqliteStatements implements NodeSqliteStorage {
+  #depth = 0;
+  #closed = false;
+
+  // KV, schema watermarks, alarms and workflow rows share a single transaction.
+  readonly kv = {
+    get: (key: string): unknown => {
+      const row = this.get("SELECT value FROM _premier_node_kv WHERE key = ?", [key]);
+      return row ? deserialize(row.value as Uint8Array) : undefined;
+    },
+    put: (key: string, value: unknown): void => {
+      this.run("INSERT OR REPLACE INTO _premier_node_kv (key, value) VALUES (?, ?)", [key, serialize(value)]);
+    },
+    delete: (key: string): void => {
+      this.run("DELETE FROM _premier_node_kv WHERE key = ?", [key]);
+    },
+  };
+
+  getAlarm(): number | null {
+    const row = this.get("SELECT deadline FROM _premier_node_alarm WHERE slot = 1");
+    return row ? Number(row.deadline) : null;
+  }
+
+  setAlarm(tsMs: number): void {
+    if (!Number.isSafeInteger(tsMs) || tsMs < 0) throw new RangeError("Expected a non-negative epoch millisecond deadline");
+    this.run("INSERT OR REPLACE INTO _premier_node_alarm (slot, deadline) VALUES (1, ?)", [tsMs]);
+  }
+
+  deleteAlarm(): void {
+    this.run("DELETE FROM _premier_node_alarm WHERE slot = 1");
+  }
+
+  transactionSync<T>(fn: () => T): T {
+    const name = "premier_tx_" + this.#depth;
+    this.db.exec("SAVEPOINT " + name);
+    this.#depth++;
+    try {
+      const result = fn();
+      if (typeof (result as { then?: unknown } | null)?.then === "function") {
+        throw new TypeError("transactionSync requires a synchronous callback");
+      }
+      this.db.exec("RELEASE " + name);
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO " + name + "; RELEASE " + name);
+      throw error;
+    } finally {
+      this.#depth--;
+    }
+  }
+
+  override close(): void {
+    if (this.#closed) return;
+    if (this.#depth) throw new Error("Cannot close SQLite during a transaction");
+    super.close();
+    this.#closed = true;
+  }
+}
+
+/**
+ * Open one local SQLite file per cell on Node.js 24+. SQLite holds an exclusive
+ * file lock for the life of this connection. A second owner fails immediately.
+ * Use a persistent local filesystem with SQLite locking and a trusted database.
+ *
+ * The host owns routing, backups and alarm delivery. Register retained workflows
+ * and services on every boot, complete any registry checks, then call runtime.syncAlarm().
+ * Recheck getAlarm() after startup and each operation. When due, await runtime.alarm()
+ * once and recheck the deadline. Retry failures with backoff. Drain before close().
+ * No background timer or worker is started by this adapter.
+ */
+export function openNodeSqliteStorage(path: string): NodeSqliteStorage {
+  if (!path || path === ":memory:") throw new TypeError("Expected a persistent SQLite file path");
+  const db = new DatabaseSync(path);
+  try {
+    // EXCLUSIVE locking mode retains the OS lock between commits. A process
+    // exit releases it without requiring a separate lock-file recovery protocol.
+    db.exec(`
+      PRAGMA locking_mode = EXCLUSIVE;
+      PRAGMA synchronous = FULL;
+      BEGIN EXCLUSIVE;
+      CREATE TABLE IF NOT EXISTS _premier_node_kv (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS _premier_node_alarm (slot INTEGER PRIMARY KEY CHECK (slot = 1), deadline INTEGER NOT NULL);
+      COMMIT;
+    `);
+    return new FileStorage(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}

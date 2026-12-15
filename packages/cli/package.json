@@ -1,7 +1,7 @@
 {
   "name": "@premierdev/cli",
-  "version": "0.1.7",
-  "description": "The premier command: check, compile and inspect durable workflows with the native Premier compiler.",
+  "version": "0.1.8",
+  "description": "Check, compile and inspect durable TypeScript workflows, verify upgrades and serve apps with workerd.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -44,7 +44,8 @@
     }
   },
   "dependencies": {
-    "@premierdev/runtime": "workspace:*"
+    "@premierdev/runtime": "workspace:*",
+    "esbuild": "0.28.2"
   },
   "optionalDependencies": {
     "@premierdev/compiler-win32-x64": "workspace:*",

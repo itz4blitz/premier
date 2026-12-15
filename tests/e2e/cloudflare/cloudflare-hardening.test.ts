@@ -193,6 +193,29 @@ test("Max RPC body size enforced directly on PremierDurableCell.fetch (413 PREMI
   assert.equal(((await res.json()) as { error: { code: string } }).error.code, "PREMIER_E_RPC_BODY_TOO_LARGE");
 });
 
+for (const mode of ["sync", "async"] as const) {
+  test(`named timers (${mode}) skip replaced batch entries and acknowledge only the dispatched generation`, async () => {
+    const Cell = createPremierCellClass({ workflows: [], clock: { now: () => NOW } });
+    const { alarms } = new Cell(createWorkerdShapedState("replace"), {});
+    const seen: MultiplexedTimer[] = [];
+    const drain = (now: number, fire: (timer: MultiplexedTimer) => void) => mode === "sync"
+      ? alarms.drainDue(now, fire) : alarms.drainDueAsync(now, async timer => { await Promise.resolve(); fire(timer); });
+    alarms.schedule("a", "one", "first", NOW);
+    alarms.schedule("b", "old", "old", NOW, "stale");
+    assert.equal(await drain(NOW, timer => {
+      seen.push(timer);
+      alarms.schedule("b", "new", "other", NOW + 1, "fresh");
+      alarms.schedule("a", "one", "repeat", NOW, "again");
+    }), 1);
+    assert.equal(await drain(NOW, timer => { seen.push(timer); }), 1);
+    assert.equal(await drain(NOW + 1, timer => { seen.push(timer); }), 1);
+    assert.equal(await drain(NOW + 1, () => assert.fail("duplicate timer")), 0);
+    assert.deepEqual(seen.map(t => [t.timerId, t.executionId, t.kind, t.payload]), [
+      ["a", "one", "first", null], ["a", "one", "repeat", "again"], ["b", "new", "other", "fresh"],
+    ]);
+  });
+}
+
 test("SingleAlarmMultiplexer: onTimer fires in alarm(), a due timer without onTimer is dropped with a warning, and expired rows are pruned", async () => {
   const fired: MultiplexedTimer[] = [];
   let now = NOW;
@@ -326,6 +349,10 @@ test("Schema & workerd-storage: nonce expires_at_ms index exists, SQL splitter h
   assert.ok(indexes.includes("idx_premier_rpc_nonces_exp"));
 
   // Rollback must NOT poison fallbackKv!
+  adapter.kv.put("op_mode", "application value");
+  assert.equal(adapter.kv.get("op_mode"), "application value");
+  assert.equal(adapter.get("SELECT value FROM _premier_meta WHERE key='op_mode'"), undefined);
+  adapter.kv.delete("op_mode");
   adapter.kv.put("k", "committed");
   assert.equal(adapter.kv.get("k"), "committed");
   assert.throws(() => {

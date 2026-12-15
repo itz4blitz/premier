@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { stageBuild } from "./build-output.ts";
+import { stagedCells, type stageBuild } from "./build-output.ts";
 import type { PremierCellConfig, PremierConfig, SynthesizedArtifact } from "./config.ts";
 
 type Mode = "init" | "check" | "candidate";
@@ -52,7 +52,33 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
         entry: track(cell.entry!), workflows,
       });
     },
-    finish(staged: ReturnType<typeof stageBuild>, artifact: SynthesizedArtifact) {
+    async finish(staged: ReturnType<typeof stageBuild>, artifact: SynthesizedArtifact) {
+      // Self-host manifests already name the exact content-addressed Worker.
+      // For cf/Wrangler, resolve the staged Worker with workerd conditions,
+      // before publishing any output. Never include source text in the lock.
+      let workerSha256: string | undefined;
+      if (artifact.tool !== "workerd") {
+        const { build } = await import("esbuild");
+        const result = await build({
+          absWorkingDir: root, entryPoints: [entrypoint], bundle: true, write: false,
+          metafile: true, format: "esm", target: "esnext", platform: "neutral",
+          mainFields: ["module", "main"], conditions: ["workerd", "worker", "browser"],
+          external: ["node:*", "cloudflare:*"], plugins: [stagedCells(staged)],
+          logLevel: "silent", minifyWhitespace: true, legalComments: "none",
+        }).catch((error: import("esbuild").BuildFailure) => {
+          const location = error.errors?.[0]?.location;
+          fail(`Cannot bundle Worker for deployment review${location ? " at " + location.file + ":" + location.line : ""}. Check imports and installed dependencies.`);
+        });
+        workerSha256 = digest(result.outputFiles[0].text);
+        for (const file of Object.keys(result.metafile.inputs)) {
+          const absolute = path.resolve(root, file);
+          if (staged.stagedFile(absolute) || file.split("/").includes("node_modules")) continue;
+          track(absolute);
+        }
+        for (const file of ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "tsconfig.json"]) {
+          if (fs.existsSync(path.join(root, file))) track(file);
+        }
+      }
       // cf loads both root modules. The assets driver can be part of this
       // build, so hash the pending output before looking at the previous build.
       if (artifact.tool === "cf") {
@@ -66,7 +92,7 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
       const manifest = {
         schemaVersion: "premier.deployment.v1", appId: config.appId, entrypoint, cells,
         // Hash the final output after transforms. Never copy binding values into the lock.
-        deployment: { tool: artifact.tool, sha256: digest(artifact.content) },
+        deployment: { tool: artifact.tool, sha256: digest(artifact.content), ...(workerSha256 && { workerSha256 }) },
         sources: Object.fromEntries([...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
       };
       if (mode !== "check") {

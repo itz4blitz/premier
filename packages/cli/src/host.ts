@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once, type EventEmitter } from "node:events";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import type { stageBuild } from "./build-output.ts";
+import { stagedCells, type stageBuild } from "./build-output.ts";
 import { writeSynthesizedConfig, type PremierConfig } from "./config.ts";
 
 function resolveTool(cwd: string, name: "workerd" | "esbuild") {
@@ -72,23 +72,7 @@ export async function bundleHost(
     },
     absWorkingDir: cwd, bundle: true, write: false, format: "esm", target: "esnext",
     platform: "neutral", mainFields: ["module","main"], conditions: ["workerd","worker","browser"],
-    external: ["node:*","cloudflare:*"], logLevel:"silent", plugins: [{
-      name: "premier-staged-cells",
-      setup(build) {
-        // On a clean build the generated modules don't exist at their final paths yet.
-        // Resolve them before esbuild checks the filesystem, keeping imports relative
-        // to the eventual module location.
-        build.onResolve({filter:/\.ts$/}, ({path: file, resolveDir}) => {
-          if (!file.startsWith(".") && !path.isAbsolute(file)) return;
-          const destination = path.resolve(resolveDir, file);
-          return staged.stagedFile(destination) ? { path: destination } : undefined;
-        });
-        build.onLoad({filter:/\.ts$/}, ({path: file}) => {
-          const source = staged.stagedFile(file);
-          return source ? { contents: fs.readFileSync(source,"utf8"), loader: "ts", resolveDir: path.dirname(file) } : undefined;
-        });
-      },
-    }],
+    external: ["node:*","cloudflare:*"], logLevel:"silent", plugins: [stagedCells(staged)],
   });
   const code = bundle.outputFiles[0].text;
   const main = "./bundles/" + digest(code) + ".mjs";

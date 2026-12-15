@@ -345,11 +345,11 @@ test("the hash a compiled workflow carries is the one inspect reports", async ()
 test("a template label is a checkpoint label: renaming its fixed text is breaking, changing the step body is not", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "premier-deploy-e2e-"));
   try {
-    const write = (name: string, prefix: string, factor: number): string => {
+    const write = (name: string, prefix: string, factor: number, inputType = "{ xs: number[] }"): string => {
       const p = path.join(dir, name);
       fs.writeFileSync(
         p,
-        `export const Batch = premier.durable({ name: "deploy-batch" }, async (ctx, req: any) => {
+        `export const Batch = premier.durable({ name: "deploy-batch" }, async (ctx, req: ${inputType}) => {
           let total = 0;
           for (const i of req.xs) { total += await ctx.step(\`${prefix}-\${i}\`, () => i * ${factor}); }
           return total;
@@ -369,6 +369,13 @@ test("a template label is a checkpoint label: renaming its fixed text is breakin
     const body = write("body.ts", "item", 3);
     assert.equal(hashOf(body), hashOf(v1));
     assert.deepEqual(checkDeploy(body, v1), { compatible: true, changes: [] });
+
+    // With no element type we cannot establish the layout of the parked iterator.
+    // Even a new step body may assume a different type for the next stored item.
+    const opaque = write("opaque.ts", "item", 2, "any");
+    const changed = write("opaque-body.ts", "item", 3, "any");
+    assert.notEqual(hashOf(opaque), hashOf(changed));
+    assert.equal(checkDeploy(changed, opaque).compatible, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
