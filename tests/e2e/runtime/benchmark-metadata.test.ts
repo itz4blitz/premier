@@ -28,6 +28,27 @@ function expectedCompilerMeta() {
   };
 }
 
+test("discarded step comparison verifies all receipts with one durable commit per effect plus completion", () => {
+  const stdout = execFileSync(process.execPath, ["benchmarks/dispatch-comparison.ts", "--discarded", "--smoke"], {
+    cwd: ROOT, encoding: "utf8",
+  });
+  const report = JSON.parse(stdout);
+  assert.equal(report.smoke, true);
+  assert.equal(report.compilerSha256, expectedCompilerMeta().compilerSha256);
+  const cases = new Set<string>();
+  for (const row of report.rows) {
+    assert.match(row.moduleSha256, HEX_64);
+    assert.equal(row.verifiedCallsAndUniqueKeysPerTrial, row.steps);
+    assert.equal(row.enabled.counts.writeCommits, row.steps + 1);
+    assert.equal(row.enabled.samplesMs.length, 2);
+    assert.equal(row.disabled.samplesMs.length, 2);
+    cases.add(row.steps + "/" + row.mode);
+  }
+  assert.equal(report.rows.length, 6);
+  assert.deepEqual(cases, new Set([3, 8].flatMap(steps =>
+    ["memory-reused", "memory-cleared", "node-reopen"].map(mode => steps + "/" + mode))));
+});
+
 test("benchmarks/run.ts --check-resume-sql records compiler, module, and optimization metadata", () => {
   const expected = expectedCompilerMeta();
   execFileSync(process.execPath, [path.join(ROOT, "benchmarks", "run.ts"), "--check-resume-sql"], {
