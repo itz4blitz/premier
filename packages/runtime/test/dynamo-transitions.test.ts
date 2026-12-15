@@ -172,6 +172,44 @@ test("commit bumps version, rewrites alarm, and fences stale epoch and version",
   assert.equal(client.rows.get("c#a\u0000cell")!.dueShard, undefined, "cleared alarm leaves the sparse index");
 });
 
+for (const kind of ["ArrayBuffer", "Uint8Array", "Buffer"]) {
+  test(`state, event and receipt reads detach bytes from SDK ${kind} values`, async () => {
+    const { store, client } = setup();
+    const initial = await store.initialize("a");
+    await store.commit({ ...initial, state: b(1, 2), eventId: "ev", eventPayload: b(3, 4),
+      intent: "k", receipt: { key: "k", result: b(5, 6) } });
+
+    // Keep the SDK response bytes alive separately from the fixture's durable rows.
+    const get = client.get.bind(client);
+    const sdk: Uint8Array[] = [];
+    client.get = async request => {
+      const response = await get(request);
+      const item = response.Item!;
+      for (const field of ["state", "payload", "result"]) {
+        const raw = item[field];
+        if (!(raw instanceof Uint8Array)) continue;
+        const padded = b(99, ...raw, 99);
+        const view = kind === "ArrayBuffer" ? raw : kind === "Buffer"
+          ? Buffer.from(padded.buffer, 1, raw.length) : padded.subarray(1, -1);
+        sdk.push(view);
+        item[field] = kind === "ArrayBuffer" ? view.buffer : view;
+      }
+      return response;
+    };
+    const read = async () => [
+      (await store.read("a"))!.state!, (await store.event("a", "ev"))!, (await store.step("a", "k"))!.result!,
+    ];
+    const expected = [b(1, 2), b(3, 4), b(5, 6)];
+    const received = await read();
+    assert.deepEqual(received, expected);
+    for (const bytes of received) bytes[0] = 0;
+    assert.deepEqual(sdk.map(bytes => new Uint8Array(bytes)), expected);
+    for (const bytes of sdk) bytes[1] = 0;
+    assert.deepEqual(received, [b(0, 2), b(0, 4), b(0, 6)]);
+    assert.deepEqual(await read(), expected);
+  });
+}
+
 test("events are exactly-once and a failed commit writes nothing", async () => {
   const { store } = setup();
   const { epoch } = await store.claim("a");

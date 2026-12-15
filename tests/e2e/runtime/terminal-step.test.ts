@@ -49,6 +49,53 @@ test("a terminal wake commits the same rows as ordinary delivery and a separate 
   assert.equal(rt.storage.alarmAtMs, control.rt.storage.alarmAtMs);
 });
 
+test("runnable checks seek each live fiber status without a temporary table", async t => {
+  const { rt } = await parked(t);
+  const start = rt.storage.sqlLog.length;
+  for (const status of ["WAITING", "READY", "COMPENSATING", "CANCELLING", "COMPLETED", "FAILED", "CANCELLED"]) {
+    rt.storage.run("UPDATE _premier_fibers SET status=? WHERE fiber_id='root'", [status]);
+    assert.equal(rt.runtime.hasRunnableFibers(), ["READY", "COMPENSATING", "CANCELLING"].includes(status), status);
+  }
+  const sql = rt.storage.sqlLog.slice(start).find(query => query.startsWith("SELECT 1 FROM _premier_fibers"));
+  assert.ok(sql);
+  const plan = rt.storage.all("EXPLAIN QUERY PLAN " + sql);
+  assert.equal(plan.filter(row => String(row.detail).includes("idx_fibers_status")).length, 3);
+  assert.ok(!rt.storage.all("EXPLAIN " + sql).some(row => row.opcode === "OpenEphemeral"));
+});
+
+test("ordinary completion probes RUNNING and BLOCKED with separate indexed searches", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const h = await rt.start({ ...Add, terminalSteps: undefined }, { amount: 40 }, { executionId: "finish" });
+  await rt.simulateEviction(h);
+  const start = rt.storage.sqlLog.length;
+  assert.equal(await rt.deliverEvent(h, "go", { amount: 2 }), true);
+  const sql = rt.storage.sqlLog.slice(start).find(query => query.startsWith("SELECT 1 AS busy FROM _premier_executions"));
+  assert.ok(sql, "ordinary delivery must check for other work before clearing the alarm");
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(rt.storage.get(sql), undefined);
+
+  const other = await rt.start(Add, { amount: 1 }, { executionId: "other" });
+  assert.equal(other.status()?.status, "RUNNING");
+  assert.equal(rt.storage.get(sql)?.busy, 1);
+  for (const status of ["BLOCKED", "FAILED", "CANCELLED", "COMPLETED"]) {
+    rt.storage.run("UPDATE _premier_executions SET status=? WHERE execution_id=?", [status, other.executionId]);
+    assert.equal(rt.storage.get(sql)?.busy, status === "BLOCKED" ? 1 : undefined, status);
+  }
+
+  const plan = rt.storage.all("EXPLAIN QUERY PLAN " + sql);
+  const searches = plan.filter(row => /^SEARCH _premier_executions USING (?:COVERING )?INDEX .*\(status=\?\)/.test(String(row.detail)));
+  assert.equal(searches.length, 2, plan.map(row => row.detail).join("\n"));
+  const compounds = plan.filter(row => row.detail === "COMPOUND QUERY");
+  assert.ok(compounds.length);
+  for (const query of compounds) {
+    assert.ok(plan.filter(row => row.parent === query.id).length <= 5, "workerd permits five terms per compound SELECT");
+  }
+  // The lease check has its own IN clause. Inspect only the execution checks.
+  const statuses = sql.split(/\bUNION ALL\b/i).slice(0, 2).join(" UNION ALL ");
+  assert.ok(!rt.storage.all("EXPLAIN " + statuses).some(row => row.opcode === "OpenEphemeral"));
+});
+
 test("ordinary admission rolls back with the event and survives eviction before the next step", async (t) => {
   const rt = await createTestRuntime({ doId: "ordinary-cell" });
   t.after(() => rt.close());

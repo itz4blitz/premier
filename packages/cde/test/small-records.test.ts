@@ -2,10 +2,42 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { types } from "node:util";
-import { CdeError, decode, encode, MAGIC } from "../src/index.ts";
+import { CdeError, decode, encode, MAGIC, writeCdeAscii } from "../src/index.ts";
 
 const profile = "STORAGE_LOCAL";
 const raw = (...bytes: number[]) => Uint8Array.of(...MAGIC, 0, ...bytes);
+
+test("short ASCII writes fit exact CBOR boundaries at a nonzero view offset", () => {
+  for (const n of [0, 1, 2, 23, 24, 25, 254, 255]) {
+    const text = "\0\x7f".repeat(128).slice(0, n);
+    const header = n < 24 ? [0x60 + n] : [0x78, n];
+    const expected = Uint8Array.of(...header, ...new TextEncoder().encode(text));
+    const packet = new Uint8Array(expected.length + 9).fill(0xcc);
+    const view = packet.subarray(3, -2);
+    const start = 4;
+    assert.equal(writeCdeAscii(view.subarray(0, -1), start, text), -1);
+    assert.equal(writeCdeAscii(view, start, text), view.length);
+    const full = new Uint8Array(packet.length).fill(0xcc);
+    full.set(expected, 3 + start);
+    assert.deepEqual(packet, full);
+  }
+});
+
+test("short ASCII writes reject invalid offsets and leave failed prefixes safe to overwrite", () => {
+  const buf = new Uint8Array(270).fill(0xcc);
+  for (const pos of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, buf.length, buf.length + 1]) {
+    assert.equal(writeCdeAscii(buf, pos, ""), -1);
+  }
+  assert.ok(buf.every(b => b === 0xcc));
+  for (const text of ["a".repeat(256), "\x80", "abé", "a".repeat(253) + "😀", "a".repeat(254) + "\ud800"]) {
+    buf.fill(0xcc);
+    assert.equal(writeCdeAscii(buf, 5, text), -1);
+    assert.ok(buf.subarray(0, 5).every(b => b === 0xcc));
+    assert.ok(buf.subarray(5 + 2 + text.length).every(b => b === 0xcc));
+    assert.equal(writeCdeAscii(buf, 5, "ok"), 8);
+    assert.deepEqual(buf.subarray(5, 8), Uint8Array.of(0x62, 0x6f, 0x6b));
+  }
+});
 
 test("checkpoint identifiers use canonical UTF-8 byte lengths across header sizes", () => {
   for (const n of [0, 1, 23, 24, 63, 64, 127, 128, 254, 255, 256]) {
@@ -47,6 +79,48 @@ function outcome(bytes: Uint8Array, wrapped: boolean) {
     return { error: error.code };
   }
 }
+
+test("CBOR simple values are own record properties and never object keys", () => {
+  for (const [i, value] of [false, true, null, undefined].entries()) {
+    const b = 0xf4 + i;
+    const bytes = raw(0xa1, 0x61, 0x78, b);
+    assert.deepEqual(encode({ x: value }, profile), bytes);
+    assert.ok(Object.hasOwn(decode(bytes, profile) as object, "x"));
+    for (const wrapped of [false, true]) {
+      assert.deepEqual(outcome(bytes, wrapped), { value: { x: value } });
+      assert.deepEqual(outcome(raw(0xa1, b, 0), wrapped), { error: "PREMIER_E_CDE_NON_STRING_OBJECT_KEY" });
+      assert.deepEqual(outcome(raw(0xa1, 0x60, 0xf8, 20 + i), wrapped), { error: "PREMIER_E_CDE_INVALID_SIMPLE" });
+      assert.deepEqual(outcome(raw(0xa2, 0x60, b, 0x60, 1), wrapped), { error: "PREMIER_E_CDE_DUPLICATE_KEY" });
+    }
+  }
+});
+
+test("running checkpoints match the general reader through truncations and simple value mutations", () => {
+  const head = {
+    format: 1, phase: "running", count: 3, key: "scope:3", attempt: 1,
+    frame: { $pc: 6, $loop: 1, $rng: 0, $resSlot: null,
+      s: { req: { steps: 1, enabled: true }, gate: { bonus: 42, skipped: false }, missing: undefined } },
+  };
+  const bytes = encode(head, profile);
+  assert.ok(bytes.length <= 512 && bytes[3] === 0);
+  const copy = decode(bytes, profile) as typeof head;
+  assert.deepEqual(copy, head);
+  assert.ok(Object.hasOwn(copy.frame.s, "missing"));
+  assert.deepEqual(encode(copy, profile), bytes);
+  assert.deepEqual(outcome(bytes, true), { value: head });
+  for (let i = 4; i < bytes.length; i++) {
+    const truncated = bytes.subarray(0, i);
+    const result = outcome(truncated, false);
+    assert.ok("error" in result);
+    assert.deepEqual(result, outcome(truncated, true));
+    if (bytes[i] < 0xf4 || bytes[i] > 0xf7) continue;
+    for (const b of [0, 0x60, 0xa0, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xff]) {
+      const changed = bytes.slice();
+      changed[i] = b;
+      assert.deepEqual(outcome(changed, false), outcome(changed, true));
+    }
+  }
+});
 
 test("small counter records match a general decode for integer boundaries, truncations and byte mutations", () => {
   for (const n of [0, 23, 24, 255, 256, 65535, 65536, 0xffff_ffff, 0x1_0000_0000]) {

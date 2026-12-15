@@ -17,7 +17,7 @@ import type {
   TransitionStore,
 } from "./transition.ts";
 import { Buffer } from "node:buffer";
-import { TransitionConflict, alarmCursor, bounds, integer, key, next, parseAlarmCursor, remoteCommit } from "./transition-validation.ts";
+import { TransitionConflict, alarmCursor, bounds, copyBytes, integer, key, next, parseAlarmCursor, remoteCommit } from "./transition-validation.ts";
 
 type Item = Record<string, unknown>;
 type Key = { pk: string; sk: string };
@@ -95,12 +95,12 @@ export class DynamoTransitionStore implements TransitionStore {
 
   async step(id: string, k: string): Promise<TransitionStep | undefined> {
     const Item = await this.#get(cellPk(id), await child("s#", k));
-    return Item && { key: k, result: Item.result == null ? null : bytes(Item.result) };
+    return Item && { key: k, result: Item.result == null ? null : copyBytes(Item.result) };
   }
 
   async event(id: string, eventId: string): Promise<Uint8Array | null | undefined> {
     const Item = await this.#get(cellPk(id), await child("e#", eventId));
-    return Item && (Item.payload == null ? null : bytes(Item.payload));
+    return Item && (Item.payload == null ? null : copyBytes(Item.payload));
   }
 
   async #get(pk: string, sk: string): Promise<Item | undefined> {
@@ -214,10 +214,7 @@ export class DynamoTransitionStore implements TransitionStore {
 function toState(id: string, it: Item): TransitionState {
   return {
     id, epoch: integer(Number(it.epoch), 1), version: integer(Number(it.version ?? 0)),
-    state: it.state == null ? null : bytes(it.state),
+    state: it.state == null ? null : copyBytes(it.state),
     alarmAtMs: it.alarmAtMs == null ? null : Number(it.alarmAtMs),
   };
 }
-
-// The SDK may hand back Buffer or Uint8Array subclasses; callers get a plain Uint8Array.
-const bytes = (v: unknown) => new Uint8Array(v as Uint8Array);

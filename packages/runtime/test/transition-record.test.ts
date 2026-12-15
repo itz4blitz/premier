@@ -66,6 +66,13 @@ test("shared records, cycles and branded payloads retain their storage represent
   parity(graph);
   graph.self = graph;
   parity(graph);
+  const root: Record<string, unknown> = {};
+  root.self = root;
+  parity(root);
+  const nested: Record<string, unknown> = {};
+  nested.back = nested;
+  parity({ nested });
+  parity({ a: shared, b: shared });
   for (const tagged of [new Tagged(40965, { keyName: "example" }), new Tagged(40965, {}),
     new Tagged(40966, "pointer"), new Tagged(1234, 1), { [CDE_TAG]() { return [40964, shared]; } }]) {
     parity(tagged);

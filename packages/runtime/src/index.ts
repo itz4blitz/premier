@@ -1244,12 +1244,17 @@ const CELL_BUSY = `
         UNION ALL SELECT 1 FROM _premier_generations WHERE state='REAPING'
         UNION ALL SELECT 1 FROM _premier_compensations WHERE status='LOSER' AND execution_id>'')
       LIMIT 1`;
-const AFTER_TERMINAL = "SELECT 1 AS busy FROM _premier_executions WHERE status IN ('RUNNING','BLOCKED')" + CELL_BUSY;
+// Separate index seeks avoid building a transient IN table on each finish.
+const AFTER_TERMINAL = `SELECT 1 AS busy FROM _premier_executions WHERE status='RUNNING'
+      UNION ALL SELECT 1 FROM _premier_executions WHERE status='BLOCKED'` + CELL_BUSY;
+const RUNNABLE = `SELECT 1 FROM _premier_fibers WHERE status='READY'
+      UNION ALL SELECT 1 FROM _premier_fibers WHERE status='COMPENSATING'
+      UNION ALL SELECT 1 FROM _premier_fibers WHERE status='CANCELLING' LIMIT 1`;
 const ON_BOOT = `SELECT 1 AS busy WHERE EXISTS (
       SELECT 1 FROM _premier_executions WHERE retry_at_ms IS NOT NULL
       UNION ALL SELECT 1 FROM _premier_executions WHERE status='BLOCKED'
       UNION ALL SELECT 1 FROM _premier_fibers WHERE status='WAITING' AND wake_at_ms IS NOT NULL
-      UNION ALL SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING')
+      UNION ALL SELECT 1 WHERE EXISTS (${RUNNABLE})
       UNION ALL SELECT 1 FROM _premier_executions WHERE ? AND status IN ('COMPLETED','FAILED','CANCELLED'))` + CELL_BUSY;
 const FINISH_ROOT = `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, wait_kind = NULL, wait_label = NULL, wake_at_ms = NULL, slots_cde = ?
          WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
@@ -4303,9 +4308,7 @@ export class PremierCellRuntime {
 
   /** Use the fiber status index before joining the execution table on idle cells. */
   hasRunnableFibers(): boolean {
-    return !!this.storage.get(
-      `SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING') LIMIT 1`,
-    );
+    return !!this.storage.get(RUNNABLE);
   }
 
   // After a terminal transition an empty cell needs neither buffered schedule
@@ -4322,9 +4325,7 @@ export class PremierCellRuntime {
     }
     // A newly opened host can have many parked untimed waits. Probe the
     // deadline indexes before computing the first alarm on that connection.
-    if (this.storage.get(cold ? ON_BOOT : AFTER_TERMINAL,
-      cold ? [this.retentionMs > 0 ? 1 : 0] : undefined)) return false;
-    return true;
+    return cold ? !this.storage.get(ON_BOOT, [this.retentionMs > 0 ? 1 : 0]) : !this.storage.get(AFTER_TERMINAL);
   }
 
   #writeNextAlarm(): void {

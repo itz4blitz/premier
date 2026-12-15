@@ -85,17 +85,20 @@ export function next(c: TransitionCommit): TransitionState {
   return { id: c.id, epoch: c.epoch, version: c.version + 1, state: c.state, alarmAtMs: c.alarmAtMs };
 }
 
+// Detach Node buffers, SDK binary views and bare ArrayBuffers before handing
+// the bytes to a different owner or yielding a pending commit.
+export const copyBytes = (value: unknown) => new Uint8Array(bytes(value));
+
 // Read every field once, including inherited properties. Validate exactly
 // what a remote or grouped store will submit after yielding.
 export function remoteCommit(c: TransitionCommit): TransitionCommit {
   const { eventPayload, receipt } = c;
-  const copy = (value: Uint8Array) => new Uint8Array(bytes(value));
   const change = {
     id: c.id, epoch: c.epoch, version: c.version, alarmAtMs: c.alarmAtMs,
     eventId: c.eventId, intent: c.intent, create: c.create, alarmToken: c.alarmToken,
-    state: copy(c.state),
-    eventPayload: eventPayload === undefined ? undefined : copy(eventPayload),
-    receipt: receipt && { key: receipt.key, result: copy(receipt.result) },
+    state: copyBytes(c.state),
+    eventPayload: eventPayload === undefined ? undefined : copyBytes(eventPayload),
+    receipt: receipt && { key: receipt.key, result: copyBytes(receipt.result) },
   };
   validate(change);
   return change;

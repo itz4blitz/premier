@@ -80,17 +80,32 @@ export function compareCdeKeyBytes(a: Uint8Array, b: Uint8Array): number {
 }
 const kCmp = (a: Uint8Array[], b: Uint8Array[]) => compareCdeKeyBytes(a[0], b[0]);
 
+/** Write a short ASCII CBOR text item into scratch space. Returns the next
+ * offset or -1 for insufficient space, non-ASCII or a length above 255.
+ * On failure discard any partial bytes starting at the supplied offset. */
+export function writeCdeAscii(buf: Uint8Array, pos: number, text: string): number {
+  const n = text.length;
+  if (n >= 256 || !Number.isSafeInteger(pos) || pos < 0 || pos + n + (n < 24 ? 1 : 2) > buf.length) return -1;
+  if (n < 24) buf[pos++] = 0x60 + n;
+  else { buf[pos++] = 0x78; buf[pos++] = n; }
+  for (let i = 0; i < n; i++) {
+    const c = charCodeAt(text, i);
+    if (c > 127) return -1;
+    buf[pos++] = c;
+  }
+  return pos;
+}
+
+function byteLimit(n: number, min = 4): number {
+  return Number.isSafeInteger(n) && n >= min ? n : fail("BAD_MAX_BYTES", `${n}`);
+}
+
 function prof(p: DecodeProfileName, mb?: number, mdec?: number): Lim {
   const l = Object.hasOwn(PROFILES, p) ? PROFILES[p] : fail("MISSING_PROFILE", `${p}`);
   // Only STORAGE_LOCAL can be raised (spilled checkpoints); the wire profiles never relax their caps.
-  if (p !== "STORAGE_LOCAL") return l;
-  const maxBytes = mb === undefined ? l.maxBytes : Number.isSafeInteger(mb) && mb >= 4 ? mb : fail("BAD_MAX_BYTES", `${mb}`);
-  const maxDecompressedBytes =
-    mdec !== undefined
-      ? (Number.isSafeInteger(mdec) && mdec >= 4 ? mdec : fail("BAD_MAX_BYTES", `${mdec}`))
-      : mb === undefined
-        ? l.maxDecompressedBytes
-        : mb;
+  if (p !== "STORAGE_LOCAL" || (mb === undefined && mdec === undefined)) return l;
+  const maxBytes = mb === undefined ? l.maxBytes : byteLimit(mb);
+  const maxDecompressedBytes = mdec === undefined ? maxBytes : byteLimit(mdec);
   if (maxBytes === l.maxBytes && maxDecompressedBytes === l.maxDecompressedBytes) return l;
   return { ...l, maxBytes, maxDecompressedBytes };
 }
@@ -319,18 +334,10 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       // ASCII keys and identifiers fit one or two CBOR header bytes. Leave pos untouched on a
       // non-ASCII code unit so the full UTF-8 writer overwrites the prefix.
       if (v.length < 256) {
-        const offset = v.length < 24 ? 1 : 2;
-        room(v.length + offset);
-        let i = 0;
-        for (; i < v.length; i++) {
-          const c = charCodeAt(v, i);
-          if (c > 127) break;
-          buf[pos + offset + i] = c;
-        }
-        if (i === v.length) {
-          if (offset === 1) buf[pos++] = 0x60 | i;
-          else { buf[pos++] = 0x78; buf[pos++] = i; }
-          pos += i;
+        room(v.length + 2);
+        const end = writeCdeAscii(buf, pos, v);
+        if (end >= 0) {
+          pos = end;
           if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
           return;
         }
@@ -404,8 +411,8 @@ function ascii(bytes: Uint8Array, pos: number, n: number): string | null {
   return s;
 }
 
-// Small unflagged checkpoints often contain only records, strings and uint32
-// counters. Bound depth explicitly and nodes by the 512-byte frame. Leave
+// Small unflagged checkpoints often contain only records, strings, simple
+// values and uint32 counters. Bound depth explicitly and nodes by the 512-byte frame. Leave
 // other shapes and all diagnostics to the general decoder.
 function smallRecord(bytes: Uint8Array): unknown {
   let pos = 4;
@@ -435,9 +442,17 @@ function smallRecord(bytes: Uint8Array): unknown {
     for (let i = 0; i < b - 0xa0; i++) {
       const key = text(bytes[pos++]);
       if (key === null || BAD_KEYS.has(key) || key in out) return null;
-      const value = read(depth + 1);
-      if (value === null) return null;
-      out[key] = value;
+      // Consume simple values here so CBOR null never collides with read's
+      // fallback marker. Only the four single-byte forms are canonical.
+      const next = bytes[pos];
+      if (next >= 0xf4 && next <= 0xf7) {
+        pos++;
+        out[key] = PRIM[next - 0xf4];
+      } else {
+        const value = read(depth + 1);
+        if (value === null) return null;
+        out[key] = value;
+      }
     }
     return out;
   }
@@ -650,7 +665,7 @@ export async function deflateRawStream(bytes: Uint8Array): Promise<Uint8Array<Ar
  * Cancels the stream and throws `PREMIER_E_CDE_DECOMPRESS_LIMIT_EXCEEDED` the instant output exceeds `maxBytes`.
  */
 export async function inflateRawBounded(bytes: Uint8Array, maxBytes: number, beforeBuffer?: (totalBytes: number) => void): Promise<Uint8Array<ArrayBuffer>> {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) fail("BAD_MAX_BYTES", `${maxBytes}`);
+  byteLimit(maxBytes, 0);
   const readable = streamFromBytes(bytes).pipeThrough(new DecompressionStream("deflate-raw"));
   const reader = readable.getReader();
   const chunks: Uint8Array[] = [];
