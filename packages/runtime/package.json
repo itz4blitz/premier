@@ -30,6 +30,7 @@
     "./node-sqlite": "./src/node-sqlite.ts",
     "./host": "./src/host.ts",
     "./transitions": "./src/transition-driver.ts",
+    "./transition-scheduler": "./src/transition-scheduler.ts",
     "./sqlite-group": "./src/sqlite-group.ts",
     "./postgres-group": "./src/postgres-group.ts",
     "./node-host": "./src/node-host.ts",
@@ -110,6 +111,10 @@
       "./transitions": {
         "types": "./dist/transition-driver.d.ts",
         "default": "./dist/transition-driver.js"
+      },
+      "./transition-scheduler": {
+        "types": "./dist/transition-scheduler.d.ts",
+        "default": "./dist/transition-scheduler.js"
       },
       "./sqlite-group": {
         "types": "./dist/sqlite-group.d.ts",

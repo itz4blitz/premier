@@ -173,6 +173,7 @@ assert.equal(typeof (await import("@premierdev/client/http")).createHttpAdapter,
 const transitions = await import("@premierdev/runtime/transitions");
 assert.equal(typeof (await import("@premierdev/runtime/sqlite-group")).createGroupedSqliteTransitionStore, "function");
 assert.equal(typeof (await import("@premierdev/runtime/postgres-group")).createGroupedPostgresTransitionStore, "function");
+assert.equal(typeof (await import("@premierdev/runtime/transition-scheduler")).startTransitionScheduler, "function");
 for (const fn of ["createTransitionWorker", "createSqliteTransitionStore", "createPostgresTransitionStore", "DynamoTransitionStore"]) {
   assert.equal(typeof transitions[fn], "function", fn);
 }

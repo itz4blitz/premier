@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { decode } from "@premierdev/cde";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
-import { openTransitionExecution } from "../src/transition-driver.ts";
+import { createTransitionWorker, openTransitionExecution, type TransitionSnapshot } from "../src/transition-driver.ts";
+import { startTransitionScheduler } from "../src/transition-scheduler.ts";
 import { TransitionConflict, type TransitionCommit, type TransitionStore } from "../src/transition.ts";
 export const data = (...bytes: number[]) => Uint8Array.of(...bytes);
 const rejected = (code: TransitionConflict["code"]) =>
@@ -36,9 +37,48 @@ async function atomicStart(db: TransitionStore, reopen: () => Promise<Transition
   return db;
 }
 
+// A restarted host has no in-memory deadlines. Discover an overdue sleeping
+// execution through the actual due index, then inspect it from another worker.
+async function recoverTimer(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  const { Remind } = await load(`
+    export const Remind = premier.durable({ name: "reminder" }, async ctx => {
+      await ctx.sleep("pause", 10);
+      return "sent";
+    });
+  `);
+  const id = "missed-notification";
+  const old = createTransitionWorker({ store: db, workflows: [Remind], now: () => 100 });
+  const parked = await old.start(id, Remind.name, {});
+  assert.equal(parked.phase, "sleeping");
+  assert.equal(parked.alarmAtMs, 110);
+  const worker = createTransitionWorker({ store: await reopen(), workflows: [Remind] });
+  const completed = Promise.withResolvers<TransitionSnapshot>();
+  const scheduler = startTransitionScheduler({
+    worker, intervalMs: 50,
+    onError: completed.reject,
+    onResult(wake, state) {
+      assert.deepEqual(wake, { id, atMs: 110, token: parked.version });
+      completed.resolve(state);
+    },
+  });
+  const timer = setTimeout(() => completed.reject(Error("Missed scheduler recovery")), 30_000);
+  let done: TransitionSnapshot;
+  try { done = await completed.promise; }
+  finally {
+    clearTimeout(timer);
+    await scheduler.stop();
+  }
+  assert.equal(done.phase, "completed");
+  assert.equal(done.result, "sent");
+  assert.equal(done.alarmAtMs, null);
+  const check = createTransitionWorker({ store: await reopen(), workflows: [Remind] });
+  assert.deepEqual(await check.inspect(id), done);
+}
+
 export async function conformance(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
   if (db.supportsAtomicStart) db = await atomicStart(db, reopen);
   await compiled(db, reopen);
+  await recoverTimer(await reopen(), reopen);
   db = await reopen();
   assert.equal(await db.read("job"), undefined);
   const [first, concurrent] = await Promise.all([db.initialize("job"), db.initialize("job")]);
