@@ -128,6 +128,35 @@ test("strict builds compare the integrity-checked project lock to the compiled s
   assert.equal(build().exitCode, 3);
 });
 
+test("a Node build runs without Worker files and independently locks server imports", t => {
+  const root = mkdtempSync(join(tmpdir(), "premier-node-lock-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "server.ts"), 'import { port } from "./listen.ts"; console.log(port);');
+  writeFileSync(join(root, "listen.ts"), "export const port = 9090;");
+  writeFileSync(join(root, "order.ts"), `export const Order = premier.durable({name:"order"}, async ctx => {
+    await ctx.sleep("delay", "1s"); return "ok";
+  });`);
+  const config = { appId: "orders", deploy: { tool: "node" },
+    cells: [{ className: "Orders", binding: "ORDERS", entry: "order.ts" }] };
+  writeFileSync(join(root, "premier.config.json"), JSON.stringify(config));
+  const first = run(root, "build", "--deployment-lock", "init");
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(first.data.target, "node");
+  assert.equal(first.data.tool, "node");
+  const started = spawnSync(process.execPath, [first.data.generatedConfig], { cwd: root, encoding: "utf8" });
+  assert.equal(started.stdout.trim(), "9090", started.stderr);
+  for (const file of ["premier.do-migrations.lock.json", "premier.deployment.lock.json", ".premier/generated/cloudflare.config.ts"]) {
+    assert.equal(existsSync(join(root, file)), false);
+  }
+  const lock = JSON.parse(readFileSync(join(root, "premier.node.deployment.lock.json"), "utf8"));
+  assert.ok(lock.deployment.serverSha256);
+  assert.ok(lock.sources["listen.ts"]);
+  assert.equal(run(root, "build", "--target", "node", "--deployment-lock", "check").ok, true);
+  assert.equal(run(root, "build", "--target", "cloudflare").exitCode, 2);
+  writeFileSync(join(root, "listen.ts"), "export const port = 8080;");
+  assert.equal(run(root, "build", "--deployment-lock", "check").exitCode, 3);
+});
+
 test("deployment lock rejects a bucket-only change without publishing or exposing binding values", t => {
   const root = mkdtempSync(join(tmpdir(), "premier-deploy-bucket-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

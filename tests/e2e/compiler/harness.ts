@@ -48,7 +48,7 @@ export interface RunOpts {
 
 export type Outcome = { ok: true; value: unknown; steps: string[] } | { ok: false; error: string; steps: string[] };
 
-function writeModule(tsSource: string, files: Record<string, string> = {}): string {
+export function writeModule(tsSource: string, files: Record<string, string> = {}): string {
   const dir = path.join(TMP, `m${++seq}`);
   fs.mkdirSync(dir);
   for (const [name, text] of Object.entries(files)) {

@@ -60,8 +60,10 @@ import {
   type BoundRepoQuery,
 } from "./repo.ts";
 
+import { PremierUncompiledFrameError, type DurablePromise } from "./durable-op.ts";
+export { DurableOp, PREMIER_DURABLE_OP, PremierUncompiledFrameError, type DurablePromise } from "./durable-op.ts";
+
 export const PREMIER_WIRE: unique symbol = Symbol.for("premier.wire") as never;
-export const PREMIER_DURABLE_OP: unique symbol = Symbol.for("premier.durable.op") as never;
 /** Same symbol as `CDE_TAG` in @premierdev/cde: the codec writes a CBOR tag only for objects with a method under it, which data cannot carry. */
 export const PREMIER_CDE_TAG: unique symbol = Symbol.for("premier.cde.tag") as never;
 /**
@@ -69,14 +71,7 @@ export const PREMIER_CDE_TAG: unique symbol = Symbol.for("premier.cde.tag") as n
  * (`durableGenerate`) hands it over, so an operation created but never awaited is reported like a `ctx.*` one.
  */
 export const PREMIER_TRACK_OP: unique symbol = Symbol.for("premier.track.op") as never;
-declare const __durable: unique symbol;
-declare const __durableOnly: unique symbol;
 const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
-
-export interface DurablePromise<T> {
-  readonly [__durable]: T;
-  then(onfulfilled: (value: T) => unknown, __guard: typeof __durableOnly): never;
-}
 
 export interface DurableStepContext {
   readonly idempotencyKey: string;
@@ -251,14 +246,6 @@ export class IllegalStateError extends Error {
   }
 }
 
-export class PremierUncompiledFrameError extends Error {
-  readonly code = "PREMIER_E_UNCOMPILED_FRAME" as const;
-  constructor(message = "DurableOp awaited outside a compiled Premier durable frame") {
-    super(message);
-    this.name = "PremierUncompiledFrameError";
-  }
-}
-
 export class Secret<T extends string | Uint8Array = string> {
   declare readonly [PREMIER_WIRE]: true;
   #value: T;
@@ -328,24 +315,6 @@ export class SealedRef<T = unknown> {
   }
 }
 Object.freeze(SealedRef.prototype);
-
-export class DurableOp<T = unknown> implements DurablePromise<T> {
-  readonly [PREMIER_DURABLE_OP] = true as const;
-  declare readonly [__durable]: T;
-  readonly kind: string;
-  readonly payload: unknown;
-  constructor(kind: string, payload: unknown) {
-    this.kind = kind;
-    this.payload = payload;
-    Object.freeze(this);
-  }
-  then(_onfulfilled: (value: T) => unknown, _guard: typeof __durableOnly): never {
-    throw new PremierUncompiledFrameError(
-      `DurableOp(${this.kind}) was passed to native Promise/await outside a compiled Premier state machine`,
-    );
-  }
-}
-Object.freeze(DurableOp.prototype);
 
 export interface RegisteredErrorConstructor {
   readonly premierErrorCode: string;

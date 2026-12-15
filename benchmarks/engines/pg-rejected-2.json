@@ -1,0 +1,1497 @@
+{
+  "date": "2026-12-15T08:36:49.426Z",
+  "runId": "9f44a43f-726f-4f8e-af0a-1d3ab6d34151",
+  "pid": 53912,
+  "node": "v24.22.2",
+  "platform": "win32",
+  "arch": "x64",
+  "premierRevision": "a5844380dda9aec4c413514eb813ca9338f4f8db",
+  "premierSourceSha256": "065a3e78a2a91aca623e3f9f09777e5aaa05ed66da0823dc410eadacb6e52c40",
+  "compilerSha256": "ef549929369b2e0eef01f74cd44868cf587eedafa2eb0e4882d1a5d678f793d9",
+  "benchmarkSha256": "59df28f50c896a89195c35c05dd699f7600fbdb96736e1a9d7c391a1190c2582",
+  "db": {
+    "version": "17.12",
+    "synchronous_commit": "on",
+    "fsync": "on"
+  },
+  "image": "sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73",
+  "dbos": "5.7.0",
+  "pg": "8.23.1",
+  "bundleHash": "sha256:73f1c7cd9f417a6bdc3717990ce1accec1bb5632eac092769201f7b2ef11e766",
+  "smoke": false,
+  "warmups": 6,
+  "pairs": 50,
+  "verified": true,
+  "payloadJsonBytes": 1023,
+  "workload": "Warm approval to result. One loopback POST returns 503 before any effect, the retry increments once. DBOS first on even pairs.",
+  "retry": {
+    "maxAttempts": 2,
+    "backoffMs": 10,
+    "premier": "direct persisted alarm on deadline",
+    "dbos": "in-process retry timer"
+  },
+  "results": {
+    "dbos": {
+      "p50Ms": 43.85239999999976,
+      "p95Ms": 48.81540000000041,
+      "samples": [
+        {
+          "elapsedMs": 44.990999999999985,
+          "requestGapMs": 23.284999999999854,
+          "key": "396837e6-fa55-44fa-ad8c-5c4d837edcdb:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.183899999999994,
+          "requestGapMs": 12.655299999999897,
+          "key": "9a4df692-a287-4eb3-a602-2be03189ebba:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.79560000000038,
+          "requestGapMs": 25.071000000000367,
+          "key": "1856785d-e847-42de-bf42-d99ec5ffc683:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.525200000000495,
+          "requestGapMs": 11.949599999999919,
+          "key": "7a17c074-94b8-47a9-99c2-a59e81d18d9b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.76469999999972,
+          "requestGapMs": 24.13969999999972,
+          "key": "fdb53b9f-5806-4f4e-bc2d-221b7c4820d7:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 46.08389999999963,
+          "requestGapMs": 22.397500000000036,
+          "key": "dc2c8b6c-f3f5-4453-8c6c-4f6f0e9f62cd:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 41.21690000000035,
+          "requestGapMs": 20.058100000000195,
+          "key": "f7b351fc-e207-42bc-8b60-8692ef739791:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 49.19670000000042,
+          "requestGapMs": 28.14600000000064,
+          "key": "71bb7896-378a-419e-8404-6add081ce49b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 43.825699999999415,
+          "requestGapMs": 22.51260000000002,
+          "key": "467c241b-bfab-40b4-95a1-f1e32f285fb1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 34.242599999999584,
+          "requestGapMs": 13.315700000000106,
+          "key": "7699b29d-e3d2-483f-ba96-a18feae354a9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.21190000000024,
+          "requestGapMs": 24.55450000000019,
+          "key": "85c8de8c-83ac-4e6f-9d6c-964114a63c85:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.78189999999995,
+          "requestGapMs": 13.008600000000115,
+          "key": "949d6fc1-bf38-4ada-87cc-a91a47d67ce4:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.47110000000066,
+          "requestGapMs": 22.846600000000763,
+          "key": "de8c3d9c-5e80-44dc-8426-b887b3c80976:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.6887999999999,
+          "requestGapMs": 12.241300000000592,
+          "key": "5b5113c1-d13a-4c5b-9d7e-8ba7a51f10d2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.38410000000022,
+          "requestGapMs": 24.245600000000195,
+          "key": "88ebcbb6-0473-4a7c-a911-718ca4b91b78:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.6872000000003,
+          "requestGapMs": 12.889900000000125,
+          "key": "3770fab6-2d53-4a10-9f60-0fc03d56aebd:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.30919999999969,
+          "requestGapMs": 24.236399999999776,
+          "key": "8e729ce6-6e8d-4d21-ada2-3c7e346e7953:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 35.35939999999937,
+          "requestGapMs": 12.198699999999917,
+          "key": "0060f632-8e76-466b-b685-8ead0828db0c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 41.81710000000021,
+          "requestGapMs": 20.102499999999964,
+          "key": "edf80b10-1681-4480-ad28-abf47e906c0d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.70889999999963,
+          "requestGapMs": 12.307600000000093,
+          "key": "56bb643c-0ea5-4512-bcd3-b56f5664e056:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 44.94799999999941,
+          "requestGapMs": 24.284999999999854,
+          "key": "2d69e04d-b623-4e61-b097-a69e0423073d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 32.83590000000004,
+          "requestGapMs": 12.567299999999705,
+          "key": "8a461772-dfd7-4029-8930-ed585e6fc336:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.73369999999977,
+          "requestGapMs": 25.362500000000182,
+          "key": "f555df22-084e-4830-bcbe-9693f7c98700:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 34.978399999999965,
+          "requestGapMs": 14.138500000000022,
+          "key": "e521ea04-1b52-43a7-a92c-547c857a97b9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 44.67869999999948,
+          "requestGapMs": 24.13249999999971,
+          "key": "0f0870a0-7934-437c-8e81-6e56f9047091:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.22580000000016,
+          "requestGapMs": 12.198300000000017,
+          "key": "482db6a9-5a25-4236-a1c3-7e3fdeec8024:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 43.53270000000066,
+          "requestGapMs": 23.561099999999897,
+          "key": "c4bf1040-6805-4a37-97aa-0286f9ad4afb:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 32.90229999999974,
+          "requestGapMs": 11.677599999999984,
+          "key": "b70e7d85-31bd-4534-bd49-cf3ac5777437:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.60500000000047,
+          "requestGapMs": 24.657499999999345,
+          "key": "c3983aef-b705-4fe8-b94c-b3ea23beed64:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 35.30510000000049,
+          "requestGapMs": 14.239600000000792,
+          "key": "9b49739e-6a52-47c3-821a-806493d974b3:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.11239999999998,
+          "requestGapMs": 24.56999999999971,
+          "key": "c05a363d-162a-44fa-b0a9-9e1d64294d42:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 32.91390000000047,
+          "requestGapMs": 12.643399999999929,
+          "key": "14227ee9-e65c-4abc-b59c-02115d63096e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 46.13010000000031,
+          "requestGapMs": 24.794700000000375,
+          "key": "bee09921-f7be-4d38-8acb-e06bbbec349b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.68129999999928,
+          "requestGapMs": 13.19250000000011,
+          "key": "fcbb89ac-30bb-402a-b518-a076b6d6ff8b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 44.675099999999475,
+          "requestGapMs": 23.63760000000002,
+          "key": "5eadf583-fb9b-4942-962d-e9ccdfe87273:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 47.70589999999993,
+          "requestGapMs": 26.190700000000106,
+          "key": "686208ac-20ca-4cd9-8722-c23d0a856d19:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.4988000000003,
+          "requestGapMs": 24.028800000000047,
+          "key": "ea793aa0-dc62-4f26-940c-c8e5ccec8482:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 32.96560000000045,
+          "requestGapMs": 12.011599999999817,
+          "key": "d39b0e3b-b43c-45da-b4f8-7f707818b295:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.34130000000005,
+          "requestGapMs": 24.053399999999783,
+          "key": "a67752d7-ca18-4eda-8d31-531319cbf984:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.976699999999255,
+          "requestGapMs": 13.055999999999585,
+          "key": "8f9b3798-2f1b-4846-bbfd-5928fb98f893:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 43.85239999999976,
+          "requestGapMs": 22.332300000000032,
+          "key": "a8b8035e-a159-42fc-8c20-94debf98d41e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 34.03220000000056,
+          "requestGapMs": 12.086100000000442,
+          "key": "7aa9a578-d116-4237-ae27-19fd6fc1fc22:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 44.736799999999675,
+          "requestGapMs": 23.649099999999635,
+          "key": "340e307b-711e-43d0-80d1-07cafb0b2a81:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 33.60690000000068,
+          "requestGapMs": 12.986100000000079,
+          "key": "40fbb21a-be32-4ebb-a7d5-c21ca89616a2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 45.046400000000176,
+          "requestGapMs": 23.311800000000403,
+          "key": "4639df11-1b7b-4fa5-b6f2-a1dbe5aaf0e1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 48.81540000000041,
+          "requestGapMs": 25.44890000000032,
+          "key": "a26b43cf-8830-433c-ae5b-437f7c60e3e7:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 43.02379999999994,
+          "requestGapMs": 20.996499999999287,
+          "key": "a1c1c3de-7078-4e77-90fa-2dcfca38ef34:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 49.070300000000316,
+          "requestGapMs": 26.482500000000073,
+          "key": "9511882d-155f-489b-af92-ead35408da0d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 44.71839999999975,
+          "requestGapMs": 22.824099999999817,
+          "key": "0ff26685-4c40-4545-9312-665502ef88d4:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        },
+        {
+          "elapsedMs": 48.551800000000185,
+          "requestGapMs": 24.456099999999424,
+          "key": "5883b2f6-153c-4929-900e-e865e26bb532:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1
+        }
+      ]
+    },
+    "premier": {
+      "p50Ms": 24.952800000000025,
+      "p95Ms": 28.545199999999568,
+      "samples": [
+        {
+          "elapsedMs": 22.842099999999846,
+          "requestGapMs": 16.823199999999815,
+          "key": "319df4d5-0f53-4b19-908f-76425cc1edea:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.88130000000001,
+          "requestGapMs": 21.17069999999967,
+          "key": "e1aa561e-fec0-4f3a-88e1-d79621f55b14:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 24.270500000000084,
+          "requestGapMs": 17.584200000000237,
+          "key": "d78b013a-7248-4fa4-bb4b-92a47b87cb14:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 26.040700000000015,
+          "requestGapMs": 20.112199999999575,
+          "key": "357d5702-2fcb-4c9b-9f7d-124c9f47a71e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 5
+        },
+        {
+          "elapsedMs": 23.955700000000434,
+          "requestGapMs": 17.64060000000063,
+          "key": "0fdd8506-1ff0-44bb-a830-387ab9d59e07:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 24.29569999999967,
+          "requestGapMs": 18.428200000000288,
+          "key": "2fe95631-4099-47a3-b8c8-b04eeb3cac1b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 22.753700000000208,
+          "requestGapMs": 16.68579999999929,
+          "key": "6ca8c697-0cae-43d4-a92c-11ef26539770:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 27.100899999999456,
+          "requestGapMs": 21.533399999999347,
+          "key": "cecf509f-8b80-4119-9ade-197bac262b5c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 22.474199999999655,
+          "requestGapMs": 16.55749999999989,
+          "key": "f46cefe8-f535-4920-a556-77b340c9c21f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 27.24160000000029,
+          "requestGapMs": 21.578199999999924,
+          "key": "6b8da2a5-8fc4-4b45-bdf1-ca84e5b35d9c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 22.870100000000093,
+          "requestGapMs": 17.155800000000454,
+          "key": "b515d81a-fd91-4ea2-b535-502942bf9c13:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.743599999999788,
+          "requestGapMs": 21.11920000000009,
+          "key": "393222eb-e528-4b64-b44b-72c01efaf2f3:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 22.707900000000336,
+          "requestGapMs": 15.810699999999997,
+          "key": "39cc9a18-0565-4aaa-b428-d0da32a0cb8e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 26.973500000000058,
+          "requestGapMs": 21.398699999999735,
+          "key": "b9982e13-fd8a-4823-abe4-1ae68d3875be:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 23.907900000000154,
+          "requestGapMs": 17.707000000000335,
+          "key": "8127dafe-06c3-480f-b2f4-3a0305d99795:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 26.202800000000025,
+          "requestGapMs": 20.602199999999357,
+          "key": "45630f2b-01d4-48de-b338-80dab51f7f14:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 22.300600000000486,
+          "requestGapMs": 16.58809999999994,
+          "key": "93cd4a8b-dd7a-49fb-b45c-fa74787de5b5:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.935300000000097,
+          "requestGapMs": 21.409700000000157,
+          "key": "763cf022-52c7-4f87-8d14-c8264369be6f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 22.38459999999941,
+          "requestGapMs": 15.859800000000178,
+          "key": "cd9b13ee-512e-449e-9559-3c15ac917b5c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 28.00960000000032,
+          "requestGapMs": 22.165099999999256,
+          "key": "56ca0658-7af4-4a58-a6fb-6e86386d0689:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 24.952800000000025,
+          "requestGapMs": 18.622699999999895,
+          "key": "a6e2189c-b27c-46de-8881-b10d51ccd19c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 26.742999999999483,
+          "requestGapMs": 20.97060000000056,
+          "key": "f93e83cf-05ff-4a42-b729-23a9007f4cab:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 22.626400000000103,
+          "requestGapMs": 16.359699999999975,
+          "key": "8abdb394-22d0-4b58-849d-75f1f1b5ecc2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.9382999999998,
+          "requestGapMs": 21.445299999999406,
+          "key": "43b6dcc7-2d44-473f-b3ef-b12c2e7b128d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 22.493599999999788,
+          "requestGapMs": 16.604299999999967,
+          "key": "748e7b59-bb11-4045-8998-937224aae02f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 28.07380000000012,
+          "requestGapMs": 21.97859999999946,
+          "key": "89e017e9-6f5e-48d9-9d98-ed4b0145509b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 23.747800000000097,
+          "requestGapMs": 17.387700000000223,
+          "key": "7d58caa7-cce1-4ce3-be3f-6d90b39941f4:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.73369999999977,
+          "requestGapMs": 21.224299999999857,
+          "key": "5762b249-9d47-435e-a191-865f750ebc82:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 22.999900000000707,
+          "requestGapMs": 17.182800000000498,
+          "key": "c2ca99a0-db32-4bed-982f-dbd012b2c406:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 27.06880000000001,
+          "requestGapMs": 21.538499999999658,
+          "key": "71071d6b-91d3-460f-aa24-3e40878a93f6:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 24.15560000000005,
+          "requestGapMs": 17.85660000000007,
+          "key": "d7ff05aa-0164-4d26-8acc-6ebfe404d717:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.97699999999986,
+          "requestGapMs": 21.27729999999974,
+          "key": "afbf3080-acd4-4cc7-a2fe-7824fab227bc:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 7
+        },
+        {
+          "elapsedMs": 19.948500000000422,
+          "requestGapMs": 14.135800000000017,
+          "key": "9b7c3bca-beb7-4f94-9243-d15c1db8c1a2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 0
+        },
+        {
+          "elapsedMs": 28.545199999999568,
+          "requestGapMs": 22.605400000000373,
+          "key": "eae08c2a-cbfd-4509-bd4c-804d43e3760a:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 22.1270999999997,
+          "requestGapMs": 16.031600000000253,
+          "key": "b3d12590-d0da-4922-b7b1-c552c30905c8:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 26.939000000000306,
+          "requestGapMs": 21.41700000000037,
+          "key": "2ee8ed01-2906-4c71-9bf0-99e761f66487:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 23.400899999999638,
+          "requestGapMs": 17.53350000000046,
+          "key": "fee0f503-45f5-4370-af74-c98d55b6dcd1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 27.912200000000666,
+          "requestGapMs": 22.424999999999272,
+          "key": "754840d4-c533-486d-b6c1-f431e8ec87af:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 23.055900000000292,
+          "requestGapMs": 17.450199999999313,
+          "key": "6de82596-c1ce-444f-95ff-fd6659e0bab9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 29.829200000000128,
+          "requestGapMs": 23.46860000000015,
+          "key": "b0e71691-7831-4376-88bc-49cbb4d6917b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 21.921400000000176,
+          "requestGapMs": 16.275299999999334,
+          "key": "111b0bff-6332-493f-ad29-46f90720a012:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 26.984599999999773,
+          "requestGapMs": 21.551699999999983,
+          "key": "8e99ea54-f22e-4bae-9b8a-db0347956d16:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 23.004800000000614,
+          "requestGapMs": 16.789999999999964,
+          "key": "56c02419-af9c-45f4-adf4-78ae3cfe0fd6:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 27.777600000000348,
+          "requestGapMs": 22.133499999999913,
+          "key": "089d2852-22a4-4cf2-b2cd-1d6822bdbb8a:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 8
+        },
+        {
+          "elapsedMs": 37.90689999999995,
+          "requestGapMs": 31.287499999999454,
+          "key": "d2cf9ef1-fbf3-4fdc-bef9-04aea5c8949b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 16
+        },
+        {
+          "elapsedMs": 26.66820000000007,
+          "requestGapMs": 20.011199999999917,
+          "key": "5978b831-2bc7-4be9-b9ea-7a35ad375a0b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 5
+        },
+        {
+          "elapsedMs": 22.865999999999985,
+          "requestGapMs": 16.319400000000314,
+          "key": "10563c9e-6cd0-476c-821a-7482bf99ace0:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 27.42530000000079,
+          "requestGapMs": 21.153699999999844,
+          "key": "48ac3fec-9f4c-482e-a045-85531740ab01:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 6
+        },
+        {
+          "elapsedMs": 21.640199999999822,
+          "requestGapMs": 15.616299999999683,
+          "key": "62e606c6-4903-4f2a-8207-c71838b57a46:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 27.815300000000207,
+          "requestGapMs": 21.011099999999715,
+          "key": "5905cb2e-d77c-49fd-9ec0-bd88496ec618:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            503,
+            200
+          ],
+          "effects": 1,
+          "wakeLatenessMs": 6
+        }
+      ]
+    }
+  }
+}

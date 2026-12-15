@@ -274,7 +274,8 @@ export interface CloudflareDoStateLike {
   storage: WorkerdDoStorageLike | DoStorageAdapter;
   /** The Durable Object's id. Its name (or, for an unnamed id, its string form) is what an RPC signature is bound to. */
   id?: { name?: string; jurisdiction?: string; toString(): string };
-  blockConcurrencyWhile<T>(fn: () => Promise<T> | T): Promise<T>;
+  /** Hosts without a startup barrier must await cell.ready() before admission. */
+  blockConcurrencyWhile?<T>(fn: () => Promise<T> | T): Promise<T>;
   acceptWebSocket?(ws: CloudflareWebSocketLike, tags?: string[]): void;
   getWebSockets?(tag?: string): CloudflareWebSocketLike[];
   setWebSocketAutoResponse?(pair: unknown): void;
@@ -318,10 +319,7 @@ export class SingleAlarmMultiplexer {
     const blob = payload !== null ? cdeEncode(payload, "STORAGE_LOCAL") : null;
     this.storage.transactionSync(() => {
       this.storage.run(
-        `INSERT INTO _premier_timers (timer_id, execution_id, kind, due_at_ms, payload_cde, fired)
-         VALUES (?, ?, ?, ?, ?, 0)
-         ON CONFLICT(timer_id) DO UPDATE SET execution_id = excluded.execution_id, kind = excluded.kind,
-           due_at_ms = excluded.due_at_ms, fired = 0, payload_cde = excluded.payload_cde, generation = generation + 1`,
+        `INSERT INTO _premier_timers (timer_id, execution_id, kind, due_at_ms, payload_cde, fired) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(timer_id) DO UPDATE SET execution_id = excluded.execution_id, kind = excluded.kind, due_at_ms = excluded.due_at_ms, fired = 0, payload_cde = excluded.payload_cde, generation = generation + 1`,
         [timerId, executionId, kind, dueAtMs, blob],
       );
     });
@@ -330,8 +328,7 @@ export class SingleAlarmMultiplexer {
 
   *#due(nowMs: number): Generator<Record<string, unknown>> {
     const due = this.storage.all(
-      `SELECT timer_id, generation FROM _premier_timers
-       WHERE fired = 0 AND due_at_ms <= ? ORDER BY due_at_ms ASC, timer_id ASC`,
+      `SELECT timer_id, generation FROM _premier_timers WHERE fired = 0 AND due_at_ms <= ? ORDER BY due_at_ms ASC, timer_id ASC`,
       [nowMs],
     );
     // Earlier handlers may have replaced another timer in the same batch, even at the same deadline.
@@ -748,6 +745,13 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         });
       }
       await this.#boot;
+    }
+
+    /** Hosts that control admission themselves await this before serving traffic. */
+    async ready(): Promise<void> {
+      await this.#verifyBoot();
+      this.runtime.assertOperational();
+      await this.runtime.flushAlarms();
     }
 
     async #checkOperational(): Promise<Response | null> {
@@ -1526,32 +1530,24 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           claim?.();
         });
       };
-      if (method === "premier.start") {
+      if (method === "premier.start" || method === "premier.deliverEvent") {
         const execId = str("executionId");
-        const name = str("workflow");
-        apply(() => {
-          const wf = this.runtime.workflows.get(name);
-          if (!wf) throw rpcError("PREMIER_E_UNKNOWN_WORKFLOW", `Unknown workflow: ${name}`);
-          this.runtime.startExecution(execId, wf, a.input, { traceparent });
-        });
-        return await this.runtime.driveTurn(execId);
-      }
-      if (method === "premier.deliverEvent") {
-        const execId = str("executionId");
-        const eventName = str("eventName");
-        // A crash can leave the claim pending after the event and terminal
-        // receipt committed together. A second turn would charge another wake.
+        const start = method === "premier.start";
+        const name = str(start ? "workflow" : "eventName");
+        // A crash can leave a pending claim after completion. Return the
+        // saved result without charging another wake unless detached work
+        // still requires recovery.
         if (resume) {
           const saved = await this.runtime.getExecutionStateAsync(execId);
-          // A different execution path may have finished with detached work to recover.
           if (saved?.status === "COMPLETED" && !this.runtime.storage.get(
             "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [execId],
           )) return saved;
         }
-        let completed: ExecutionSnapshot | undefined;
-        apply(() => { completed = this.runtime.dispatchEvent(execId, eventName, a.payload).completed; });
-        if (completed) return completed;
-        return await this.runtime.driveTurn(execId);
+        if (!start) return (await this.runtime.dispatchAndDrive(execId, name, a.payload, apply)).state;
+        if (resume) return await this.runtime.driveTurn(execId);
+        const wf = this.runtime.workflows.get(name);
+        if (!wf) throw rpcError("PREMIER_E_UNKNOWN_WORKFLOW", `Unknown workflow: ${name}`);
+        return await this.runtime.startAndDrive(execId, wf, a.input, { traceparent }, claim);
       }
       if (method === "premier.cancel") {
         const execId = str("executionId");

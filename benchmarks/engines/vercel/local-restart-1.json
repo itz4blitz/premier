@@ -1,0 +1,501 @@
+{
+  "date": "2026-12-15T07:30:41.789Z",
+  "smoke": false,
+  "verified": true,
+  "pairs": 20,
+  "warmups": 2,
+  "timeoutMs": 30000,
+  "node": "v24.22.2",
+  "sqlite": "3.53.4",
+  "platform": "win32",
+  "arch": "x64",
+  "workflow": "5.10.1",
+  "world": "5.6.6",
+  "builder": "5.2.2",
+  "compilerSha256": "ef549929369b2e0eef01f74cd44868cf587eedafa2eb0e4882d1a5d678f793d9",
+  "moduleSha256": "77f5bb5ef985dcd7eb2672296364609237b89680f4369cfdae2cf736dedae784",
+  "bundleHash": "sha256:5ed84d4f796fcb49a2510314fd7e6802044c3012a683604069fcecb7b1cf6bb9",
+  "workflowId": "workflow//./workflow//approveHistory",
+  "workflowSha256": "9d529243ec378b5fa828da5c6eaaaa805a55f0dbf8e4d797195a0b52f5f31152",
+  "childSha256": "6456e4a58ad07129392bdc267e1cf90fa4e9621415d63df5f78a5cd858fecc81",
+  "worldDriverSha256": "83c2a13b2b67f63169060c89d7d73c644579bbb2504cd8884e027f1145ba393e",
+  "payloadJsonBytes": 1023,
+  "workload": "Local process restart only. Premier preview SQLite WAL FULL exclusive vs Workflow Local World SQLite WAL NORMAL. Different power-loss guarantees.",
+  "recovery": "Kill after active wait or committed hook, await exit, then fork a replacement. Local World re-enqueues active runs on start. One workflow per directory.",
+  "timing": "Ready and total include fork and IPC. Approval inside the replacement starts after checking the saved wait or hook, through deliverEvent or resumeHook and run.returnValue.",
+  "verification": "A third process checks the completed result, provider keys, receipts and single event. No provider calls before approval in the replacement or while verifying.",
+  "rows": [
+    {
+      "priorSteps": 0,
+      "count": 1,
+      "premier": {
+        "ready": {
+          "p50Ms": 144.0402000000031,
+          "p95Ms": 167.69680000000517
+        },
+        "approval": {
+          "p50Ms": 5.3994,
+          "p95Ms": 6.566900000000004
+        },
+        "total": {
+          "p50Ms": 151.14060000000245,
+          "p95Ms": 175.5466000000015
+        },
+        "trials": [
+          {
+            "readyMs": 127.13889999999992,
+            "approvalMs": 5.323099999999997,
+            "totalMs": 134.3827999999994
+          },
+          {
+            "readyMs": 137.09070000000065,
+            "approvalMs": 5.330299999999994,
+            "totalMs": 143.79420000000027
+          },
+          {
+            "readyMs": 139.71580000000176,
+            "approvalMs": 5.510599999999997,
+            "totalMs": 147.51750000000175
+          },
+          {
+            "readyMs": 151.4411,
+            "approvalMs": 5.149000000000001,
+            "totalMs": 158.94859999999971
+          },
+          {
+            "readyMs": 144.0402000000031,
+            "approvalMs": 5.727100000000007,
+            "totalMs": 151.14060000000245
+          },
+          {
+            "readyMs": 128.42380000000048,
+            "approvalMs": 4.479799999999997,
+            "totalMs": 134.8078999999998
+          },
+          {
+            "readyMs": 168.10529999999562,
+            "approvalMs": 5.670900000000017,
+            "totalMs": 175.52790000000095
+          },
+          {
+            "readyMs": 160.1443999999974,
+            "approvalMs": 6.196100000000001,
+            "totalMs": 168.876400000001
+          },
+          {
+            "readyMs": 143.36189999999624,
+            "approvalMs": 5.243899999999982,
+            "totalMs": 150.88259999999718
+          },
+          {
+            "readyMs": 155.78800000000047,
+            "approvalMs": 6.566900000000004,
+            "totalMs": 164.34489999999641
+          },
+          {
+            "readyMs": 144.93880000000354,
+            "approvalMs": 5.704799999999992,
+            "totalMs": 152.07970000000205
+          },
+          {
+            "readyMs": 144.34180000000197,
+            "approvalMs": 5.1307000000000045,
+            "totalMs": 151.6756000000023
+          },
+          {
+            "readyMs": 140.8301999999967,
+            "approvalMs": 4.250700000000009,
+            "totalMs": 147.14830000000075
+          },
+          {
+            "readyMs": 127.38670000000275,
+            "approvalMs": 4.792400000000001,
+            "totalMs": 133.71020000000135
+          },
+          {
+            "readyMs": 166.76749999999447,
+            "approvalMs": 6.305000000000007,
+            "totalMs": 174.87900000000081
+          },
+          {
+            "readyMs": 167.69680000000517,
+            "approvalMs": 6.999500000000012,
+            "totalMs": 176.6640000000043
+          },
+          {
+            "readyMs": 130.15209999999206,
+            "approvalMs": 4.963799999999992,
+            "totalMs": 136.69809999999416
+          },
+          {
+            "readyMs": 146.52569999999832,
+            "approvalMs": 5.3994,
+            "totalMs": 153.52470000000903
+          },
+          {
+            "readyMs": 142.14040000000386,
+            "approvalMs": 6.259,
+            "totalMs": 150.72470000000612
+          },
+          {
+            "readyMs": 166.94120000000112,
+            "approvalMs": 6.537399999999991,
+            "totalMs": 175.5466000000015
+          }
+        ]
+      },
+      "vercel": {
+        "ready": {
+          "p50Ms": 871.7628000000113,
+          "p95Ms": 1001.3046999999933
+        },
+        "approval": {
+          "p50Ms": 43.478399999999965,
+          "p95Ms": 50.645500000000084
+        },
+        "total": {
+          "p50Ms": 985.3104999999996,
+          "p95Ms": 1122.7330000000002
+        },
+        "trials": [
+          {
+            "readyMs": 853.6345999999994,
+            "approvalMs": 42.13620000000003,
+            "totalMs": 963.3901000000005
+          },
+          {
+            "readyMs": 867.6165000000001,
+            "approvalMs": 41.19920000000002,
+            "totalMs": 980.6617000000006
+          },
+          {
+            "readyMs": 999.1121999999996,
+            "approvalMs": 50.645500000000084,
+            "totalMs": 1122.7330000000002
+          },
+          {
+            "readyMs": 954.2001999999993,
+            "approvalMs": 41.87540000000001,
+            "totalMs": 1069.4602000000014
+          },
+          {
+            "readyMs": 884.6556999999993,
+            "approvalMs": 49.2328,
+            "totalMs": 1000.7440999999999
+          },
+          {
+            "readyMs": 844.1113000000005,
+            "approvalMs": 48.266500000000065,
+            "totalMs": 954.1782999999996
+          },
+          {
+            "readyMs": 859.9766000000018,
+            "approvalMs": 32.874900000000025,
+            "totalMs": 956.1195000000007
+          },
+          {
+            "readyMs": 1131.9637999999977,
+            "approvalMs": 44.56950000000006,
+            "totalMs": 1252.358699999997
+          },
+          {
+            "readyMs": 868.6388999999981,
+            "approvalMs": 27.438800000000015,
+            "totalMs": 962.9052000000011
+          },
+          {
+            "readyMs": 847.7656999999963,
+            "approvalMs": 35.230500000000006,
+            "totalMs": 951.4611999999979
+          },
+          {
+            "readyMs": 990.6920000000027,
+            "approvalMs": 39.63850000000002,
+            "totalMs": 1100.4776999999958
+          },
+          {
+            "readyMs": 967.3127999999997,
+            "approvalMs": 46.02080000000001,
+            "totalMs": 1087.1131999999998
+          },
+          {
+            "readyMs": 843.6968999999954,
+            "approvalMs": 43.478399999999965,
+            "totalMs": 950.2371999999959
+          },
+          {
+            "readyMs": 889.4907999999996,
+            "approvalMs": 46.0723999999999,
+            "totalMs": 998.0864999999976
+          },
+          {
+            "readyMs": 871.3611000000019,
+            "approvalMs": 47.76839999999993,
+            "totalMs": 985.3104999999996
+          },
+          {
+            "readyMs": 945.8344999999972,
+            "approvalMs": 46.634000000000015,
+            "totalMs": 1076.823900000003
+          },
+          {
+            "readyMs": 863.8233000000037,
+            "approvalMs": 38.49279999999999,
+            "totalMs": 963.9615000000049
+          },
+          {
+            "readyMs": 903.5473999999958,
+            "approvalMs": 47.99919999999997,
+            "totalMs": 1013.2173999999941
+          },
+          {
+            "readyMs": 871.7628000000113,
+            "approvalMs": 35.500299999999925,
+            "totalMs": 980.0967000000092
+          },
+          {
+            "readyMs": 1001.3046999999933,
+            "approvalMs": 51.06700000000001,
+            "totalMs": 1122.1621000000014
+          }
+        ]
+      }
+    },
+    {
+      "priorSteps": 16,
+      "count": 1,
+      "premier": {
+        "ready": {
+          "p50Ms": 137.38319999999658,
+          "p95Ms": 159.4612999999954
+        },
+        "approval": {
+          "p50Ms": 5.17110000000001,
+          "p95Ms": 6.770299999999992
+        },
+        "total": {
+          "p50Ms": 145.02700000000186,
+          "p95Ms": 168.21400000000722
+        },
+        "trials": [
+          {
+            "readyMs": 131.78570000000764,
+            "approvalMs": 5.481100000000012,
+            "totalMs": 139.27990000000864
+          },
+          {
+            "readyMs": 129.71110000000044,
+            "approvalMs": 5.637199999999993,
+            "totalMs": 137.19550000000163
+          },
+          {
+            "readyMs": 159.4612999999954,
+            "approvalMs": 6.770299999999992,
+            "totalMs": 168.21959999999672
+          },
+          {
+            "readyMs": 149.32769999999437,
+            "approvalMs": 5.126500000000007,
+            "totalMs": 156.92889999999898
+          },
+          {
+            "readyMs": 160.18150000000605,
+            "approvalMs": 6.164299999999997,
+            "totalMs": 168.21400000000722
+          },
+          {
+            "readyMs": 150.6490000000049,
+            "approvalMs": 4.93010000000001,
+            "totalMs": 157.1597000000038
+          },
+          {
+            "readyMs": 137.38319999999658,
+            "approvalMs": 6.4101,
+            "totalMs": 145.23429999999644
+          },
+          {
+            "readyMs": 148.91419999999925,
+            "approvalMs": 5.865299999999991,
+            "totalMs": 156.6070000000036
+          },
+          {
+            "readyMs": 134.3649000000005,
+            "approvalMs": 5.148300000000006,
+            "totalMs": 141.41159999999218
+          },
+          {
+            "readyMs": 139.21059999999125,
+            "approvalMs": 4.214100000000002,
+            "totalMs": 145.02700000000186
+          },
+          {
+            "readyMs": 131.12829999999667,
+            "approvalMs": 4.452600000000004,
+            "totalMs": 136.9499000000069
+          },
+          {
+            "readyMs": 131.98940000000584,
+            "approvalMs": 5.330100000000002,
+            "totalMs": 139.1860000000015
+          },
+          {
+            "readyMs": 153.90460000000894,
+            "approvalMs": 5.522400000000019,
+            "totalMs": 161.13300000000163
+          },
+          {
+            "readyMs": 144.31100000001607,
+            "approvalMs": 5.1614,
+            "totalMs": 151.37510000000475
+          },
+          {
+            "readyMs": 133.39410000000498,
+            "approvalMs": 5.17110000000001,
+            "totalMs": 140.58280000000377
+          },
+          {
+            "readyMs": 129.65120000002207,
+            "approvalMs": 5.25,
+            "totalMs": 136.88910000000033
+          },
+          {
+            "readyMs": 142.3227000000188,
+            "approvalMs": 4.860299999999995,
+            "totalMs": 149.18700000000536
+          },
+          {
+            "readyMs": 156.21039999998175,
+            "approvalMs": 6.951999999999998,
+            "totalMs": 165.19680000000517
+          },
+          {
+            "readyMs": 125.71369999999297,
+            "approvalMs": 4.533500000000004,
+            "totalMs": 131.72959999999148
+          },
+          {
+            "readyMs": 128.9205999999831,
+            "approvalMs": 5.0107,
+            "totalMs": 135.95269999999437
+          }
+        ]
+      },
+      "vercel": {
+        "ready": {
+          "p50Ms": 878.5578000000096,
+          "p95Ms": 1129.9881999999925
+        },
+        "approval": {
+          "p50Ms": 52.18540000000007,
+          "p95Ms": 61.867599999999925
+        },
+        "total": {
+          "p50Ms": 1003.5225999999966,
+          "p95Ms": 1275.9500999999873
+        },
+        "trials": [
+          {
+            "readyMs": 857.2100999999966,
+            "approvalMs": 41.73689999999999,
+            "totalMs": 964.0830999999889
+          },
+          {
+            "readyMs": 839.3506999999954,
+            "approvalMs": 49.44710000000009,
+            "totalMs": 954.4133999999904
+          },
+          {
+            "readyMs": 1238.8338999999978,
+            "approvalMs": 57.60130000000004,
+            "totalMs": 1381.7048000000068
+          },
+          {
+            "readyMs": 871.8603000000003,
+            "approvalMs": 61.867599999999925,
+            "totalMs": 1002.8611000000092
+          },
+          {
+            "readyMs": 916.3516999999993,
+            "approvalMs": 54.081800000000044,
+            "totalMs": 1040.9976999999926
+          },
+          {
+            "readyMs": 981.4557999999961,
+            "approvalMs": 46.82379999999989,
+            "totalMs": 1097.8537999999971
+          },
+          {
+            "readyMs": 926.7856000000029,
+            "approvalMs": 62.361099999999965,
+            "totalMs": 1076.187699999995
+          },
+          {
+            "readyMs": 851.724000000002,
+            "approvalMs": 44.05679999999995,
+            "totalMs": 961.1033000000025
+          },
+          {
+            "readyMs": 858.2177999999985,
+            "approvalMs": 48.311399999999935,
+            "totalMs": 972.0677999999898
+          },
+          {
+            "readyMs": 1033.3619000000035,
+            "approvalMs": 52.18540000000007,
+            "totalMs": 1163.315100000007
+          },
+          {
+            "readyMs": 852.6082000000024,
+            "approvalMs": 44.3741,
+            "totalMs": 961.0950000000012
+          },
+          {
+            "readyMs": 859.1476000000257,
+            "approvalMs": 43.25729999999999,
+            "totalMs": 966.9356000000262
+          },
+          {
+            "readyMs": 937.4831999999878,
+            "approvalMs": 48.17199999999991,
+            "totalMs": 1063.2273999999743
+          },
+          {
+            "readyMs": 993.0737000000081,
+            "approvalMs": 60.66660000000002,
+            "totalMs": 1120.5785000000033
+          },
+          {
+            "readyMs": 848.4267000000109,
+            "approvalMs": 55.51990000000001,
+            "totalMs": 962.0795999999973
+          },
+          {
+            "readyMs": 860.0137000000104,
+            "approvalMs": 57.349199999999996,
+            "totalMs": 981.7054000000062
+          },
+          {
+            "readyMs": 878.5578000000096,
+            "approvalMs": 56.487100000000055,
+            "totalMs": 1003.5225999999966
+          },
+          {
+            "readyMs": 941.8869999999879,
+            "approvalMs": 58.61889999999994,
+            "totalMs": 1078.9352999999828
+          },
+          {
+            "readyMs": 943.9749999999767,
+            "approvalMs": 51.83969999999999,
+            "totalMs": 1066.8364000000001
+          },
+          {
+            "readyMs": 1129.9881999999925,
+            "approvalMs": 60.13969999999995,
+            "totalMs": 1275.9500999999873
+          }
+        ]
+      }
+    }
+  ]
+}

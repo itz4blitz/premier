@@ -1,0 +1,204 @@
+{
+  "base": "31271a7",
+  "revision": "6bf512c",
+  "date": "2026-12-15T09:07:47.977Z",
+  "node": "v24.22.2",
+  "sqlite": "3.53.4",
+  "stepChainSha256": "dc1d380001da6d18ec117e3f728aef7f49f39171a289fd1f003fbe7500f85053",
+  "units": "microseconds",
+  "smoke": false,
+  "rows": [
+    {
+      "driver": "full",
+      "cache": "reused",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 115.6,
+        "p95": 172.7
+      },
+      "after": {
+        "p50": 116,
+        "p95": 163.1
+      },
+      "medianSavings": -0.5
+    },
+    {
+      "driver": "full",
+      "cache": "reused",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 326.1,
+        "p95": 411.1
+      },
+      "after": {
+        "p50": 322.9,
+        "p95": 417.1
+      },
+      "medianSavings": 2.7
+    },
+    {
+      "driver": "worker",
+      "cache": "reused",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 109.1,
+        "p95": 133.8
+      },
+      "after": {
+        "p50": 110,
+        "p95": 142.3
+      },
+      "medianSavings": -1.2
+    },
+    {
+      "driver": "worker",
+      "cache": "reused",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 94,
+        "p95": 138.8
+      },
+      "after": {
+        "p50": 93.8,
+        "p95": 139
+      },
+      "medianSavings": 0.1
+    },
+    {
+      "driver": "full",
+      "cache": "cleared",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 225.5,
+        "p95": 343.4
+      },
+      "after": {
+        "p50": 226.1,
+        "p95": 346
+      },
+      "medianSavings": -0.9
+    },
+    {
+      "driver": "full",
+      "cache": "cleared",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 430.6,
+        "p95": 640
+      },
+      "after": {
+        "p50": 427.8,
+        "p95": 577.8
+      },
+      "medianSavings": 1.7
+    },
+    {
+      "driver": "worker",
+      "cache": "cleared",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 81.9,
+        "p95": 147.2
+      },
+      "after": {
+        "p50": 84,
+        "p95": 143.1
+      },
+      "medianSavings": -0.9
+    },
+    {
+      "driver": "worker",
+      "cache": "cleared",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 109.8,
+        "p95": 160.8
+      },
+      "after": {
+        "p50": 110.1,
+        "p95": 164
+      },
+      "medianSavings": -0.5
+    },
+    {
+      "driver": "full",
+      "cache": "reopen",
+      "terminal": true,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 2197.4,
+        "p95": 3001.4
+      },
+      "after": {
+        "p50": 2235.4,
+        "p95": 2809.9
+      },
+      "medianSavings": -15.9
+    },
+    {
+      "driver": "full",
+      "cache": "reopen",
+      "terminal": false,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 2928.4,
+        "p95": 3636.7
+      },
+      "after": {
+        "p50": 2913,
+        "p95": 3500.1
+      },
+      "medianSavings": 22.2
+    },
+    {
+      "driver": "worker",
+      "cache": "reopen",
+      "terminal": true,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 1609,
+        "p95": 2098.9
+      },
+      "after": {
+        "p50": 1646.8,
+        "p95": 2214.7
+      },
+      "medianSavings": -51.4
+    },
+    {
+      "driver": "worker",
+      "cache": "reopen",
+      "terminal": false,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 2515.6,
+        "p95": 3046.6
+      },
+      "after": {
+        "p50": 2576.3,
+        "p95": 2985.7
+      },
+      "medianSavings": 9.5
+    }
+  ]
+}

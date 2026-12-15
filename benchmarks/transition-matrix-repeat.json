@@ -1,0 +1,944 @@
+{
+  "environment": {
+    "date": "2026-12-15T03:59:55.999Z",
+    "nodeVersion": "v24.22.2",
+    "os": "Windows_NT 10.0.26300 (win32/x64)",
+    "cpuModel": "AMD Ryzen 9 5900X 12-Core Processor",
+    "cpuCores": 24,
+    "compilerBinary": "premier-compile.exe",
+    "compilerProfile": "debug",
+    "compilerSha256": "ba7c7db022974a4287f77c26a736076c1027406f2850eecd67a59df918e3a478"
+  },
+  "engine": "transition-worker",
+  "timing": "New worker on open store through event delivery vs coldClone replay",
+  "bundleHash": "sha256:541142e96333083e311290571e538eb0528bfe585a1ec6113e409a9c338b6fe8",
+  "moduleSha256": "dc1d380001da6d18ec117e3f728aef7f49f39171a289fd1f003fbe7500f85053",
+  "warmupTrials": 5,
+  "measuredTrials": 35,
+  "runs": [
+    {
+      "driver": "terminal",
+      "cache": "reused",
+      "optimizations": {
+        "terminalSteps": true,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "rows": [
+        {
+          "steps": 1,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1116,
+            "p50Ms": 0.1631,
+            "p95Ms": 0.4124,
+            "p99Ms": 0.83,
+            "meanMs": 0.1914,
+            "maxMs": 0.83,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1191,
+            "p50Ms": 0.1914,
+            "p95Ms": 0.2392,
+            "p99Ms": 0.5002,
+            "meanMs": 0.1931,
+            "maxMs": 0.5002
+          }
+        },
+        {
+          "steps": 5,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0912,
+            "p50Ms": 0.1427,
+            "p95Ms": 0.1835,
+            "p99Ms": 0.2006,
+            "meanMs": 0.1375,
+            "maxMs": 0.2006,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1275,
+            "p50Ms": 0.2063,
+            "p95Ms": 0.2863,
+            "p99Ms": 0.3243,
+            "meanMs": 0.2028,
+            "maxMs": 0.3243
+          }
+        },
+        {
+          "steps": 10,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0856,
+            "p50Ms": 0.1215,
+            "p95Ms": 0.1732,
+            "p99Ms": 0.1741,
+            "meanMs": 0.1229,
+            "maxMs": 0.1741,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1364,
+            "p50Ms": 0.2181,
+            "p95Ms": 0.4407,
+            "p99Ms": 0.4508,
+            "meanMs": 0.2144,
+            "maxMs": 0.4508
+          }
+        },
+        {
+          "steps": 25,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0822,
+            "p50Ms": 0.0907,
+            "p95Ms": 0.1629,
+            "p99Ms": 0.2859,
+            "meanMs": 0.1028,
+            "maxMs": 0.2859,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1571,
+            "p50Ms": 0.1715,
+            "p95Ms": 0.2746,
+            "p99Ms": 0.339,
+            "meanMs": 0.1858,
+            "maxMs": 0.339
+          }
+        },
+        {
+          "steps": 50,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0778,
+            "p50Ms": 0.0884,
+            "p95Ms": 0.1275,
+            "p99Ms": 0.1329,
+            "meanMs": 0.0959,
+            "maxMs": 0.1329,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1961,
+            "p50Ms": 0.2222,
+            "p95Ms": 0.3338,
+            "p99Ms": 0.3556,
+            "meanMs": 0.2496,
+            "maxMs": 0.3556
+          }
+        },
+        {
+          "steps": 100,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0769,
+            "p50Ms": 0.0817,
+            "p95Ms": 0.1244,
+            "p99Ms": 0.1381,
+            "meanMs": 0.0891,
+            "maxMs": 0.1381,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.2643,
+            "p50Ms": 0.2782,
+            "p95Ms": 0.5061,
+            "p99Ms": 0.51,
+            "meanMs": 0.3195,
+            "maxMs": 0.51
+          }
+        },
+        {
+          "steps": 250,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0772,
+            "p50Ms": 0.0846,
+            "p95Ms": 0.1539,
+            "p99Ms": 0.1603,
+            "meanMs": 0.095,
+            "maxMs": 0.1603,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.4664,
+            "p50Ms": 0.509,
+            "p95Ms": 1.0044,
+            "p99Ms": 1.0743,
+            "meanMs": 0.5985,
+            "maxMs": 1.0743
+          }
+        },
+        {
+          "steps": 500,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0789,
+            "p50Ms": 0.0856,
+            "p95Ms": 0.1506,
+            "p99Ms": 0.1633,
+            "meanMs": 0.0944,
+            "maxMs": 0.1633,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.8251,
+            "p50Ms": 0.882,
+            "p95Ms": 1.7177,
+            "p99Ms": 1.7485,
+            "meanMs": 0.9861,
+            "maxMs": 1.7485
+          }
+        },
+        {
+          "steps": 1000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0861,
+            "p50Ms": 0.1514,
+            "p95Ms": 0.2176,
+            "p99Ms": 0.2879,
+            "meanMs": 0.1518,
+            "maxMs": 0.2879,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 1.5844,
+            "p50Ms": 2.5119,
+            "p95Ms": 3.5042,
+            "p99Ms": 5.1542,
+            "meanMs": 2.5329,
+            "maxMs": 5.1542
+          }
+        },
+        {
+          "steps": 10000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1309,
+            "p50Ms": 0.137,
+            "p95Ms": 0.2125,
+            "p99Ms": 0.2552,
+            "meanMs": 0.1505,
+            "maxMs": 0.2552,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 14.2963,
+            "p50Ms": 14.9188,
+            "p95Ms": 27.6423,
+            "p99Ms": 28.4879,
+            "meanMs": 17.2413,
+            "maxMs": 28.4879
+          }
+        }
+      ]
+    },
+    {
+      "driver": "terminal",
+      "cache": "cleared",
+      "optimizations": {
+        "terminalSteps": true,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "rows": [
+        {
+          "steps": 1,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0978,
+            "p50Ms": 0.0999,
+            "p95Ms": 0.1361,
+            "p99Ms": 0.1993,
+            "meanMs": 0.107,
+            "maxMs": 0.1993,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1111,
+            "p50Ms": 0.1132,
+            "p95Ms": 0.1515,
+            "p99Ms": 0.1638,
+            "meanMs": 0.1193,
+            "maxMs": 0.1638
+          }
+        },
+        {
+          "steps": 5,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.0998,
+            "p50Ms": 0.104,
+            "p95Ms": 0.1136,
+            "p99Ms": 0.1566,
+            "meanMs": 0.1063,
+            "maxMs": 0.1566,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1206,
+            "p50Ms": 0.1246,
+            "p95Ms": 0.1895,
+            "p99Ms": 0.1944,
+            "meanMs": 0.1344,
+            "maxMs": 0.1944
+          }
+        },
+        {
+          "steps": 10,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1007,
+            "p50Ms": 0.1042,
+            "p95Ms": 0.1584,
+            "p99Ms": 0.1664,
+            "meanMs": 0.1091,
+            "maxMs": 0.1664,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1278,
+            "p50Ms": 0.1334,
+            "p95Ms": 0.2324,
+            "p99Ms": 0.3081,
+            "meanMs": 0.1538,
+            "maxMs": 0.3081
+          }
+        },
+        {
+          "steps": 25,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1009,
+            "p50Ms": 0.1073,
+            "p95Ms": 0.1264,
+            "p99Ms": 0.1323,
+            "meanMs": 0.1091,
+            "maxMs": 0.1323,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1512,
+            "p50Ms": 0.1551,
+            "p95Ms": 0.196,
+            "p99Ms": 0.3358,
+            "meanMs": 0.1626,
+            "maxMs": 0.3358
+          }
+        },
+        {
+          "steps": 50,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1024,
+            "p50Ms": 0.1104,
+            "p95Ms": 0.2098,
+            "p99Ms": 0.4195,
+            "meanMs": 0.1264,
+            "maxMs": 0.4195,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1865,
+            "p50Ms": 0.1986,
+            "p95Ms": 0.271,
+            "p99Ms": 0.3063,
+            "meanMs": 0.2071,
+            "maxMs": 0.3063
+          }
+        },
+        {
+          "steps": 100,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1038,
+            "p50Ms": 0.1081,
+            "p95Ms": 0.1707,
+            "p99Ms": 0.1772,
+            "meanMs": 0.1168,
+            "maxMs": 0.1772,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.2506,
+            "p50Ms": 0.2624,
+            "p95Ms": 0.3861,
+            "p99Ms": 0.463,
+            "meanMs": 0.2808,
+            "maxMs": 0.463
+          }
+        },
+        {
+          "steps": 250,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1062,
+            "p50Ms": 0.1118,
+            "p95Ms": 0.1563,
+            "p99Ms": 0.1565,
+            "meanMs": 0.1195,
+            "maxMs": 0.1565,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.4655,
+            "p50Ms": 0.4833,
+            "p95Ms": 0.5694,
+            "p99Ms": 0.5895,
+            "meanMs": 0.4959,
+            "maxMs": 0.5895
+          }
+        },
+        {
+          "steps": 500,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1085,
+            "p50Ms": 0.1225,
+            "p95Ms": 0.2026,
+            "p99Ms": 0.2208,
+            "meanMs": 0.1367,
+            "maxMs": 0.2208,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.8349,
+            "p50Ms": 0.8989,
+            "p95Ms": 1.6062,
+            "p99Ms": 1.6742,
+            "meanMs": 0.9879,
+            "maxMs": 1.6742
+          }
+        },
+        {
+          "steps": 1000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1189,
+            "p50Ms": 0.1369,
+            "p95Ms": 0.1784,
+            "p99Ms": 0.208,
+            "meanMs": 0.1396,
+            "maxMs": 0.208,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 1.5694,
+            "p50Ms": 1.6416,
+            "p95Ms": 1.9312,
+            "p99Ms": 1.932,
+            "meanMs": 1.6706,
+            "maxMs": 1.932
+          }
+        },
+        {
+          "steps": 10000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.156,
+            "p50Ms": 0.1617,
+            "p95Ms": 0.2361,
+            "p99Ms": 0.3157,
+            "meanMs": 0.1813,
+            "maxMs": 0.3157,
+            "sqlQueriesOnResume": 4
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 14.0574,
+            "p50Ms": 14.8654,
+            "p95Ms": 32.5826,
+            "p99Ms": 44.4585,
+            "meanMs": 17.8809,
+            "maxMs": 44.4585
+          }
+        }
+      ]
+    },
+    {
+      "driver": "ordinary",
+      "cache": "reused",
+      "optimizations": {
+        "terminalSteps": false,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "rows": [
+        {
+          "steps": 1,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1076,
+            "p50Ms": 0.1122,
+            "p95Ms": 0.1357,
+            "p99Ms": 0.1392,
+            "meanMs": 0.1155,
+            "maxMs": 0.1392,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1093,
+            "p50Ms": 0.112,
+            "p95Ms": 0.1825,
+            "p99Ms": 0.1926,
+            "meanMs": 0.1199,
+            "maxMs": 0.1926
+          }
+        },
+        {
+          "steps": 5,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1058,
+            "p50Ms": 0.1112,
+            "p95Ms": 0.1778,
+            "p99Ms": 0.1829,
+            "meanMs": 0.1199,
+            "maxMs": 0.1829,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1205,
+            "p50Ms": 0.1241,
+            "p95Ms": 0.2131,
+            "p99Ms": 0.219,
+            "meanMs": 0.1355,
+            "maxMs": 0.219
+          }
+        },
+        {
+          "steps": 10,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1012,
+            "p50Ms": 0.1063,
+            "p95Ms": 0.1735,
+            "p99Ms": 0.1761,
+            "meanMs": 0.1145,
+            "maxMs": 0.1761,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1298,
+            "p50Ms": 0.1327,
+            "p95Ms": 0.1791,
+            "p99Ms": 0.1932,
+            "meanMs": 0.14,
+            "maxMs": 0.1932
+          }
+        },
+        {
+          "steps": 25,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1043,
+            "p50Ms": 0.1535,
+            "p95Ms": 0.1871,
+            "p99Ms": 0.2143,
+            "meanMs": 0.1481,
+            "maxMs": 0.2143,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1548,
+            "p50Ms": 0.2366,
+            "p95Ms": 0.2946,
+            "p99Ms": 0.3043,
+            "meanMs": 0.2237,
+            "maxMs": 0.3043
+          }
+        },
+        {
+          "steps": 50,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1039,
+            "p50Ms": 0.1221,
+            "p95Ms": 0.1953,
+            "p99Ms": 0.1965,
+            "meanMs": 0.1351,
+            "maxMs": 0.1965,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1912,
+            "p50Ms": 0.2213,
+            "p95Ms": 0.362,
+            "p99Ms": 0.3955,
+            "meanMs": 0.2514,
+            "maxMs": 0.3955
+          }
+        },
+        {
+          "steps": 100,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1055,
+            "p50Ms": 0.1137,
+            "p95Ms": 0.1783,
+            "p99Ms": 0.1852,
+            "meanMs": 0.122,
+            "maxMs": 0.1852,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.2643,
+            "p50Ms": 0.2904,
+            "p95Ms": 0.5638,
+            "p99Ms": 0.5751,
+            "meanMs": 0.3123,
+            "maxMs": 0.5751
+          }
+        },
+        {
+          "steps": 250,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1111,
+            "p50Ms": 0.1252,
+            "p95Ms": 0.2056,
+            "p99Ms": 0.2608,
+            "meanMs": 0.1384,
+            "maxMs": 0.2608,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.4742,
+            "p50Ms": 0.519,
+            "p95Ms": 0.7465,
+            "p99Ms": 0.9089,
+            "meanMs": 0.5444,
+            "maxMs": 0.9089
+          }
+        },
+        {
+          "steps": 500,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1119,
+            "p50Ms": 0.1303,
+            "p95Ms": 0.2148,
+            "p99Ms": 0.4026,
+            "meanMs": 0.1525,
+            "maxMs": 0.4026,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.8465,
+            "p50Ms": 0.9029,
+            "p95Ms": 1.5337,
+            "p99Ms": 1.6712,
+            "meanMs": 0.9807,
+            "maxMs": 1.6712
+          }
+        },
+        {
+          "steps": 1000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1284,
+            "p50Ms": 0.1622,
+            "p95Ms": 0.2745,
+            "p99Ms": 0.2753,
+            "meanMs": 0.1767,
+            "maxMs": 0.2753,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 1.5439,
+            "p50Ms": 1.6829,
+            "p95Ms": 3.0384,
+            "p99Ms": 3.2101,
+            "meanMs": 1.9683,
+            "maxMs": 3.2101
+          }
+        },
+        {
+          "steps": 10000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1597,
+            "p50Ms": 0.1685,
+            "p95Ms": 0.25,
+            "p99Ms": 0.2597,
+            "meanMs": 0.18,
+            "maxMs": 0.2597,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 14.2322,
+            "p50Ms": 14.8062,
+            "p95Ms": 27.1802,
+            "p99Ms": 41.2146,
+            "meanMs": 17.7257,
+            "maxMs": 41.2146
+          }
+        }
+      ]
+    },
+    {
+      "driver": "ordinary",
+      "cache": "cleared",
+      "optimizations": {
+        "terminalSteps": false,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "rows": [
+        {
+          "steps": 1,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1361,
+            "p50Ms": 0.1394,
+            "p95Ms": 0.2091,
+            "p99Ms": 0.2204,
+            "meanMs": 0.1497,
+            "maxMs": 0.2204,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1098,
+            "p50Ms": 0.1124,
+            "p95Ms": 0.1226,
+            "p99Ms": 0.188,
+            "meanMs": 0.1152,
+            "maxMs": 0.188
+          }
+        },
+        {
+          "steps": 5,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1367,
+            "p50Ms": 0.1425,
+            "p95Ms": 0.2285,
+            "p99Ms": 0.384,
+            "meanMs": 0.162,
+            "maxMs": 0.384,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.121,
+            "p50Ms": 0.1246,
+            "p95Ms": 0.1772,
+            "p99Ms": 0.2228,
+            "meanMs": 0.1343,
+            "maxMs": 0.2228
+          }
+        },
+        {
+          "steps": 10,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1389,
+            "p50Ms": 0.1878,
+            "p95Ms": 0.2474,
+            "p99Ms": 0.2637,
+            "meanMs": 0.1886,
+            "maxMs": 0.2637,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1302,
+            "p50Ms": 0.2034,
+            "p95Ms": 0.2509,
+            "p99Ms": 0.2665,
+            "meanMs": 0.1884,
+            "maxMs": 0.2665
+          }
+        },
+        {
+          "steps": 25,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1445,
+            "p50Ms": 0.162,
+            "p95Ms": 0.2515,
+            "p99Ms": 0.2581,
+            "meanMs": 0.1819,
+            "maxMs": 0.2581,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1575,
+            "p50Ms": 0.1889,
+            "p95Ms": 0.2989,
+            "p99Ms": 0.3153,
+            "meanMs": 0.211,
+            "maxMs": 0.3153
+          }
+        },
+        {
+          "steps": 50,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1426,
+            "p50Ms": 0.15,
+            "p95Ms": 0.2207,
+            "p99Ms": 0.2352,
+            "meanMs": 0.1634,
+            "maxMs": 0.2352,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.1899,
+            "p50Ms": 0.1952,
+            "p95Ms": 0.3373,
+            "p99Ms": 0.5206,
+            "meanMs": 0.2177,
+            "maxMs": 0.5206
+          }
+        },
+        {
+          "steps": 100,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1449,
+            "p50Ms": 0.1521,
+            "p95Ms": 0.202,
+            "p99Ms": 0.2114,
+            "meanMs": 0.1608,
+            "maxMs": 0.2114,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.255,
+            "p50Ms": 0.2641,
+            "p95Ms": 0.4557,
+            "p99Ms": 0.5102,
+            "meanMs": 0.2854,
+            "maxMs": 0.5102
+          }
+        },
+        {
+          "steps": 250,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.1506,
+            "p50Ms": 0.208,
+            "p95Ms": 0.3085,
+            "p99Ms": 0.3446,
+            "meanMs": 0.2246,
+            "maxMs": 0.3446,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.4748,
+            "p50Ms": 0.6147,
+            "p95Ms": 1.0547,
+            "p99Ms": 1.7129,
+            "meanMs": 0.7155,
+            "maxMs": 1.7129
+          }
+        },
+        {
+          "steps": 500,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.149,
+            "p50Ms": 0.1595,
+            "p95Ms": 0.2464,
+            "p99Ms": 0.2902,
+            "meanMs": 0.1716,
+            "maxMs": 0.2902,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 0.8405,
+            "p50Ms": 0.9008,
+            "p95Ms": 1.3619,
+            "p99Ms": 1.4042,
+            "meanMs": 0.9522,
+            "maxMs": 1.4042
+          }
+        },
+        {
+          "steps": 1000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.2064,
+            "p50Ms": 0.3017,
+            "p95Ms": 0.3453,
+            "p99Ms": 0.8088,
+            "meanMs": 0.3045,
+            "maxMs": 0.8088,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 1.588,
+            "p50Ms": 3.1741,
+            "p95Ms": 3.4958,
+            "p99Ms": 3.6471,
+            "meanMs": 2.9105,
+            "maxMs": 3.6471
+          }
+        },
+        {
+          "steps": 10000,
+          "worker": {
+            "trials": 35,
+            "minMs": 0.2044,
+            "p50Ms": 0.2131,
+            "p95Ms": 0.2728,
+            "p99Ms": 0.2995,
+            "meanMs": 0.2224,
+            "maxMs": 0.2995,
+            "sqlQueriesOnResume": 6
+          },
+          "replayBaseline": {
+            "trials": 35,
+            "minMs": 14.2404,
+            "p50Ms": 14.8677,
+            "p95Ms": 27.1331,
+            "p99Ms": 30.5916,
+            "meanMs": 17.5877,
+            "maxMs": 30.5916
+          }
+        }
+      ]
+    }
+  ]
+}

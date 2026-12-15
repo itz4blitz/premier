@@ -1,18 +1,96 @@
 ---
 title: Benchmarks
-description: Hosted approval latency on SQLite Durable Objects, local cold-eviction resume measurements, frame pruning and build-time deploy checks.
+description: Explore repeated SQLite resume measurements, PostgreSQL approval latency, hosted results, checkpoint size and deployment checks.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 import ResumeChart from "../../../components/ResumeChart.astro";
+import ResumeMatrix from "../../../components/ResumeMatrix.astro";
 
-The main chart and tables come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.4/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
+## Which cases beat replay?
+
+A short workflow can finish sooner with replay. As the history grows, Premier can resume from its checkpoint while the replay script reads prior steps. The table shows how that tradeoff changes with the driver, the SQL statement cache and the cost of reopening a file.
+
+Each cell counts four comparisons. Premier earns one point for a lower median (p50) and one for a lower p95 in each of two runs. **4/4** is a repeated win. A tie earns no point. Select a cell to see the actual times.
+
+<ResumeMatrix />
+
+The full runtime simulates eviction. The [preview worker](/docs/where-it-runs/#one-worker-across-stores-preview) starts a new worker on the existing store. The file comparison reopens the preview worker's database with full synchronization. It includes the time through reading the response. Each uses the same workflow as its replay control. The pure path allows a compiler-proven calculation. The ordinary path disables that optimization and commits an intent before the callback. Neither makes a network call. The file replay script saves the event and receipt together after its callback.
+
+The full runtime won 24 cases in the first round and 26 in the second (23 won both p50 and p95 in both rounds, up from 20 at `f7edb27`). Short cleared-SQLite histories still pay C-level `sqlite3_prepare_v2` schema compilation across the 25-table cell schema, while winning both percentiles in both rounds from five steps upward (`terminal/reused`), 100 upward (`terminal/cleared` and `ordinary/reused`) and 250 upward (`ordinary/cleared`). The preview worker won all 40 cases at both percentiles in both rounds on open SQLite stores (up from 38 at `2ced4da`). On WAL FULL file reopen the worker won 2/6 in the first round and 1/6 in the second (1/6 at both percentiles twice: pure final step after 500 prior steps; 2/6 at p50 twice). Single-workflow ordinary reopen commits a pre-callback intent `fsync` before invoking the provider (whereas the one-commit replay script writes event and receipt together afterwards); when multiple waits arrive together on a transactional cell, opt-in `dispatchWaitingBatch` amortizes commits across the batch. All three ran on Node 24.20.0 (SQLite 3.53.4) on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+
+### What if another workflow is waiting?
+
+On a file-backed host using full synchronization, Premier can now commit completion and the next workflow's deadline together. With a sleeping peer, median resume fell from 4.89 to 3.78 ms and from 4.56 to 3.76 ms. Across [nine comparisons with the previous code](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#paired-host-measurements), eight improved at both p50 and p95 twice. With reused SQL and no peer, p95 rose twice. These measurements include starting a new runtime and checking the host alarm. The replay table above uses simulated eviction.
+
+### How much does committing before the callback cost?
+
+In a [separate file experiment](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#what-the-intent-costs-on-file-reopen), adding a durable event and intent before replay's callback raised its median by 0.36–0.38 ms at one prior step. The ordinary worker still took another 0.22–0.27 ms. At 500 steps the worker had the lowest median twice. It didn't win both p95 comparisons twice.
+
+The matrix uses small inputs. With an extra 64 KiB in the checkpoint, [a paired comparison with the previous worker](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#comparing-the-worker-revisions) showed a 12–14% lower median on open SQLite stores. Only the 64 KiB cleared-SQL case improved both percentiles in both rounds. Small cleared medians and file p95s increased.
+
+## What changes on a fresh start?
+
+For steps with [inline retry policies](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#starting-steps-with-literal-retry-policies), compiler hints at `25e2aa9` reduced eight calls on persistent SQLite from 34 commits to nine. Median time fell from 15.77 to 5.86 ms and from 14.81 to 5.97 ms. Both p50 and p95 improved twice for one, three and eight calls in memory and on file. Both versions used the same compiled workflow. The control disabled the hints. Calls succeeded on the first attempt, so these numbers exclude retry delays.
+
+At `1704177`, [starting directly with a plain step](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#first-intent-at-creation) took two durable commits for one call and nine for eight calls. The split API took four and eleven. In two rounds on open SQLite files with full synchronization, the one-call median fell 29–32%. Both p50 and p95 improved for one, three and eight calls in memory and on file. The local callbacks did no network I/O. This optimization affects the start, which is outside the eviction timer above.
+
+A separate [direct start comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#direct-starts-on-persistent-sqlite) timed one, three or eight dependent steps on an open, initialized SQLite database. At eight steps the full runtime reduced write commits from 19 to 11 on file storage. The median fell from 7.30 to 5.26 ms in one round and from 7.37 to 5.07 ms in the other. Both used WAL with full synchronization. In memory the one- and three-step medians rose. These measurements compare Premier revisions `6857870` and `05437c2`. They exclude starting the process, reopening the file and waiting for a provider over the network.
+
+## Can a worker save a database request?
+
+When it still had the checkpoint for the requested wait, [versioned delivery on local PostgreSQL](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#versioned-approvals-on-postgresql) used two SQL requests instead of three. At zero and sixteen prior steps, delivery p50 fell 15–19% in two rounds with no added delay. Delivery p95 also fell. At sixteen steps, p95 for the whole active workflow rose in both rounds. The optional [wait cache](/docs/where-it-runs/#answer-one-specific-wait) helps only if the worker that saved a compatible checkpoint receives the event before eviction.
+
+## How do applications compare?
+
+Replay isolates the cost of reading history. To compare products, run the same application through each engine's SDK, persistence and scheduling. The [engine comparisons](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md) include DBOS, self-hosted Vercel Workflow and local Cloudflare Workflows emulation.
+
+We also [timed the work before and after approval](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#start-through-completion-on-postgresql) on local PostgreSQL 17.12. With 16 sequential calls before the wait and one after it, median active time was 38–40 ms for the preview worker, 120–121 ms for DBOS and 415–423 ms for self-hosted Workflow. All calls used a local provider with retries disabled. That configuration excludes speculative retries and time waiting for a human. Each comparison used two rounds of 100 pairs per depth, with one warm workflow at a time.
+
+A [local SQLite comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#full-runtime-and-workflow-local-world) ran a 1 KB approval through the full runtime, the preview worker and Workflow Local World. All three used their own persistence and one in-process callback. Timing starts when the approvals are released. Values are p50 / p95 in milliseconds.
+
+<div class="approval-results">
+
+| Single approval | First run | Repeat |
+| --- | ---: | ---: |
+| Premier full runtime | 1.54 / 2.43 | 1.20 / 1.47 |
+| Premier preview worker | 1.15 / 1.43 | 0.91 / 1.16 |
+| Workflow Local World | 17.70 / 18.62 | 17.40 / 18.44 |
+
+| 32 approvals | First run | Repeat |
+| --- | ---: | ---: |
+| Premier full runtime | 65.19 / 99.86 | 51.29 / 58.88 |
+| Premier preview worker | 43.45 / 68.30 | 31.44 / 38.92 |
+| Workflow Local World | 163.20 / 217.94 | 161.92 / 196.32 |
+
+</div>
+
+An earlier build lost the second 32-approval p95 comparison. In `5f5bd1e` the compiler recognizes a numeric update between the wait and the next step. A [paired test on the same build](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#checked-arithmetic-before-an-effect) showed that enabling the check cut write commits from four to two. The full runtime's median including file reopen fell 17–21%. This change applies to eligible steps and leaves the replay workload above unchanged.
+
+Each round measured 24 bursts at each width. Premier used WAL FULL and Workflow used WAL NORMAL, with [different protection against power loss](https://www.sqlite.org/pragma.html#pragma_synchronous). These local measurements cannot predict hosted latency.
+
+On local PostgreSQL 17.12, a waiting workflow received an approval and performed one loopback HTTP increment. One percent of approvals encountered an HTTP 503 before any effect and retried once. Each engine produced one effect per approval in all 2,000 pairs.
+
+| Approval to completed result | First p50 / p95 | Repeat p50 / p95 |
+| --- | ---: | ---: |
+| Premier preview worker | 5.39 / 6.74 ms | 5.44 / 6.78 ms |
+| DBOS 5.7.0 | 19.60 / 21.72 ms | 19.80 / 23.06 ms |
+
+Each round contains 990 immediate successes and ten retries per engine. The overall p95 largely reflects successful first attempts. Premier received a direct alarm at the persisted deadline. DBOS used an in-process timer. See [retry measurements](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#one-percent-of-approvals-need-a-retry) for the slower subset.
+
+A [separate experiment](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#discovering-a-retry-through-postgresql) required a retry on every approval. A fresh Premier worker had to find the alarm in PostgreSQL without knowing its deadline. Premier finished sooner in all 200 pairs with a 5 ms polling interval and in 159 of 200 with a 25 ms interval. Both engines used a warm database pool on the same machine. Managed service performance remains unmeasured here.
+
+With the [scheduler running continuously](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#notifications-on-a-running-scheduler), we held the recovery interval at 25 ms and changed only whether Premier received the retry deadline. Across two rounds, p95 fell from about 33 to 17 ms on file SQLite and from 38 to 22–26 ms on PostgreSQL. The callback ran locally. Notifications increased the number of scans during delivery and polling alone finished first in 72 of 400 pairs.
+
+## Historical release measurements
+
+The following line chart and frame measurements come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.4/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.
 
 <Aside type="note" title="About the replay baseline">
 These measurements compare two local implementations on the same machine. The baseline reruns the same uncompiled workflow from the top and uses recorded results for completed steps. Neither side includes network latency or a remote orchestrator. The results describe this harness only. [Read the benchmark code](https://github.com/itz4blitz/premier/blob/main/benchmarks/run.ts) or [download the sample data](https://github.com/itz4blitz/premier/blob/main/benchmarks/results.json).
 </Aside>
 
-## Read the results
+### Reading the line chart
 
 The chart is a historical result. The 0.1.8 runtime can also complete an eligible pure final step before a wait timeout. A provider request still follows the ordinary execution path. Short histories can favor replay, especially when SQL statements need preparing.
 

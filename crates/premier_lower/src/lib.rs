@@ -783,9 +783,27 @@ fn emit_function(f: &CfgFunction, helpers: &str, out: &mut String, marks: &mut V
                         None => "null".to_owned(),
                     }
                 );
+                // The ordinary driver still runs the operation and persists its receipt.
+                // Only fold a continuation that does nothing except return the result.
+                let mut direct = String::new();
+                if *kind == premier_ir::SuspendKind::Step
+                    && f.ex_table.is_empty()
+                    && f.cell_slots.is_empty()
+                    && f.compensations.is_empty()
+                    && let Some(slot) = result_slot
+                    && let Some(ret) = f.blocks.get(*resume_pc)
+                    && ret.instrs.is_empty()
+                    && matches!(&ret.term, CfgTerminator::Return { expr_js: Some(js), .. } if js == &format!("$f.s.{slot}"))
+                    && ret.dead_out.contains(slot)
+                {
+                    direct = format!(
+                        ", returnClears: {}",
+                        serde_json::to_string(&ret.dead_in).unwrap()
+                    );
+                }
                 let _ = writeln!(
                     out,
-                    "          return {{ kind: \"SUSPEND\" as const, suspendKind: {}, label: {}, op: $op, nextPc: {resume_pc} }};",
+                    "          return {{ kind: \"SUSPEND\" as const, suspendKind: {}, label: {}, op: $op, nextPc: {resume_pc}{direct} }};",
                     serde_json::to_string(kind).unwrap(),
                     serde_json::to_string(label).unwrap()
                 );
@@ -1106,7 +1124,18 @@ const d = import("../shared/" + x);
         let js = module.js_code;
         let cp = &module.functions[0].checkpoints;
         assert_eq!(cp.len(), 3);
+        assert!(!js.contains("firstStep:"), "{js}");
+        assert!(js.contains("return step === W.step;"));
         assert!(js.contains("terminalSteps: Object.freeze("), "{js}");
+        assert!(js.contains("dispatchSteps: Object.freeze("), "{js}");
+        assert!(js.contains(&format!(
+            "return fn === W.step && (pc === {});",
+            cp[1].resume_pc
+        )));
+        assert!(js.contains(&format!(
+            r#"{}: Object.freeze({{ label: "add", pc: {}, eventSlot: "gate", resultSlot: "result" }})"#,
+            cp[1].resume_pc, cp[2].resume_pc
+        )));
         assert!(js.contains(&format!(
             "{}: Object.freeze({{ label: \"add\", pc: {}, resultSlot: \"result\"",
             cp[1].resume_pc, cp[2].resume_pc
@@ -1116,10 +1145,479 @@ const d = import("../shared/" + x);
     }
 
     #[test]
+    fn ordinary_tail_uses_the_original_step_and_preserves_the_callback() {
+        for (export, expected) in [
+            ("fn", "return $fn === fn.step && (pc === 1);"),
+            ("pc", "return fn === pc.step && ($pc === 1);"),
+            ("Job", "return fn === Job.step && (pc === 1);"),
+        ] {
+            let module = lower(&format!(
+                r#"export const {export} = premier.durable({{ name: "w" }}, async c => {{
+                    const event = await c.waitEvent("gate", "go");
+                    return await c.step("send", async s => notify(event.id, s.idempotencyKey));
+                }});"#
+            ));
+            let js = module.js_code;
+            assert!(
+                js.contains("ordinaryTailV1(") && js.contains(expected),
+                "{js}"
+            );
+            assert_eq!(js.matches("notify(").count(), 1);
+            assert!(js.contains("dispatchSteps:"));
+            assert!(!js.contains("terminalSteps:"));
+        }
+    }
+
+    #[test]
+    fn pure_tail_captures_distinguishes_zero_arg_and_pure_callbacks() {
+        let pure = lower(
+            r#"export const P = premier.durable({ name: "p" }, async c => {
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("add", () => ({ total: event.n + 1 }));
+            });"#,
+        )
+        .js_code;
+        assert!(pure.contains("pureTailCapturesV1(fn: unknown, pc: number): number { return fn === P.step ? (pc === 1 ? 3 : 0) : 0; }"), "{pure}");
+
+        let call_zero = lower(
+            r#"export const C = premier.durable({ name: "c" }, async c => {
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("send", () => notify(event.id));
+            });"#,
+        )
+        .js_code;
+        assert!(call_zero.contains("pureTailCapturesV1(fn: unknown, pc: number): number { return fn === C.step ? (pc === 1 ? 1 : 0) : 0; }"), "{call_zero}");
+
+        let with_ctx = lower(
+            r#"export const S = premier.durable({ name: "s" }, async c => {
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("send", s => notify(event.id, s.idempotencyKey));
+            });"#,
+        )
+        .js_code;
+        assert!(!with_ctx.contains("pureTailCapturesV1("), "{with_ctx}");
+    }
+
+    #[test]
+    fn ordinary_tail_rejects_context_references_including_nested_callbacks_and_defaults() {
+        // E203 rejects context escapes before lowering. Exercise the emitter
+        // independently with a rewritten operation in an otherwise valid CFG.
+        let src = r#"export const W = premier.durable({ name: "w" }, async c => {
+            const event = await c.waitEvent("gate", "go");
+            return await c.step("send", () => save(event));
+        });"#;
+        let mut cfg = premier_ir::build_cfg_module("w.ts", src);
+        let pc = cfg.functions[0].checkpoints[0].resume_pc;
+        for callback in [
+            "() => save($f.s.event, c)",
+            "() => save($f.s.event, () => c)",
+            "(s = capture(c)) => save($f.s.event, s)",
+            "function send(s) { return save($f.s.event, () => c); }",
+            r#"() => save($f.s.event, () => eval("c"))"#,
+            "() => save($f.s.event, this)",
+            "function send() { return save($f.s.event, arguments); }",
+        ] {
+            let CfgTerminator::Suspend { op_expr_js, .. } = &mut cfg.functions[0].blocks[pc].term
+            else {
+                panic!("missing step");
+            };
+            *op_expr_js = format!(r#"c.step("send", {callback})"#);
+            let module = lower_cfg_module(&cfg, None);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            assert!(module.js_code.contains("dispatchSteps:"), "{callback}");
+            assert!(!module.js_code.contains("ordinaryTailV1("), "{callback}");
+        }
+    }
+
+    #[test]
+    fn first_step_describes_the_entry_intent_without_duplicating_the_callback() {
+        let module = lower(
+            r#"export const Chain = premier.durable({ name: "start" }, async (ctx, input) => {
+                const r0 = await ctx.step("effect-0", s => effect(input.n, s.idempotencyKey));
+                const r1 = await ctx.step("effect-1", s => effect(r0, s.idempotencyKey));
+                return r1;
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert_eq!(js.matches("effect(").count(), 2);
+        assert_eq!(js.matches("firstStep:").count(), 1, "{js}");
+        assert_eq!(js.matches("return step === Chain.step;").count(), 1);
+        assert!(js.contains(&format!(
+            r#"firstStep: Object.freeze({{ label: "effect-0", pc: {} }}),"#,
+            cp[0].resume_pc
+        )));
+        assert!(js.contains(&format!(
+            r#"{}: Object.freeze({{ label: "effect-1", pc: {},"#,
+            cp[0].resume_pc, cp[1].resume_pc
+        )));
+
+        let bare = lower(
+            r#"export const W = premier.durable({ name: "w" }, async c => {
+                await c.step("send", async s => send(s.idempotencyKey));
+            });"#,
+        );
+        assert!(bare.js_code.contains("firstStep:"));
+        assert!(!bare.js_code.contains("dispatchSteps:"));
+
+        let shadow = lower(
+            r#"export const step = premier.durable({ name: "step" }, async c => {
+                return await c.step("send", () => send());
+            });"#,
+        );
+        assert!(shadow.js_code.contains("return $step === step.step;"));
+    }
+
+    #[test]
+    fn first_step_requires_an_unconditional_call_without_preparatory_work() {
+        // An unused input is deleted by the switch before it constructs the operation.
+        let pruned = lower(
+            r#"export const W = premier.durable({ name: "w" }, async (c, input) => {
+                return await c.step("send", () => send());
+            });"#,
+        );
+        assert!(pruned.js_code.contains("delete $f.s.input;"));
+        assert!(!pruned.js_code.contains("firstStep:"));
+        for body in [
+            r#"const n = input.n; return await c.step("send", () => send(n));"#,
+            r#"inspect(input); return await c.step("send", () => send(input));"#,
+            r#"if (input.ok) return await c.step("send", () => send(input)); return false;"#,
+            r#"return await c.step("send", { run: () => send(input) });"#,
+            r#"return await c.step("send", makeCallback(input));"#,
+            r#"return await c.step(input.label, () => send(input));"#,
+            r#"try { return await c.step("send", () => send(input)); } finally { close(); }"#,
+            r#"await c.waitEvent("gate"); return await c.step("send", () => send(input));"#,
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, input) => {{
+                    {body}
+                }});"#
+            );
+            let compiled = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", &src), None);
+            assert!(!compiled.js_code.contains("firstStep:"), "{body}");
+        }
+    }
+
+    #[test]
+    fn literal_retries_reserve_intents_without_specializing_the_callback() {
+        let module = lower(
+            r#"export const Job = premier.durable({ name: "job" }, async (c, input) => {
+                const id = await c.step("reserve", {
+                    run: async s => reserve(input, s.idempotencyKey), retry: { maxAttempts: 3 }
+                });
+                await c.step("notify", {
+                    retry: { backoffMs: 0 }, run: function(s) { return notify(id, s.attempt); }
+                });
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("finish", {
+                    "run": () => event.amount + 1, "retry": { "backoffMs": 1_000, maxAttempts: 2 }
+                });
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert!(js.contains(&format!(
+            r#"firstStep: Object.freeze({{ label: "reserve", pc: {} }}),"#,
+            cp[0].resume_pc
+        )));
+        for (i, label) in [(1, "notify"), (3, "finish")] {
+            assert!(js.contains(&format!(
+                r#"{}: Object.freeze({{ label: "{label}", pc: {},"#,
+                cp[i - 1].resume_pc,
+                cp[i].resume_pc
+            )));
+        }
+        assert!(js.contains("dispatchSteps:"));
+        assert!(!js.contains("ordinaryTailV1(") && !js.contains("terminalSteps:"));
+        assert_eq!(js.matches("reserve(").count(), 1);
+        assert_eq!(js.matches("notify(").count(), 1);
+        assert_eq!(js.matches("$f.s.event.amount + 1").count(), 1);
+
+        let guarded = lower(
+            r#"export const Job = premier.durable({ name: "job" }, async c => {
+                let n = 1;
+                const event = await c.waitEvent("gate", "go");
+                n = n + event.amount;
+                return await c.step("send", { run: () => send(n), retry: { maxAttempts: 2 } });
+            });"#,
+        );
+        assert!(!guarded.js_code.contains("guardedDispatchSteps:"));
+        assert!(!guarded.js_code.contains("dispatchSteps:"));
+    }
+
+    #[test]
+    fn retry_dispatch_rejects_dynamic_or_unsupported_options() {
+        // Start from a valid CFG so earlier diagnostics cannot mask a bad hint.
+        let src = r#"export const W = premier.durable({ name: "w" }, async c => {
+            await c.step("first", () => 1);
+            await c.waitEvent("gate");
+            return await c.step("next", () => 1);
+        });"#;
+        let mut cfg = premier_ir::build_cfg_module("w.ts", src);
+        let next = cfg.functions[0].checkpoints[1].resume_pc;
+        for options in [
+            "{ run: () => 1, retry: {} }",
+            "{ run: () => 1, retry: { maxAttempts: 0 } }",
+            "{ run: () => 1, retry: { maxAttempts: 1.5 } }",
+            "{ run: () => 1, retry: { backoffMs: -1 } }",
+            "{ run: () => 1, retry: { backoffMs: 9007199254740992 } }",
+            "{ run: () => 1, retry: { maxAttempts: attempts() } }",
+            "{ run: () => 1, retry: { backoffMs: 0, backoffMs: 1 } }",
+            "{ run: () => 1, retry: { maxAttempts: 2, jitter: true } }",
+            "{ run: () => 1, retry: { get maxAttempts() { return 2; } } }",
+            "{ run: () => 1, retry: { ['maxAttempts']: 2 } }",
+            "{ run: () => 1, retry: { ...policy } }",
+            "{ run: () => 1, retry: policy }",
+            "{ run: makeCallback(), retry: { maxAttempts: 2 } }",
+            "{ run: function*() {}, retry: { maxAttempts: 2 } }",
+            "{ run() { return 1; }, retry: { maxAttempts: 2 } }",
+            "{ get run() { return () => 1; }, retry: { maxAttempts: 2 } }",
+            "{ set run(v) {}, retry: { maxAttempts: 2 } }",
+            "{ ['run']: () => 1, retry: { maxAttempts: 2 } }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, run: () => 2 }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, ...opts }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, compensate: () => undo() }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, idempotent: true }",
+            "{ run: () => 1, retry: { maxAttempts: 2 }, idempotencyKey: 'key' }",
+        ] {
+            for (pc, label) in [(0, "first"), (next, "next")] {
+                let CfgTerminator::Suspend { op_expr_js, .. } =
+                    &mut cfg.functions[0].blocks[pc].term
+                else {
+                    panic!("missing step");
+                };
+                *op_expr_js = format!(r#"c.step("{label}", {options})"#);
+            }
+            let module = lower_cfg_module(&cfg, None);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            let js = module.js_code;
+            assert!(
+                !js.contains("firstStep:") && !js.contains("dispatchSteps:"),
+                "{options}"
+            );
+        }
+    }
+
+    #[test]
+    fn dispatch_describes_adjacent_effects_without_emitting_their_bodies_twice() {
+        let module = lower(
+            r#"export const W = premier.durable({ name: "w" }, async (c, req) => {
+                const event = await c.waitEvent("gate", "go");
+                const paid = await c.step("pay", async s => charge(event.id, s.idempotencyKey));
+                const sent = await c.step("send", () => notify(paid));
+                return sent;
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert!(!js.contains("terminalSteps:"));
+        assert!(!js.contains("ordinaryTailV1("));
+        assert_eq!(js.matches("charge(").count(), 1);
+        assert_eq!(js.matches("notify(").count(), 1);
+        let dispatch = js.split_once("dispatchSteps: Object.freeze({\n").unwrap().1;
+        assert_eq!(
+            dispatch.split_once("  }),\n").unwrap().0,
+            format!(
+                "    {}: Object.freeze({{ label: \"pay\", pc: {}, eventSlot: \"event\", resultSlot: \"paid\" }}),\n    {}: Object.freeze({{ label: \"send\", pc: {}, eventSlot: \"paid\", resultSlot: \"sent\" }}),\n",
+                cp[0].resume_pc, cp[1].resume_pc, cp[1].resume_pc, cp[2].resume_pc
+            )
+        );
+    }
+
+    #[test]
+    fn bare_wait_can_dispatch_without_adding_a_payload_slot() {
+        for callback in [
+            r#"async s => send(req.id, s.idempotencyKey)"#,
+            "() => req.id",
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, req) => {{
+                    await c.waitEvent("gate", "go");
+                    return await c.step("send", {callback});
+                }});"#
+            );
+            let cfg = premier_ir::build_cfg_module("w.ts", &src);
+            let module = lower_cfg_module(&cfg, None);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            let meta = &module.functions[0];
+            let cp = &meta.checkpoints;
+            assert_eq!(meta.replay_plan_hash, cfg.functions[0].replay_plan_hash);
+            assert_eq!(meta.slots, cfg.functions[0].slots);
+            assert_eq!(cp[0].result_slot, None);
+            assert_eq!(cp[0].label, "gate");
+            assert_eq!(cp[1].label, "send");
+            assert!(module.js_code.contains(&format!(
+                r#"{}: Object.freeze({{ label: "send", pc: {}, eventSlot: null, resultSlot: "{}" }})"#,
+                cp[0].resume_pc,
+                cp[1].resume_pc,
+                cp[1].result_slot.as_deref().unwrap()
+            )));
+            assert!(!module.js_code.contains("terminalSteps:"));
+        }
+    }
+
+    #[test]
+    fn discarded_effects_chain_without_changing_checkpoint_layout() {
+        let src = r#"export const W = premier.durable({ name: "w" }, async (c, req) => {
+            await c.waitEvent("gate", "go");
+            await c.step("store", s => persist(req.id, s.idempotencyKey));
+            await c.step("send", s => notify(req.id, s.idempotencyKey));
+            return await c.step("finish", () => req.id);
+        });"#;
+        let cfg = premier_ir::build_cfg_module("w.ts", src);
+        let module = lower_cfg_module(&cfg, None);
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let meta = &module.functions[0];
+        assert_eq!(meta.replay_plan_hash, cfg.functions[0].replay_plan_hash);
+        assert_eq!(meta.slots, cfg.functions[0].slots);
+        let cp = &meta.checkpoints;
+        assert_eq!(cp.len(), 4);
+        assert!(!module.js_code.contains("terminalSteps:"));
+        for pair in cp.windows(2) {
+            assert_eq!(pair[0].result_slot, None);
+            assert!(module.js_code.contains(&format!(
+                r#"{}: Object.freeze({{ label: "{}", pc: {}, eventSlot: null, resultSlot: {} }})"#,
+                pair[0].resume_pc,
+                pair[1].label,
+                pair[1].resume_pc,
+                serde_json::to_string(&pair[1].result_slot).unwrap()
+            )));
+        }
+        assert_eq!(module.js_code.matches("persist(").count(), 1);
+        assert_eq!(module.js_code.matches("notify(").count(), 1);
+    }
+
+    #[test]
+    fn guarded_dispatch_only_proves_a_numeric_update_after_a_wait() {
+        let compile = |export: &str, prefix: &str| {
+            lower(&format!(
+                r#"export const {export} = premier.durable({{ name: "w" }}, async (c) => {{
+                    let n = 1;
+                    const event = await c.waitEvent("gate", "go");
+                    {prefix}
+                    return await c.step("send", () => publish(n));
+                }});"#
+            ))
+            .js_code
+        };
+        for (export, param) in [("W", "step"), ("step", "$step"), ("$step", "step")] {
+            let js = compile(export, "n = n + event.amount;");
+            assert!(js.contains("guardedDispatchSteps:"), "{js}");
+            assert!(js.contains(&format!(
+                "isOriginalStep({param}: unknown): boolean {{ return {param} === {export}.step; }}"
+            )));
+            assert!(js.contains(r#"get(s, "n")"#));
+            assert!(js.contains(r#"get(get(s, "event")?.value ?? {}, "amount")"#));
+            assert!(!js.contains("dispatchSteps:") && !js.contains("terminalSteps:"));
+            assert!(!js.contains("ordinaryTailV1("));
+            assert_eq!(js.matches("publish(").count(), 1);
+            assert_eq!(js.matches("$f.s.n + $f.s.event.amount").count(), 1);
+        }
+        for prefix in [
+            "n = n + event.amount();",
+            "n = n + event[externalKey()];",
+            "n = n + other.value;",
+            "n = n + event.amount; n = n + 1;",
+            "n = n + (event.amount++);",
+            "n = n + event.amount; inspect(n);",
+            "n = n + event.amount; if (n > 100) return n;",
+        ] {
+            let js = compile("W", prefix);
+            assert!(!js.contains("guardedDispatchSteps:"), "{prefix}");
+            assert!(!js.contains("isOriginalStep("), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn null_dispatch_slots_require_an_immediate_static_step() {
+        for prefix in [
+            r#"await c.step("prior", () => 1); inspect(req);"#,
+            r#"await c.waitEvent("gate", "go"); inspect(req);"#,
+            r#"await c.waitEvent("gate", "go"); if (!req.ok) return false;"#,
+        ] {
+            let module = lower(&format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, req) => {{
+                    {prefix}
+                    return await c.step("send", () => req.id);
+                }});"#
+            ));
+            assert!(!module.js_code.contains("dispatchSteps:"), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn dispatch_does_not_speculate_across_user_code_or_custom_step_options() {
+        for tail in [
+            r#"const n = event.id; return await c.step("x", () => n);"#,
+            r#"inspect(event); return await c.step("x", () => event.id);"#,
+            r#"if (event.ok) return await c.step("x", () => event.id); return false;"#,
+            r#"return await c.step("x", { run: () => event.id });"#,
+            r#"return await c.step("x", makeCallback(event));"#,
+            r#"return await c.step(event.name, () => event.id);"#,
+            r#"try { return await c.step("x", () => event.id); } finally { close(); }"#,
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, req) => {{
+                    const event = await c.waitEvent("gate", "go");
+                    {tail}
+                }});"#
+            );
+            let compiled = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", &src), None);
+            assert!(!compiled.js_code.contains("dispatchSteps:"), "{tail}");
+        }
+    }
+
+    #[test]
+    fn terminal_step_accepts_guarded_approval_decisions_and_single_returns() {
+        let compile = |callback: &str| {
+            lower(&format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (ctx, req) => {{
+                    const event = await ctx.waitEvent("gate", "go");
+                    return await ctx.step("approve", {callback});
+                }});"#
+            ))
+        };
+        let concise = compile(
+            r#"() => ({ approved: event.decision === "yes", route: event.amount >= 100 ? "review" : "auto" })"#,
+        );
+        let block = compile(
+            r#"() => { return { approved: event.decision === "yes", route: event.amount >= 100 ? "review" : "auto" }; }"#,
+        );
+        let evaluator = |js: &str| {
+            js.split_once("terminalSteps: Object.freeze(")
+                .expect(js)
+                .1
+                .split_once("dispatchSteps:")
+                .unwrap()
+                .0
+                .to_owned()
+        };
+        let generated = evaluator(&block.js_code);
+        assert_eq!(generated, evaluator(&concise.js_code));
+        assert_eq!(
+            block.functions[0].replay_plan_hash,
+            concise.functions[0].replay_plan_hash
+        );
+        assert_eq!(block.functions[0].slots, concise.functions[0].slots);
+        assert_eq!(block.functions[0].checkpoints[1].label, "approve");
+        assert!(generated.contains(r#"read(read(s, "event", false), "decision") === "yes""#));
+        assert!(generated.contains(r#"read(read(s, "event", false), "amount") >= 100"#));
+        assert!(generated.contains(r#"? "review" : "auto""#));
+        assert!(block.js_code.contains("switch ($f.$pc)"));
+    }
+
+    #[test]
     fn terminal_step_rejects_effects_and_nontrivial_control_flow() {
         for tail in [
             r#"return await ctx.step("x", () => notify(event.id));"#,
             r#"return await ctx.step("x", () => { notify(); return event.id; });"#,
+            r#"return await ctx.step("x", () => { return notify(event.id); });"#,
+            r#"return await ctx.step("x", () => { return event.ok ? notify() : 0; });"#,
+            r#"return await ctx.step("x", () => event.ok ? event.id : notify());"#,
+            r#"return await ctx.step("x", () => event.id === lookup());"#,
+            r#"return await ctx.step("x", () => event.id == 0);"#,
+            r#"return await ctx.step("x", () => event.id >= { valueOf: notify });"#,
+            r#"return await ctx.step("x", () => event.id in event);"#,
             r#"return await ctx.step("x", () => ({ [notify()]: event.id }));"#,
             r#"return await ctx.step("x", () => event.send());"#,
             r#"return await ctx.step("x", () => globalValue + event.id);"#,
@@ -1175,18 +1673,19 @@ const d = import("../shared/" + x);
         let step = cfg.functions[0].checkpoints[0].resume_pc;
         let ret = cfg.functions[0].checkpoints[1].resume_pc;
         cfg.functions[0].blocks[step].dead_in.push("old".into());
-        assert!(
-            !lower_cfg_module(&cfg, None)
-                .js_code
-                .contains("terminalSteps:")
-        );
+        let js = lower_cfg_module(&cfg, None).js_code;
+        assert!(!js.contains("terminalSteps:") && !js.contains("ordinaryTailV1("));
         cfg.functions[0].blocks[step].dead_in.clear();
-        cfg.functions[0].blocks[ret].dead_out.clear();
+        cfg.functions[0].blocks[step].dead_out.push("old".into());
         assert!(
             !lower_cfg_module(&cfg, None)
                 .js_code
-                .contains("terminalSteps:")
+                .contains("ordinaryTailV1(")
         );
+        cfg.functions[0].blocks[step].dead_out.pop();
+        cfg.functions[0].blocks[ret].dead_out.clear();
+        let js = lower_cfg_module(&cfg, None).js_code;
+        assert!(!js.contains("terminalSteps:") && !js.contains("ordinaryTailV1("));
     }
 
     #[test]

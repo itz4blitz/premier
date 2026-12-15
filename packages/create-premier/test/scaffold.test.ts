@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// The `create-premier` bin, and proof that the project it writes works: it compiles, its own test passes, and its
-// Worker entry runs in workerd. Packages are linked from this repo here; scripts/pack-smoke.ts does it from tarballs.
+// Run the generated Node and Worker hosts against actual signed requests.
+// Packages are linked here. scripts/pack-smoke.ts installs from tarballs.
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,7 @@ import { resolveCompilerBinary } from "../../cli/src/index.ts";
 import { Secret } from "../../core/src/index.ts";
 import { createPremierClient } from "../../client/src/index.ts";
 import { signRpcRequest } from "../../runtime/src/index.ts";
+import { scaffoldProject } from "../src/index.ts";
 
 const PACKAGES = path.resolve(import.meta.dirname, "..", "..");
 const BIN = path.join(PACKAGES, "create-premier", "src", "bin.ts");
@@ -31,6 +33,75 @@ function listFiles(dir: string, base = dir): string[] {
     .flatMap((e) => (e.isDirectory() ? listFiles(path.join(dir, e.name), base) : [path.relative(base, path.join(dir, e.name)).replaceAll("\\", "/")]))
     .sort();
 }
+
+function linkPremier(app: string, declared: Record<string, string>) {
+  fs.mkdirSync(path.join(app, "node_modules", "@premierdev"), { recursive: true });
+  for (const name of Object.keys(declared).filter((n) => n.startsWith("@premierdev/"))) {
+    fs.symlinkSync(path.join(PACKAGES, name.slice("@premierdev/".length)), path.join(app, "node_modules", name), "junction");
+  }
+}
+
+test("each host can be selected explicitly and invalid targets leave the directory untouched", () => {
+  const fail = run(TMP, BIN, "invalid", "--target", "unknown");
+  assert.equal(fail.status, 1);
+  assert.match(fail.stderr, /--target/);
+  assert.ok(!fs.existsSync(path.join(TMP, "invalid")));
+  const app = path.join(TMP, "worker-app");
+  const { files } = scaffoldProject(app, { target: "cloudflare" });
+  assert.ok(files.includes("src/worker.ts") && files.includes("cloudflare.config.ts"));
+  assert.ok(!files.includes("Dockerfile") && !files.includes("src/server.ts"));
+  assert.ok(!JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")).scripts.start);
+  const both = run(TMP, BIN, "dual", "--target", "both");
+  assert.equal(both.status, 0, both.stderr);
+  assert.match(both.stdout, /dev:node/);
+  assert.match(both.stdout, /Cloudflare/);
+});
+
+test("Node-only starter builds, checks its deployment lock and serves signed approvals without Worker tooling", { timeout: 60_000 }, async t => {
+  const app = path.join(TMP, "node-app");
+  const created = run(TMP, BIN, "node-app", "--target", "node");
+  assert.equal(created.status, 0, created.stderr);
+  assert.doesNotMatch(created.stdout, /Cloudflare/);
+  const files = listFiles(app);
+  assert.ok(files.includes("Dockerfile") && files.includes(".dockerignore"));
+  assert.ok(!files.includes("src/worker.ts") && !files.includes("cloudflare.config.ts"));
+  const manifest = fs.readFileSync(path.join(app, "package.json"), "utf8");
+  assert.doesNotMatch(manifest, /"cf"|wrangler|cloudflare/i);
+  const pkg = JSON.parse(manifest);
+  linkPremier(app, { ...pkg.dependencies, ...pkg.devDependencies });
+  const cli = path.join(PACKAGES, "cli", "src", "cli.ts");
+  for (const script of ["lock:node", "check:node", "build:node", "doctor:node"]) {
+    const result = run(app, cli, ...pkg.scripts[script].split(" ").slice(1));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  assert.ok(fs.existsSync(path.join(app, "premier.node.deployment.lock.json")));
+  assert.ok(!fs.existsSync(path.join(app, ".premier/generated/cloudflare.config.ts")));
+  const key = "node-scaffold-smoke-hmac-key-0123456789";
+  const child = spawn(process.execPath, pkg.scripts.start.split(" ").slice(1), {
+    cwd: app, env: { ...env, HOST: "127.0.0.1", PORT: "0", PREMIER_DB: path.join(app, "data.sqlite"), PREMIER_RPC_KEY: key, STRIPE_KEY: "sk_test" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const closed = once(child, "close");
+  t.after(async () => { child.kill(); await closed; });
+  let errors = "";
+  child.stderr.on("data", chunk => { errors += chunk; });
+  const [line] = await Promise.race([once(child.stdout, "data"), closed.then(() => assert.fail(errors || "Node host exited before startup"))]);
+  const baseUrl = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(baseUrl, String(line));
+  const client = createPremierClient({
+    baseUrl,
+    headers: req => signRpcRequest({ ...req, kid: "k1", secret: key, tsMs: Date.now(), nonce: crypto.randomUUID(), cellId: "default" }),
+  });
+  const executionId = "refund:node";
+  const start = await client.call<{ waitKind: string }>("premier.start", [
+    { executionId, workflow: "refund-agent", input: { orderId: "node", amountCents: 2500, reason: "Late" } },
+  ]);
+  assert.equal(start.waitKind, "WaitEvent");
+  const done = await client.call<{ status: string }>("premier.deliverEvent", [
+    { executionId, eventName: "manager-approval", payload: { approved: true } },
+  ]);
+  assert.equal(done.status, "COMPLETED");
+});
 
 test("without a directory, or with one that has files in it, nothing is written", () => {
   const none = run(TMP, BIN);
@@ -105,7 +176,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   assert.deepEqual(await stripe.hold(providerKey, "retry", 2500, "hold-key"), held);
   assert.equal(await stripe.findHoldId(providerKey, "hold-key"), held.holdId);
   assert.notEqual((await stripe.hold(providerKey, "retry", 2500, "another-key")).holdId, held.holdId);
-  assert.deepEqual(listFiles(app), [".gitignore", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "premier.config.ts", "src/lib.ts", "src/refund.cell.ts", "src/worker.ts", "test/refund.test.ts", "tsconfig.json"]);
+  assert.deepEqual(listFiles(app), [".dockerignore", ".gitignore", "Dockerfile", "cloudflare.config.ts", "package.json", "pnpm-workspace.yaml", "premier.config.ts", "premier.node.config.ts", "src/lib.ts", "src/refund.cell.ts", "src/server.ts", "src/worker.ts", "test/refund.test.ts", "tsconfig.json"]);
   const pkg = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")) as {
     name: string;
     engines: { node: string };
@@ -116,7 +187,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   assert.equal(pkg.name, "my-app");
   assert.equal(pkg.engines.node, "^24.22.0 || ^26.12.0", "starter must support both Premier and its Cloudflare CLI");
   const tsconfig = JSON.parse(fs.readFileSync(path.join(app, "tsconfig.json"), "utf8")) as { include: string[] };
-  assert.deepEqual(tsconfig.include, ["src", "test", "cloudflare.config.ts", "premier.config.ts"]);
+  assert.deepEqual(tsconfig.include, ["src", "test", "cloudflare.config.ts", "premier.config.ts", "premier.node.config.ts"]);
   assert.match(fs.readFileSync(path.join(app, ".gitignore"), "utf8"), /^\.premier\/generated\//m);
 
   // Every package a file imports is a declared dependency, at this release's version.
@@ -134,10 +205,7 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   for (const [name, range] of Object.entries(declared)) if (name.startsWith("@premierdev/")) assert.equal(range, `^${version}`);
 
   // What installing would give it: the Premier packages, here linked from this repo.
-  fs.mkdirSync(path.join(app, "node_modules", "@premierdev"), { recursive: true });
-  for (const name of Object.keys(declared).filter((n) => n.startsWith("@premierdev/"))) {
-    fs.symlinkSync(path.join(PACKAGES, name.slice("@premierdev/".length)), path.join(app, "node_modules", name), "junction");
-  }
+  linkPremier(app, declared);
 
   // Its own scripts, with the two bins an install would put on PATH spelled out. "test" and "typecheck" compile
   // first, so they work on a project that was never compiled.
@@ -150,6 +218,13 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
   assert.ok("typescript" in pkg.devDependencies && "@types/node" in pkg.devDependencies);
   assert.ok(pkg.devDependencies.wrangler, "cf needs a local build and dev server implementation");
   const cli = path.join(PACKAGES, "cli", "src", "cli.ts");
+  const node = run(app, cli, ...pkg.scripts["build:node"].split(" ").slice(1));
+  assert.equal(node.status, 0, node.stderr);
+  const selected = run(app, cli, "build", "--target", "node", "--json");
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(path.basename(JSON.parse(selected.stdout).data.configPath), "premier.node.config.ts");
+  assert.match(fs.readFileSync(path.join(app, ".premier/generated/node.mjs"), "utf8"), /src\/server\.ts/);
+  assert.ok(!fs.existsSync(path.join(app, ".premier/generated/cloudflare.config.ts")));
   const compiled = run(app, cli, ...pkg.scripts.compile.split(" ").slice(1));
   assert.equal(compiled.status, 0, compiled.stderr);
   const guard = (script: string) => run(app, cli, ...pkg.scripts[script].split(" && ")[0].split(" ").slice(1));

@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { scaffoldProject } from "./index.ts";
+import { parseTarget, scaffoldProject } from "./index.ts";
 
 const USAGE =
-  "Usage: create-premier <directory> [--name <name>]\n\n" +
+  "Usage: create-premier <directory> [--target node|cloudflare|both] [--name <name>]\n\n" +
   "Writes a new Premier project into <directory>, which must be missing or empty.\n" +
-  "--name sets the package and Worker name (lowercase letters, digits and dashes); it defaults to the directory's name.\n";
+  "--target selects a persistent Node service, a Cloudflare Worker or both (default).\n" +
+  "--name sets the project name (lowercase letters, digits and dashes). It defaults to the directory's name.\n";
 let parsed;
 try {
-  parsed = parseArgs({ allowPositionals: true, options: { name: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  parsed = parseArgs({ allowPositionals: true, options: { name: { type: "string" }, target: { type: "string", default: "both" }, help: { type: "boolean", short: "h" } } });
 } catch (err) {
   process.stderr.write(`create-premier: ${(err as Error).message}\n\n${USAGE}`);
   process.exit(1);
@@ -26,11 +27,14 @@ if (!target || extra.length > 0) {
 }
 
 try {
-  const { files } = scaffoldProject(path.resolve(target), parsed.values.name === undefined ? {} : { projectName: parsed.values.name });
+  const host = parseTarget(parsed.values.target);
+  const { files } = scaffoldProject(path.resolve(target), { target: host, projectName: parsed.values.name });
   // The package manager that ran us, so the next commands are the ones this user types.
   const pm = (process.env.npm_config_user_agent ?? "npm").split("/")[0];
   const cd = path.resolve(target) === process.cwd() ? "" : `  cd ${target}\n`;
   console.log(`Created ${target} (${files.length} files). Next:\n\n${cd}  ${pm} install\n  ${pm} run check\n  ${pm} run compile\n  ${pm} test\n`);
+  if (host !== "cloudflare") console.log(`For Node, set PREMIER_RPC_KEY and STRIPE_KEY in the environment, then run ${pm} run dev:node.`);
+  if (host !== "node") console.log(`For Cloudflare, set PREMIER_RPC_KEY and STRIPE_KEY in .dev.vars, then run ${pm} run dev.`);
 } catch (err) {
   process.stderr.write(`create-premier: ${(err as Error).message}\n`);
   process.exit(1);

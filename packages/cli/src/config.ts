@@ -125,7 +125,7 @@ export interface PremierConfig {
     celldEgressProxyActive?: boolean;
   };
   deploy?: {
-    tool?: "cf" | "wrangler";
+    tool?: "node" | "cf" | "wrangler";
   };
   cloudflare?: {
     /** Raw escape-hatch transform applied to the synthesized config output. */
@@ -141,7 +141,7 @@ export function defineConfig(config: PremierConfig): PremierConfig {
 const JS_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export interface SynthesizedArtifact {
-  tool: "cf" | "wrangler" | "workerd";
+  tool: "node" | "cf" | "wrangler" | "workerd";
   relativePath: string;
   content: string;
 }
@@ -156,11 +156,19 @@ export function validatePremierConfig(config: PremierConfig): void {
   }
   if (typeof config.appId !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/i.test(config.appId)) {
     throw Object.assign(
-      new Error(`PREMIER_E_CONFIG: appId ${JSON.stringify(config.appId)} must be a valid Worker name`),
+      new Error(`PREMIER_E_CONFIG: appId ${JSON.stringify(config.appId)} must be a valid application name`),
       { code: "PREMIER_E_CONFIG", exitCode: 2 },
     );
   }
   const baseline = config.typeOracle?.previousLock;
+  if (config.deploy?.tool !== undefined && !["node", "cf", "wrangler"].includes(config.deploy.tool)) {
+    throw Object.assign(new Error("PREMIER_E_CONFIG: unknown deployment tool"), { code: "PREMIER_E_CONFIG", exitCode: 2 });
+  }
+  if (config.deploy?.tool === "node" && (config.runtime || config.cloudflare || config.assets || config.doMigrations ||
+      config.bindings || config.containers || config.placement || config.compatibilityFlags || config.compatibilityDate)) {
+    throw Object.assign(new Error("PREMIER_E_CONFIG: Node requires a separate config without Worker settings. Configure host resources in the Node entrypoint."),
+      { code: "PREMIER_E_CONFIG", exitCode: 2 });
+  }
   if (config.typeOracle !== undefined && (!config.typeOracle || typeof config.typeOracle !== "object" ||
       Array.isArray(config.typeOracle) ||
       (config.typeOracle.mode !== undefined && !["tsrs", "tsgo-ipc"].includes(config.typeOracle.mode)) ||
@@ -368,22 +376,25 @@ export function effectiveWorkerSettings(config: PremierConfig) {
 }
 
 /**
- * Synthesize `.premier/generated/cloudflare.config.ts` (default `deploy.tool: "cf"` for Cloudflare CLI 1.0 GA)
- * OR `.premier/generated/wrangler.jsonc` when `deploy.tool === "wrangler"` (ADR-0019 §3).
+ * Generate the Node entry module or a Worker configuration for cf or Wrangler.
+ * Existing configurations without an explicit tool keep their original cf target.
  */
 export function synthesizeProjectConfig(config: PremierConfig, synthOpts: SynthesizeOptions = {}): SynthesizedArtifact {
   validatePremierConfig(config);
   if (config.runtime === "self-hosted") {
-    throw Object.assign(new Error("PREMIER_E_CONFIG: self-hosted deployment is unavailable in this build"), {
+    throw Object.assign(new Error("PREMIER_E_CONFIG: bundle self-hosted workerd with premier build --target self-host or use deploy.tool node for a standalone server"), {
       code: "PREMIER_E_CONFIG", exitCode: 2,
     });
   }
   const tool = config.deploy?.tool ?? "cf";
   const projectRoot = path.resolve(synthOpts.projectRoot ?? ".");
   const generatedDir = path.join(projectRoot, ".premier", "generated");
-  const rawEntrypoint = config.entrypoint ?? "./worker.ts";
+  const rawEntrypoint = config.entrypoint ?? (tool === "node" ? "./server.ts" : "./worker.ts");
   const entrypointAbs = path.resolve(projectRoot, rawEntrypoint);
   const entrypoint = toPosixRelativeImport(generatedDir, entrypointAbs);
+  if (tool === "node") {
+    return { tool, relativePath: ".premier/generated/node.mjs", content: `import ${JSON.stringify(entrypoint)};\n` };
+  }
   const assets = config.assets;
   const runWorkerFirst = [...new Set(["/__premier", "/_premier", "/api", "/webhooks", ...assets?.routes ?? []])]
     .flatMap(prefix => [prefix, prefix + "/*"]);
@@ -701,13 +712,14 @@ export function writeSynthesizedConfig(
 ): { outPath: string; artifact: SynthesizedArtifact; cellsBarrelPath?: string; migrationLockPath?: string } {
   const absRoot = path.resolve(projectRoot);
   const generatedDir = path.join(absRoot, ".premier", "generated");
-  const { lockPath: migLockPath, previous: diskPrevious } = synthOpts.previousDoMigrations
+  const node = config.deploy?.tool === "node";
+  const { lockPath: migLockPath, previous: diskPrevious } = node || synthOpts.previousDoMigrations
     ? { lockPath: path.join(absRoot, "premier.do-migrations.lock.json"), previous: synthOpts.previousDoMigrations }
     : readCommittedDoMigrations(absRoot);
   const previousDoMigrations = synthOpts.previousDoMigrations ?? diskPrevious;
   // Always enforce append-only DO migrations (even in `cf` 1.0 mode so class renames/deletes are guarded)
   const resolvedMigrations =
-    (config.cells?.length ?? 0) > 0 || (config.doMigrations?.length ?? 0) > 0 || (previousDoMigrations?.length ?? 0) > 0
+    !node && ((config.cells?.length ?? 0) > 0 || (config.doMigrations?.length ?? 0) > 0 || (previousDoMigrations?.length ?? 0) > 0)
       ? synthesizeAppendOnlyDoMigrations(config.cells ?? [], config.doMigrations, previousDoMigrations)
       : [];
   const artifact = synthesizeProjectConfig(config, { ...synthOpts, projectRoot: absRoot, previousDoMigrations });

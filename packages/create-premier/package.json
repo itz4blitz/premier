@@ -1,7 +1,7 @@
 {
   "name": "create-premier",
   "version": "0.1.8",
-  "description": "Scaffold a durable TypeScript workflow with local SQLite tests and a Worker entry point.",
+  "description": "Scaffold durable TypeScript workflows for self-hosted Node, cloud containers and Cloudflare Workers.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -21,6 +21,7 @@
   },
   "files": [
     "dist",
+    "templates",
     "LICENSE-MIT",
     "LICENSE-APACHE"
   ],

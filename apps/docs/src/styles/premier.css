@@ -226,6 +226,24 @@ main .content-panel + .content-panel {
   background: var(--sl-color-gray-6);
 }
 
+.sl-markdown-content .approval-results table {
+  display: table;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content .approval-results :is(th, td) {
+  min-width: 0;
+  vertical-align: middle;
+}
+
+@media (max-width: 32rem) {
+  .sl-markdown-content .approval-results :is(th, td) {
+    padding: 0.5rem 0.25rem;
+    font-size: 0.8125rem;
+  }
+}
+
 .sl-markdown-content tr:last-child td {
   border-bottom: 0;
 }

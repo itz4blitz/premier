@@ -1,0 +1,15 @@
+import { createPremierCellClass, createPremierWorkerHandler, PRODUCTION_CIRCUIT_BREAKERS, type KeyRing } from "@premierdev/runtime";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
+
+const rpcKeyRing = (env: Record<string, unknown>): KeyRing | undefined =>
+  typeof env.PREMIER_RPC_KEY === "string" && env.PREMIER_RPC_KEY ? { activeKid: "k1", keys: { k1: env.PREMIER_RPC_KEY } } : undefined;
+
+// Unsigned calls return 401.
+export const RefundCell = createPremierCellClass({
+  ...PRODUCTION_CIRCUIT_BREAKERS,
+  secretNames: ["STRIPE_KEY"],
+  workflows: [RefundAgent],
+  rpcKeyRing,
+});
+
+export default createPremierWorkerHandler({ cellBindingName: "REFUND_CELL", rpcKeyRing });

@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service.yaml
+images:
+  - name: premier-starter
+    newName: registry.example.invalid/your-team/orders
+    newTag: reviewed-build

@@ -28,6 +28,13 @@
     "./uploads": "./src/uploads.ts",
     "./router": "./src/router.ts",
     "./node-sqlite": "./src/node-sqlite.ts",
+    "./host": "./src/host.ts",
+    "./transitions": "./src/transitions.ts",
+    "./transition-waits": "./src/transition-waits.ts",
+    "./transition-scheduler": "./src/transition-scheduler.ts",
+    "./sqlite-group": "./src/sqlite-group.ts",
+    "./postgres-group": "./src/postgres-group.ts",
+    "./node-host": "./src/node-host.ts",
     "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
     "./search": "./src/search.ts",
@@ -101,6 +108,34 @@
       "./node-sqlite": {
         "types": "./dist/node-sqlite.d.ts",
         "default": "./dist/node-sqlite.js"
+      },
+      "./transitions": {
+        "types": "./dist/transitions.d.ts",
+        "default": "./dist/transitions.js"
+      },
+      "./transition-waits": {
+        "types": "./dist/transition-waits.d.ts",
+        "default": "./dist/transition-waits.js"
+      },
+      "./transition-scheduler": {
+        "types": "./dist/transition-scheduler.d.ts",
+        "default": "./dist/transition-scheduler.js"
+      },
+      "./sqlite-group": {
+        "types": "./dist/sqlite-group.d.ts",
+        "default": "./dist/sqlite-group.js"
+      },
+      "./postgres-group": {
+        "types": "./dist/postgres-group.d.ts",
+        "default": "./dist/postgres-group.js"
+      },
+      "./host": {
+        "types": "./dist/host.d.ts",
+        "default": "./dist/host.js"
+      },
+      "./node-host": {
+        "types": "./dist/node-host.d.ts",
+        "default": "./dist/node-host.js"
       },
       "./uploads": {
         "types": "./dist/uploads.d.ts",

@@ -4,6 +4,10 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openNodeSqliteStorage } from "../../../packages/runtime/src/node-sqlite.ts";
 import {
   MIGRATIONS,
   PremierCellRuntime,
@@ -38,6 +42,71 @@ test("F16: a fresh database has the same schema and seed rows as all incremental
     assert.deepEqual(storage.all(`SELECT * FROM "${name}"`), reference.storage.all(`SELECT * FROM "${name}"`));
   }
   assert.ok(!storage.sqlLog.some(sql => /\b(?:ALTER|DROP) TABLE\b/i.test(sql)), "empty cells should create the final tables directly");
+});
+
+test("positional wake inserts have the same column order and defaults on fresh and upgraded cells", t => {
+  // CLAIM_STEP, TERMINAL_RECEIPT and CONSUMED_EVENT bind in physical column
+  // order. Comparing bootstrap with migrations alone misses drift in both.
+  for (const path of ["fresh", "upgraded"]) {
+    const { storage, close } = createMockCloudflareDoState();
+    t.after(close);
+    if (path === "upgraded") ensureRuntimeSchema(storage, MIGRATIONS.slice(0, 1));
+    ensureRuntimeSchema(storage);
+    const layout = (table: string) => storage.all(
+      `SELECT name, dflt_value, "notnull", pk FROM pragma_table_info(?) ORDER BY cid`, [table],
+    ).map(row => [row.name, row.dflt_value, row.notnull, row.pk]);
+
+    assert.deepEqual(layout("_premier_steps"), [
+      ["execution_id", null, 1, 1],
+      ["fiber_id", null, 1, 2],
+      ["step_key", null, 1, 3],
+      ["idempotency_key", null, 1, 0],
+      ["status", null, 1, 0],
+      ["attempts", "0", 1, 0],
+      ["result_cde", null, 0, 0],
+      ["error_cde", null, 0, 0],
+      ["runs", "0", 1, 0],
+      ["generation", "0", 1, 0],
+    ], path + " step layout");
+    assert.deepEqual(layout("_premier_events"), [
+      ["event_seq", null, 0, 1],
+      ["execution_id", null, 1, 0],
+      ["event_key", null, 1, 0],
+      ["visible_gen", "1", 1, 0],
+      ["consumed", "0", 1, 0],
+      ["payload_cde", null, 1, 0],
+      ["target_fiber_id", null, 0, 0],
+    ], path + " event layout");
+  }
+});
+
+test("a new Node cell bootstraps directly without replacing the adapter's KV and alarm tables", t => {
+  const directory = mkdtempSync(join(tmpdir(), "premier-bootstrap-"));
+  const storage = openNodeSqliteStorage(join(directory, "cell.sqlite"));
+  t.after(() => {
+    storage.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  storage.setAlarm(100);
+  storage.kv.put("saved", { value: 1n });
+  const exec = t.mock.method(storage, "exec");
+  assert.equal(ensureRuntimeSchema(storage), true);
+  assert.equal(ensureRuntimeSchema(storage), false);
+  assert.equal(storage.kv.get(SCHEMA_WATERMARK_KEY), SCHEMA_VERSION);
+  assert.deepEqual(storage.kv.get("saved"), { value: 1n });
+  assert.equal(storage.getAlarm(), 100);
+  assert.ok(!exec.mock.calls.some(call => /\b(?:ALTER|DROP) TABLE\b/i.test(call.arguments[0])));
+});
+
+test("a runtime table alongside adapter metadata prevents direct schema bootstrap", t => {
+  const { storage, close } = createMockCloudflareDoState();
+  t.after(close);
+  storage.exec("CREATE TABLE _premier_node_alarm(slot INTEGER PRIMARY KEY, deadline INTEGER)");
+  storage.exec("CREATE TABLE _premier_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  storage.run("INSERT INTO _premier_meta VALUES ('custom', 'retained')");
+  assert.equal(ensureRuntimeSchema(storage), true);
+  assert.equal(storage.get("SELECT value FROM _premier_meta WHERE key='custom'")?.value, "retained");
+  assert.ok(storage.sqlLog.some(sql => /\bALTER TABLE\b/i.test(sql)));
 });
 
 test("migration 17 keeps queued timers and separates application KV from runtime metadata", t => {

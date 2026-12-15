@@ -128,7 +128,13 @@ for (const { name, version, exports: sourceExports } of manifests) {
   assert.equal(installed.main, "./dist/index.js", `${name}: main`);
   assert.equal(installed.types, "./dist/index.d.ts", `${name}: types`);
   assert.ok(!JSON.stringify(installed).includes("workspace:"), `${name}: a workspace: range was published`);
-  assert.deepEqual(fs.readdirSync(installedDir).filter((f) => f !== "node_modules").sort(), ["LICENSE-APACHE", "LICENSE-MIT", "README.md", "dist", "package.json"], `${name}: files`);
+  const expected = ["LICENSE-APACHE", "LICENSE-MIT", "README.md", "dist", "package.json"];
+  if (name === "create-premier") {
+    expected.push("templates");
+    assert.deepEqual(fs.readdirSync(path.join(installedDir, "templates")).sort(),
+      ["Dockerfile", "dockerignore", "lib.ts", "refund.cell.ts", "refund.test.ts", "server.ts", "worker.ts"].map(f => f + ".tmpl"));
+  }
+  assert.deepEqual(fs.readdirSync(installedDir).filter((f) => f !== "node_modules").sort(), expected, `${name}: files`);
   // Catch both a subpath omitted from publishConfig and a published subpath pointing at a missing build artifact.
   assert.deepEqual(Object.keys(installed.exports).sort(), Object.keys(sourceExports).sort(), `${name}: public entry points`);
   for (const subpath of Object.keys(installed.exports)) {
@@ -161,6 +167,17 @@ for (const [name, target] of Object.entries(${JSON.stringify(entries)})) {
 }
 assert.equal(typeof (await import("@premierdev/runtime/router")).createAppRouter, "function");
 assert.equal(typeof (await import("@premierdev/runtime/node-sqlite")).openNodeSqliteStorage, "function");
+assert.equal(typeof (await import("@premierdev/runtime/node-host")).startNodeHost, "function");
+assert.equal(typeof (await import("@premierdev/runtime/host")).openCellHost, "function");
+assert.equal(typeof (await import("@premierdev/client/http")).createHttpAdapter, "function");
+const transitions = await import("@premierdev/runtime/transitions");
+assert.equal(typeof (await import("@premierdev/runtime/transition-waits")).createVersionedWorker, "function");
+assert.equal(typeof (await import("@premierdev/runtime/sqlite-group")).createGroupedSqliteTransitionStore, "function");
+assert.equal(typeof (await import("@premierdev/runtime/postgres-group")).createGroupedPostgresTransitionStore, "function");
+assert.equal(typeof (await import("@premierdev/runtime/transition-scheduler")).startTransitionScheduler, "function");
+for (const fn of ["createTransitionWorker", "pinTransitionBuild", "createSqliteTransitionStore", "createPostgresTransitionStore", "DynamoTransitionStore"]) {
+  assert.equal(typeof transitions[fn], "function", fn);
+}
 assert.equal(typeof (await import("@premierdev/runtime")).startCellAlarms, "function");
 const { createCompilerSession, resolveCompilerBinary, resolveLspBinary } = await import("@premierdev/cli");
 assert.ok(createCompilerSession(), "packaged Node-API addon unavailable");
@@ -205,10 +222,14 @@ const app = path.join(tmp, "my-app");
 offlinePremier(app);
 sh(app, "pnpm install");
 sh(app, "pnpm run check");
+// A fresh Docker build has never generated the module or its parent directory.
+sh(app, "pnpm run lock:node");
+sh(app, "pnpm run check:node");
 sh(app, "pnpm run compile");
 assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "RefundCell.compiled.ts")), "compile wrote the compiled module");
 sh(app, "pnpm run build");
 assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "cloudflare.config.ts")), "build wrote the deployed configuration");
+assert.ok(fs.existsSync(path.join(app, ".premier", "generated", "node.mjs")), "build wrote the Node entrypoint");
 sh(app, "pnpm exec premier build --deployment-lock init");
 sh(app, "pnpm exec premier build --deployment-lock check");
 const lock = readJson(path.join(app, "premier.deployment.lock.json"));

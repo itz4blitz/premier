@@ -1,0 +1,449 @@
+{
+  "environment": {
+    "date": "2026-12-15T06:29:49.456Z",
+    "nodeVersion": "v24.22.2",
+    "os": "Windows_NT 10.0.26300 (win32/x64)",
+    "cpuModel": "AMD Ryzen 9 5900X 12-Core Processor",
+    "cpuCores": 24,
+    "compilerBinary": "premier-compile.exe",
+    "compilerProfile": "debug",
+    "compilerSha256": "e64c44cb61aed726d3613509900a4036271b3277d437be1b68fe39049199b624"
+  },
+  "warmups": 20,
+  "trials": 100,
+  "steps": 1,
+  "bundleHash": "sha256:541142e96333083e311290571e538eb0528bfe585a1ec6113e409a9c338b6fe8",
+  "moduleSha256": "dc1d380001da6d18ec117e3f728aef7f49f39171a289fd1f003fbe7500f85053",
+  "runs": [
+    {
+      "driver": "terminal",
+      "cache": "reused",
+      "optimizations": {
+        "terminalSteps": true,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "sqlQueriesOnResume": {
+        "min": 8,
+        "max": 8
+      },
+      "summary": {
+        "eviction": {
+          "trials": 100,
+          "minMs": 0.0238,
+          "p50Ms": 0.0253,
+          "p95Ms": 0.0393,
+          "p99Ms": 0.056,
+          "meanMs": 0.0295,
+          "maxMs": 0.0704
+        },
+        "dispatchAndDrive": {
+          "trials": 100,
+          "minMs": 0.0777,
+          "p50Ms": 0.0871,
+          "p95Ms": 0.1416,
+          "p99Ms": 0.1629,
+          "meanMs": 0.099,
+          "maxMs": 0.1716
+        },
+        "prepare": {
+          "trials": 100,
+          "minMs": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "meanMs": 0,
+          "maxMs": 0
+        },
+        "total": {
+          "trials": 100,
+          "minMs": 0.1018,
+          "p50Ms": 0.1135,
+          "p95Ms": 0.1831,
+          "p99Ms": 0.2034,
+          "meanMs": 0.1285,
+          "maxMs": 0.2276
+        }
+      },
+      "statements": []
+    },
+    {
+      "driver": "terminal",
+      "cache": "cleared",
+      "optimizations": {
+        "terminalSteps": true,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "sqlQueriesOnResume": {
+        "min": 8,
+        "max": 8
+      },
+      "summary": {
+        "eviction": {
+          "trials": 100,
+          "minMs": 0.0431,
+          "p50Ms": 0.0464,
+          "p95Ms": 0.0735,
+          "p99Ms": 0.0819,
+          "meanMs": 0.0523,
+          "maxMs": 0.0894
+        },
+        "dispatchAndDrive": {
+          "trials": 100,
+          "minMs": 0.2116,
+          "p50Ms": 0.2255,
+          "p95Ms": 0.3539,
+          "p99Ms": 0.3734,
+          "meanMs": 0.2489,
+          "maxMs": 0.4149
+        },
+        "prepare": {
+          "trials": 100,
+          "minMs": 0.1431,
+          "p50Ms": 0.1515,
+          "p95Ms": 0.243,
+          "p99Ms": 0.251,
+          "meanMs": 0.1694,
+          "maxMs": 0.2548
+        },
+        "total": {
+          "trials": 100,
+          "minMs": 0.2551,
+          "p50Ms": 0.2741,
+          "p95Ms": 0.4255,
+          "p99Ms": 0.4473,
+          "meanMs": 0.3013,
+          "maxMs": 0.4794
+        }
+      },
+      "statements": [
+        {
+          "sql": "SELECT durable_name, replay_plan_hash, active_generation, effect_scope, wake_count,\n    pc, res_slot, loop_iter, rng_seq, slots_cde, wake_at_ms, generation_started_at_ms, created_at_ms, traceparent, total_steps\n  FROM _premier_executions e CROSS JOIN _premier_fibers f\n  WHERE e.execution_id=? AND f.execution_id=? AND fiber_id='root' AND e.status='RUNNING' AND retry_at_ms IS NULL AND error_cde IS NULL\n    AND jurisdiction=? AND total_steps < ? AND last_step_label LIKE 'waitEvent:%'\n    AND f.status='WAITING' AND wait_kind='WaitEvent' AND wait_event=?\n    AND wait_event_token_hash IS NULL AND pending_comp IS NULL AND unwind_cde IS NULL\n    AND NOT EXISTS (\n      SELECT 1 FROM _premier_events WHERE execution_id=e.execution_id AND consumed=0\n      UNION ALL SELECT 1 FROM _premier_fibers WHERE execution_id=e.execution_id AND fiber_id!='root'\n      UNION ALL SELECT 1 FROM _premier_compensations WHERE execution_id=e.execution_id AND status='LOSER'\n      UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL)",
+          "trials": 100,
+          "minMs": 0.0739,
+          "p50Ms": 0.0783,
+          "p95Ms": 0.1231,
+          "p99Ms": 0.1348,
+          "meanMs": 0.0883,
+          "maxMs": 0.1409
+        },
+        {
+          "sql": "UPDATE _premier_executions SET status='COMPLETED', result_cde=?, updated_at_ms=?, wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?",
+          "trials": 100,
+          "minMs": 0.0153,
+          "p50Ms": 0.0164,
+          "p95Ms": 0.0273,
+          "p99Ms": 0.0281,
+          "meanMs": 0.0184,
+          "maxMs": 0.0286
+        },
+        {
+          "sql": "INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,result_cde,generation) VALUES (?,'root',?,?,'COMPLETED',1,1,?,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING",
+          "trials": 100,
+          "minMs": 0.0142,
+          "p50Ms": 0.015,
+          "p95Ms": 0.0238,
+          "p99Ms": 0.0252,
+          "meanMs": 0.0165,
+          "maxMs": 0.0256
+        },
+        {
+          "sql": "UPDATE _premier_fibers SET status='COMPLETED', pc=?, res_slot=NULL, wait_kind=NULL, wait_label=NULL, wait_event=NULL, wake_at_ms=NULL, slots_cde=? WHERE execution_id=? AND fiber_id='root'",
+          "trials": 100,
+          "minMs": 0.009,
+          "p50Ms": 0.0097,
+          "p95Ms": 0.0182,
+          "p99Ms": 0.0189,
+          "meanMs": 0.0111,
+          "maxMs": 0.019
+        },
+        {
+          "sql": "SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING') LIMIT 1",
+          "trials": 100,
+          "minMs": 0.0084,
+          "p50Ms": 0.0092,
+          "p95Ms": 0.016,
+          "p99Ms": 0.0184,
+          "meanMs": 0.0107,
+          "maxMs": 0.0306
+        },
+        {
+          "sql": "SELECT value FROM _premier_meta WHERE key = ?",
+          "trials": 100,
+          "minMs": 0.0079,
+          "p50Ms": 0.0087,
+          "p95Ms": 0.0151,
+          "p99Ms": 0.0167,
+          "meanMs": 0.0097,
+          "maxMs": 0.0172
+        },
+        {
+          "sql": "INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)",
+          "trials": 100,
+          "minMs": 0.008,
+          "p50Ms": 0.0087,
+          "p95Ms": 0.0153,
+          "p99Ms": 0.0166,
+          "meanMs": 0.01,
+          "maxMs": 0.03
+        },
+        {
+          "sql": "SAVEPOINT premier_tx",
+          "trials": 100,
+          "minMs": 0.002,
+          "p50Ms": 0.0024,
+          "p95Ms": 0.0043,
+          "p99Ms": 0.0046,
+          "meanMs": 0.0027,
+          "maxMs": 0.0078
+        },
+        {
+          "sql": "RELEASE premier_tx",
+          "trials": 100,
+          "minMs": 0.0015,
+          "p50Ms": 0.0017,
+          "p95Ms": 0.0034,
+          "p99Ms": 0.0037,
+          "meanMs": 0.002,
+          "maxMs": 0.0039
+        }
+      ]
+    },
+    {
+      "driver": "ordinary",
+      "cache": "reused",
+      "optimizations": {
+        "terminalSteps": false,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "sqlQueriesOnResume": {
+        "min": 14,
+        "max": 14
+      },
+      "summary": {
+        "eviction": {
+          "trials": 100,
+          "minMs": 0.0187,
+          "p50Ms": 0.0195,
+          "p95Ms": 0.0276,
+          "p99Ms": 0.0408,
+          "meanMs": 0.0208,
+          "maxMs": 0.0583
+        },
+        "dispatchAndDrive": {
+          "trials": 100,
+          "minMs": 0.2132,
+          "p50Ms": 0.2223,
+          "p95Ms": 0.3245,
+          "p99Ms": 0.3533,
+          "meanMs": 0.2365,
+          "maxMs": 0.383
+        },
+        "prepare": {
+          "trials": 100,
+          "minMs": 0,
+          "p50Ms": 0,
+          "p95Ms": 0,
+          "p99Ms": 0,
+          "meanMs": 0,
+          "maxMs": 0
+        },
+        "total": {
+          "trials": 100,
+          "minMs": 0.2328,
+          "p50Ms": 0.2421,
+          "p95Ms": 0.3483,
+          "p99Ms": 0.3733,
+          "meanMs": 0.2573,
+          "maxMs": 0.4413
+        }
+      },
+      "statements": []
+    },
+    {
+      "driver": "ordinary",
+      "cache": "cleared",
+      "optimizations": {
+        "terminalSteps": false,
+        "dispatchSteps": true,
+        "returnClears": true
+      },
+      "sqlQueriesOnResume": {
+        "min": 14,
+        "max": 14
+      },
+      "summary": {
+        "eviction": {
+          "trials": 100,
+          "minMs": 0.0361,
+          "p50Ms": 0.0376,
+          "p95Ms": 0.0718,
+          "p99Ms": 0.1038,
+          "meanMs": 0.0424,
+          "maxMs": 0.1245
+        },
+        "dispatchAndDrive": {
+          "trials": 100,
+          "minMs": 0.4397,
+          "p50Ms": 0.478,
+          "p95Ms": 0.5771,
+          "p99Ms": 0.7484,
+          "meanMs": 0.4921,
+          "maxMs": 0.7674
+        },
+        "prepare": {
+          "trials": 100,
+          "minMs": 0.237,
+          "p50Ms": 0.254,
+          "p95Ms": 0.3176,
+          "p99Ms": 0.3602,
+          "meanMs": 0.2617,
+          "maxMs": 0.3659
+        },
+        "total": {
+          "trials": 100,
+          "minMs": 0.4762,
+          "p50Ms": 0.5176,
+          "p95Ms": 0.6889,
+          "p99Ms": 0.8038,
+          "meanMs": 0.5345,
+          "maxMs": 0.8215
+        }
+      },
+      "statements": [
+        {
+          "sql": "SELECT durable_name, replay_plan_hash, active_generation, effect_scope, wake_count,\n    pc, res_slot, loop_iter, rng_seq, slots_cde, wake_at_ms, generation_started_at_ms, created_at_ms, traceparent, total_steps\n  FROM _premier_executions e CROSS JOIN _premier_fibers f\n  WHERE e.execution_id=? AND f.execution_id=? AND fiber_id='root' AND e.status='RUNNING' AND retry_at_ms IS NULL AND error_cde IS NULL\n    AND jurisdiction=? AND total_steps < ? AND last_step_label LIKE 'waitEvent:%'\n    AND f.status='WAITING' AND wait_kind='WaitEvent' AND wait_event=?\n    AND wait_event_token_hash IS NULL AND pending_comp IS NULL AND unwind_cde IS NULL\n    AND NOT EXISTS (\n      SELECT 1 FROM _premier_events WHERE execution_id=e.execution_id AND consumed=0\n      UNION ALL SELECT 1 FROM _premier_fibers WHERE execution_id=e.execution_id AND fiber_id!='root'\n      UNION ALL SELECT 1 FROM _premier_compensations WHERE execution_id=e.execution_id AND status='LOSER'\n      UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL)",
+          "trials": 100,
+          "minMs": 0.0733,
+          "p50Ms": 0.0767,
+          "p95Ms": 0.111,
+          "p99Ms": 0.119,
+          "meanMs": 0.0825,
+          "maxMs": 0.1216
+        },
+        {
+          "sql": "SELECT 1 AS busy FROM _premier_executions WHERE status IN ('RUNNING','BLOCKED')\n      UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND next_fire_ms IS NOT NULL\n      UNION ALL SELECT 1 FROM _premier_schedules WHERE buffered_fire_ms IS NOT NULL AND active_run_id IS NOT NULL\n      UNION ALL SELECT 1 WHERE EXISTS (\n        SELECT 1 FROM _premier_timers WHERE fired=0 AND due_at_ms<=9223372036854775807\n        UNION ALL SELECT 1 FROM _premier_leases WHERE kind IN (0,1) AND expires_at_ms<=9223372036854775807\n        UNION ALL SELECT 1 FROM _premier_generations WHERE state='REAPING'\n        UNION ALL SELECT 1 FROM _premier_compensations WHERE status='LOSER' AND execution_id>'')\n      LIMIT 1",
+          "trials": 100,
+          "minMs": 0.0441,
+          "p50Ms": 0.047,
+          "p95Ms": 0.0591,
+          "p99Ms": 0.0691,
+          "meanMs": 0.0491,
+          "maxMs": 0.0833
+        },
+        {
+          "sql": "UPDATE _premier_executions SET status = 'COMPLETED', retry_at_ms = NULL, drive_failures = 0, result_cde = ?, updated_at_ms = ? WHERE execution_id = ? RETURNING durable_name, status, active_generation, wake_count, error_cde",
+          "trials": 100,
+          "minMs": 0.0209,
+          "p50Ms": 0.0225,
+          "p95Ms": 0.031,
+          "p99Ms": 0.0388,
+          "meanMs": 0.024,
+          "maxMs": 0.0441
+        },
+        {
+          "sql": "UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, wait_kind = NULL, wait_label = NULL, wake_at_ms = NULL, slots_cde = ?\n         WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'",
+          "trials": 100,
+          "minMs": 0.0139,
+          "p50Ms": 0.015,
+          "p95Ms": 0.0326,
+          "p99Ms": 0.0367,
+          "meanMs": 0.0178,
+          "maxMs": 0.0438
+        },
+        {
+          "sql": "INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation) VALUES (?, ?, ?, ?, 'RUNNING', 0, 1, ?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING",
+          "trials": 100,
+          "minMs": 0.0136,
+          "p50Ms": 0.0142,
+          "p95Ms": 0.0206,
+          "p99Ms": 0.0225,
+          "meanMs": 0.0149,
+          "maxMs": 0.0321
+        },
+        {
+          "sql": "UPDATE _premier_executions SET updated_at_ms=?, wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?",
+          "trials": 100,
+          "minMs": 0.0135,
+          "p50Ms": 0.0141,
+          "p95Ms": 0.0204,
+          "p99Ms": 0.0272,
+          "meanMs": 0.0149,
+          "maxMs": 0.0369
+        },
+        {
+          "sql": "UPDATE _premier_steps SET status = 'COMPLETED', attempts = ?, result_cde = ? WHERE execution_id = ? AND fiber_id = ? AND step_key = ?",
+          "trials": 100,
+          "minMs": 0.0126,
+          "p50Ms": 0.0133,
+          "p95Ms": 0.0154,
+          "p99Ms": 0.019,
+          "meanMs": 0.0136,
+          "maxMs": 0.0191
+        },
+        {
+          "sql": "UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = ?, wait_label = ?, wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'",
+          "trials": 100,
+          "minMs": 0.0125,
+          "p50Ms": 0.0131,
+          "p95Ms": 0.0205,
+          "p99Ms": 0.0218,
+          "meanMs": 0.0138,
+          "maxMs": 0.0226
+        },
+        {
+          "sql": "SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING') LIMIT 1",
+          "trials": 100,
+          "minMs": 0.0081,
+          "p50Ms": 0.0087,
+          "p95Ms": 0.0165,
+          "p99Ms": 0.0206,
+          "meanMs": 0.0098,
+          "maxMs": 0.0426
+        },
+        {
+          "sql": "INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)",
+          "trials": 100,
+          "minMs": 0.0079,
+          "p50Ms": 0.0085,
+          "p95Ms": 0.0125,
+          "p99Ms": 0.0143,
+          "meanMs": 0.0089,
+          "maxMs": 0.0173
+        },
+        {
+          "sql": "SELECT value FROM _premier_meta WHERE key = ?",
+          "trials": 100,
+          "minMs": 0.0073,
+          "p50Ms": 0.0077,
+          "p95Ms": 0.0154,
+          "p99Ms": 0.0187,
+          "meanMs": 0.0086,
+          "maxMs": 0.0191
+        },
+        {
+          "sql": "SAVEPOINT premier_tx",
+          "trials": 100,
+          "minMs": 0.0018,
+          "p50Ms": 0.002,
+          "p95Ms": 0.003,
+          "p99Ms": 0.0036,
+          "meanMs": 0.0021,
+          "maxMs": 0.0039
+        },
+        {
+          "sql": "RELEASE premier_tx",
+          "trials": 100,
+          "minMs": 0.0015,
+          "p50Ms": 0.0017,
+          "p95Ms": 0.0022,
+          "p99Ms": 0.003,
+          "meanMs": 0.0017,
+          "maxMs": 0.0035
+        }
+      ]
+    }
+  ]
+}

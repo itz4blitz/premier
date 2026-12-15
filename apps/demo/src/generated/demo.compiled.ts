@@ -239,6 +239,11 @@ export const retryDemo = Object.freeze({
   functionHash: "fn1:c0838a4f0176b257a296248a9fad214c276afaf6a376c0e62aa675f148401677",
   inputSlot: "input",
   exTable: [],
+  isOriginalStep(step: unknown): boolean { return step === retryDemo.step; },
+  dispatchSteps: Object.freeze({
+    1: Object.freeze({ label: "call-carrier-api", pc: 2, eventSlot: "label", resultSlot: "booking" }),
+    2: Object.freeze({ label: "notify-customer", pc: 3, eventSlot: "booking", resultSlot: "notified" }),
+  }),
   meta: { checkpoints: [{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Step","label":"reserve-label","label_kind":"explicit","pc":0,"result_slot":"label","resume_pc":1},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Step","label":"call-carrier-api","label_kind":"explicit","pc":1,"result_slot":"booking","resume_pc":2},{"branch_ops":[],"enclosing_handlers":[],"enclosing_loops":[],"kind":"Step","label":"notify-customer","label_kind":"explicit","pc":2,"result_slot":"notified","resume_pc":3}], pcMap: [{"pc":0,"line":159,"col_utf16":10,"kind":"Step","label":"reserve-label"},{"pc":1,"line":165,"col_utf16":10,"kind":"Step","label":"call-carrier-api"},{"pc":2,"line":180,"col_utf16":10,"kind":"Step","label":"notify-customer"},{"pc":3,"line":187,"col_utf16":4,"kind":"Return","label":null}], slots: ["input","failTimes","labelId","label","booking","notified"], labelToPc: {"call-carrier-api":1,"notify-customer":2,"reserve-label":0}, targetLabelToPc: {"call-carrier-api":2,"notify-customer":3,"reserve-label":1} },
   step($f: { $pc: number; $loop: number; $resSlot: string | null; s: Record<string, any> }, ctx: import("@premierdev/core").DurableContext, $resumeVal: unknown, $hasResume: boolean) {
     if ($hasResume && $f.$resSlot) {

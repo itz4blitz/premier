@@ -1,0 +1,28 @@
+import { PRODUCTION_CIRCUIT_BREAKERS } from "@premierdev/runtime";
+import { startNodeHost } from "@premierdev/runtime/node-host";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
+
+const { PREMIER_RPC_KEY, STRIPE_KEY } = process.env;
+if (!PREMIER_RPC_KEY || !STRIPE_KEY) throw new Error("Set PREMIER_RPC_KEY and STRIPE_KEY before starting the service");
+
+// Run one owner per database on persistent local storage. Use a TLS proxy for public traffic.
+const service = await startNodeHost({
+  ...PRODUCTION_CIRCUIT_BREAKERS,
+  filename: process.env.PREMIER_DB ?? "./refunds.sqlite",
+  host: process.env.HOST ?? "127.0.0.1",
+  port: Number(process.env.PORT ?? 8787),
+  cellId: "default",
+  rpcKeyRing: { activeKid: "k1", keys: { k1: PREMIER_RPC_KEY } },
+  secrets: { STRIPE_KEY },
+  workflows: [RefundAgent],
+});
+console.log("Premier listening on " + service.url);
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    service.close().catch(() => {
+      console.error("Failed to drain Premier");
+      process.exitCode = 1;
+    });
+  });
+}

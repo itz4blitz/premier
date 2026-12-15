@@ -343,13 +343,13 @@ const asBytes = (b: BinaryLike): Uint8Array =>
 /** Only the 4-byte header is looked at: a full checkpoint is never decoded to find out it is not a pointer. */
 export const isSpilloverPointer = (b: BinaryLike): boolean => {
   const u = asBytes(b);
-  return u.length > 4 && MAGIC.every((m, i) => u[i] === m) && (u[3] & FLAG_SPILLOVER) !== 0;
+  return u.length > 4 && (u[3] & FLAG_SPILLOVER) !== 0 && MAGIC.every((m, i) => u[i] === m);
 };
 
 /** True iff `b` is a Premier-CDE envelope carrying `FLAG_DEFLATE`. */
 export const isDeflatedEnvelope = (b: BinaryLike): boolean => {
   const u = asBytes(b);
-  return u.length > 4 && MAGIC.every((m, i) => u[i] === m) && (u[3] & FLAG_DEFLATE) !== 0;
+  return u.length > 4 && (u[3] & FLAG_DEFLATE) !== 0 && MAGIC.every((m, i) => u[i] === m);
 };
 
 export function isEncryptedSpilloverRef(r: SpilloverRef): r is EncryptedSpilloverRef {

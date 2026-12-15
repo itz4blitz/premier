@@ -28,18 +28,19 @@ export const PROFILES = F({
 });
 
 const BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const INT_TAGS = new Set([40963, 40965, 40966, 40967]);
-// Registry tags carried as opaque Tagged values; every other tag is built in or rejected.
-const OPAQUE = new Set([40962, 40963, 40964, 40965, 40966, 40967]);
 const PRIM: readonly unknown[] = [false, true, null, undefined];
 const WIRE_SYM = Symbol.for("premier.wire");
 // ignoreBOM: a leading U+FEFF is data and must survive the round trip
 const TE = new TextEncoder(), TD = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt) as (s: string, i: number) => number;
 const fromCharCode = String.fromCharCode;
-const F9 = new Uint8Array(9), DV9 = new DataView(F9.buffer);
+type Dv16 = DataView & { getFloat16(o: number, le?: boolean): number; setFloat16(o: number, v: number, le?: boolean): void };
+const F9 = new Uint8Array(9), DV9 = new DataView(F9.buffer) as Dv16;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
-const isPlain = (v: unknown): v is Record<string, unknown> => isObj(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const isPlain = (v: unknown): v is Record<string, unknown> => {
+  if (!isObj(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+};
 const str = (x: unknown, d: string): string => (typeof x === "string" ? x : typeof x === "number" ? `${x}` : d);
 
 export class CdeError extends Error {
@@ -69,7 +70,7 @@ F(Tagged.prototype);
 
 /** `[tag, payload]` of a branded value (a `Tagged`, or any class with a `CDE_TAG` method), else null. */
 export function tagOf(v: unknown): [number, unknown] | null {
-  const f = isObj(v) ? (v as { [CDE_TAG]?: unknown })[CDE_TAG] : 0;
+  const f = isObj(v) && (v as { [CDE_TAG]?: unknown })[CDE_TAG];
   return typeof f === "function" ? f.call(v) : null;
 }
 
@@ -80,19 +81,32 @@ export function compareCdeKeyBytes(a: Uint8Array, b: Uint8Array): number {
 }
 const kCmp = (a: Uint8Array[], b: Uint8Array[]) => compareCdeKeyBytes(a[0], b[0]);
 
+/** Write a short ASCII CBOR text item into scratch space. Returns the next
+ * offset or -1 for insufficient space, non-ASCII or a length above 255.
+ * On failure discard any partial bytes starting at the supplied offset. */
+export function writeCdeAscii(buf: Uint8Array, pos: number, text: string): number {
+  if (typeof text !== "string") throw new TypeError();
+  const n = text.length;
+  if (n >= 256 || !Number.isSafeInteger(pos) || pos < 0 || pos + n + (n < 24 ? 1 : 2) > buf.length) return -1;
+  if (n < 24) buf[pos++] = 0x60 + n;
+  else { buf[pos++] = 0x78; buf[pos++] = n; }
+  for (let i = 0; i < n; i++) {
+    const c = text.charCodeAt(i);
+    if (c > 127) return -1;
+    buf[pos++] = c;
+  }
+  return pos;
+}
+
+function byteLimit(n: number, min = 4): number {
+  return Number.isSafeInteger(n) && n >= min ? n : fail("BAD_MAX_BYTES", `${n}`);
+}
+
 function prof(p: DecodeProfileName, mb?: number, mdec?: number): Lim {
   const l = Object.hasOwn(PROFILES, p) ? PROFILES[p] : fail("MISSING_PROFILE", `${p}`);
-  // Only STORAGE_LOCAL can be raised (spilled checkpoints); the wire profiles never relax their caps.
-  if (p !== "STORAGE_LOCAL") return l;
-  const maxBytes = mb === undefined ? l.maxBytes : Number.isSafeInteger(mb) && mb >= 4 ? mb : fail("BAD_MAX_BYTES", `${mb}`);
-  const maxDecompressedBytes =
-    mdec !== undefined
-      ? (Number.isSafeInteger(mdec) && mdec >= 4 ? mdec : fail("BAD_MAX_BYTES", `${mdec}`))
-      : mb === undefined
-        ? l.maxDecompressedBytes
-        : mb;
-  if (maxBytes === l.maxBytes && maxDecompressedBytes === l.maxDecompressedBytes) return l;
-  return { ...l, maxBytes, maxDecompressedBytes };
+  if (p !== "STORAGE_LOCAL" || mb === undefined && mdec === undefined) return l;
+  const maxBytes = mb === undefined ? l.maxBytes : byteLimit(mb);
+  return { ...l, maxBytes, maxDecompressedBytes: mdec === undefined ? maxBytes : byteLimit(mdec) };
 }
 
 // Called once per CBOR item at the same points by encode and decode, so both sides count depth and nodes identically.
@@ -106,26 +120,18 @@ const mkTick = (lim: Lim) => {
 
 // Shared by encode and decode so the encoder cannot write an opaque tag its own decoder refuses.
 function chkTag(tag: number, p: unknown, lim: Lim, root: boolean): void {
-  if (!OPAQUE.has(tag)) fail("UNSUPPORTED_TAG", `${tag}`);
-  if (INT_TAGS.has(tag) && !lim.allowInternalTags) fail("FORBIDDEN_TAG", tag);
+  if (!Number.isInteger(tag) || tag < 40962 || tag > 40967) fail("UNSUPPORTED_TAG", `${tag}`);
+  if (tag !== 40962 && tag !== 40964 && !lim.allowInternalTags) fail("FORBIDDEN_TAG", tag);
   if (tag === 40966 && !root) fail("FORBIDDEN_NESTED_SPILLOVER");
-  // SecretRef is { keyName }; a bare key name is what earlier builds stored and must stay readable.
-  const ref = typeof p === "string" || (isPlain(p) && typeof p.keyName === "string" && Object.keys(p).length === 1);
-  if (tag === 40962 ? !isPlain(p) : tag === 40965 && !ref) fail("BAD_TAG_PAYLOAD", tag);
+  if (tag === 40962 ? !isPlain(p) : tag === 40965 && typeof p !== "string" && !(isPlain(p) && typeof p.keyName === "string" && Object.keys(p).length === 1)) fail("BAD_TAG_PAYLOAD", tag);
 }
 
 // Shortest exact IEEE-754 form of a number that is not a safe integer. Decode re-runs it to reject non-canonical floats.
 function flt(v: number): Uint8Array {
-  let n = 3;
   F9[0] = 0xf9; F9[1] = 0x7e; F9[2] = 0;
-  if (Number.isNaN(v)) return F9.subarray(0, n);
-  if (Math.fround(v) !== v) { F9[0] = 0xfb; DV9.setFloat64(1, v); return F9; }
-  DV9.setFloat32(1, v);
-  const x = DV9.getUint32(1), e = ((x >>> 23) & 255) - 127, sub = e < -14, m = (x & 0x7fffff) | (sub ? 0x800000 : 0), sh = sub ? -1 - e : 13;
-  // binary16 holds exponents -14..15 as normals and -24..-15 as subnormals, if no mantissa bit is lost
-  const h = e === 128 ? (x >>> 16) & 0xfc00 : e >= -24 && e <= 15 && !(m & ((1 << sh) - 1)) ? ((x >>> 16) & 0x8000) | (sub ? 0 : (e + 15) << 10) | (m >>> sh) : -1;
-  if (h < 0) { F9[0] = 0xfa; n = 5; } else { F9[1] = h >>> 8; F9[2] = h; }
-  return F9.subarray(0, n);
+  if (v !== v || (DV9.setFloat16(1, v), Object.is(DV9.getFloat16(1), v))) return F9.subarray(0, 3);
+  if (Math.fround(v) === v) return F9[0] = 0xfa, DV9.setFloat32(1, v), F9.subarray(0, 5);
+  return F9[0] = 0xfb, DV9.setFloat64(1, v), F9;
 }
 
 const MAX_BIGNUM = 1n << 32768n;
@@ -138,23 +144,13 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
     if (v instanceof Error) {
       const e = v.cause;
       const rawErrs = (v as { errors?: unknown }).errors;
-      const errs = Array.isArray(rawErrs)
-        ? rawErrs.slice(0, 64).map((sub) =>
-            isObj(sub)
-              ? {
-                  name: str(sub.name, "Error"),
-                  message: str(sub.message, ""),
-                  ...(typeof sub.code === "string" ? { code: sub.code } : {}),
-                }
-              : { name: "Error", message: str(sub, "") },
-          )
-        : undefined;
+      const mkE = (o: unknown, c?: boolean) => isObj(o)
+        ? { name: str(o.name, "Error"), message: str(o.message, ""), ...(c && typeof o.code === "string" ? { code: o.code } : {}) }
+        : { name: "Error", message: str(o, "") };
       return [40962, {
-        code: (v as { code?: unknown }).code ?? v.name,
-        name: v.name,
-        message: v.message,
-        ...(isObj(e) ? { cause: { name: str(e.name, "Error"), message: str(e.message, "") } } : {}),
-        ...(errs ? { errors: errs } : {}),
+        code: (v as { code?: unknown }).code ?? v.name, name: v.name, message: v.message,
+        ...(isObj(e) ? { cause: mkE(e) } : {}),
+        ...(Array.isArray(rawErrs) ? { errors: rawErrs.slice(0, 64).map(s => mkE(s, true)) } : {}),
       }];
     }
   } catch (e) {
@@ -165,7 +161,13 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
 }
 
 /** `maxBytes` overrides the byte cap of STORAGE_LOCAL only; the wire profiles ignore it. */
-export interface EncodeOptions { isProxy?: (v: unknown) => boolean; maxBytes?: number }
+export interface EncodeOptions {
+  isProxy?: (v: unknown) => boolean;
+  maxBytes?: number;
+  /** On successful STORAGE_LOCAL encoding, optionally return detached bytes
+   * for an embedded record. Unsupported or shared graphs yield undefined. */
+  capture?: { target: object; bytes?: Uint8Array };
+}
 export interface EncodeFramedOptions extends EncodeOptions {
   /** Set `false` to skip inline deflate-raw compression. Default: true for profiles allowing deflate. */
   compress?: boolean;
@@ -183,23 +185,28 @@ export interface DecodeOptions {
 
 export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeOptions = {}): Uint8Array {
   const lim = prof(profile, opts.maxBytes), tick = mkTick(lim), tick1 = mkTick(lim);
-  const cnt = new Map<object, number>();
   // Small checkpoints often contain neither tags nor shared references.
   let tags: Map<object, [number, unknown]> | undefined;
   let ids: Map<object, number> | undefined;
   let inTag: Set<object> | undefined;
   // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
   // writes these, and never runs a getter, iterator or instanceof check on the live value again.
-  const snap = new Map<object, { k: "arr" | "set" | "map" | "obj"; es: unknown[] } | { k: "u8"; b: Uint8Array }>();
-  let buf = new Uint8Array(64), pos = 4;
+  type Snapshot = { k: "arr" | "set" | "map" | "obj"; es: unknown[]; refs: number } | { k: "u8"; b: Uint8Array };
+  // Keep the common single-record case free of lookup tables. Reference
+  // counts live with the descriptor snapshot, including on a back-edge.
+  let root: Snapshot | undefined, snap: Map<object, Snapshot> | undefined;
+  function remember(v: object, entry: Snapshot) {
+    if (v === value) root = entry;
+    else (snap ??= new Map()).set(v, entry);
+  }
+  let buf: Uint8Array, pos = 4;
 
   function entries(v: Record<string, unknown>): unknown[] {
     if (!isPlain(v) || Object.getOwnPropertySymbols(v).length) fail("UNSUPPORTED_TYPE", Object.prototype.toString.call(v));
     return Object.keys(v).map((k) => {
       if (BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
       const pd = Object.getOwnPropertyDescriptor(v, k);
-      if (!pd || !("value" in pd)) fail("ACCESSOR_FORBIDDEN", k);
-      return [k, pd.value];
+      return pd && "value" in pd ? [k, pd.value] : fail("ACCESSOR_FORBIDDEN", k);
     });
   }
 
@@ -209,11 +216,11 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     if (!isObj(v)) return;
     if (opts.isProxy?.(v)) fail("PROXY_FORBIDDEN");
     if (WIRE_SYM in v) fail("SECRET_FORBIDDEN");
-    let s = snap.get(v), lt = tags?.get(v);
+    let s = v === value ? root : snap?.get(v), lt = tags?.get(v);
     if (s?.k === "u8") return;
     // A value reached twice (a DAG) runs its tag getter or extractor once.
     if (!s && !lt) {
-      if (v instanceof Uint8Array) { snap.set(v, { k: "u8", b: Uint8Array.prototype.slice.call(v) }); return; }
+      if (v instanceof Uint8Array) { remember(v, { k: "u8", b: Uint8Array.prototype.slice.call(v) }); return; }
       let bt: [number, unknown] | null = null;
       try { bt = tagOf(v); } catch (e) { if (e instanceof CdeError) throw e; fail("BAD_TAG_PAYLOAD", 0); }
       if (bt) chkTag(bt[0], bt[1], lim, !d);
@@ -228,17 +235,18 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       try { scan(lt[1], d + 1); } finally { inTag.delete(v); }
       return;
     }
-    const p = cnt.get(v) ?? 0;
-    if (p && lim.sorted) fail("CYCLES_FORBIDDEN");
-    cnt.set(v, p + 1);
-    if (p) return;
     if (s) {
+      if (s.refs++) {
+        if (lim.sorted) fail("CYCLES_FORBIDDEN");
+        return;
+      }
       // wire DAG: seen on another path, so walk what was read then
       for (const x of s.es) if (s.k === "arr" || s.k === "set") scan(x, d + 1); else { scan((x as unknown[])[0], d + 1); scan((x as unknown[])[1], d + 1); }
     } else {
       const k = Array.isArray(v) ? "arr" : v instanceof Set ? "set" : v instanceof Map ? "map" : "obj";
       const es: unknown[] = k === "obj" ? entries(v) : [];
-      snap.set(v, { k, es });
+      s = { k, es, refs: 1 };
+      remember(v, s);
       // Arrays, Sets and Maps are read one item at a time as each is checked, so a huge sparse length or an endless
       // iterator hits the node limit, not memory.
       if (k === "arr") for (let i = 0; i < (v as unknown as unknown[]).length; i++) {
@@ -247,7 +255,12 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
         es.push(pd?.value); // a hole reads as undefined
         scan(pd?.value, d + 1);
       }
-      else if (k === "obj") for (const [kk, x] of es as unknown[][]) { scan(kk, d + 1); scan(x, d + 1); }
+      else if (k === "obj") for (let i = 0; i < es.length; i++) {
+        tick1(d + 1); // Object.keys only returns strings.
+        const field = (es[i] as unknown[])[1];
+        if (isObj(field)) scan(field, d + 1);
+        else tick1(d + 1);
+      }
       else try {
         for (const e of v as unknown as Iterable<unknown>) {
           if (k === "set") { es.push(e); scan(e, d + 1); continue; }
@@ -261,12 +274,15 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
         fail("UNSUPPORTED_TYPE", k === "set" ? "Set" : "Map");
       }
     }
-    // wire: cnt holds only the current path, so a value reached twice is written twice and only a true cycle fails
-    if (lim.sorted) cnt.delete(v);
+    // Wire counts only the current path. A shared value is written twice.
+    if (lim.sorted) s.refs = 0;
   }
 
   const room = (n: number): void => {
-    if (pos + n > buf.length) { const b = new Uint8Array(Math.max(buf.length * 2, pos + n)); b.set(buf); buf = b; }
+    // Leave space for trailing checkpoint fields after a large string or byte
+    // array. Growing to exactly pos + n copies the entire field again as
+    // soon as the encoder sees the next key.
+    if (pos + n > buf.length) { const b = new Uint8Array(Math.max(buf.length * 2, pos + n + 512)); b.set(buf); buf = b; }
   };
   const put = (b: Uint8Array): void => {
     if (pos + b.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos + b.length);
@@ -279,26 +295,27 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     if (n < 24) buf[pos++] = p | n;
     else if (n < 256) { buf[pos++] = p | 24; buf[pos++] = n; }
     else if (n < 65536) { buf[pos++] = p | 25; buf[pos++] = n >>> 8; buf[pos++] = n; }
-    else if (n < 4294967296) { buf[pos++] = p | 26; u32(n); }
-    else { buf[pos++] = p | 27; u32(Math.floor(n / 4294967296)); u32(n); }
+    else if (n < 2 ** 32) { buf[pos++] = p | 26; u32(n); }
+    else { buf[pos++] = p | 27; u32(Math.floor(n / 2 ** 32)); u32(n); }
   }
 
+  // STORAGE_LOCAL preserves entry order. Without reference tags an embedded
+  // record encodes identically on its own, apart from the four-byte header.
+  const capture = opts.capture, target = capture?.target;
+  let from = 0, to = 0;
   // Pass 2: emission.
   function w(v: unknown, d: number): void {
     tick(d);
-    const pi = PRIM.indexOf(v);
-    if (pi >= 0) { room(1); buf[pos++] = 0xf4 + pi; return; }
     if (typeof v === "number") {
       if (Number.isSafeInteger(v)) head(v < 0 ? 1 : 0, v < 0 ? -1 - v : v);
       else put(flt(v));
       return;
     }
     if (typeof v === "bigint") {
-      const mag = v < 0n ? -1n - v : v;
-      const limit = lim.maxBignumBytes === 4096 ? MAX_BIGNUM : 1n << BigInt(lim.maxBignumBytes * 8);
-      if (mag >= limit) fail("MAX_BIGNUM_EXCEEDED", lim.maxBignumBytes + 1);
-      let h = mag.toString(16);
-      h = h === "0" ? "" : h.length & 1 ? "0" + h : h;
+      const mag = v < 0n ? ~v : v;
+      if (mag >= (lim.maxBignumBytes === 4096 ? MAX_BIGNUM : 1n << BigInt(lim.maxBignumBytes * 8))) fail("MAX_BIGNUM_EXCEEDED", lim.maxBignumBytes + 1);
+      let h = mag ? mag.toString(16) : "";
+      if (h.length & 1) h = "0" + h;
       const b = new Uint8Array(h.length / 2);
       for (let i = 0; i < b.length; i++) b[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
       head(6, v < 0n ? 3 : 2);
@@ -306,19 +323,13 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     }
     if (typeof v === "string") {
       if (v.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", v.length);
-      // Short ASCII keys fit a one-byte CBOR header. Leave pos untouched on a
+      // ASCII keys and identifiers fit one or two CBOR header bytes. Leave pos untouched on a
       // non-ASCII code unit so the full UTF-8 writer overwrites the prefix.
-      if (v.length < 24) {
-        room(v.length + 1);
-        let i = 0;
-        for (; i < v.length; i++) {
-          const c = charCodeAt(v, i);
-          if (c > 127) break;
-          buf[pos + 1 + i] = c;
-        }
-        if (i === v.length) {
-          buf[pos] = 0x60 | i;
-          pos += 1 + i;
+      if (v.length < 256) {
+        room(v.length + 2);
+        const end = writeCdeAscii(buf, pos, v);
+        if (end >= 0) {
+          pos = end;
           if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
           return;
         }
@@ -327,12 +338,16 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       const b = TE.encode(v);
       head(3, b.length); put(b); return;
     }
-    if (!isObj(v)) fail("UNSUPPORTED_TYPE", typeof v);
-    const lt = tags?.get(v), sn = snap.get(v);
+    if (!isObj(v)) {
+      const pi = PRIM.indexOf(v);
+      if (pi < 0) fail("UNSUPPORTED_TYPE", typeof v);
+      room(1); buf[pos++] = 0xf4 + pi; return;
+    }
+    const lt = tags?.get(v), sn = v === value ? root : snap?.get(v);
     if (lt) { head(6, lt[0]); return w(lt[1], d + 1); }
     if (!sn) return fail("UNSUPPORTED_TYPE", "unscanned");
     if (sn.k === "u8") { head(2, sn.b.length); put(sn.b); return; }
-    if ((cnt.get(v) ?? 0) > 1) {
+    if (sn.refs > 1) {
       ids ??= new Map();
       const id = ids.get(v);
       if (id !== undefined) { head(6, 29); return w(id, d + 1); }
@@ -342,37 +357,109 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     const set = sn.k === "set";
     if (sn.k !== "obj") { head(6, set ? 40960 : 40961); tick(++d); }
     const es = (set ? sn.es.map((x) => [x]) : sn.es) as unknown[][];
+    const at = pos;
     head(set ? 4 : 5, es.length);
     if (!lim.sorted) {
       for (let i = 0; i < es.length; i++) {
         w(es[i][0], d + 1);
         if (!set) w(es[i][1], d + 1);
       }
+      if (v === target && sn.k === "obj") { from = at; to = pos; }
       return;
     }
-    const start = pos, offs: number[][] = [];
+    const start = pos, ps: Uint8Array[][] = [];
     for (const e of es) {
-      const s = pos;
-      w(e[0], d + 1);
-      const ke = pos;
+      const s = pos; w(e[0], d + 1); const ke = pos;
       if (!set) w(e[1], d + 1);
-      offs.push([s - start, ke - start, pos - start]);
+      ps.push([buf.slice(s, ke), buf.slice(s, pos)]);
     }
-    // Wire: each entry was encoded once above; put the entries in canonical key order.
-    const seg = buf.slice(start, pos), ps = offs.map(([s, ke, e]) => [seg.subarray(s, ke), seg.subarray(s, e)]).sort(kCmp);
     pos = start;
-    ps.forEach((p, i) => {
+    ps.sort(kCmp).forEach((p, i) => {
       if (i && !kCmp(ps[i - 1], p)) fail("DUPLICATE_KEY");
       buf.set(p[1], pos); pos += p[1].length;
     });
   }
 
   scan(value, 0);
+  // Wider checkpoint records usually carry a plan hash, scope and frame.
+  // Avoid repeated growth while keeping tiny event buffers on the small path.
+  buf = new Uint8Array(root?.k === "obj" && root.es.length > 4 ? 512 : 64);
   w(value, 0);
   if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
   buf.set(MAGIC);
   buf[3] = (tags?.get(value as object)?.[0] === 40966 ? FLAG_SPILLOVER : 0) | (ids?.size ? FLAG_CYCLES : 0);
+  if (capture) {
+    const b = to && !buf[3] ? buf.slice(from - 4, to) : undefined;
+    b?.set(buf.subarray(0, 4));
+    capture.bytes = b;
+  }
   return buf.slice(0, pos);
+}
+
+function ascii(bytes: Uint8Array, pos: number, n: number): string | null {
+  let s = "";
+  for (let end = pos + n; pos < end; pos++) {
+    const c = bytes[pos];
+    if (c > 127) return null;
+    s += fromCharCode(c);
+  }
+  return s;
+}
+
+// A multibyte character only needs the UTF-8 decoder for its own string.
+// Keep the same fatal decoder and BOM handling on both read paths.
+function utf8(bytes: Uint8Array, pos: number, n: number): string | null {
+  if (n < 32) {
+    const s = ascii(bytes, pos, n);
+    if (s !== null) return s;
+  }
+  try { return TD.decode(bytes.subarray(pos, pos + n)); } catch { return null; }
+}
+
+// Small unflagged checkpoints often contain only records, strings, simple
+// values and uint32 counters. Bound depth explicitly and nodes by the 512-byte frame. Leave
+// other shapes and all diagnostics to the general decoder.
+function smallRecord(bytes: Uint8Array): unknown {
+  let pos = 4;
+  function text(b: number): string | null {
+    const n = b === 0x78 ? bytes[pos++] : b - 0x60;
+    if (!(b >= 0x60 && b <= 0x78 && pos + n <= bytes.length)) return null;
+    if (b === 0x78 && n < 24) return null;
+    const s = utf8(bytes, pos, n);
+    pos += n;
+    return s;
+  }
+  function read(depth: number): unknown {
+    const b = bytes[pos++];
+    if (b < 24) return b;
+    if (b <= 26) {
+      const width = 1 << (b - 24);
+      let n = 0;
+      for (let end = pos + width; pos < end; pos++) n = n * 256 + bytes[pos];
+      return n >= (width === 1 ? 24 : width === 2 ? 256 : 65536) ? n : null;
+    }
+    if (b < 0xa0) return text(b);
+    if (!(b < 0xb8) || depth > 5) return null;
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < b - 0xa0; i++) {
+      const key = text(bytes[pos++]);
+      if (key === null || BAD_KEYS.has(key) || key in out) return null;
+      // Consume simple values here so CBOR null never collides with read's
+      // fallback marker. Only the four single-byte forms are canonical.
+      const next = bytes[pos];
+      if (next >= 0xf4 && next <= 0xf7) {
+        pos++;
+        out[key] = PRIM[next - 0xf4];
+      } else {
+        const value = read(depth + 1);
+        if (value === null) return null;
+        out[key] = value;
+      }
+    }
+    return out;
+  }
+  const value = read(0);
+  return pos === bytes.length ? value : null;
 }
 
 export function decode(
@@ -380,11 +467,16 @@ export function decode(
   profile: DecodeProfileName,
   opts: DecodeOptions = {},
 ): unknown {
-  const lim = prof(profile, opts.maxBytes, opts.maxDecompressedBytes), tick = mkTick(lim);
+  const lim = prof(profile, opts.maxBytes, opts.maxDecompressedBytes);
   if (raw.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", raw.length);
   if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
-  if (MAGIC.some((m, i) => raw[i] !== m)) fail("BAD_MAGIC");
+  if (raw[0] !== MAGIC[0] || raw[1] !== MAGIC[1] || raw[2] !== MAGIC[2]) fail("BAD_MAGIC");
   const fl = raw[3];
+  if (!fl && !lim.sorted && raw.length <= 512 && raw[4] >= 0xa0 && raw[4] < 0xb8 && !(CDE_TAG in Object.prototype)) {
+    const record = smallRecord(raw);
+    if (record !== null) return record;
+  }
+  const tick = mkTick(lim);
   if (fl & 0xf8 || (fl & 3) === 3) fail("BAD_FLAGS", fl);
   if ((fl & 1) && !lim.allowDeflate) fail("DEFLATE_FORBIDDEN");
   if ((fl & 4) && !lim.allowCycles) fail("CYCLES_FORBIDDEN");
@@ -397,15 +489,18 @@ export function decode(
     if (body.length > lim.maxDecompressedBytes) fail("DECOMPRESS_LIMIT_EXCEEDED", body.length);
   }
   let pos = 0;
-  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength), sh: unknown[] = [];
+  let view: Dv16 | undefined;
+  // Short strings and counters need no multibyte numeric reads.
+  const dv = (): Dv16 => view ??= new DataView(body.buffer, body.byteOffset, body.byteLength) as Dv16;
+  const sh: unknown[] = [];
   const need = (n: number): void => { if (pos + n > body.length) fail("UNEXPECTED_EOF", n); };
 
   function rArg(ai: number): number {
     if (ai < 24) return ai;
     if (ai === 31 || ai > 27) fail(ai === 31 ? "INDEFINITE_LENGTH" : "INVALID_AI", ai);
     const sz = 1 << (ai - 24); need(sz);
-    let v = sz === 1 ? body[pos] : sz === 2 ? dv.getUint16(pos, false) : sz === 4 ? dv.getUint32(pos, false) : 0;
-    if (sz === 8) { const hi = dv.getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = hi * 4294967296 + dv.getUint32(pos + 4, false); }
+    let v = sz === 1 ? body[pos] : sz === 2 ? dv().getUint16(pos, false) : sz === 4 ? dv().getUint32(pos, false) : 0;
+    if (sz === 8) { const hi = dv().getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = hi * 2 ** 32 + dv().getUint32(pos + 4, false); }
     pos += sz;
     if (sz < 8 && v < [24, 256, 0, 65536][sz - 1]) fail("NON_CANONICAL_INT", ai);
     return v;
@@ -433,19 +528,11 @@ export function decode(
     if (mt < 2) { const n = rArg(ai), v = mt ? -1 - n : n; return Number.isSafeInteger(v) ? v : fail("UNSAFE_INTEGER", st); }
     if (mt < 4) {
       const n = rArg(ai); need(n);
-      if (mt === 3 && n < 24) {
-        let text = "";
-        for (let i = 0; i < n; i++) {
-          const c = body[pos + i];
-          if (c > 127) break;
-          text += fromCharCode(c);
-        }
-        if (text.length === n) { pos += n; return text; }
-      }
-      const s = body.subarray(pos, pos += n);
       // Buffer.slice() aliases the transport's memory. Always copy byte strings.
-      if (mt === 2) return new Uint8Array(s);
-      try { return TD.decode(s); } catch { return fail("INVALID_UTF8", st); }
+      if (mt === 2) return new Uint8Array(body.subarray(pos, pos += n));
+      const text = utf8(body, pos, n);
+      pos += n;
+      return text ?? fail("INVALID_UTF8", st);
     }
     if (mt === 4) { const n = rArg(ai); if (n > body.length - pos) fail("UNEXPECTED_EOF", n); const a = reg<unknown[]>([]); for (let i = 0; i < n; i++) a.push(it(d + 1)); return a; }
     if (mt === 5) {
@@ -485,10 +572,9 @@ export function decode(
       if (tag === 2 || tag === 3) {
         if (!(p instanceof Uint8Array) || p[0] === 0) fail("BAD_TAG_PAYLOAD", tag);
         if (p.length > lim.maxBignumBytes) fail("MAX_BIGNUM_EXCEEDED", p.length);
-        let h = "0x0";
-        for (const x of p) h += (x < 16 ? "0" : "") + x.toString(16);
-        const n = BigInt(h);
-        return tag === 2 ? n : -1n - n;
+        let n = 0n;
+        for (const x of p) n = (n << 8n) | BigInt(x);
+        return tag === 2 ? n : ~n;
       }
       if (tag === 35 || tag === 40968) {
         // Accepted only if the value re-encodes to the same payload (canonical href; escaped source, sorted flags).
@@ -510,7 +596,7 @@ export function decode(
     if (ai >= 20 && ai <= 23) return PRIM[ai - 20];
     if (ai >= 25 && ai <= 27) {
       const sz = 2 << (ai - 25); need(sz);
-      const v = sz === 2 ? (() => { const bits = dv.getUint16(pos, false), s = bits & 0x8000 ? -1 : 1, e = (bits >> 10) & 31, f = bits & 1023; return e ? (e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024)) : s * 2 ** -14 * (f / 1024); })() : sz === 4 ? dv.getFloat32(pos, false) : dv.getFloat64(pos, false);
+      const v = sz === 2 ? dv().getFloat16(pos, false) : sz === 4 ? dv().getFloat32(pos, false) : dv().getFloat64(pos, false);
       pos += sz;
       const c = flt(v);
       if (Number.isSafeInteger(v) || c.length !== sz + 1 || c.some((x, i) => x !== body[st + i])) fail("NON_CANONICAL_FLOAT", st);
@@ -577,7 +663,7 @@ export async function deflateRawStream(bytes: Uint8Array): Promise<Uint8Array<Ar
  * Cancels the stream and throws `PREMIER_E_CDE_DECOMPRESS_LIMIT_EXCEEDED` the instant output exceeds `maxBytes`.
  */
 export async function inflateRawBounded(bytes: Uint8Array, maxBytes: number, beforeBuffer?: (totalBytes: number) => void): Promise<Uint8Array<ArrayBuffer>> {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) fail("BAD_MAX_BYTES", `${maxBytes}`);
+  byteLimit(maxBytes, 0);
   const readable = streamFromBytes(bytes).pipeThrough(new DecompressionStream("deflate-raw"));
   const reader = readable.getReader();
   const chunks: Uint8Array[] = [];

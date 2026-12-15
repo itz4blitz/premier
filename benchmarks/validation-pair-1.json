@@ -1,0 +1,108 @@
+{
+  "base": "a584438",
+  "revision": "3166c20",
+  "date": "2026-12-15T08:42:45.011Z",
+  "node": "v24.22.2",
+  "sqlite": "3.53.4",
+  "stepChainSha256": "dc1d380001da6d18ec117e3f728aef7f49f39171a289fd1f003fbe7500f85053",
+  "units": "microseconds",
+  "smoke": false,
+  "rows": [
+    {
+      "driver": "worker",
+      "cache": "reused",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 82.8,
+        "p95": 134.2
+      },
+      "after": {
+        "p50": 83.5,
+        "p95": 128.4
+      },
+      "medianSavings": -0.6
+    },
+    {
+      "driver": "worker",
+      "cache": "reused",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 105.1,
+        "p95": 132.2
+      },
+      "after": {
+        "p50": 106.5,
+        "p95": 136.4
+      },
+      "medianSavings": -1.3
+    },
+    {
+      "driver": "worker",
+      "cache": "cleared",
+      "terminal": true,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 97.3,
+        "p95": 127.2
+      },
+      "after": {
+        "p50": 96.9,
+        "p95": 122.3
+      },
+      "medianSavings": -0.4
+    },
+    {
+      "driver": "worker",
+      "cache": "cleared",
+      "terminal": false,
+      "trials": 256,
+      "warmups": 32,
+      "before": {
+        "p50": 143.5,
+        "p95": 203.6
+      },
+      "after": {
+        "p50": 145.7,
+        "p95": 211.5
+      },
+      "medianSavings": -1.2
+    },
+    {
+      "driver": "worker",
+      "cache": "reopen",
+      "terminal": true,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 1912.1,
+        "p95": 2426.4
+      },
+      "after": {
+        "p50": 1896.3,
+        "p95": 2408.1
+      },
+      "medianSavings": 9.1
+    },
+    {
+      "driver": "worker",
+      "cache": "reopen",
+      "terminal": false,
+      "trials": 64,
+      "warmups": 8,
+      "before": {
+        "p50": 2292,
+        "p95": 2736.2
+      },
+      "after": {
+        "p50": 2158.7,
+        "p95": 2642.2
+      },
+      "medianSavings": 98.2
+    }
+  ]
+}

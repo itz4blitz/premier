@@ -19,7 +19,11 @@ export type { CrashPhase, CrashPoint, CrashSchedule } from "./faults.ts";
 export { runScenario, type ScenarioDriver, type ScenarioEvent, type ScenarioExpectation, type ScenarioOptions, type ScenarioReport, type WorkflowWait } from "./scenario.ts";
 
 class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
-  kvMap = new Map<string, unknown>();
+  readonly transactionalAlarms = true as const;
+  readonly nestedSavepoints = true as const;
+  #kvMap = new Map<string, unknown>();
+  #kvBaseline?: Map<string, unknown>;
+  #kvExposed = false;
   readonly sqlLog: string[] = [];
   alarmAtMs: number | null = null;
   txDepth = 0;
@@ -27,17 +31,35 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
     super(new DatabaseSync(":memory:"), sql => this.sqlLog.push(sql));
   }
 
+  // SQL-only turns need no copy of the entire KV store. Each nested savepoint
+  // shares its initial map until the first write at that level.
+  #writableKv(): Map<string, unknown> {
+    if (this.#kvMap === this.#kvBaseline) this.#kvMap = new Map(this.#kvMap);
+    return this.#kvMap;
+  }
+
+  // Tests can retain and mutate the raw map. Once it escapes, eagerly snapshot
+  // future savepoints because those writes no longer go through the KV methods.
+  get kvMap(): Map<string, unknown> {
+    this.#kvExposed = true;
+    return this.#writableKv();
+  }
+  set kvMap(map: Map<string, unknown>) {
+    this.#kvExposed = true;
+    this.#kvMap = map;
+  }
+
   // Values are copied in and out, as real storage serializes them: a caller that mutates what it put or got changes nothing stored.
   readonly kv = {
     get: (k: string) => {
-      const v = this.kvMap.get(k);
+      const v = this.#kvMap.get(k);
       return typeof v === "object" && v !== null ? structuredClone(v) : v;
     },
     put: (k: string, v: unknown) => {
-      this.kvMap.set(k, typeof v === "object" && v !== null ? structuredClone(v) : v);
+      this.#writableKv().set(k, typeof v === "object" && v !== null ? structuredClone(v) : v);
     },
-    delete: (k: string) => { this.kvMap.delete(k); },
-    snapshot: () => structuredClone(Object.fromEntries(this.kvMap.entries())),
+    delete: (k: string) => { this.#writableKv().delete(k); },
+    snapshot: () => structuredClone(Object.fromEntries(this.#kvMap.entries())),
   };
 
   // One slot, as on a Durable Object: the last call wins.
@@ -51,19 +73,27 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
 
   // A savepoint per level, as on a Durable Object: a nested transaction that throws loses only its own writes.
   transactionSync<T>(fn: () => T): T {
-    const savepoint = `premier_tx_${this.txDepth++}`;
-    const kvBackup = new Map(this.kvMap);
-    this.db.exec(`SAVEPOINT ${savepoint}`);
+    const depth = this.txDepth;
+    // Releasing our outermost savepoint must commit. Inside a host-owned
+    // transaction a later rollback could erase an acknowledged intent.
+    if (!depth && this.db.isTransaction) throw new Error("SQLite transaction already open outside transactionSync");
+    const outer = this.#kvBaseline;
+    const kvBackup = this.#kvExposed ? new Map(this.#kvMap) : this.#kvMap;
+    const alarm = this.alarmAtMs;
+    this.savepoint("SAVEPOINT", depth);
+    this.txDepth++;
+    this.#kvBaseline = kvBackup;
     try {
       const res = fn();
-      this.db.exec(`RELEASE ${savepoint}`);
+      this.savepoint("RELEASE", depth);
       return res;
     } catch (err) {
-      this.db.exec(`ROLLBACK TO ${savepoint}`);
-      this.db.exec(`RELEASE ${savepoint}`);
-      this.kvMap = kvBackup;
+      this.#kvMap = kvBackup;
+      this.alarmAtMs = alarm;
+      this.rollback(depth, err);
       throw err;
     } finally {
+      this.#kvBaseline = outer;
       this.txDepth--;
     }
   }
@@ -82,6 +112,10 @@ function isolateView(storage: InMemoryDoStorage) {
   };
   // Each call goes to `storage` by name at call time, so a test that replaces a method on it still sees every call.
   const view: DoStorageAdapter & { deleteAlarm(): void } = {
+    reportsChanges: storage.reportsChanges,
+    transactionalAlarms: storage.transactionalAlarms,
+    nestedSavepoints: storage.nestedSavepoints,
+    get inTransaction() { alive(); return storage.inTransaction; },
     kv: {
       get: (k) => (alive(), storage.kv.get(k)),
       put: (k, v) => (alive(), storage.kv.put(k, v)),
@@ -92,6 +126,7 @@ function isolateView(storage: InMemoryDoStorage) {
     run: (sql, params) => (alive(), storage.run(sql, params)),
     get: (sql, params) => (alive(), storage.get(sql, params)),
     all: (sql, params) => (alive(), storage.all(sql, params)),
+    readAlarmSync: () => (alive(), storage.alarmAtMs),
     setAlarm: (t) => (alive(), storage.setAlarm(t)),
     deleteAlarm: () => (alive(), storage.deleteAlarm()),
     transactionSync: (fn) => (alive(), storage.transactionSync(fn)),
@@ -186,9 +221,9 @@ class TestCellRuntime extends PremierCellRuntime {
 }
 
 export async function createTestRuntime({
-  secrets = {},
-  mockAi = {},
-  handlers = {},
+  secrets,
+  mockAi,
+  handlers,
   clockStartMs,
   startTime,
   onCheckpoint,
@@ -243,7 +278,7 @@ export async function createTestRuntime({
 
   let isolate = isolateView(storage);
   function boot(): PremierCellRuntime {
-    return new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos }, injections, onCheckpoint);
+    return new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: handlers ? { ...handlers } : undefined, mockAi, maxBudgetNanos }, injections, onCheckpoint);
   }
   let cellRuntime: PremierCellRuntime;
   try {
@@ -299,19 +334,21 @@ export async function createTestRuntime({
     async simulateEviction(_handle?: Pick<WorkflowHandle, "executionId">): Promise<void> {
       // A cold start has the compiled modules and what was passed at construction, nothing the old runtime held in memory.
       const savedWorkflows = cellRuntime.registeredVersions();
-      const savedLenses = [...cellRuntime.upgradeLenses];
+      const savedLenses = cellRuntime.upgradeLenses.length ? [...cellRuntime.upgradeLenses] : undefined;
       const armed = cellRuntime.crashHooks;
       isolate.kill();
       isolate = isolateView(storage);
       cellRuntime = boot();
       for (const wf of savedWorkflows) cellRuntime.registerVersion(wf);
       // Restore lenses that were registered imperatively (skip those already supplied via passThrough.upgradeLenses).
-      const initialCount = passThrough.upgradeLenses?.length ?? 0;
-      for (let i = initialCount; i < savedLenses.length; i++) {
-        cellRuntime.registerUpgradeLens(savedLenses[i]);
+      if (savedLenses) {
+        const initialCount = passThrough.upgradeLenses?.length ?? 0;
+        for (let i = initialCount; i < savedLenses.length; i++) {
+          cellRuntime.registerUpgradeLens(savedLenses[i]);
+        }
       }
       // A crash point the test armed and that has not fired yet belongs to the test, so the next process can die there too.
-      for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
+      if (armed.size) for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
 
       if (!cellRuntime.hasRunnableFibers()) return;
       const runnable = storage.all(
@@ -351,15 +388,12 @@ export async function createTestRuntime({
     },
     async deliverEvent(handle: Pick<WorkflowHandle, "executionId">, eventName: string, payload: unknown, schema: StandardSchemaV1 | null = null): Promise<boolean> {
       const valid = schema ? await validateStandardSchema(schema, payload) : payload;
-      const { woke, completed } = cellRuntime.dispatchEvent(handle.executionId, eventName, valid);
-      if (woke && !completed) {
-        try {
-          await cellRuntime.driveTurn(handle.executionId);
-        } catch (err) {
-          if (!isCrash(err)) throw err;
-        }
+      try {
+        return (await cellRuntime.dispatchAndDrive(handle.executionId, eventName, valid)).woke;
+      } catch (err) {
+        if (!isCrash(err)) throw err;
+        return true;
       }
-      return woke;
     },
     async cancel(handle: Pick<WorkflowHandle, "executionId">): Promise<void> {
       cellRuntime.requestCancel(handle.executionId);

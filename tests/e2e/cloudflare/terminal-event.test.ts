@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createPremierCellClass, type ExecutionSnapshot } from "../../../packages/runtime/src/index.ts";
+import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { load } from "../runtime/helpers.ts";
 import { createWorkerdShapedState, signedRpc } from "./helpers.ts";
 
@@ -85,4 +86,50 @@ test("a lost reply after the terminal commit recovers from the pending RPC key w
   assert.deepEqual(state.rows("SELECT consumed FROM _premier_events").map(r => r.consumed), [1]);
   assert.deepEqual(state.rows("SELECT runs FROM _premier_steps").map(r => r.runs), [1]);
   assert.equal(state.rows("SELECT wake_count FROM _premier_executions")[0].wake_count, before.wakeCount + 1);
+});
+
+test("a lost signed start reply recovers the completed result without billing another wake", async t => {
+  const calls: string[] = [];
+  const { Charge } = await load(`
+    export const Charge = premier.durable({ name: "charge" }, async (ctx, input) => {
+      return await ctx.step("charge", s => charge(s.idempotencyKey, input.amount));
+    });
+  `, {
+    charge(key: string, amount: number) { calls.push(key); return amount; },
+  });
+  assert.equal(Charge.firstStep?.label, "charge");
+  const ChargeCell = createPremierCellClass({
+    workflows: [Charge],
+    rpcKeyRing: { activeKid: signer.kid, keys: { [signer.kid]: signer.secret } },
+    clock: { now: () => signer.tsMs },
+  });
+  // The signed Node host uses the same SQLite transaction for the alarm, intent and RPC claim.
+  const rt = await createTestRuntime({ clockStartMs: signer.tsMs });
+  t.after(() => rt.close());
+  const { storage } = rt;
+  const state = { storage, id: { name: signer.cellId, toString: () => signer.cellId } };
+  const start = () => send(new ChargeCell(state), {
+    id: 1, method: "premier.start", idempotencyKey: "charge-1",
+    args: { executionId, workflow: "charge", input: { amount: 42 } },
+  });
+  const charges = () => {
+    const row = storage.get("SELECT status, wake_count, bill_turns_delta, bill_steps_delta FROM _premier_executions")!;
+    return [row.status, row.wake_count, row.bill_turns_delta, row.bill_steps_delta];
+  };
+  storage.exec(`CREATE TEMP TRIGGER lose_start_reply BEFORE INSERT ON _premier_idempotency
+    WHEN EXISTS (SELECT 1 FROM _premier_idempotency WHERE idempotency_key = NEW.idempotency_key)
+    BEGIN SELECT RAISE(ABORT, 'lost start reply'); END`);
+  const log = t.mock.method(console, "error", () => {});
+  const interrupted = await start();
+  log.mock.restore();
+  assert.equal(interrupted.error?.code, "PREMIER_E_INTERNAL");
+  assert.ok(log.mock.calls.some(call => call.arguments[1]?.message === "lost start reply"));
+  storage.exec("DROP TRIGGER lose_start_reply");
+  assert.deepEqual(charges(), ["COMPLETED", 1, 1, 1]);
+  const recovered = await start();
+  assert.equal(recovered.result?.result, 42);
+  assert.deepEqual(await start(), recovered);
+  assert.deepEqual(calls, [storage.get("SELECT idempotency_key FROM _premier_steps")!.idempotency_key]);
+  assert.deepEqual(charges(), ["COMPLETED", 1, 1, 1]);
+  assert.equal(recovered.result?.wakeCount, 1);
 });

@@ -1,9 +1,27 @@
 ---
 title: Where Does It Run?
-description: Run compiled workflows with SQLite on Node, workerd or Cloudflare Durable Objects. Call them from any server.
+description: Run a full SQLite cell on Node or workerd, or use the preview worker with SQLite, PostgreSQL or DynamoDB.
 ---
 
-Compile a workflow once and register it with a cell on your chosen host. A cell owns its SQLite database and wake schedule. Your application can live elsewhere and call a deployed Worker over signed HTTP.
+Compile a workflow once. For full language support, register it with a cell that owns its SQLite database and wake schedule. Your application can live elsewhere and call the cell over signed HTTP. For plain steps, event waits and sleeps, the [preview worker](#one-worker-across-stores-preview) can also run directly on a host with access to PostgreSQL or DynamoDB. The worker and HTTP adapter described here are available in this checkout and require a newer build than npm 0.1.8.
+
+## Choose the deployment target
+
+The source checkout includes three starter targets. The npm 0.1.8 starter predates these options. Use matching builds of the generator, CLI and runtime.
+
+| Target | Build | Local service |
+| --- | --- | --- |
+| `--target node` | `npm run build:node` | `npm run dev:node` |
+| `--target cloudflare` | `npm run build:cloudflare` | `npm run dev:cloudflare` |
+| `--target both` (default) | Either build with the same workflow | Run the selected host |
+
+For Node, set `PREMIER_RPC_KEY` and `STRIPE_KEY` in the process environment. The example payment adapter accepts a dummy Stripe value. The server uses key ID `k1`, cell ID `default`, and a database at `PREMIER_DB` (default `./refunds.sqlite`). The readiness endpoint is `GET /healthz`. Run `npm run doctor:node` after building to check Node, SQLite, the entrypoint and the generated modules.
+
+The service in `@premierdev/runtime/node-host` listens for signed RPC and delivers persisted alarms. To use your own HTTP server or scheduler, import `openCellHost` from `@premierdev/runtime/host`. Give it a `CellStorageAdapter`, a stable `cellId`, the retained workflows and an RPC key ring. Await startup, route signed requests to `host.fetch(request)` and invoke `host.alarm()` when the persisted deadline arrives. Your host owns exclusive access and shutdown. The service does not implement Worker WebSocket hibernation, stream routes or automatic failover.
+
+For a new Node service run `npm run lock:node` once, review and commit `premier.node.deployment.lock.json`, and use `npm run check:node` on subsequent builds. This lock tracks server imports and compiled plans independently of the Worker lock. A Node-only project needs no Worker tooling or Durable Object migration file.
+
+When using a full cell directly, `await runtime.startAndDrive(id, workflow, input)` creates the execution and drives it to its first wait, yield or completion. Call it outside a transaction. Signed starts use it automatically. On adapters with nested savepoints and transactional alarms, the compiler can identify an immediate plain step and the runtime can commit its intent alongside creation. The callback always runs after commit. Use `startExecution` separately when execution should be deferred.
 
 ## Persistent Node service (preview)
 
@@ -44,6 +62,10 @@ export async function shutdown() {
 }
 ```
 
+For small events on a write-constrained disk, try `openNodeSqliteStorage(filename, { newFilePageSize: 2048 })`. The same option works with `startNodeHost`. It sets the page size only at creation, accepts powers of two from 512 to 65536 bytes and leaves existing databases alone. Omit it to keep SQLite's default. Premier still uses an exclusive connection, a write-ahead log (WAL) and full synchronization.
+
+Smaller pages cut WAL bytes on [local worker reopens](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#sqlite-page-size). Large records needed more pages and p95 latency sometimes rose. Test with your own payloads before choosing a size.
+
 Call `alarms.refresh()` after each external operation that can change the deadline, including event delivery and cancellation. The database persists the deadline. The process delivers it when running and picks up overdue work on restart. Run under a supervisor. Back up the database and retained plans together, test restores, and route a cell to exactly one owner. This adapter supplies no replication or automatic failover.
 
 The Node adapter uses SQLite write-ahead logging with full synchronization. Keep the database and its `-wal` file together after an interruption. For a file backup, drain the process and close the connection cleanly first. Copying just the main file while the cell is live can lose committed work.
@@ -51,8 +73,220 @@ The Node adapter uses SQLite write-ahead logging with full synchronization. Keep
 ### Choosing a deployment
 
 - **AWS** — A Node service on an EC2 instance with an [EBS volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html) can own the file. Fence the old instance before moving a cell. Lambda handlers can call a deployed service.
-- **Vercel** — Use a server-side route or action to call a deployed Worker with the signed client below. Keep the cell and its durable timers on a persistent host. This integration does not run the cell inside a Vercel Function.
+- **Containers and Kubernetes** — The [deployment example](https://github.com/itz4blitz/premier/tree/main/examples/portable-host) uses one replica, a persistent volume and a readiness probe. Test disk fencing and restart on your cluster.
+- **Serverless applications** — The [client example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) adapts requests from Vercel, Lambda, Azure Functions and Google Cloud Run functions to one signed client. The cell runs on a persistent host. The examples use local request fixtures and make no claims about hosted latency.
 - **Other clouds and private infrastructure** — The same Node service needs a durable volume, correct file locking and a supervisor. Treat this as a deployment pattern until you have tested the target environment. Do not put the database on ephemeral function storage.
+
+## One worker across stores (preview)
+
+Use the same compiled workflow on a persistent server, in a regional function, or in a SQLite Durable Object. Choose a store at boot. The transition worker supports `ctx.step` with optional bounded retries, untimed `waitEvent`, fixed sleeps and returns. Keep workflows with compensation, cancellation, concurrent branches, nested durable functions, secrets, upgrades or exception handlers on the full cell runtime. The two formats are separate. Never point an existing execution at a different driver.
+
+```ts
+import {
+  createTransitionWorker, type TransitionStore,
+} from "@premierdev/runtime/transitions";
+import { Order } from "./order.compiled.js";
+
+export function createWorker(store: TransitionStore) {
+  return createTransitionWorker({ store, workflows: [Order] });
+}
+
+// The host supplies an authenticated request and a stable event identity.
+export async function approve(store: TransitionStore, id: string, eventId: string) {
+  return createWorker(store).deliverEvent(id, eventId, "approved", { ok: true });
+}
+```
+
+Create a run with `worker.start(id, Order.name, input)`. Read it with `worker.inspect(id)`. Use globally unique execution IDs in the store's namespace. Bind the caller to the execution before invoking the worker. A duplicate event ID cannot advance an execution twice. If a reply was lost, inspect the current state before retrying.
+
+### Answer one specific wait
+
+If the same event name can recur, send the **version returned when the workflow parked** with the approval. Reuse a worker in a long-lived process to avoid a read when it still has the matching checkpoint. A fresh worker can use the same API.
+
+```ts
+import { createVersionedWorker } from "@premierdev/runtime/transition-waits";
+
+const worker = createVersionedWorker({
+  store, workflows: [Order], waitCacheBytes: 65_536,
+});
+
+const wait = await worker.start(id, Order.name, input);
+if (wait.phase === "waiting" && wait.event === "approved") {
+  // Persist the version with the approval request.
+  await sendApprovalRequest({ id, version: wait.version });
+}
+
+// Later, after the host authorizes the caller for this request.
+await worker.deliverEventAt(id, request.version, eventId, "approved", { ok: true });
+```
+
+A stale version raises `TransitionConflict` with code `stale`. Inspect the run before responding to a conflict. Never substitute a newer version to make a late approval go through. A version identifies a wait and grants no access by itself. Keep the same event ID when retrying an ambiguous response.
+
+The default budget is zero. A positive budget covers private copies of encoded waits and execution ID strings. Allow extra memory for map entries. Each worker evicts the oldest copies first, and a delivery attempt consumes its copy. The shortcut needs the original frozen compiler output for a direct-return step or a checked numeric update before that step. Pure terminal evaluators, wrappers, unsupported continuations and cache misses use the store. The store must still accept the version and ownership epoch before any provider runs. No affinity is required for correctness. See the [PostgreSQL comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#versioned-approvals-on-postgresql) for the measured gains and parking overhead.
+
+### Deploy a new workflow build
+
+A waiting order can outlive a deployment. Register one current build per workflow name in `workflows` and pass older builds in `retainedWorkflows`. The same worker can then poll deadlines and accept events for both versions.
+
+```ts
+import { Order as PreviousOrder } from "./previous/order.compiled.js";
+
+const worker = createTransitionWorker({
+  store,
+  workflows: [Order],
+  retainedWorkflows: [PreviousOrder],
+});
+```
+
+New starts use only the current build. An existing execution selects its original build by workflow name, bundle hash and replay plan hash, even when the checkpoint layout stayed the same. This also applies to `inspect()` on completed runs. A missing build rejects the request and leaves the checkpoint intact. Registering the same identity twice fails at startup.
+
+Keep previous modules **and their dependencies** together. Imported provider code can change without changing either compiler hash. For example, sending a payment retry to a replacement provider can duplicate a charge even when the retry has the same key.
+
+Use `pinTransitionBuild` to include the exact release digest in the checkpoint identity. The host supplies the SHA-256 digest of the deployed workflow **including the provider code and dependencies**. Use the prefix `sha256:` and 64 lowercase hex digits. Premier checks the format and matches the supplied identity. Your release process must bind that identity to the actual artifacts.
+
+```ts
+import { createTransitionWorker, pinTransitionBuild } from "@premierdev/runtime/transitions";
+
+const worker = createTransitionWorker({
+  store,
+  workflows: [pinTransitionBuild(Order, currentDigest)],
+  retainedWorkflows: [pinTransitionBuild(PreviousOrder, previousDigest)],
+});
+```
+
+When adopting pins, keep the original unpinned build in `retainedWorkflows` for any executions that started without a digest. A missing pin or a different digest prevents execution before the provider is called. Keep the corresponding code available for inspection after completion. Pins require no store migration. Moving a live execution to new code still requires the full runtime's upgrade mechanism.
+
+### Choose the store
+
+- **SQLite** — Call `createSqliteTransitionStore(storage)` with an open Node file or workerd storage adapter. Keep a single writer and use a persistent local disk. A workerd deployment needs Node compatibility for the runtime.
+- **PostgreSQL** — Call `await createPostgresTransitionStore(pool)` once during deployment with permission to create tables and an index. Use a primary connection pool exposing `query(sql, values)` with autocommit, a stable search path and binary bytea decoding. On that initialized schema, workers can use `await createPostgresTransitionStore(pool, { initializeSchema: false })` to skip all four setup queries on each cold start. The first operation will surface any missing tables it uses. Each transition uses one conditional statement.
+- **DynamoDB** — Create `new DynamoTransitionStore({ client, tableName })` with a DynamoDBDocument-compatible client. Use string keys `pk` and `sk`. The sparse `due` index has a string partition key `dueShard`, numeric sort key `alarmAtMs` and projects `version`. Keep the shard stable for the namespace. A single hot shard limits throughput. Respect the [item and transaction limits](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html) and [eventually consistent index reads](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html).
+
+The store persists deadlines with state. Run `await worker.poll(16)` regularly and after restart. Inspect each returned outcome for failures. A queue can also deliver an entry from `store.due(Date.now())` to `worker.alarm(entry)`. Keep polling to recover missed notifications. On a Durable Object schedule the earliest due time using its platform alarm and recheck after every mutation. The worker does not provision a scheduler or start a background timer.
+
+Reuse the same worker for a polling loop. Overlapping calls to `poll()` take turns selecting pages and can run their providers concurrently. A sweep keeps its original cutoff and advances beyond each full page, even after successes. Deadlines inserted earlier in that order are picked up on a later sweep. A failed page read leaves its cursor available for retry. A worker skips a wake token it is already delivering, so an empty result can mean work is in progress. Independent workers still compete on the store's version checks.
+
+If each invocation starts a new worker, use `pollPage(limit, after)`. Save its `next` value between invocations in the same routing namespace. When `next` is absent, begin another sweep without a cursor. A custom store needs `duePage` for cursor support.
+
+All three stores create a run and persist its first checkpoint, deadline and optional provider intent in a single transaction. A version and owner epoch fence later state writes. Explicit takeover with `openTransitionExecution` fences the previous writer, so reserve it for hosts that own routing. Keep the original workflow build available through completion.
+
+### Schedule retries and sleeps in a long-lived process
+
+If the host can keep a timer running, start one scheduler per worker. This example uses the same `createWorker(store)` helper for SQLite, PostgreSQL and DynamoDB.
+
+```ts
+import { startTransitionScheduler } from "@premierdev/runtime/transition-scheduler";
+
+const worker = createWorker(store);
+const scheduler = startTransitionScheduler({
+  worker,
+  intervalMs: 1000,
+  pageSize: 16,
+  onError(error, wake) { console.error("Alarm delivery failed", wake?.id, error); },
+});
+
+async function approveOrder(id: string, eventId: string) {
+  const state = await worker.deliverEvent(id, eventId, "approved", { ok: true });
+  scheduler.notify(state);
+  return state;
+}
+
+// During shutdown, drain incoming requests first.
+async function shutdown() {
+  await scheduler.stop();
+  // It is now safe to close the store connection.
+}
+```
+
+Pass the returned state to `scheduler.notify` after `worker.start` and `worker.deliverEvent`. A notification brings the next scan forward. It carries only a deadline. The worker reads the due index and checks the recorded version before advancing a workflow. It follows subsequent sleeps and retries automatically.
+
+A custom store must implement `duePage` to start the scheduler. That lets it scan past overdue alarms for older workflow versions. After a failed page read, the scheduler retries the same cursor once. If that continuation fails again, it starts a new sweep after the recovery interval. Stores with only `due` still support manual polling of a single page.
+
+The first scan runs in a microtask after startup. Recovery and error backoff use elapsed time, so setting the system clock back cannot postpone them by the size of the correction. Stored deadlines still use wall time. A worker checks the deadline and token before acting.
+
+The scheduler checks storage on startup and after each recovery interval, even if another instance handled the request or the process lost a notification. The recovery interval defaults to one second. The scheduler keeps up to 1,024 distinct deadlines in memory, coalesces equal deadlines and relies on recovery scans for overflow. Timer delays and delayed index visibility can make delivery late. Use the system wall clock for the worker.
+
+By default, the scheduler waits for every wake on a page and reports results in page order. A slow call can hold up a completed peer or the next page.
+
+For independent executions, pass `concurrency: 8` to `startTransitionScheduler` to allow up to eight deliveries across pages. The limit includes observers. The scheduler reads at most `pageSize` rows or the number of free slots, whichever is smaller. It reports each result as soon as that wake finishes. Observers can overlap and run out of order. Choose a limit from 1 to 1024 that fits your database pool and provider quotas.
+
+One scheduler skips a wake already in flight for the same execution and version. A newer recovery token can still cause another attempt if a call outlives its recovery deadline. Use the provider idempotency key. Keep observers brief and call `stop()` outside them, since shutdown waits for both delivery and observers. For short-lived functions, keep the external scheduler and [persist the page cursor](#retry-a-provider-call) between invocations.
+
+### Group concurrent PostgreSQL deliveries
+
+When a worker receives bursts of independent approvals, share one store across deliveries. Use the same primary pool and schema as the ordinary PostgreSQL store. The server must use deterministic text equality, autocommit and binary bytea decoding. Run schema setup once before using this example.
+
+```ts
+import { createGroupedPostgresTransitionStore } from "@premierdev/runtime/postgres-group";
+import { createTransitionWorker } from "@premierdev/runtime/transitions";
+import { Order } from "./order.compiled.js";
+
+const store = await createGroupedPostgresTransitionStore(pool, {
+  initializeSchema: false,
+  limit: 32,
+});
+const worker = createTransitionWorker({ store, workflows: [Order] });
+```
+
+Reads, new executions and updates each collect requests until the next microtask. A repeated execution ID starts another group. The limit defaults to 32 and accepts integers from 1 through 256. A limit of 1 uses the ordinary store. A group of writes can include up to 1 MiB of combined checkpoint, event and receipt data. Larger individual writes run alone.
+
+Each group uses one SQL statement. Independent executions keep their own version, owner and alarm checks. Provider calls wait for committed intents. Results commit separately. If PostgreSQL reports a duplicate on a known history table and constraint, it rolls back the statement and the store retries those writes separately. A connection failure can leave the outcome unknown. Check durable state before retrying. Continue passing the stable key to providers for deduplication.
+
+Await writes before dependent reads, ownership changes or shutdown. Prefer the ordinary store when requests rarely overlap. Grouping adds scheduling and copying, and one slow row lock can delay a group.
+
+### Group concurrent SQLite commits
+
+For a busy Node process that owns a single persistent SQLite file, independent executions can share a disk sync. Construct one store per open connection and reuse it across concurrent deliveries.
+
+```ts
+import { openNodeSqliteStorage } from "@premierdev/runtime/node-sqlite";
+import { createGroupedSqliteTransitionStore } from "@premierdev/runtime/sqlite-group";
+import { createTransitionWorker } from "@premierdev/runtime/transitions";
+import { Order } from "./order.compiled.js";
+
+const storage = openNodeSqliteStorage("./orders.sqlite");
+const store = createGroupedSqliteTransitionStore(storage, 32);
+const worker = createTransitionWorker({ store, workflows: [Order] });
+```
+
+Leave transaction boundaries to the adapter. The Node and test adapters reject a top-level `transactionSync` inside a host's open SQL transaction. The host can finish its transaction and retry. This ensures that releasing a savepoint actually commits before a provider runs.
+
+The default limit is 32 executions per transaction. Choose an integer from 1 through 256. A limit of 1 disables grouping. Submissions can share a transaction until the scheduled microtask runs, the limit is reached or an execution ID repeats. This requires nested savepoints. An aborted item can roll back independently. If the whole transaction fails, every member is rejected. Providers run only after their intents commit. Continue passing the stable key to each provider for deduplication.
+
+Await writes before reading their results. Drain all in-flight requests before ownership transfer or `storage.close()`. If deliveries rarely overlap, use `createSqliteTransitionStore` to avoid the extra scheduling and buffer copies. Both stores use the same SQLite tables.
+
+### Retry a provider call
+
+By default, one rejected callback fails the workflow. For a provider that deduplicates calls by key, set a retry policy on the step.
+
+```ts
+const receipt = await ctx.step("reserve", {
+  run: s => reserveInventory(order, s.idempotencyKey),
+  retry: { maxAttempts: 3, backoffMs: 1_000 },
+});
+```
+
+Use a positive integer attempt limit and a nonnegative integer delay in milliseconds. A zero delay retries immediately. A positive delay stores a deadline and returns a running snapshot. The host must deliver the alarm or poll. The logical step count and provider key stay fixed. An invalid result or a mutation of captured workflow state fails the step without another call.
+
+The default recovery deadline is 30 seconds. Set `recoveryMs` longer than the expected provider call. A crash or an expired recovery deadline can cause another call with the same key. An interrupted attempt increments `s.attempt` on recovery without consuming a known failure from the retry budget. Provider calls can therefore exceed `maxAttempts` after a crash.
+
+### Drain overdue work
+
+Reuse one worker for repeated calls to `poll` where possible. The built-in stores support pagination past a full page of failed or immediately rearmed wakes. A stateless scheduler can instead save the continuation between invocations.
+
+```ts
+const { outcomes, next } = await worker.pollPage(16, savedContinuation);
+for (const { wake, outcome } of outcomes) {
+  if (outcome.status === "rejected") reportWakeFailure(wake, outcome.reason);
+}
+await saveContinuation(next);
+```
+
+Start with `undefined`. Save the entire `next` value for the same store and namespace, including the time cutoff. When `next` is absent, clear the saved value so the next sweep starts at the earliest deadline. A cursor tracks scan progress only. Failed deliveries remain armed, and an old token cannot consume a new deadline.
+
+### Application endpoints
+
+Use `createHttpAdapter` from `@premierdev/client/http` to expose one application handler through Fetch, API Gateway v2, Azure Functions or Express-style functions. The [portable example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) includes Vercel, Netlify, Deno, Bun, Cloudflare, AWS, Azure, Google Cloud, Fly.io and Render bindings or recipes. A stateless endpoint may call a signed full cell or a regional transition worker. Temporary local storage on a function instance cannot own a durable execution.
 
 ## Local tests: Node
 
@@ -78,7 +312,7 @@ try {
 
 If you implement `DoStorageAdapter`, make sure `get()` returns rows from SQLite statements such as `UPDATE … RETURNING`. Premier uses the returned row to confirm that a checkpoint or event update succeeded. In Node, check `statement.columns().length` to see whether the statement returns rows. Keep the checkpoint and event updates in the same synchronous transaction.
 
-## Production: Cloudflare Durable Objects
+## Cloudflare Durable Objects
 
 `createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. A parked workflow can resume after eviction. Other executions in the same cell can still make progress while it waits.
 
@@ -121,6 +355,10 @@ Keep the signing key server-side. See [Calling from your app](/docs/calling-from
 
 ```ts title="DoStorageAdapter"
 export interface DoStorageAdapter {
+  readonly reportsChanges?: true;
+  readonly transactionalAlarms?: true;
+  readonly nestedSavepoints?: true;
+  prepare?(sql: string): void;
   kv: {
     get(key: string): unknown;
     put(key: string, value: unknown): void;
@@ -130,6 +368,7 @@ export interface DoStorageAdapter {
   run(sql: string, params?: unknown[]): unknown;
   get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
+  readAlarmSync?(): number | null;
   setAlarm(tsMs: number): void;
   deleteAlarm?(): void;
   flushAlarms?(): Promise<void>;
@@ -138,6 +377,14 @@ export interface DoStorageAdapter {
 ```
 
 A custom host must preserve SQLite semantics, synchronous transactions, durable KV and one writer per cell key. Persist wake-ups across process restarts and route each alarm to the correct cell. If alarm writes are asynchronous, use `flushAlarms` to wait for them in order. Exercise cold starts, interrupted writes and upgrades before relying on a custom adapter.
+
+The following optional capabilities let the runtime use the guarantees your host provides.
+
+- Set `reportsChanges` only if `run()` returns SQLite's direct row count as `{ changes: number | bigint }`. A conflicting step insert must report zero so recovery reads the existing receipt. Other adapters use SQL `RETURNING`.
+- Set `nestedSavepoints` only if nested `transactionSync` calls use independent savepoints. The Node adapter can commit a successful step receipt with its next checkpoint. If the checkpoint statement aborts, the receipt can still commit. A full rollback or a crash before commit can repeat the provider call with the same idempotency key. Use that key when making external changes. Leave the flag unset to commit the receipt separately.
+- Set `transactionalAlarms` only if an alarm written inside `transactionSync` commits and rolls back with the workflow rows. The Node file adapter commits a new execution and its recovery alarm together. It can also commit a consumed event, the ready checkpoint and the alarm in one transaction. Leave this flag unset for a separate scheduler.
+- On the development branch, implement `readAlarmSync()` if the host can read the deadline synchronously. Return epoch milliseconds or `null` without consuming the alarm. Include changes in the current transaction. This preserves a sleeping peer’s earlier deadline during startup, including after an outer rollback. Reconcile alarms with `syncAlarm()` on boot even when this method is available.
+- Implement `prepare(sql)` to compile a statement without executing it. Cache SQL on the owning connection and discard it on schema changes. Every continuation must also work on a new connection.
 
 | Host | Adapter | Storage | Isolation | Timer |
 | :--- | :--- | :--- | :--- | :--- |
