@@ -384,6 +384,46 @@ interface ResumeBenchmarkRow {
 
 type ResumeControl = { driver: "terminal" | "ordinary"; cache: "reused" | "cleared" };
 
+// Measure the public scheduler, including the recovery probe. Each fixture
+// clones a compiled workflow's parked rows outside the measured interval.
+async function profileScheduler(workDir: string) {
+  const { compiled } = await compileAndLoadWorkflow<{ steps: number }>(
+    workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain",
+  );
+  const rows = [];
+  for (const copies of [100, 5000]) {
+    const rt = await createTestRuntime();
+    try {
+      const h = await rt.start(compiled, { steps: 1 }, { executionId: "source" });
+      assert.equal(h.status()?.waitKind, "WaitEvent");
+      for (const table of ["_premier_executions", "_premier_fibers"]) {
+        const columns = rt.storage.db.prepare(`PRAGMA table_info(${table})`).all()
+          .map(r => r.name === "execution_id" ? "'copy'||x" : r.name);
+        rt.storage.exec(`WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<${copies})
+          INSERT INTO ${table} SELECT ${columns.join(",")} FROM ${table},seq WHERE execution_id='source'`);
+        assert.equal(rt.storage.get(`SELECT COUNT(*) AS n FROM ${table}`)?.n, copies + 1);
+      }
+      const now = rt.clock.now();
+      for (const mode of ["parked", "timed", "retry"]) {
+        if (mode === "timed") rt.storage.run("UPDATE _premier_fibers SET wake_at_ms=?", [now + 5000]);
+        if (mode === "retry") rt.storage.run("UPDATE _premier_executions SET retry_at_ms=?", [now + 6000]);
+        const samples = [];
+        for (let i = -20; i < 200; i++) {
+          const start = performance.now();
+          rt.runtime.syncAlarm();
+          const ms = performance.now() - start;
+          assert.equal(rt.storage.alarmAtMs, mode === "parked" ? null : now + (mode === "timed" ? 5000 : 6000));
+          if (i >= 0) samples.push(ms);
+        }
+        rows.push({ executions: copies + 1, mode, ...summarize(samples) });
+      }
+    } finally {
+      rt.close();
+    }
+  }
+  return rows;
+}
+
 // Diagnostic only. Keep instrumentation out of runBenchmark1 and the strict gate.
 // Measure actual SQLite prepares, including transaction control inside the adapter.
 async function profileResume(workDir: string) {
@@ -957,6 +997,11 @@ async function main(): Promise<void> {
   try {
     const matrix = process.argv.includes("--resume-matrix");
     const sqlCheck = process.argv.includes("--check-resume-sql");
+    if (process.argv.includes("--profile-scheduler")) {
+      if (process.argv.length !== 3) throw new Error("Run --profile-scheduler separately");
+      console.table(await profileScheduler(workDir));
+      return;
+    }
     if (process.argv.includes("--profile-resume")) {
       if (matrix || sqlCheck || process.argv.includes("--require-wins") || process.argv.includes("--resume-controls")) {
         throw new Error("Run --profile-resume separately from latency and SQL checks");

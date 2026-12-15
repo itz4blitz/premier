@@ -11,6 +11,7 @@ export class SqliteStatements {
   readonly db: DatabaseSync;
   #statements = new Map<string, StatementSync>();
   #recent?: Map<string, StatementSync>;
+  #aborted?: { error: unknown };
   readonly #onQuery?: (sql: string) => void;
 
   constructor(db: DatabaseSync, onQuery?: (sql: string) => void) {
@@ -25,10 +26,22 @@ export class SqliteStatements {
   // Savepoint control is internal to transactionSync. Use the same bounded
   // statement cache (and the same invalidation on exec) as application SQL.
   protected savepoint(op: "SAVEPOINT" | "RELEASE", depth: number): void {
+    if (this.#aborted) throw this.#aborted.error;
     this.#statement(op + " premier_tx_" + depth).get();
   }
 
+  protected rollback(depth: number, error: unknown): void {
+    // RAISE(ROLLBACK) removes every savepoint. Preserve the original failure
+    // even when the caller catches the inner error to commit an outer receipt.
+    if (this.db.isTransaction === false) {
+      this.#aborted = depth ? { error } : undefined;
+      return;
+    }
+    this.db.exec(`ROLLBACK TO premier_tx_${depth}; RELEASE premier_tx_${depth}`);
+  }
+
   #statement(sql: string): StatementSync {
+    if (this.#aborted) throw this.#aborted.error;
     const cached = this.#statements.get(sql);
     if (cached) {
       // Near capacity, retain up to half the cache for statements actually
@@ -49,6 +62,7 @@ export class SqliteStatements {
   }
 
   exec(sql: string): void {
+    if (this.#aborted) throw this.#aborted.error;
     this.#onQuery?.(sql);
     this.#statements.clear();
     this.#recent = undefined;

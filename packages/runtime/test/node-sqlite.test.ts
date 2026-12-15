@@ -251,3 +251,34 @@ test("a compiled timed workflow resumes on a fresh Node SQLite connection exactl
   assert.equal(final.runtime.getExecutionState("one")?.status, "COMPLETED");
   assert.equal(final.storage.getAlarm(), null);
 });
+
+for (const action of ["ABORT", "ROLLBACK"]) {
+  test(`Node reopens after a nested ${action} with only committed writes`, t => {
+    const open = cellFile(t);
+    const storage = open();
+    assert.equal(storage.nestedSavepoints, true);
+    storage.setAlarm(123);
+    storage.exec(`CREATE TEMP TRIGGER interrupt BEFORE DELETE ON _premier_node_alarm
+      BEGIN SELECT RAISE(${action}, 'interrupted delete'); END`);
+    const commit = () => storage.transactionSync(() => {
+      storage.kv.put("receipt", 42);
+      assert.throws(() => storage.transactionSync(() => {
+        storage.kv.put("checkpoint", 43);
+        storage.deleteAlarm();
+      }), /interrupted delete/);
+      if (action === "ROLLBACK") {
+        assert.throws(() => storage.kv.put("stray", 1), /interrupted delete/);
+      }
+    });
+    if (action === "ROLLBACK") assert.throws(commit, /interrupted delete/);
+    else commit();
+    storage.transactionSync(() => storage.kv.put("later", 1));
+    storage.close();
+    const reopened = open();
+    assert.equal(reopened.kv.get("receipt"), action === "ABORT" ? 42 : undefined);
+    assert.equal(reopened.kv.get("checkpoint"), undefined);
+    assert.equal(reopened.kv.get("stray"), undefined);
+    assert.equal(reopened.kv.get("later"), 1);
+    assert.equal(reopened.getAlarm(), 123);
+  });
+}

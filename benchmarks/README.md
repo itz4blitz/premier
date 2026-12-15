@@ -65,6 +65,33 @@ The [persistent host tests](./hosts.md) also close and reopen real SQLite files 
 
 ### Development runs after 0.1.8
 
+#### Checkpoint savepoints and scheduler indexes
+
+The [strict matrix](./resume-savepoints.json) failed. Premier won 22 of 40 cases at both percentiles and 23 at the median. The one-step final case with reused SQL lost at p95 (220 µs versus 207 µs). The first winning lengths were 5 and 100 for the final step with reused and cleared SQL, and 100 and 500 for ordinary dispatch. The one-step ordinary case with cleared SQL still took 561 µs at the median against 111 µs for replay. Resume uses 8 SQL calls for the final step and 17 for ordinary dispatch.
+
+On adapters with nested savepoints, eligible ordinary steps now share a commit with the next checkpoint. The intent still commits before the provider runs. A checkpoint statement abort leaves the receipt available for recovery. A full rollback can repeat the call with the same provider key.
+
+The [file comparison](./savepoints-paired-file.json) alternated the working tree with `5ff59ea` on the same Windows machine using Node 24.22.2, with 8 warmups and 50 pairs per case. Each trial closed the parked database and reopened it before delivery. Times in ms include the reopen. Combined time adds creation and parking.
+
+| Path | Prior steps | Resume p50 | Resume p95 | Combined p50 |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 1 | 4.23 → 3.78 | 5.38 → 5.55 | 14.63 → 13.74 |
+| Ordinary | 10 | 4.18 → 3.86 | 5.67 → 5.13 | 25.62 → 21.68 |
+| Pure final step | 1 | 2.33 → 2.33 | 3.33 → 3.26 | 12.74 → 12.31 |
+| Pure final step | 10 | 2.56 → 2.49 | 3.54 → 3.41 | 23.52 → 20.46 |
+
+The [in-memory comparison](./savepoints-paired-memory.json) used 25 warmups and 160 alternating pairs. Three resume medians improved and two p95 values regressed. Replay won all eight persistent restart medians in the separate [final](./savepoints-host-terminal.json) and [ordinary](./savepoints-host-ordinary.json) host runs on Node and local workerd. These are local measurements. They do not establish performance on a hosted platform.
+
+Run `node benchmarks/run.ts --profile-scheduler` to time alarm selection separately. It clones a parked execution and root fiber, warms each configuration 20 times, and checks the selected deadline on all 200 measured calls. The following paired measurements alternate versions with reused statements. Each cell contains 5,001 executions. Times are in µs.
+
+| Cell contents | Previous p50 | Current p50 | Previous p95 | Current p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Untimed waits | 792.8 | 56.2 | 1535.7 | 113.6 |
+| Timed waits | 2459.7 | 59.4 | 2634.5 | 79.6 |
+| Every wait overridden by retry | 2435.7 | 1554.2 | 4037.6 | 2547.9 |
+
+The scheduler starts recovery from the partial compensation index and reads the earliest eligible deadline from each index. When all waits have a retry, it still has to reject every superseded wake. The scheduler speedup applies to shared cells and does not predict single-workflow resume latency.
+
 #### Grouping durable writes
 
 The [turn benchmark](./resume-turn.json) passed 23 of 40 cases at both percentiles and 24 at the median. The strict gate failed. The pure final step with reusable statements passed every length in this sample. Its one-step p95 was 232.5 µs against replay's 236.9 µs, too close to rely on across runs. With cleared statements, the [diagnostic run](./turn-profile.json) spent a median of 163 µs on preparation for a pure final step and 331 µs for ordinary dispatch.

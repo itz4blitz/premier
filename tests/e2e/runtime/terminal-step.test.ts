@@ -400,3 +400,70 @@ test("failed service deadlines back off without logging the provider error", asy
   assert.ok(log.mock.calls.every(call => !String(call.arguments).includes("provider detail")));
   unregister();
 });
+
+for (const failure of ["ABORT", "ROLLBACK", "separate commits"]) {
+  test(`ordinary checkpoint recovery after ${failure} preserves the provider key`, async t => {
+    const rt = await createTestRuntime();
+    t.after(() => rt.close());
+    if (failure === "separate commits") Object.defineProperty(rt.runtime.storage, "nestedSavepoints", { value: undefined });
+    const keys: unknown[] = [];
+    const { Job } = await load(`
+      export const Job = premier.durable({ name: "batch-test" }, async ctx => {
+        const e = await ctx.waitEvent<{ n: number }>("gate", "go");
+        const n = await ctx.step("inc", () => inc(e.n));
+        return await ctx.step("next", () => n + 1);
+      });
+    `, { inc(n: number) {
+      assert.equal(rt.storage.txDepth, 0);
+      keys.push(persisted(rt).steps[0].idempotency_key);
+      return n + 1;
+    } });
+    const h = await rt.start(Job, {});
+    rt.storage.exec(`CREATE TEMP TRIGGER stop_checkpoint BEFORE UPDATE OF pc ON _premier_fibers
+      WHEN OLD.status='READY' AND NEW.status='READY' AND NEW.pc<>OLD.pc
+      BEGIN SELECT RAISE(${failure === "ROLLBACK" ? "ROLLBACK" : "ABORT"}, 'checkpoint interrupted'); END`);
+    await assert.rejects(rt.deliverEvent(h, "go", { n: 40 }), /checkpoint interrupted/);
+    const mid = persisted(rt);
+    assert.equal(mid.fibers[0].status, "READY");
+    assert.equal(mid.steps[0].status, failure === "ROLLBACK" ? "RUNNING" : "COMPLETED");
+    assert.equal(keys.length, 1);
+    assert.ok(keys[0]);
+    assert.notEqual(rt.storage.alarmAtMs, null);
+    rt.storage.exec("DROP TRIGGER stop_checkpoint");
+    await rt.simulateEviction(h);
+    await rt.clock.advance("1m");
+    assert.equal(await h.result(), 42);
+    assert.equal(keys.length, failure === "ROLLBACK" ? 2 : 1);
+    assert.equal(new Set(keys).size, 1);
+  });
+}
+
+test("a savepoint removes one outer commit per ordinary root step", async t => {
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "commit-count" }, async ctx => {
+      const e = await ctx.waitEvent<{ n: number }>("gate", "go");
+      const n = await ctx.step("inc", () => e.n + 1);
+      return await ctx.step("next", () => n + 1);
+    });
+  `);
+  async function run(batch: boolean) {
+    const rt = await createTestRuntime();
+    t.after(() => rt.close());
+    const h = await rt.start(Job, {}, { executionId: "job" });
+    if (!batch) Object.defineProperty(rt.runtime.storage, "nestedSavepoints", { value: undefined });
+    let commits = 0;
+    const transaction = rt.storage.transactionSync.bind(rt.storage);
+    rt.storage.transactionSync = <T>(fn: () => T) => {
+      const value = transaction(fn);
+      if (rt.storage.txDepth === 0) commits++;
+      return value;
+    };
+    await rt.deliverEvent(h, "go", { n: 40 });
+    assert.equal(await h.result(), 42);
+    return { commits, rows: persisted(rt) };
+  }
+  const separate = await run(false);
+  const batched = await run(true);
+  assert.equal(separate.commits - batched.commits, 2);
+  assert.deepEqual(batched.rows, separate.rows);
+});

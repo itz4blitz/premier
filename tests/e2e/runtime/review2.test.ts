@@ -149,8 +149,17 @@ test("security R7: no statement of a turn, an alarm or a cold start reads every 
 
   const statements = [...new Set(rt.metrics(h).sqlQueries)].filter((sql) => /^\s*(SELECT|UPDATE|DELETE)/i.test(sql) && /_premier_(fibers|executions)/.test(sql));
   assert.ok(statements.length > 5);
+  assert.ok(statements.some(sql => sql.includes("SELECT retry_at_ms AS t")));
   for (const sql of statements) {
     const plan = rt.storage.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((r) => String((r as { detail: string }).detail));
+    if (sql.includes("SELECT retry_at_ms AS t")) {
+      assert.ok(plan.some(line => line.includes("idx_exec_retry")), plan.join("\n"));
+      assert.ok(plan.some(line => line.includes("idx_fibers_status")), plan.join("\n"));
+    }
+    if (sql.includes("1 AS blocked")) {
+      const loser = plan.findIndex(line => line.includes("idx_comp_loser"));
+      assert.ok(loser >= 0 && loser < plan.findIndex(line => line.startsWith("SEARCH e ")), plan.join("\n"));
+    }
     for (const line of plan) {
       // A SCAN reads the whole table or a whole index: only allowed on an index that holds nothing but live rows.
       const scansHistory = /^SCAN (f|e|_premier_\w+)( |$)/.test(line) && !/USING (COVERING )?INDEX (idx_exec_retry|idx_exec_blocked)/.test(line);

@@ -20,6 +20,7 @@ export { runScenario, type ScenarioDriver, type ScenarioEvent, type ScenarioExpe
 
 class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
   readonly transactionalAlarms = true as const;
+  readonly nestedSavepoints = true as const;
   #kvMap = new Map<string, unknown>();
   #kvBaseline?: Map<string, unknown>;
   #kvExposed = false;
@@ -84,7 +85,7 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
       this.savepoint("RELEASE", depth);
       return res;
     } catch (err) {
-      this.db.exec(`ROLLBACK TO premier_tx_${depth}; RELEASE premier_tx_${depth}`);
+      this.rollback(depth, err);
       this.#kvMap = kvBackup;
       this.alarmAtMs = alarm;
       throw err;
@@ -110,6 +111,7 @@ function isolateView(storage: InMemoryDoStorage) {
   const view: DoStorageAdapter & { deleteAlarm(): void } = {
     reportsChanges: storage.reportsChanges,
     transactionalAlarms: storage.transactionalAlarms,
+    nestedSavepoints: storage.nestedSavepoints,
     kv: {
       get: (k) => (alive(), storage.kv.get(k)),
       put: (k, v) => (alive(), storage.kv.put(k, v)),

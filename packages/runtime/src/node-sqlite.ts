@@ -19,6 +19,7 @@ export interface NodeSqliteStorage extends DoStorageAdapter {
 
 class FileStorage extends SqliteStatements implements NodeSqliteStorage {
   readonly transactionalAlarms = true as const;
+  readonly nestedSavepoints = true as const;
   #depth = 0;
   #closed = false;
   #ready: boolean;
@@ -85,8 +86,7 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
       this.savepoint("RELEASE", depth);
       return result;
     } catch (error) {
-      const name = "premier_tx_" + depth;
-      this.db.exec("ROLLBACK TO " + name + "; RELEASE " + name);
+      this.rollback(depth, error);
       this.#ready = ready;
       throw error;
     } finally {

@@ -544,6 +544,7 @@ function compensationRef(v: unknown, where: string): { handler: string; captures
 
 type OpResult = {
   parked: boolean;
+  inlineStep?: { receipt: () => void; encoded: Uint8Array };
   /** Earliest wake timestamp when a child branch parked on a timer/timeout/retry (null = untimed WaitEvent). */
   wakeAtMs?: number | null;
   /** Work became ready while the checkpoint was being prepared. Reload the committed frame immediately. */
@@ -1138,13 +1139,12 @@ const NEW_FIBER_FENCE = "COALESCE((SELECT CAST(value AS INTEGER) + 1 FROM _premi
  * Timed executions with a wake or retry time at or before the two bound times, as (t, id). A retry time outranks the fiber's
  * wake time. Each half reads only the rows that are waiting (idx_exec_retry, idx_fibers_status), never the cell's history.
  */
-const DUE_TIMED_SQL = `SELECT retry_at_ms AS t, execution_id AS id FROM _premier_executions WHERE retry_at_ms IS NOT NULL AND retry_at_ms <= ? AND status = 'RUNNING'
-  UNION ALL
-  SELECT f.wake_at_ms, f.execution_id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
+const DUE_RETRY = `SELECT retry_at_ms AS t, execution_id AS id FROM _premier_executions INDEXED BY idx_exec_retry WHERE retry_at_ms IS NOT NULL AND retry_at_ms <= ? AND status = 'RUNNING'`;
+const DUE_WAKE = `SELECT f.wake_at_ms AS t, f.execution_id AS id FROM _premier_fibers f INDEXED BY idx_fibers_status CROSS JOIN _premier_executions e ON e.execution_id = f.execution_id
    WHERE f.status = 'WAITING' AND f.wake_at_ms <= ? AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL`;
 
 /** All due executions: timed wakes/retries plus READY/CANCELLING/COMPENSATING fibers awaiting immediate work. */
-const DUE_SQL = `${DUE_TIMED_SQL}
+const DUE_SQL = `${DUE_RETRY} UNION ALL ${DUE_WAKE}
   UNION ALL
   SELECT 0 AS t, f.execution_id AS id FROM _premier_fibers f JOIN _premier_executions e ON e.execution_id = f.execution_id
    WHERE f.status IN ('READY', 'CANCELLING', 'COMPENSATING') AND f.fiber_id = 'root' AND e.status = 'RUNNING' AND e.retry_at_ms IS NULL`;
@@ -4138,7 +4138,8 @@ export class PremierCellRuntime {
         `SELECT execution_id AS id, 1 AS blocked FROM _premier_executions
           WHERE status = 'BLOCKED' AND execution_id > ? AND retry_at_ms IS NULL
          UNION
-         SELECT c.execution_id, 0 FROM _premier_compensations c JOIN _premier_executions e ON e.execution_id = c.execution_id
+         SELECT c.execution_id, 0 FROM _premier_compensations c INDEXED BY idx_comp_loser
+          CROSS JOIN _premier_executions e ON e.execution_id = c.execution_id
           WHERE c.status = 'LOSER' AND c.execution_id > ? AND e.status IN ('RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED') AND e.retry_at_ms IS NULL
          ORDER BY id LIMIT ?`,
         [this.#recoveryAfter, this.#loserAfter, limit],
@@ -4231,10 +4232,13 @@ export class PremierCellRuntime {
   #writeNextAlarm(): void {
     if (!this.#driver && this.#cellIdle(true)) return this.#publishAlarm(null);
     const now = this.clock.now();
-    // Scalar subqueries keep this within workerd's compound SELECT limit.
+    // Only the earliest eligible row from each deadline index can set the alarm.
+    // Keep filtering inside LIMIT so a retry still overrides its fiber's wake.
     const snapshot = this.storage.get(`SELECT
-      (SELECT MIN(t) FROM (${DUE_TIMED_SQL}
-        UNION ALL SELECT MIN(due_at_ms), NULL FROM _premier_timers WHERE fired = 0)) AS timed,
+      (SELECT MIN(t) FROM (
+        SELECT t FROM (${DUE_RETRY} ORDER BY t LIMIT 1)
+        UNION ALL SELECT t FROM (${DUE_WAKE} ORDER BY t LIMIT 1)
+        UNION ALL SELECT MIN(due_at_ms) FROM _premier_timers WHERE fired = 0)) AS timed,
       EXISTS (SELECT 1 FROM _premier_generations WHERE state = 'REAPING') AS reaping,
       ${FLOW_DEADLINES_SQL}`, [
       Number.MAX_SAFE_INTEGER,
@@ -4912,9 +4916,34 @@ export class PremierCellRuntime {
     }
   }
 
-  #finishRoot(executionId: string, frame: CompiledFrame, resultBlob: Uint8Array, slotsBlob: Uint8Array, info: TurnInfo): StoredSnapshot | undefined {
+  // The provider has already returned. Keep its receipt when a checkpoint
+  // statement aborts, but never publish a checkpoint before the outer commit.
+  #commitCheckpoint<T>(receipt: (() => void) | undefined, checkpoint: () => T): T {
+    if (!receipt) return this.storage.transactionSync(checkpoint);
+    const outcome = this.storage.transactionSync(() => {
+      receipt();
+      try {
+        return { value: this.storage.transactionSync(checkpoint) };
+      } catch (error) {
+        return { error };
+      }
+    });
+    if ("error" in outcome) throw outcome.error;
+    return outcome.value;
+  }
+
+  #writeRootFrame(executionId: string, frame: CompiledFrame, comp: string | null, blob: Uint8Array): void {
+    // Child deletion and the parent checkpoint must survive or roll back together.
+    this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
+    this.storage.run(
+      `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, wait_kind = NULL, wait_label = NULL, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
+      [frame.$pc, frame.$loop, frame.$rng, comp, blob, executionId],
+    );
+  }
+
+  #finishRoot(executionId: string, frame: CompiledFrame, resultBlob: Uint8Array, slotsBlob: Uint8Array, info: TurnInfo, receipt?: () => void): StoredSnapshot | undefined {
     let idle = false;
-    const completed = this.storage.transactionSync(() => {
+    const completed = this.#commitCheckpoint(receipt, () => {
       const root = changed(this.storage,
         FINISH_ROOT,
         [frame.$pc, frame.$loop, frame.$rng, slotsBlob, executionId],
@@ -5401,7 +5430,11 @@ export class PremierCellRuntime {
             });
             continue;
           }
-          suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal, undefined, charge));
+          const batch = !!charge && this.storage.nestedSavepoints && fib.status === "READY" && !fib.wait_kind &&
+            !frame.$comp && !frame.$unwind && !wf.functions?.length && !callers(frame) &&
+            !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
+            !this.#capabilityInterceptor && !this.#replayRecorder;
+          suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal, undefined, charge, batch));
         } catch (err) {
           // Promise.all rejects on the first failed admission. Drain already admitted GETs
           // before rollback or retry so they cannot starve the recovery turn.
@@ -5442,41 +5475,50 @@ export class PremierCellRuntime {
         const { eventSeq } = suspendResult;
         const resultSlot = frame.$resSlot;
         let slotsBlob: Uint8Array | undefined;
+        const inline = suspendResult.inlineStep;
+        let resultBlob: Uint8Array | undefined;
         try {
-          compEncoded = frame.$comp ? await this.#encodePendingComp(executionId, frame.$comp) : null;
-          slotsBlob = suspendResult.inTx ? undefined : await this.#resumeBlob(executionId, frame, value);
+          if (inline) {
+            // Inline results require no async storage. Validate a decoded copy
+            // of the verified bytes before opening the checkpoint savepoint.
+            value = this.#dec(inline.encoded);
+            if (resultSlot) frame.s[resultSlot] = value;
+            frame.$resSlot = null;
+            compEncoded = null;
+            slotsBlob = this.#encFor(executionId, frame.s, "checkpoint");
+          } else {
+            compEncoded = frame.$comp ? await this.#encodePendingComp(executionId, frame.$comp) : null;
+            slotsBlob = suspendResult.inTx ? undefined : await this.#resumeBlob(executionId, frame, value);
+          }
+          // A direct return needs no separate READY checkpoint or second frame read.
+          const clears = outcome.returnClears;
+          if (clears && resultSlot && slotsBlob && slotsBlob.length <= 4096 && slotsBlob[3] === 0 &&
+              op.kind === "step" && fib.status === "READY" && !fib.wait_kind && !frame.$comp && !frame.$unwind &&
+              !callers(frame) && !wf.functions?.length && stepsInTurn < this.maxStepsPerTurn &&
+              !this.hasStepHooks() && !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
+              !this.#capabilityInterceptor && !this.#replayRecorder && !signal.aborted &&
+              this.clock.now() - genStartedAt <= this.maxExecutionDurationMs &&
+              Object.keys(frame.s).every(key => key === resultSlot || clears.includes(key))) {
+            resultBlob = inline?.encoded ?? this.#enc(value);
+            this.#checkSecrets(executionId, resultBlob, "workflow return");
+          }
         } catch (err) {
+          // An unencodable next frame must never lose a successful step.
+          if (inline) this.storage.transactionSync(inline.receipt);
           if (await handleSpillBreaker(err)) continue;
           throw err;
         }
-        // A direct return needs no separate READY checkpoint or second frame read.
-        // Provider dispatch, retries, parity checks and the durable step receipt
-        // have already run. A crash here re-enters through that receipt.
-        const clears = outcome.returnClears;
-        if (clears && resultSlot && slotsBlob && slotsBlob.length <= 4096 && slotsBlob[3] === 0 &&
-            op.kind === "step" && fib.status === "READY" && !fib.wait_kind && !frame.$comp && !frame.$unwind &&
-            !callers(frame) && !wf.functions?.length && stepsInTurn < this.maxStepsPerTurn &&
-            !this.hasStepHooks() && !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
-            !this.#capabilityInterceptor && !this.#replayRecorder && !signal.aborted &&
-            this.clock.now() - genStartedAt <= this.maxExecutionDurationMs &&
-            Object.keys(frame.s).every(key => key === resultSlot || clears.includes(key))) {
-          const completed = this.#finishRoot(executionId, frame, this.#encFor(executionId, value, "workflow return"), EMPTY_SLOTS, info);
+        if (resultBlob) {
+          const completed = this.#finishRoot(executionId, frame, resultBlob, EMPTY_SLOTS, info, inline?.receipt);
           if (completed) return completed;
+          // Cancellation won the guarded update. The receipt already committed.
         }
-        const writeFrame = (blob: Uint8Array): void => {
-          // P0: delete root combinator child fibers atomically with committing the new $pc and frame slots so a
-          // spill failure or crash before this transaction never loses completed child sleep/waitEvent/retry state.
-          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root'`, [executionId]);
-          this.storage.run(
-            `UPDATE _premier_fibers SET pc = ?, loop_iter = ?, rng_seq = ?, res_slot = NULL, wait_kind = NULL, wait_label = NULL, pending_comp = CASE WHEN status = 'CANCELLING' THEN pending_comp ELSE ? END, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-            [frame.$pc, frame.$loop, frame.$rng, compEncoded, blob, executionId],
-          );
-        };
+        const writeFrame = (blob: Uint8Array) => this.#writeRootFrame(executionId, frame, compEncoded, blob);
         let spillAfter: Uint8Array | undefined;
         let spillStepVal: Uint8Array | undefined;
         if (eventSeq != null && this.#isCancelling(executionId)) continue;
         try {
-          this.storage.transactionSync(() => {
+          this.#commitCheckpoint(resultBlob ? undefined : inline?.receipt, () => {
             if (eventSeq != null) this.#consumeEvent(eventSeq);
             if (suspendResult.inTx) {
               try {
@@ -6230,6 +6272,7 @@ export class PremierCellRuntime {
     /** In a branch: collects the keys of the compensations it registered, for `#orderBranchCompensations`. */
     branchComps?: string[],
     charge?: unknown[],
+    batch = false,
   ): Promise<OpResult> {
     const kind = op.kind;
     const payload = op.payload as Record<string, unknown>;
@@ -7382,7 +7425,7 @@ export class PremierCellRuntime {
             return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `ctx.step("${label}") finished after its generation ended; nothing was recorded`) };
           }
           try {
-            storedRes = await this.#spill(executionId, encodedRes);
+            storedRes = batch ? encodedRes : await this.#spill(executionId, encodedRes);
           } catch (err) {
             // A deterministic budget rejection after the effect ran owes the same undo as an
             // unencodable result. Transient storage failures still use the normal turn retry.
@@ -7436,7 +7479,7 @@ export class PremierCellRuntime {
         return { parked: false, threw: true, error: thrown(recorded) };
       }
 
-      this.storage.transactionSync(() => {
+      const receipt = () => {
         if (!stepRowCreated) {
           this.storage.run(
             `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, result_cde, generation)
@@ -7456,7 +7499,12 @@ export class PremierCellRuntime {
           this.#registerCompensation(executionId, fiberId, stepKey, `compensate:${label}`, comp.handler, capturesBlob, storedRes!, false, activeGen);
         }
         if (fiberId !== "root") this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND fiber_id = ?`, [executionId, fiberId]);
-      });
+      };
+      if (batch && !comp && !this.hasStepHooks() && !this.#stepShadows.has(frame)) {
+        activeSecrets.clear();
+        return { parked: false, inlineStep: { receipt, encoded: encodedRes } };
+      }
+      this.storage.transactionSync(receipt);
       if (this.#replayRecorder || this.#capabilityInterceptor instanceof ReplayInterceptor) {
         const commitStepNum = Number(
           this.storage.get(`SELECT total_steps FROM _premier_executions WHERE execution_id = ?`, [executionId])?.total_steps ?? frame.$pc,

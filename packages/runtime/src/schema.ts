@@ -19,6 +19,9 @@ export interface DoStorageAdapter {
   readonly reportsChanges?: true;
   /** Alarm writes inside transactionSync commit and roll back with the SQL rows. */
   readonly transactionalAlarms?: true;
+  /** An inner transactionSync failure rolls back to a savepoint. Its caller
+   * can catch the error and commit the outer transaction independently. */
+  readonly nestedSavepoints?: true;
   /** False on managed hosts that prohibit changing SQLite foreign key enforcement. */
   readonly canToggleForeignKeys?: boolean;
   /** Compile parameterized SQL for a known continuation, if the connection caches statements.

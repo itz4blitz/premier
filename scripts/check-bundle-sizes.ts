@@ -42,7 +42,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/ai/agent", dir: "ai", entry: "src/agent.ts", platform: "browser", maxGzipBytes: 2_800, forbid: NO_EVAL },
   // 0.1.4 adds atomic terminal event delivery and the SQLite statement cache (~139.7 kB).
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 143_500, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 144_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 1_800, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
@@ -59,7 +59,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/security", dir: "runtime", entry: "src/security.ts", platform: "browser", maxGzipBytes: 14_000, forbid: NO_EVAL },
   { name: "@premierdev/runtime/metering", dir: "runtime", entry: "src/metering.ts", platform: "browser", maxGzipBytes: 10_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // Testing includes the runtime, SQLite adapter and fault-aware dispatch (~98.0 kB).
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 101_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 101_500, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "@premierdev/vite/app", dir: "vite", entry: "src/app.ts", platform: "node", maxGzipBytes: 8_000, forbid: NO_EVAL },
