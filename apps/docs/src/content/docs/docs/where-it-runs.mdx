@@ -73,7 +73,7 @@ The Node adapter uses SQLite write-ahead logging with full synchronization. Keep
 
 ## One worker across stores (preview)
 
-Use the same compiled workflow on a persistent server, in a regional function, or in a SQLite Durable Object. Choose a store at boot. The transition worker supports plain `ctx.step(label, callback)`, untimed `waitEvent`, fixed sleeps and returns. Keep workflows with compensation, cancellation, branches, nested durable functions, secrets, retry policies, upgrades or exception handlers on the full cell runtime. The two formats are separate. Never point an existing execution at a different driver.
+Use the same compiled workflow on a persistent server, in a regional function, or in a SQLite Durable Object. Choose a store at boot. The transition worker supports `ctx.step` with optional bounded retries, untimed `waitEvent`, fixed sleeps and returns. Keep workflows with compensation, cancellation, concurrent branches, nested durable functions, secrets, upgrades or exception handlers on the full cell runtime. The two formats are separate. Never point an existing execution at a different driver.
 
 ```ts
 import {
@@ -101,7 +101,36 @@ Create a run with `worker.start(id, Order.name, input)`. Read it with `worker.in
 
 The store persists deadlines with state. Run `await worker.poll(16)` regularly and after restart. Inspect each returned outcome for failures. A queue can also deliver an entry from `store.due(Date.now())` to `worker.alarm(entry)`. Keep polling to recover missed notifications. On a Durable Object schedule the earliest due time using its platform alarm and recheck after every mutation. The worker does not provision a scheduler or start a background timer.
 
-The default recovery deadline is 30 seconds. Set `recoveryMs` longer than the expected provider call, and use the step's `idempotencyKey` downstream. A process death or an expired deadline can cause another call with that same key. An ordinary callback rejection ends the execution as failed. A version and owner epoch fence state writes. Explicit takeover with `openTransitionExecution` fences the previous writer, so reserve it for hosts that own routing. Keep the original workflow build available through completion.
+All three stores create a run and persist its first checkpoint, deadline and optional provider intent in a single transaction. A version and owner epoch fence later state writes. Explicit takeover with `openTransitionExecution` fences the previous writer, so reserve it for hosts that own routing. Keep the original workflow build available through completion.
+
+### Retry a provider call
+
+By default, one rejected callback fails the workflow. For a provider that deduplicates calls by key, set a retry policy on the step.
+
+```ts
+const receipt = await ctx.step("reserve", {
+  run: s => reserveInventory(order, s.idempotencyKey),
+  retry: { maxAttempts: 3, backoffMs: 1_000 },
+});
+```
+
+Use a positive integer attempt limit and a nonnegative integer delay in milliseconds. A zero delay retries immediately. A positive delay stores a deadline and returns a running snapshot. The host must deliver the alarm or poll. The logical step count and provider key stay fixed. An invalid result or a mutation of captured workflow state fails the step without another call.
+
+The default recovery deadline is 30 seconds. Set `recoveryMs` longer than the expected provider call. A crash or an expired recovery deadline can cause another call with the same key. An interrupted attempt increments `s.attempt` on recovery without consuming a known failure from the retry budget. Provider calls can therefore exceed `maxAttempts` after a crash.
+
+### Drain overdue work
+
+Reuse one worker for repeated calls to `poll` where possible. The built-in stores support pagination past a full page of failed or immediately rearmed wakes. A stateless scheduler can instead save the continuation between invocations.
+
+```ts
+const { outcomes, next } = await worker.pollPage(16, savedContinuation);
+for (const { wake, outcome } of outcomes) {
+  if (outcome.status === "rejected") reportWakeFailure(wake, outcome.reason);
+}
+await saveContinuation(next);
+```
+
+Start with `undefined`. Save the entire `next` value for the same store and namespace, including the time cutoff. When `next` is absent, clear the saved value so the next sweep starts at the earliest deadline. A cursor tracks scan progress only. Failed deliveries remain armed, and an old token cannot consume a new deadline.
 
 ### Application endpoints
 

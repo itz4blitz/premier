@@ -8,13 +8,43 @@ export const data = (...bytes: number[]) => Uint8Array.of(...bytes);
 const rejected = (code: TransitionConflict["code"]) =>
   (error: unknown) => error instanceof TransitionConflict && error.code === code;
 
+async function atomicStart(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  assert.equal(db.supportsAtomicStart, true);
+  const id = "atomic-start";
+  const create = { create: true, id, epoch: 1, version: 0, state: data(1), alarmAtMs: 10, intent: "first" } as const;
+  await assert.rejects(db.commit({ ...create, version: 1 }), TypeError);
+  assert.equal(await db.read(id), undefined);
+  assert.equal(await db.step(id, "first"), undefined);
+
+  const started = await db.commit(create);
+  assert.deepEqual(started, { id, epoch: 1, version: 1, state: data(1), alarmAtMs: 10 });
+  const late = { ...create, state: data(2), alarmAtMs: 20, intent: "late" };
+  await assert.rejects(db.commit(late), rejected("stale"));
+  db = await reopen();
+  assert.deepEqual(await db.read(id), started);
+  assert.deepEqual(await db.due(20), [{ id, token: 1, atMs: 10 }]);
+  assert.deepEqual(await db.step(id, "first"), { key: "first", result: null });
+  assert.equal(await db.step(id, "late"), undefined);
+  await db.commit({ ...started, state: data(3), alarmAtMs: null, receipt: { key: "first", result: data(4) } });
+  assert.deepEqual(await db.due(20), []);
+  return db;
+}
+
 export async function conformance(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  if (db.supportsAtomicStart) db = await atomicStart(db, reopen);
   await compiled(db, reopen);
   db = await reopen();
   assert.equal(await db.read("job"), undefined);
   const [first, concurrent] = await Promise.all([db.initialize("job"), db.initialize("job")]);
   assert.deepEqual(first, concurrent);
   assert.deepEqual(first, { id: "job", version: 0, epoch: 1, alarmAtMs: null, state: null });
+  // A reserved v0 has matching counters, but is already owned by another starter.
+  if (db.supportsAtomicStart) {
+    await assert.rejects(db.commit({ ...first, create: true, state: data(1), alarmAtMs: 10, intent: "late" }), rejected("stale"));
+  }
+  assert.deepEqual(await db.read("job"), first);
+  assert.equal(await db.step("job", "late"), undefined);
+  assert.deepEqual(await db.due(10), []);
   const admission = {
     ...first, state: data(0, 255, 99), alarmAtMs: 100, eventId: "it's ready", eventPayload: data(0, 4), intent: "charge",
   };

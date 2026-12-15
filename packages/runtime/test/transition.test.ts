@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { openNodeSqliteStorage } from "../src/node-sqlite.ts";
-import { createPostgresTransitionStore, createSqliteTransitionStore, type TransitionSqlClient } from "../src/transition.ts";
+import { createPostgresTransitionStore, createSqliteTransitionStore, type TransitionSqlClient, type TransitionStore } from "../src/transition.ts";
 import { conformance, data } from "./transition-conformance.ts";
 
 function file(t: TestContext) {
@@ -31,6 +31,61 @@ function file(t: TestContext) {
 test("SQLite compact transition conformance through file reopen", async t => {
   const f = file(t);
   await conformance(f.db, f.reopen);
+});
+
+async function alarmPages(db: TransitionStore, remove: (id: string) => Promise<void>) {
+  assert.ok(db.duePage);
+  for (const [id, atMs] of [["c", 10], ["a", 10], ["b:🍐", 10], ["d", 12], ["future", 13]] as const) {
+    await db.commit({ ...await db.initialize(id), state: data(1), alarmAtMs: atMs });
+  }
+  const before = await db.due(12);
+  const first = await db.duePage(12, 2);
+  assert.deepEqual(first.alarms, before.slice(0, 2));
+  assert.ok(first.cursor);
+  await remove(first.alarms[1].id);
+  const second = await db.duePage(12, 2, first.cursor);
+  assert.deepEqual(second.alarms, before.slice(2));
+  assert.ok(second.cursor);
+  assert.deepEqual(await db.duePage(12, 2, second.cursor), { alarms: [] });
+  assert.deepEqual(await db.duePage(13, 2, second.cursor), { alarms: [{ id: "future", atMs: 13, token: 1 }] });
+  assert.deepEqual(await db.due(12, 1), before.slice(0, 1));
+  const encoded = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  for (const cursor of ["", "!", first.cursor + "=", encoded({}), encoded([-1, "a"]), encoded([10, ""])]) {
+    await assert.rejects(db.duePage(12, 2, cursor), /Invalid alarm cursor/);
+  }
+  await assert.rejects(db.duePage(12, 1025, first.cursor), RangeError);
+}
+
+test("SQLite alarm pages resume across equal deadlines and a deleted cursor row", async t => {
+  const { db, storage } = file(t);
+  await alarmPages(db, async id => { storage.run("DELETE FROM _premier_transition_state WHERE id=?", [id]); });
+  const plan = storage.all(`EXPLAIN QUERY PLAN SELECT id,due,version FROM _premier_transition_state
+    WHERE due<=? AND (due,id)>(?,?) ORDER BY due,id LIMIT ?`, [12, 10, "b", 2]);
+  assert.ok(plan.some(row => String(row.detail).includes("_premier_transition_due")));
+  assert.ok(!plan.some(row => String(row.detail).includes("TEMP B-TREE")));
+});
+
+test("SQLite commits the last two safe versions through the RETURNING fallback", async t => {
+  const { db, storage, reopen } = file(t);
+  Object.defineProperty(storage, "reportsChanges", { value: undefined });
+  const id = "last";
+  const start = await db.initialize(id);
+  const version = Number.MAX_SAFE_INTEGER - 2;
+  storage.run("UPDATE _premier_transition_state SET version=? WHERE id=?", [version, id]);
+  const admission = { ...start, version, state: data(1), eventId: "e", eventPayload: data(2),
+    intent: "k", alarmAtMs: 10 };
+  const pending = await db.commit(admission);
+  assert.equal(pending.version, version + 1);
+  await assert.rejects(db.commit(admission), { code: "stale" });
+  await assert.rejects(db.commit({ ...admission, version: pending.version }), { code: "duplicate-event" });
+  const end = await db.commit({ ...pending, state: data(3), alarmAtMs: null,
+    alarmToken: pending.version, receipt: { key: "k", result: data(4) } });
+  assert.equal(end.version, Number.MAX_SAFE_INTEGER);
+  await assert.rejects(db.commit({ ...end, state: data(5) }), RangeError);
+  const cold = await reopen();
+  assert.deepEqual(await cold.read(id), end);
+  assert.deepEqual(await cold.event(id, "e"), data(2));
+  assert.deepEqual(await cold.step(id, "k"), { key: "k", result: data(4) });
 });
 
 test("SQLite keeps alarm and ordinary version guards distinct on a reused connection", async t => {
@@ -112,6 +167,12 @@ function pgFixture(t: TestContext, container: string): TransitionSqlClient {
 }
 
 const container = process.env.PREMIER_TEST_POSTGRES_CONTAINER;
+if (container) test("PostgreSQL alarm pages resume across equal deadlines and a deleted cursor row", async t => {
+  const client = pgFixture(t, container);
+  await alarmPages(await createPostgresTransitionStore(client), async id => {
+    await client.query("DELETE FROM _premier_transition_state WHERE id=$1", [id]);
+  });
+});
 if (container) test("PostgreSQL compact transition conformance across independent connections", async t => {
   const client = pgFixture(t, container);
   const open = () => createPostgresTransitionStore(client);

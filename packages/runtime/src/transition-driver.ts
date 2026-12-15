@@ -6,6 +6,7 @@ import { types } from "node:util";
 import { encode, decode } from "@premierdev/cde";
 import { DurableOp, type DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
+import { key as checkId } from "./transition-validation.ts";
 import type { CompiledFrame, CompiledWorkflow } from "./index.ts";
 import { TransitionConflict, type TransitionAlarm, type TransitionCommit, type TransitionState, type TransitionStore } from "./transition.ts";
 export * from "./transition.ts";
@@ -23,6 +24,8 @@ interface Head {
   event?: string;
   key?: string;
   attempt?: number;
+  /** Known failures consume the retry budget. An ambiguous crash only advances attempt. */
+  failures?: number;
   result?: unknown;
   failure?: string;
 }
@@ -50,25 +53,48 @@ const pack = (value: unknown) => encode(value, "STORAGE_LOCAL", { isProxy: types
 const unpack = (value: Uint8Array) => decode(value, "STORAGE_LOCAL");
 const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 type Provider = (ctx: DurableStepContext) => unknown;
-type Dispatch = { kind: "step"; run: Provider; frame: CompiledFrame; before: Uint8Array; directReturn: boolean }
+type Retry = { maxAttempts: number; backoffMs: number };
+type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFrame; before: Uint8Array; directReturn: boolean }
   | { kind: "wait"; event: string } | { kind: "sleep"; ms: number } | { kind: "return"; result: unknown };
 
 function unsupported(): never {
-  throw new TypeError("Compact execution supports plain steps, untimed event waits, sleeps and returns only");
+  throw new TypeError("Compact execution supports steps with optional retries, untimed event waits, sleeps and returns only");
+}
+
+function plain(value: unknown) {
+  if (!value || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function stepOptions(opts: { run: Provider; retry?: Partial<Retry> }) {
+  if (!plain(opts) || typeof opts.run !== "function" ||
+      Reflect.ownKeys(opts).some(k => k !== "run" && k !== "retry")) unsupported();
+  const p = opts.retry;
+  if (p === undefined) return;
+  if (!plain(p) ||
+      Reflect.ownKeys(p).some(k => k !== "maxAttempts" && k !== "backoffMs")) unsupported();
+  const { maxAttempts = 1, backoffMs = 0 } = p;
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 ||
+      !Number.isSafeInteger(backoffMs) || backoffMs < 0) throw new RangeError("Invalid step retry policy");
+  return { maxAttempts, backoffMs };
 }
 
 // Constructing the operation must never start a provider. Reject dropped
 // operations and options instead of silently changing the requested contract.
 function advance(wf: CompiledWorkflow, frame: CompiledFrame): Dispatch {
   let op: DurableOp | undefined;
+  let retry: Retry | undefined;
   const create = (kind: string, value: unknown) => {
     if (op) unsupported();
     return op = new DurableOp(kind, value);
   };
   const result = wf.step(frame, {
-    step(label: string, run: Provider, ...extra: unknown[]) {
-      if (!label || typeof run !== "function" || extra.length) unsupported();
-      return create("step", run);
+    step(label: string, run: Provider | { run: Provider; retry?: Partial<Retry> }, ...extra: unknown[]) {
+      if (!label || extra.length) unsupported();
+      if (typeof run === "function") return create("step", run);
+      retry = stepOptions(run);
+      return create("step", run.run);
     },
     waitEvent(label: string, event: string = label, ...extra: unknown[]) {
       if (typeof event !== "string" || !event || extra.length) unsupported();
@@ -83,7 +109,7 @@ function advance(wf: CompiledWorkflow, frame: CompiledFrame): Dispatch {
   if (result.kind !== "SUSPEND" || !op || op !== result.op) unsupported();
   if (op.kind === "wait") return { kind: "wait", event: op.payload as string };
   if (op.kind === "sleep") return { kind: "sleep", ms: op.payload as number };
-  return { kind: "step", run: op.payload as Provider, frame, before: pack(frame.s),
+  return { kind: "step", run: op.payload as Provider, retry, frame, before: pack(frame.s),
     directReturn: result.returnClears !== undefined && !!frame.$resSlot };
 }
 
@@ -104,7 +130,7 @@ export async function openTransitionExecution(options: TransitionExecutionOption
   return bindExecution(options, undefined);
 }
 
-async function bindExecution(options: TransitionExecutionOptions, current: TransitionState | undefined, decoded?: Head) {
+async function bindExecution(options: TransitionExecutionOptions, current: TransitionState | undefined, decoded?: Head, create = false) {
   const { workflow: wf, store, id, now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
   const meta = wf.meta as { checkpoints?: Array<{ kind: string }> };
   if (wf.$kind !== "premier.compiled" || wf.exTable.length || wf.functions?.length ||
@@ -157,7 +183,21 @@ async function bindExecution(options: TransitionExecutionOptions, current: Trans
         state: pack(failed), receipt: writes.receipt, alarmToken: writes.alarmToken });
       return false;
     }
-    row = await store.commit({ id, version: row.version, epoch: row.epoch, alarmAtMs, state, ...writes });
+    const change: TransitionCommit = { id, version: row.version, epoch: row.epoch, alarmAtMs, state, ...writes };
+    if (create && !row.version) {
+      try {
+        row = await store.commit({ ...change, create: true });
+        return true;
+      } catch (error) {
+        if (!(error instanceof TransitionConflict) || error.code !== "stale") throw error;
+        // A prior two-phase start may have stopped after allocating v0.
+        // Only that empty row can be completed with a fresh fenced commit.
+        const existing = await store.read(id);
+        if (!existing || existing.version || existing.state !== null) throw new Error("Execution already exists");
+        change.epoch = existing.epoch;
+      }
+    }
+    row = await store.commit(change);
     return true;
   }
   // A direct return has already round-tripped through the receipt codec.
@@ -213,14 +253,40 @@ async function bindExecution(options: TransitionExecutionOptions, current: Trans
       // First commit includes the event. Each following commit pairs the
       // preceding receipt with the next intent. No provider runs under a lock.
       const parked = saved instanceof Uint8Array ? unpack(saved) as CompiledFrame : saved;
-      if (!await save({ ...base, count, phase: "running", frame: parked, key, attempt },
-        now() + recoveryMs, writes)) return snapshot()!;
+      const running: Head = { ...base, count, phase: "running", frame: parked, key, attempt };
+      if (retry && h.failures) running.failures = h.failures;
+      if (!await save(running, now() + recoveryMs, writes)) return snapshot()!;
       let result: Uint8Array;
+      let rejected = true;
       try {
         const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
+        rejected = false;
         if (!equal(op.before, pack(op.frame.s))) throw new Error("Step mutated its captures");
         result = pack(value);
       } catch {
+        // A backoff keeps the original intent and pre-provider frame. Never
+        // retry a mutated capture or an unencodable successful result.
+        const failures = (running.failures ?? 0) + 1;
+        if (rejected && op.retry && failures < op.retry.maxAttempts) {
+          const deadline = now() + op.retry.backoffMs;
+          let unchanged = false;
+          try { unchanged = equal(op.before, pack(op.frame.s)); } catch { /* invalid captures */ }
+          if (unchanged && Number.isSafeInteger(deadline) && deadline >= 0) {
+            const pending = head()!;
+            pending.failures = failures;
+            if (!op.retry.backoffMs) {
+              // Record rejection and rearm recovery in the next attempt's
+              // fenced write, without polling or spending another step.
+              h = pending;
+              frame = pending.frame!;
+              writes = {};
+              retry = true;
+              continue;
+            }
+            await save(pending, deadline, {});
+            return view(pending)!;
+          }
+        }
         await save({ ...base, count, phase: "failed", failure: "step" }, null,
           { receipt: { key, result: pack(new Error("Step failed")) } });
         return snapshot()!;
@@ -301,24 +367,48 @@ export function createTransitionWorker(options: Omit<TransitionExecutionOptions,
   async function alarm({ id, token }: TransitionAlarm) {
     return (await load(id)).alarm(token);
   }
+  // Keep one cutoff per sweep. Newly scheduled work must not keep extending
+  // the tail of a sweep while a formerly incompatible execution waits at its head.
+  type Sweep = { throughMs: number; cursor: string };
+  let pending: Sweep | undefined;
+  async function pollPage(limit = 16, after?: Sweep) {
+    const throughMs = after?.throughMs ?? now();
+    if (after && !store.duePage) throw new TypeError("Store does not support paged alarms");
+    const page = store.duePage ? await store.duePage(throughMs, limit, after?.cursor)
+      : { alarms: await store.due(throughMs, limit) };
+    const settled = await Promise.allSettled(page.alarms.map(alarm));
+    return {
+      outcomes: page.alarms.map((wake, i) => ({ wake, outcome: settled[i] })),
+      next: page.cursor ? { throughMs, cursor: page.cursor } : undefined,
+    };
+  }
   return {
     async start(id: string, name: string, input: unknown) {
       const workflow = resolve(name);
-      const existing = await store.initialize(id);
-      if (existing?.state) throw new Error("Execution already exists");
-      return (await bindExecution({ ...options, id, workflow }, existing)).start(input);
+      const create = store.supportsAtomicStart;
+      const row = create ? { id: checkId(id), version: 0, epoch: 1, state: null, alarmAtMs: null } : await store.initialize(id);
+      if (row.state !== null) throw new Error("Execution already exists");
+      return (await bindExecution({ ...options, id, workflow }, row, undefined, create)).start(input);
     },
     async deliverEvent(id: string, eventId: string, name: string, payload: unknown) {
       return (await load(id)).deliverEvent(eventId, name, payload);
     },
     async inspect(id: string) { return (await load(id)).snapshot()!; },
     alarm,
+    pollPage,
     // The durable index is authoritative. A notification can be delivered
     // early, more than once or never. Poll after a restart to repair misses.
     async poll(limit = 16) {
-      const due = await store.due(now(), limit);
-      const outcomes = await Promise.allSettled(due.map(alarm));
-      return due.map((wake, i) => ({ wake, outcome: outcomes[i] }));
+      const after = pending;
+      const page = await pollPage(limit, after);
+      if (after === pending) {
+        // A successful sleep(0) can rearm the very first row at the same
+        // timestamp. Continue past it just as we would past a failed wake.
+        const next = page.next;
+        pending = next && (after || page.outcomes.some(({ outcome: o }) => o.status === "rejected" ||
+          (o.value.alarmAtMs !== null && o.value.alarmAtMs <= next.throughMs))) ? next : undefined;
+      }
+      return page.outcomes;
     },
   };
 }

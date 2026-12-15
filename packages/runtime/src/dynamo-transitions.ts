@@ -16,6 +16,7 @@ import type {
   TransitionStep,
   TransitionStore,
 } from "./transition.ts";
+import { fromBase64Url, toBase64Url } from "./base64url.ts";
 import { TransitionConflict, bounds, integer, key, next, remoteCommit } from "./transition-validation.ts";
 
 type Item = Record<string, unknown>;
@@ -58,6 +59,7 @@ async function child(prefix: string, k: string): Promise<string> {
 }
 
 export class DynamoTransitionStore implements TransitionStore {
+  readonly supportsAtomicStart = true as const;
   readonly #c: DynamoDocumentClient;
   readonly #table: string;
   readonly #index: string;
@@ -108,17 +110,23 @@ export class DynamoTransitionStore implements TransitionStore {
   async commit(change: TransitionCommit): Promise<TransitionState> {
     const c = remoteCommit(change);
     const pk = cellPk(c.id);
-    const names: Record<string, string> = { "#e": "epoch", "#v": "version", "#s": "state", "#a": "alarmAtMs", "#d": "dueShard" };
-    const values: Item = { ":e": c.epoch, ":v": c.version, ":nv": c.version + 1, ":s": c.state };
-    let cond = "#e = :e AND #v = :v";
-    if (c.alarmToken !== undefined) cond += " AND attribute_exists(#a)";
-    let update = "SET #v = :nv, #s = :s";
-    if (c.alarmAtMs === null) update += " REMOVE #a, #d";
-    else { update += ", #a = :at, #d = :due"; values[":at"] = c.alarmAtMs; values[":due"] = this.#shard; }
-
-    const items: Item[] = [{ Update: { TableName: this.#table, Key: { pk, sk: CELL }, UpdateExpression: update, ConditionExpression: cond, ExpressionAttributeNames: names, ExpressionAttributeValues: values } }];
+    const items: Item[] = [];
     const kinds: ("cell" | "event" | "step")[] = ["cell"];
     const fresh = { ConditionExpression: "attribute_not_exists(#pk)", ExpressionAttributeNames: { "#pk": "pk" } };
+    if (c.create) {
+      const Item: Item = { pk, sk: CELL, epoch: 1, version: 1, state: c.state };
+      if (c.alarmAtMs !== null) { Item.alarmAtMs = c.alarmAtMs; Item.dueShard = this.#shard; }
+      items.push({ Put: { TableName: this.#table, Item, ...fresh } });
+    } else {
+      const names: Record<string, string> = { "#e": "epoch", "#v": "version", "#s": "state", "#a": "alarmAtMs", "#d": "dueShard" };
+      const values: Item = { ":e": c.epoch, ":v": c.version, ":nv": c.version + 1, ":s": c.state };
+      let cond = "#e = :e AND #v = :v";
+      if (c.alarmToken !== undefined) cond += " AND attribute_exists(#a)";
+      let update = "SET #v = :nv, #s = :s";
+      if (c.alarmAtMs === null) update += " REMOVE #a, #d";
+      else { update += ", #a = :at, #d = :due"; values[":at"] = c.alarmAtMs; values[":due"] = this.#shard; }
+      items.push({ Update: { TableName: this.#table, Key: { pk, sk: CELL }, UpdateExpression: update, ConditionExpression: cond, ExpressionAttributeNames: names, ExpressionAttributeValues: values } });
+    }
     if (c.eventId !== undefined) {
       const Item: Item = { pk, sk: await child("e#", c.eventId) };
       if (c.eventPayload !== undefined) Item.payload = c.eventPayload;
@@ -148,7 +156,7 @@ export class DynamoTransitionStore implements TransitionStore {
       const { name, CancellationReasons: reasons } = err as { name?: string; CancellationReasons?: { Code?: string }[] };
       if (name !== "TransactionCanceledException" || !reasons) throw err;
       const failed = reasons.map((r, i) => r?.Code === "ConditionalCheckFailed" ? kinds[i] : undefined);
-      if (failed[0] === "cell") throw new TransitionConflict(await this.#classify(c));
+      if (failed[0] === "cell") throw new TransitionConflict(c.create ? "stale" : await this.#classify(c));
       if (failed.includes("event")) throw new TransitionConflict("duplicate-event");
       if (failed.includes("step")) throw new TransitionConflict("duplicate-step");
       throw err; // e.g. TransactionConflict with a concurrent writer: retryable, not a domain conflict
@@ -166,9 +174,35 @@ export class DynamoTransitionStore implements TransitionStore {
 
   // GSI reads are eventually consistent: a listed alarm may already be gone, so deliveries carry the token.
   async due(nowMs: number, limit = 64): Promise<TransitionAlarm[]> {
-    bounds(nowMs, limit);
+    return (await this.duePage(nowMs, limit)).alarms;
+  }
+
+  // Preserve both the base-table and index keys. A deadline alone skips alarms
+  // when several executions share the same millisecond.
+  #cursor(id: string, at: number): string {
+    return toBase64Url(utf8.encode(JSON.stringify([this.#table, this.#index, this.#shard, id, at])));
+  }
+
+  #startKey(cursor: string): Item {
+    try {
+      // Enough for both names, the 2048-byte shard and a 512-character id,
+      // even with six-byte JSON escapes followed by base64.
+      if (typeof cursor !== "string" || cursor.length > 25_000) throw new TypeError();
+      const fields = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(cursor)));
+      if (!Array.isArray(fields) || fields.length !== 5) throw new TypeError();
+      const id = key(fields[3]), at = integer(fields[4]);
+      // Canonical re-encoding also binds the cursor to this table, index and shard.
+      if (this.#cursor(id, at) !== cursor) throw new TypeError();
+      return { pk: cellPk(id), sk: CELL, dueShard: this.#shard, alarmAtMs: at };
+    } catch {
+      throw new TypeError("Invalid alarm cursor");
+    }
+  }
+
+  async duePage(nowMs: number, limit: number, cursor?: string): Promise<{ alarms: TransitionAlarm[]; cursor?: string }> {
+    bounds(nowMs, limit ?? NaN);
     const out: TransitionAlarm[] = [];
-    let start: Item | undefined;
+    let start = cursor === undefined ? undefined : this.#startKey(cursor);
     do {
       const page = await this.#c.query({
         TableName: this.#table, IndexName: this.#index,
@@ -180,9 +214,11 @@ export class DynamoTransitionStore implements TransitionStore {
       for (const it of page.Items ?? []) {
         out.push({ id: String(it.pk).slice(2), atMs: Number(it.alarmAtMs), token: Number(it.version) });
       }
-      start = page.LastEvaluatedKey;
+      const last = page.LastEvaluatedKey;
+      start = last && Object.keys(last).length ? last : undefined;
     } while (start && out.length < limit);
-    return out;
+    if (!start) return { alarms: out };
+    return { alarms: out, cursor: this.#cursor(String(start.pk).slice(2), Number(start.alarmAtMs)) };
   }
 }
 

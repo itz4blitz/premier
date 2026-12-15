@@ -258,3 +258,86 @@ test("failed providers stop the chain and discard their error details", async t 
   assert.equal(JSON.stringify(end).includes("private"), false);
   assert.equal(rt.storage.get("SELECT COUNT(*) n FROM _premier_transition_steps WHERE result IS NULL")?.n, 0);
 });
+
+test("an unavailable workflow cannot starve another deadline, even after a poller restart", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const store = createSqliteTransitionStore(rt.storage);
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "job" }, async ctx => {
+      await ctx.sleep("pause", 1);
+      return 42;
+    });
+  `);
+  let now = 0;
+  const boot = () => createTransitionWorker({ store, workflows: [Job], now: () => now });
+  const old = createTransitionWorker({ store, workflows: [{ ...Job, bundleHash: "older" }], now: () => now });
+  await old.start("a", "job", {});
+  await old.start("b", "job", {});
+  await boot().start("c", "job", {});
+  now = 1;
+  const first = await boot().pollPage(2);
+  assert.deepEqual(first.outcomes.map(o => o.outcome.status), ["rejected", "rejected"]);
+  assert.ok(first.next);
+  const next = await boot().pollPage(2, JSON.parse(JSON.stringify(first.next)));
+  assert.equal(next.outcomes[0].outcome.status, "fulfilled");
+  assert.equal((await boot().inspect("c")).result, 42);
+  await boot().start("d", "job", {});
+  now = 2;
+  const live = boot();
+  assert.equal((await live.poll(2))[0].outcome.status, "rejected");
+  assert.equal((await live.poll(2))[0].outcome.status, "fulfilled");
+  assert.equal((await live.inspect("d")).result, 42);
+  assert.equal((await live.poll(2))[0].wake.id, "a");
+  assert.equal((await old.poll(2)).filter(o => o.outcome.status === "fulfilled").length, 2);
+});
+
+test("a zero-delay sleep cannot keep winning the same deadline", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const store = createSqliteTransitionStore(rt.storage);
+  const { Two } = await load(`
+    export const Two = premier.durable({ name: "two" }, async ctx => {
+      await ctx.sleep("first", 0);
+      await ctx.sleep("second", 0);
+      return 42;
+    });
+  `);
+  const worker = createTransitionWorker({ store, workflows: [Two], now: () => 10 });
+  await worker.start("a", "two", {});
+  await worker.start("b", "two", {});
+  assert.equal((await worker.poll(1))[0].wake.id, "a");
+  assert.equal((await worker.poll(1))[0].wake.id, "b");
+});
+
+test("concurrent atomic starts dispatch one provider and preserve two-phase reservations", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const store = createSqliteTransitionStore(rt.storage);
+  const keys: string[] = [];
+  const { Charge } = await load(`
+    export const Charge = premier.durable({ name: "charge" }, async ctx => {
+      return await ctx.step("pay", s => pay(s.idempotencyKey));
+    });
+  `, { pay(key: string) {
+    const intent = rt.storage.get("SELECT result FROM _premier_transition_steps WHERE step_key=?", [key]);
+    assert.equal(intent?.result, null);
+    assert.equal(rt.storage.txDepth, 0);
+    keys.push(key);
+    return 42;
+  } });
+  const boot = () => createTransitionWorker({ store, workflows: [Charge] });
+  const race = await Promise.allSettled([boot().start("x", "charge", {}), boot().start("x", "charge", {})]);
+  assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal((await boot().inspect("x")).result, 42);
+  assert.equal(keys.length, 1);
+  await store.initialize("reserved");
+  await store.claim("reserved");
+  assert.equal((await boot().start("reserved", "charge", {})).result, 42);
+  assert.equal((await store.read("reserved"))?.epoch, 2);
+  const compat = createTransitionWorker({ store: { ...store, supportsAtomicStart: undefined },
+    workflows: [{ ...Charge, bundleHash: "other-build" }] });
+  await assert.rejects(compat.start("x", "charge", {}), /already exists/);
+  assert.equal((await compat.start("classic", "charge", {})).result, 42);
+  assert.equal(keys.length, 3);
+});

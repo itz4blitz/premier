@@ -78,7 +78,17 @@ class FakeDocumentClient implements DynamoDocumentClient {
     const index = [...this.rows.values()]
       .filter((r) => r.dueShard === i.ExpressionAttributeValues[":d"] && (r.alarmAtMs as number) <= (i.ExpressionAttributeValues[":now"] as number))
       .sort((a, b) => (a.alarmAtMs as number) - (b.alarmAtMs as number) || String(a.pk).localeCompare(String(b.pk)));
-    const from = i.ExclusiveStartKey ? index.findIndex((r) => r.pk === i.ExclusiveStartKey!.pk) + 1 : 0;
+    const start = i.ExclusiveStartKey;
+    if (start) {
+      assert.deepEqual(start, { pk: start.pk, sk: "cell", dueShard: i.ExpressionAttributeValues[":d"], alarmAtMs: start.alarmAtMs });
+      assert.equal(typeof start.alarmAtMs, "number");
+    }
+    // An alarm can have been consumed between pages. Continue from the key
+    // even when the row is gone. This fixture breaks deadline ties by pk.
+    const after = start ? index.findIndex(r =>
+      (r.alarmAtMs as number) > (start.alarmAtMs as number) ||
+      (r.alarmAtMs === start.alarmAtMs && String(r.pk).localeCompare(String(start.pk)) > 0)) : 0;
+    const from = after < 0 ? index.length : after;
     const page = index.slice(from, from + Math.min(i.Limit, this.pageCap));
     const last = page.at(-1);
     const more = from + page.length < index.length;
@@ -92,6 +102,41 @@ class FakeDocumentClient implements DynamoDocumentClient {
 const b = (...n: number[]) => new Uint8Array(n);
 const setup = () => { const client = new FakeDocumentClient(); return { client, store: new DynamoTransitionStore({ client, tableName: "t" }) }; };
 const conflict = (code: string) => (e: unknown) => e instanceof TransitionConflict && (e as { code: string }).code === code;
+
+test("atomic start writes the first state, deadline and intent in a single request", async t => {
+  const { client, store } = setup();
+  assert.equal(store.supportsAtomicStart, true);
+  const tx = t.mock.method(client, "transactWrite");
+  const update = t.mock.method(client, "update");
+  const get = t.mock.method(client, "get");
+  const start = { create: true as const, id: "job", epoch: 1, version: 0, state: b(1), alarmAtMs: 50 };
+  const first = await store.commit({ ...start, intent: "charge" });
+  assert.equal(tx.mock.callCount(), 1);
+  assert.equal(update.mock.callCount() + get.mock.callCount(), 0);
+  assert.deepEqual(first, { id: "job", epoch: 1, version: 1, state: b(1), alarmAtMs: 50 });
+  assert.deepEqual(await store.read("job"), first);
+  assert.deepEqual(await store.step("job", "charge"), { key: "charge", result: null });
+  await store.commit({ ...start, id: "waiting", alarmAtMs: null });
+  assert.deepEqual(await store.due(50), [{ id: "job", token: 1, atMs: 50 }]);
+  assert.equal(client.rows.get("c#waiting\u0000cell")!.dueShard, undefined);
+  await assert.rejects(store.commit({ ...start, intent: "charge" }), conflict("stale"));
+  await store.commit({ ...first, state: b(2), receipt: { key: "charge", result: b(9) }, alarmAtMs: null });
+  assert.deepEqual(await store.due(50), []);
+});
+
+test("atomic start rolls back on an existing v0 cell or a conflicting intent", async () => {
+  const { client, store } = setup();
+  const existing = await store.initialize("job");
+  const start = { ...existing, create: true as const, intent: "charge", state: b(1), alarmAtMs: 50 };
+  await assert.rejects(store.commit(start), conflict("stale"));
+  assert.deepEqual(await store.read("job"), existing);
+  assert.equal(await store.step("job", "charge"), undefined);
+  client.rows.set("c#orphan\u0000s#charge", { pk: "c#orphan", sk: "s#charge", result: b(3) });
+  await assert.rejects(store.commit({ ...start, id: "orphan" }), conflict("duplicate-step"));
+  assert.equal(await store.read("orphan"), undefined);
+  assert.deepEqual(await store.step("orphan", "charge"), { key: "charge", result: b(3) });
+  assert.deepEqual(await store.due(50), []);
+});
 
 test("initialization preserves the owner when a concurrent start already committed", async () => {
   const { store } = setup();
@@ -196,6 +241,45 @@ test("due pages the sparse index and alarm tokens fence fired alarms", async () 
   await store.claim("b");
   await assert.rejects(store.commit({ id: "b", epoch: 1, version: 1, state: b(), alarmAtMs: null, alarmToken: 1 }), conflict("stale"));
   assert.deepEqual((await store.due(1000)).map((a) => a.id), ["b", "c", "d", "e"]);
+});
+
+test("duePage resumes tied GSI deadlines after a consumed alarm and across SDK pages", async () => {
+  const client = new FakeDocumentClient();
+  const opts = { client, tableName: "jobs", dueIndexName: "alarms", dueShard: "west" };
+  const store = new DynamoTransitionStore(opts);
+  for (const id of ["a", "b", "c", "d", "future"]) {
+    const initial = await store.claim(id);
+    await store.commit({ ...initial, state: b(), alarmAtMs: id === "future" ? 51 : 50 });
+  }
+  client.pageCap = 1;
+  const first = await store.duePage(50, 2);
+  assert.deepEqual(first.alarms.map(a => a.id), ["a", "b"]);
+  assert.ok(first.cursor);
+  assert.equal(client.queries, 2);
+  await store.commit({ id: "b", version: 1, epoch: 1, state: b(), alarmAtMs: null, alarmToken: 1 });
+  const resumed = await new DynamoTransitionStore(opts).duePage(50, 2, first.cursor);
+  assert.deepEqual(resumed, { alarms: [
+    { id: "c", token: 1, atMs: 50 },
+    { id: "d", token: 1, atMs: 50 },
+  ] });
+  assert.equal(client.queries, 4);
+  assert.deepEqual((await store.due(50, 2)).map(a => a.id), ["a", "c"]);
+});
+
+test("duePage rejects malformed and out-of-scope cursors before calling DynamoDB", async () => {
+  const { client, store } = setup();
+  for (const bad of [
+    "", "{", "null", "{}", "[]", "x".repeat(25_001),
+    ...[
+      ["other", "due", "due", "a", 1], ["t", "other", "due", "a", 1], ["t", "due", "other", "a", 1],
+      ["t", "due", "due", "", 1], ["t", "due", "due", "a", -1], ["t", "due", "due", "a", 1.5],
+      ["t", "due", "due", "a", "1"], ["t", "due", "due", "a", 1, "extra"],
+    ].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")),
+  ]) {
+    await assert.rejects(store.duePage(10, 2, bad), /Invalid alarm cursor/);
+  }
+  await assert.rejects(store.duePage(10, 0), RangeError);
+  assert.equal(client.queries, 0);
 });
 
 test("non-condition transaction failures pass through", async () => {

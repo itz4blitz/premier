@@ -115,7 +115,7 @@ The assertion checks that the timestamp still belongs to the original request, t
 
 ## Connect your app
 
-**Portable worker preview in this checkout.** Run the same compiled workflow against SQLite, PostgreSQL or DynamoDB using [one asynchronous store interface](apps/docs/src/content/docs/docs/where-it-runs.mdx#one-worker-across-stores-preview). Choose the store at startup and poll its durable deadlines. The worker supports plain steps, untimed event waits, sleeps and returns. Keep existing executions and workflows that need cancellation, compensation, upgrades or secret resolution on the full cell runtime. The preview uses a separate state format and is absent from npm 0.1.8.
+**Portable worker preview in this checkout.** Run the same compiled workflow against SQLite, PostgreSQL or DynamoDB using [one asynchronous store interface](apps/docs/src/content/docs/docs/where-it-runs.mdx#one-worker-across-stores-preview). Choose the store at startup and poll its durable deadlines. The worker supports steps with optional bounded retries, untimed event waits, sleeps and returns. Keep existing executions and workflows that need cancellation, compensation, upgrades or secret resolution on the full cell runtime. The preview uses a separate state format and is absent from npm 0.1.8.
 
 Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
 

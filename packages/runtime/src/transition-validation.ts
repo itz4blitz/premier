@@ -39,6 +39,10 @@ export function validate(c: TransitionCommit): void {
   integer(c.version);
   integer(c.version + 1);
   bytes(c.state);
+  if (c.create !== undefined && (c.create !== true || c.epoch !== 1 || c.version !== 0 ||
+      c.alarmToken !== undefined || c.eventId !== undefined || c.receipt !== undefined)) {
+    throw new TypeError("Invalid initial transition");
+  }
   if (c.alarmAtMs !== null) integer(c.alarmAtMs);
   if (c.eventId !== undefined) key(c.eventId);
   if (c.eventPayload !== undefined) {

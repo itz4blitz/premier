@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import type { DoStorageAdapter } from "./schema.ts";
+import { fromBase64Url, toBase64Url } from "./base64url.ts";
 import { changed } from "./sql-changes.ts";
 import { TransitionConflict, bounds, bytes, integer, key, next, remoteCommit, validate } from "./transition-validation.ts";
 export { TransitionConflict } from "./transition-validation.ts";
@@ -19,6 +20,8 @@ export interface TransitionCommit {
   epoch: number;
   /** Expected version, before this commit. */
   version: number;
+  /** Insert at epoch 1, version 1. Even an existing v0 row rejects the insert. */
+  create?: true;
   state: Uint8Array;
   /** Persisted in the same transaction. Null disarms the wake. */
   alarmAtMs: number | null;
@@ -47,6 +50,8 @@ export interface TransitionAlarm {
 }
 
 export interface TransitionStore {
+  /** commit({ create: true, ... }) can persist the first state and intent together. */
+  readonly supportsAtomicStart?: true;
   /** Create v0 if absent. Concurrent starters see the same owner and compete
    * on their first versioned write, without fencing an in-flight provider. */
   initialize(id: string): Promise<TransitionState>;
@@ -62,6 +67,10 @@ export interface TransitionStore {
   /** Read a bounded page without consuming it. Hosts must poll after restart
    * and use the token on delivery. Duplicate or stale deliveries are harmless. */
   due(nowMs: number, limit?: number): Promise<TransitionAlarm[]>;
+  /** Continue a bounded scan using this store's opaque cursor. A full page
+   * can be followed by an empty one. Restart without a cursor to pick up
+   * newly armed alarms that sort before the current position. */
+  duePage?(nowMs: number, limit: number, cursor?: string): Promise<{ alarms: TransitionAlarm[]; cursor?: string }>;
 }
 
 type Row = Record<string, unknown>;
@@ -90,16 +99,26 @@ const upsert = `INSERT INTO _premier_transition_state(id,epoch,version) VALUES (
   ON CONFLICT(id) DO UPDATE SET epoch=_premier_transition_state.epoch`;
 const initialize = upsert + " RETURNING *";
 const claim = upsert + "+1 RETURNING *";
+const insertState = `INSERT INTO _premier_transition_state(id,epoch,version,state,due)
+  VALUES (?,1,1,?,?) ON CONFLICT(id) DO NOTHING`;
 const read = "SELECT * FROM _premier_transition_state WHERE id=?";
 const sqliteRead = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
 // All commits compare the caller's epoch and version. Only an alarm delivery
 // must additionally prove the deadline is still armed at that version.
-const sqliteAdvance = `UPDATE _premier_transition_state SET state=?,due=?,version=version+1
+const sqliteAdvance = `UPDATE _premier_transition_state SET state=?,due=?,version=?
   WHERE id=? AND epoch=? AND version=?`;
 const sqliteWake = sqliteAdvance + " AND due IS NOT NULL";
+// These fixed three-column history records follow schema() in declaration
+// order. Keep the insert shapes in sync if the format changes. Omit column
+// resolution on cold prepares, but ignore only uniqueness conflicts.
+const sqliteEvent = "INSERT INTO _premier_transition_events VALUES(?,?,?) ON CONFLICT DO NOTHING";
+const sqliteIntent = "INSERT INTO _premier_transition_steps VALUES(?,?,?) ON CONFLICT DO NOTHING";
 const step = "SELECT result FROM _premier_transition_steps WHERE id=? AND step_key=?";
 const event = "SELECT payload FROM _premier_transition_events WHERE id=? AND event_id=?";
-const due = "SELECT id,due,version FROM _premier_transition_state WHERE due<=? ORDER BY due,id LIMIT ?";
+const dueSelect = "SELECT id,due,version FROM _premier_transition_state WHERE due<=?";
+const dueOrder = " ORDER BY due,id LIMIT ?";
+const due = dueSelect + dueOrder;
+const dueAfter = dueSelect + " AND (due,id)>(?,?)" + dueOrder;
 
 function snapshot(row: Row, id = String(row.id)): TransitionState {
   return {
@@ -110,6 +129,34 @@ function snapshot(row: Row, id = String(row.id)): TransitionState {
 
 function alarm(row: Row): TransitionAlarm {
   return { id: String(row.id), atMs: integer(Number(row.due)), token: integer(Number(row.version), 1) };
+}
+
+function alarmCursor(atMs: number, id: string) {
+  return toBase64Url(new TextEncoder().encode(JSON.stringify([atMs, id])));
+}
+
+// Seek to the last key even if its execution was disarmed between requests.
+function alarmQuery(nowMs: number, limit: number, cursor?: string): [string, unknown[]] {
+  const params = bounds(nowMs, limit ?? NaN);
+  if (cursor === undefined) return [due, params];
+  try {
+    // Allow a 512-character key even if each character is a six-byte JSON escape.
+    if (typeof cursor !== "string" || cursor.length > 4200) throw new TypeError();
+    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(fromBase64Url(cursor)));
+    if (!Array.isArray(value) || value.length !== 2) throw new TypeError();
+    const atMs = integer(value[0]), id = key(value[1]);
+    if (alarmCursor(atMs, id) !== cursor) throw new TypeError();
+    return [dueAfter, [nowMs, atMs, id, limit]];
+  } catch {
+    throw new TypeError("Invalid alarm cursor");
+  }
+}
+
+function alarmPage(rows: Row[], limit: number) {
+  const alarms = rows.map(alarm);
+  if (alarms.length < limit) return { alarms };
+  const last = alarms[alarms.length - 1];
+  return { alarms, cursor: alarmCursor(last.atMs, last.id) };
 }
 
 function classify(c: TransitionCommit, row?: Row): never {
@@ -126,6 +173,7 @@ function classify(c: TransitionCommit, row?: Row): never {
 export function createSqliteTransitionStore(storage: DoStorageAdapter): TransitionStore {
   storage.transactionSync(() => storage.exec(schema("BLOB").join(";\n")));
   return {
+    supportsAtomicStart: true,
     async initialize(id) { return snapshot(storage.get(initialize, [key(id)])!); },
     async claim(id) { return snapshot(storage.get(claim, [key(id)])!); },
     async read(id) {
@@ -141,24 +189,30 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
       return row && (row.payload == null ? null : bytes(row.payload));
     },
     async due(nowMs, limit) { return storage.all(due, bounds(nowMs, limit)).map(alarm); },
+    async duePage(nowMs, limit, cursor) {
+      return alarmPage(storage.all(...alarmQuery(nowMs, limit, cursor)), limit);
+    },
     async commit(c) {
       validate(c);
       return storage.transactionSync(() => {
-        const updated = changed(storage, c.alarmToken === undefined ? sqliteAdvance : sqliteWake,
-          [c.state, c.alarmAtMs, c.id, c.epoch, c.version]);
-        if (!updated) classify(c, storage.get(sqliteRead, [c.id]));
+        if (c.create) {
+          if (!changed(storage, insertState, [c.id, c.state, c.alarmAtMs])) throw new TransitionConflict("stale");
+        } else {
+          const version = c.version;
+          const updated = changed(storage, c.alarmToken === undefined ? sqliteAdvance : sqliteWake,
+            [c.state, c.alarmAtMs, version + 1, c.id, c.epoch, version]);
+          if (!updated) classify(c, storage.get(sqliteRead, [c.id]));
+        }
         // Each history table has exactly one unique constraint, its primary key.
         // A zero change count below still rolls back the entire transition.
-        if (c.eventId !== undefined && !changed(storage, `INSERT INTO _premier_transition_events(id,event_id,payload)
-          VALUES(?,?,?) ON CONFLICT DO NOTHING`, [c.id, c.eventId, c.eventPayload ?? null])) {
+        if (c.eventId !== undefined && !changed(storage, sqliteEvent, [c.id, c.eventId, c.eventPayload ?? null])) {
           throw new TransitionConflict("duplicate-event");
         }
         if (c.receipt && c.receipt.key !== c.intent && !changed(storage, `UPDATE _premier_transition_steps
           SET result=? WHERE id=? AND step_key=? AND result IS NULL`, [c.receipt.result, c.id, c.receipt.key])) {
           throw new TransitionConflict("duplicate-step");
         }
-        if (c.intent !== undefined && !changed(storage, `INSERT INTO _premier_transition_steps(id,step_key,result)
-          VALUES(?,?,?) ON CONFLICT DO NOTHING`,
+        if (c.intent !== undefined && !changed(storage, sqliteIntent,
           [c.id, c.intent, c.receipt?.key === c.intent ? c.receipt.result : null])) {
           throw new TransitionConflict("duplicate-step");
         }
@@ -178,6 +232,11 @@ function pg(sql: string): string {
   let i = 0;
   return sql.replaceAll("?", () => "$" + ++i);
 }
+
+const pgStart = `WITH advanced AS (${pg(insertState)} RETURNING id), started AS (
+  INSERT INTO _premier_transition_steps(id,step_key)
+    SELECT id,$4 FROM advanced WHERE $4::text IS NOT NULL
+) SELECT true AS advanced FROM advanced`;
 
 // The versioned row serializes writers. All history writes depend on its
 // RETURNING row. A duplicate primary key aborts the entire statement. The
@@ -210,6 +269,7 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient)
   for (const ddl of schema("BYTEA")) await client.query(ddl, []);
   const one = async (sql: string, values: unknown[]) => (await client.query(pg(sql), values)).rows[0];
   return {
+    supportsAtomicStart: true,
     async initialize(id) { return snapshot(await one(initialize, [key(id)])); },
     async claim(id) { return snapshot(await one(claim, [key(id)])); },
     async read(id) {
@@ -227,16 +287,22 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient)
     async due(nowMs, limit) {
       return (await client.query(pg(due), bounds(nowMs, limit))).rows.map(alarm);
     },
+    async duePage(nowMs, limit, cursor) {
+      const [sql, params] = alarmQuery(nowMs, limit, cursor);
+      return alarmPage((await client.query(pg(sql), params)).rows, limit);
+    },
     async commit(change) {
       // A pool may defer binding until a connection is available.
       const c = remoteCommit(change);
       let row: Row | undefined;
       try {
-        row = (await client.query(pgCommit, [
-          c.id, c.epoch, c.version, c.state, c.alarmAtMs, c.alarmToken ?? null,
-          c.eventId ?? null, c.eventPayload ?? null,
-          c.intent ?? null, c.receipt?.key ?? null, c.receipt?.result ?? null,
-        ])).rows[0];
+        row = (c.create
+          ? await client.query(pgStart, [c.id, c.state, c.alarmAtMs, c.intent ?? null])
+          : await client.query(pgCommit, [
+            c.id, c.epoch, c.version, c.state, c.alarmAtMs, c.alarmToken ?? null,
+            c.eventId ?? null, c.eventPayload ?? null,
+            c.intent ?? null, c.receipt?.key ?? null, c.receipt?.result ?? null,
+          ])).rows[0];
       } catch (error) {
         const e = error as { code?: string; constraint?: string };
         if (e?.code === "23505") {
