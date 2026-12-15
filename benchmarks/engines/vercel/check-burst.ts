@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// node benchmarks/engines/vercel/check-burst.ts <first.json> <second.json>
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const engines = ["premier", "grouped", "workflow"] as const;
+const widths = [1, 32], pairs = 24, warmups = 6;
+type Engine = typeof engines[number];
+type Burst = { makespanMs: number; requests: { offsetMs: number; latencyMs: number }[] };
+type Row = { width: number } & Record<Engine, { warmupBursts: Burst[]; bursts: Burst[] }>;
+const seen = new Set<string>();
+
+function percentiles(values: number[]) {
+  const sorted = values.toSorted((a, b) => a - b);
+  const rank = (p: number) => sorted[Math.ceil(sorted.length * p / 100) - 1];
+  return { p50: rank(50), p95: rank(95) };
+}
+
+function verify(row: Row, engine: Engine, file: string) {
+  const label = [file, engine, row.width].join(" ");
+  const { warmupBursts, bursts, ...reported } = row[engine];
+  assert.ok(Array.isArray(warmupBursts) && warmupBursts.length === warmups, label + " warmups");
+  assert.ok(Array.isArray(bursts) && bursts.length === pairs, label + " measured bursts");
+  for (const [i, { requests, makespanMs }] of [...warmupBursts, ...bursts].entries()) {
+    const at = label + " burst " + i;
+    assert.ok(Array.isArray(requests) && requests.length === row.width, at + " width");
+    let start = 0, end = 0;
+    for (const { offsetMs, latencyMs } of requests) {
+      assert.ok(Number.isFinite(offsetMs) && offsetMs >= start, at + " issue order");
+      assert.ok(Number.isFinite(latencyMs) && latencyMs > 0, at + " duration");
+      start = offsetMs;
+      end = Math.max(end, offsetMs + latencyMs);
+    }
+    assert.ok(Number.isFinite(end) && end === makespanMs, at + " last completion");
+  }
+  // Changing the date or reordering bursts cannot make a copied series independent.
+  for (const series of [warmupBursts, bursts]) {
+    const signature = series.map(b => JSON.stringify(b.requests.map(r => [r.offsetMs, r.latencyMs]))).sort().join("|");
+    assert.ok(!seen.has(signature), label + " repeats an earlier request series");
+    seen.add(signature);
+  }
+  const requests = bursts.flatMap(b => b.requests);
+  const elapsed = bursts.reduce((ms, b) => ms + b.makespanMs, 0);
+  const summary = {
+    completed: pairs * row.width,
+    makespanMs: percentiles(bursts.map(b => b.makespanMs)),
+    latencyMs: percentiles(requests.map(r => r.latencyMs)),
+    fromReleaseMs: percentiles(requests.map(r => r.offsetMs + r.latencyMs)),
+    aggregateRequestsPerSecond: requests.length * 1000 / elapsed,
+  };
+  assert.deepEqual(reported, summary, label + " summary mismatch");
+  return { width: row.width, engine, ...summary };
+}
+
+function read(file: string) {
+  const { date, rows, ...env } = JSON.parse(readFileSync(file, "utf8"));
+  assert.ok(typeof date === "string" && Number.isFinite(Date.parse(date)) && new Date(date).toISOString() === date);
+  assert.deepEqual([env.verified, env.smoke, env.pairs, env.warmups, env.groupSize, env.payloadJsonBytes],
+    [true, false, pairs, warmups, 32, 1024]);
+  assert.deepEqual(env.widths, widths);
+  assert.deepEqual(env.settings, { premier: "WAL FULL", workflow: "WAL NORMAL" });
+  assert.deepEqual([env.workflow, env.world, env.builder], ["5.10.1", "5.6.6", "5.2.2"]);
+  assert.match(env.node, /^v\d+\.\d+\.\d+$/);
+  assert.match(env.sqlite, /^\d+\.\d+\.\d+$/);
+  for (const hash of [env.compilerSha256, env.moduleSha256, env.workflowSha256, env.worldDriverSha256]) {
+    assert.match(hash, /^[a-f0-9]{64}$/);
+  }
+  assert.match(env.bundleHash, /^sha256:[a-f0-9]{64}$/);
+  for (const key of ["platform", "arch", "workflowId", "workload", "timing", "verification"]) {
+    assert.ok(typeof env[key] === "string" && env[key].trim(), file + " missing " + key);
+  }
+  assert.ok(Array.isArray(rows));
+  const matrix: Row[] = rows;
+  assert.deepEqual(matrix.map(row => row.width), widths);
+  return { date, env, results: matrix.flatMap(row => engines.map(engine => verify(row, engine, file))) };
+}
+
+const files = process.argv.slice(2);
+assert.equal(files.length, 2, "Supply two full local burst reports");
+const rounds = files.map(read);
+assert.notEqual(rounds[0].date, rounds[1].date, "Repeated report timestamp");
+assert.deepEqual(rounds[0].env, rounds[1].env, "Environment, compiler or workload changed");
+const fmt = (s: { p50: number; p95: number }) => s.p50.toFixed(2) + "/" + s.p95.toFixed(2);
+console.log("Premier and grouped use WAL FULL. Workflow uses WAL NORMAL. Times are p50/p95 in ms.");
+console.table(rounds.flatMap(({ results }, i) => results.map(r => ({
+  round: i + 1, width: r.width, engine: r.engine, completed: r.completed,
+  requestMs: fmt(r.latencyMs), burstMs: fmt(r.makespanMs), perSecond: r.aggregateRequestsPerSecond.toFixed(1),
+}))));

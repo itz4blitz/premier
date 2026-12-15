@@ -2,6 +2,61 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The reports record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Concurrent SQLite approvals
+
+At `dc43eb1`, the preview worker can group writes from independent executions on **one** SQLite connection. For simultaneous approvals, a group of up to 32 intents commits before any of their providers run. A later group commits the receipts. The provider still needs a stable idempotency key if it accepts a request and the worker stops before persisting the result.
+
+The [runner](./group-commit.ts) compares the ordinary store with `createGroupedSqliteTransitionStore`. Each trial uses a new WAL file with exclusive ownership and `synchronous=FULL`. It parks all executions on the ordinary store, closes the file and reopens it **before** timing. The timer covers issuing approvals, a local increment for each and returning completed results. The ordinary store reopens the file afterward to check keys, events, receipts, versions, results and deadlines. A separate pass counts write transactions and checks the committed intent outside a transaction at every provider call.
+
+Each round alternated order for 20 measured pairs after four warmups per width. Times below are per-request p50 and p95 in milliseconds. The rates divide all measured completions by the sum of the burst durations, from release to the last response. They exclude parking, opening and verification. Adjacent requests in a burst share the same disk work.
+
+| Concurrent | Outer commits per burst | Default, first | Grouped, first | Default, repeat | Grouped, repeat | Throughput ratio first / repeat |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 → 2 | 1.821 / 2.146 | 1.938 / 2.139 | 1.964 / 2.105 | 1.895 / 2.228 | 0.965× / 0.999× |
+| 8 | 16 → 2 | 8.248 / 9.442 | 2.479 / 2.786 | 7.171 / 8.723 | 1.890 / 2.661 | 3.26× / 3.50× |
+| 32 | 64 → 2 | 25.357 / 56.641 | 2.878 / 5.697 | 24.029 / 26.295 | 2.840 / 3.851 | 9.29× / 7.93× |
+| 128 | 256 → 8 | 115.181 / 125.593 | 11.793 / 13.557 | 133.181 / 222.307 | 11.441 / 17.178 | 9.60× / 10.56× |
+
+The [first report](./sqlite-guarded-1.json) and [repeat](./sqlite-guarded-2.json) include all request timings. Grouping improved both percentiles at 8, 32 and 128. At 1, throughput fell 3.5% and 0.1%. Keep the default for sparse arrivals. Slow remote calls can spread out receipts and shrink the groups. These measurements say nothing about sustained arrival rates or multiple writers.
+
+[Earlier measurements](./sqlite-group-1.json) and their [repeat](./sqlite-group-2.json) preceded the changes to rollback failure handling and input snapshots. Their rate ratios at 8, 32 and 128 were 3.47× / 3.49×, 7.55× / 8.06× and 10.03× / 10.16× respectively. Throughput fell 3.3% / 1.7% at 1. These results are separate from the table. [SQLite savepoints](https://www.sqlite.org/lang_savepoint.html) are provisional until the outermost commit. The [fault tests](../packages/runtime/test/sqlite-group.test.ts) cover failure to release the group, isolated item rollback and a failed rollback that must abort all members.
+
+Run `node benchmarks/group-commit.ts` twice and save `target/benchmarks/group-commit.json` under a different name after each run. Recompute percentiles, commit counts and rates from a pair with the following command.
+
+```sh
+node benchmarks/check-group.ts benchmarks/sqlite-guarded-1.json benchmarks/sqlite-guarded-2.json
+```
+
+### Single requests on the default stores
+
+A separate [one-step comparison](./group-pair.json) alternated `927a88f` and `dc43eb1` in the same process, with the same compiled module. It used 256 pairs after 32 warmups in memory and 64 pairs after eight warmups on file reopen. Grouping was disabled. There is no consistent latency improvement. On the full runtime with reused SQL, ordinary p50 / p95 rose from 223.1 / 346.5 µs to 230.3 / 369.5 µs. Reopening the ordinary preview worker rose from 2.529 / 3.010 ms to 2.587 / 3.084 ms. The file results varied, with the pure preview p95 falling from 5.828 to 5.268 ms.
+
+Two isolated experiments also stayed out of the runtime. In two runs of 256 alternating pairs on the one-prior-step ordinary worker, a view with an `INSTEAD OF INSERT` trigger saved 7.6 and 6.5 µs at the paired median on reused statements, but **added** 10.4 and 14.5 µs on cleared statements. The table schema and conflict handling would also need changes. Replacing the small-record encoder's identity set with a linear array saved 1 and 3 µs at the paired median on cleared statements. The cost grows quadratically with the number of objects. A separate variant capped at 12 objects exceeded the existing gzip limit.
+
+### Default stores against replay
+
+The two fixed rounds at `dc43eb1` use the original fixture and the ordinary stores. The `grouped` filenames identify the revision under test. The opt-in grouped store is disabled. Only cases beating replay at both p50 and p95 in **each** round count. Each matrix case uses five warmups and 35 measurements. Reopen uses two warmups and 15 measurements, so its nearest-rank p95 is the maximum.
+
+| Test | First | Repeat | Same cases won in both |
+| --- | ---: | ---: | ---: |
+| Full runtime | [23/40](./resume-grouped-1.json) | [23/40](./resume-grouped-2.json) | **23/40** |
+| Preview worker | [39/40](./transition-grouped-1.json) | [38/40](./transition-grouped-2.json) | **38/40** |
+| Preview worker, file reopen | [1/6](./reopen-grouped-1.json) | [1/6](./reopen-grouped-2.json) | **0/6** |
+
+The full runtime won from five prior steps with the pure final evaluator and reused SQL, 100 with cleared SQL, 100 with ordinary reused SQL and 250 with ordinary cleared SQL. At one prior step with ordinary cleared SQL, the repeat took 429.1 / 504.9 µs against 109.5 / 143.5 µs. The unchanged full matrix still has a large short-history gap.
+
+The preview worker missed ordinary delivery with cleared SQL at one and five prior steps. At one, the first p50 / p95 was 108.6 / 137.7 µs against 108.0 / 151.4 µs. The repeat was 114.2 / 175.8 µs against 111.0 / 156.4 µs. At five the repeat p95 was 146.1 µs against 141.0 µs. Reopening a WAL FULL file won only at 500 steps, ordinary in the first round and pure final in the second. No file case passed both times.
+
+A later [paired check](./owned-pair.json) covers the adapter guard at `3ac77b1` that rejects host-owned transactions. Paired median differences ranged from 1.3 µs slower to 1.2 µs faster in memory. The ordinary preview worker on file reopen moved from 2.101 / 2.521 ms to 2.080 / 2.624 ms. This is a correctness change. The full matrices above predate this guard.
+
+The strict checks below return a failing exit status for these reports. The [verifier](./repeat-resume.ts) also checks workload, compiler and generated module identity.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-grouped-1.json benchmarks/resume-grouped-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-grouped-1.json benchmarks/transition-grouped-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-grouped-1.json benchmarks/reopen-grouped-2.json
+```
+
 ## Consecutive calls with discarded results
 
 An awaited step may have a durable effect even if the application ignores its return value. The compiler now marks adjacent static callbacks in that case. On eligible full cells, the event commits with the first intent, then each receipt commits with the next intent. The final receipt commits with completion. An aborted next intent preserves the prior receipt. [Recovery tests](../tests/e2e/runtime/discarded-dispatch.test.ts) also cover cancellation, replaying a pending key after eviction, and a still-live event in the preview worker.
@@ -17,7 +72,7 @@ The [comparison](./dispatch-comparison.ts) keeps the event live through three or
 | Cleared SQL | 8 | 1.595 / 2.080 | 1.378 / 1.724 | 1.169 / 1.882 | 0.990 / 1.629 |
 | WAL FULL reopen | 8 | 9.472 / 11.497 | 6.465 / 8.090 | 8.710 / 10.968 | 6.166 / 8.824 |
 
-Both percentiles improved in all six cases in the [first run](./dispatch-discarded-1.json) and [repeat](./dispatch-discarded-2.json). Three callbacks took four write commits instead of eight. Eight took nine instead of eighteen. Both lengths saved three SQL calls. These in-process increments have no network delay. They measure the cost of dispatch and persistence. The original 40-case fixture uses the final step result and its emitted module hash is unchanged. Its latest results remain [below](#two-independent-rounds).
+Both percentiles improved in all six cases in the [first run](./dispatch-discarded-1.json) and [repeat](./dispatch-discarded-2.json). Three callbacks took four write commits instead of eight. Eight took nine instead of eighteen. Both lengths saved three SQL calls. These in-process increments have no network delay. They measure the cost of dispatch and persistence. The original 40-case fixture uses the final step result and its emitted module hash is unchanged. The [latest fixed rounds](#default-stores-against-replay) measure that fixture separately.
 
 Run `node benchmarks/dispatch-comparison.ts --discarded` twice in separate processes, saving each JSON report from stdout. Each in-memory case alternates 160 measured pairs after 16 warmups. Reopen uses 48 after eight warmups and includes opening the database. The timed interval ends when `dispatchAndDrive` returns. The runner reopens the file again outside timing to verify durable state.
 
