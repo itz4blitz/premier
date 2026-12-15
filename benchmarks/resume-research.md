@@ -2,6 +2,10 @@
 
 Investigated revision `4ba01bf` on zeppelin, Windows x64, Node 24.22.2. The [production runtime matrix](./resume-savepoints.json) still passes 22 of 40 cases on both p50 and p95. No production path or gate changed. The following tests are architecture experiments with one prior step. They cannot qualify a release.
 
+## Statement lifetime on Node 24.22.2
+
+A zeppelin experiment called `StatementSync.close()` on cache eviction and before `exec()` invalidated the cache. Each arm ran 1,000 worker starts in a separate process after 100 warmups, alternating arm order between rounds. With an explicit cache clear and a 64 KiB input, peak extra resident memory fell from 61.82 to 14.08 MiB and from 74.41 to 43.41 MiB. However, p95 increased from 935 to 969 µs and 835 to 878 µs. With pressure from 16 rotating statements, the first round instead grew from 19.87 to 47.36 MiB. Keep the existing cache semantics. This test measured memory under churn and does not qualify as a resume win.
+
 ## Decision
 
 Prototype a compiler-described handoff from an isolated event wait to an ordinary step. Keep the current tables for the first implementation. Compare this change alone with the compact storage experiment before committing to a migration. Use a separate path for a proven pure calculation. Preserve the current driver as the recovery and compatibility path.
@@ -87,6 +91,21 @@ No live provider ranking follows from documentation. Per provider, report commit
 3. **Test crashes before accepting speedups.** Kill after event acceptance, durable intent, provider acceptance, receipt, checkpoint and before acknowledgement. Inject failed alarms, concurrent cancellation, stale ownership, upgrades, duplicate events and already-completed receipts. Require matching persisted rows, stable keys, no lost wake, no second call after a durable receipt, and no second effect at an idempotent test provider. Reject any design that loses these guarantees.
 4. **Measure genuinely strong competitors.** Keep the existing pure replay script. Add a matched external-effect replay lane and measure the provider independently. Test warm caches and forced eviction as described in [Temporal's worker guidance](https://docs.temporal.io/best-practices/worker). Test bounded replay tails because [Vercel's QuickJS runtime](https://github.com/vercel/workflow/blob/main/skills/workflow/SKILL.md#L192) can restore snapshots. Include snapshot creation and bytes. Record randomized paired samples and uncertainty across fresh processes. The current 15-trial host p95 is the maximum under nearest-rank estimation. A tiny lead on one machine is weak evidence.
 5. **Release claim.** Require reproducible wins on both percentiles in every original case, then state precisely which additional hosts, versions and workloads were measured. A 40-case local win cannot establish universal superiority.
+
+## Rejected scheduler shortcuts at `5597ea2`
+
+[All paired samples and exact SQL](./idle-sql-shapes.json) were collected on zeppelin, Node 24.22.2 and SQLite 3.53.4. The probe substituted only the `AFTER_TERMINAL` statement in both `get` and `prepare`. The two indexed checks for running and blocked executions stayed intact. Each candidate used a single `EXISTS` over five tables, followed by the existing exact fallback when busy. The plain query accepted any row as busy. The hybrid kept predicates on timers, generations and compensations. The exact variant kept all five sets of predicates. Both arms paid for the interception.
+
+Each case evicted and resumed one ordinary step after one earlier step, alternating 144 pairs after 20 warmups, then reversing the starting order in a fresh process. All returned the expected value with both receipts complete and the right final alarm. The table shows p50 / p95 in microseconds with cleared SQL.
+
+| Probe and timer state | First, current → candidate | Reverse, current → candidate |
+| --- | --- | --- |
+| Plain, empty | 706.1 / 948.3 → 685.7 / 865.6 | 757.4 / 962.9 → 718.7 / 1061.1 |
+| Plain, already fired | 670.6 / 809.9 → 751.1 / 992.8 | 696.7 / 866.5 → 821.3 / 1022.9 |
+| Hybrid, empty | 748.6 / 924.4 → 708.9 / 898.6 | 609.8 / 833.3 → 630.1 / 884.8 |
+| Exact, empty | 527.2 / 809.0 → 501.5 / 804.3 | 628.6 / 850.6 → 638.9 / 1013.9 |
+
+A single expired timer forced an extra fallback for the plain probe. Neither filtered alternative even improved the empty case twice. Keep the existing indexed statements. Timings from this instrumented probe are separate from the unchanged replay matrices.
 
 ## Reproduction notes
 

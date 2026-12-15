@@ -127,8 +127,19 @@ async function invoke(driver: Driver, engine: Engine, phase: Phase, steps: numbe
   if (trial < -warmups && phase === "park") observed.set(label, []);
   const calls = trial < -warmups ? observed.get(label) : undefined;
   const base = workflows[driver];
-  const wf: CompiledWorkflow = calls ? { ...base, step: (frame, ctx, val, has) =>
-    base.step(frame, observe(ctx, calls), val, has) } : base;
+  // Only the untimed diagnostic trial wraps callbacks. Replacing the
+  // switch would invalidate its compiler proof, so observe the evaluator
+  // itself on the terminal resume. All timed trials use base unchanged.
+  let wf: CompiledWorkflow = base;
+  let evaluations = 0;
+  if (calls && engine === "worker") {
+    if (driver === "terminal" && phase === "resume") {
+      wf = { ...base, terminalSteps: Object.fromEntries(Object.entries(base.terminalSteps!).map(([pc, tail]) =>
+        [pc, { ...tail, run(slots: Record<string, unknown>) { evaluations++; return tail.run(slots); } }])) };
+    } else {
+      wf = { ...base, step: (frame, ctx, val, has) => base.step(frame, observe(ctx, calls), val, has) };
+    }
+  }
   const replay: Native = calls ? { handler: (ctx, input) => native.handler(observe(ctx, calls), input) } : native;
   const url = "http://bench.local/" + label + "-" + trial;
   const init = { method: "POST", body: JSON.stringify({ engine, phase, input: { steps } }) };
@@ -156,6 +167,7 @@ async function invoke(driver: Driver, engine: Engine, phase: Phase, steps: numbe
       }
     }
     if (calls) {
+      assert.equal(evaluations, Number(engine === "worker" && driver === "terminal" && phase === "resume"));
       const tail = phase !== "park" && (engine === "replay" || driver === "ordinary");
       assert.deepEqual(calls.map(c => c.label), Array(steps).fill("work").concat(tail ? ["final"] : []));
     }

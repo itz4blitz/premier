@@ -2,6 +2,46 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Recovery with wrapped workflows
+
+At `9743e14` the portable worker verifies the exact compiled function before shallow copying a static frame or running a pure evaluator. A wrapper can edit a nested field before returning a step. The previous copy shared that field with the checkpoint, so a crash after intent could apply the edit again. Both event and previous-step reproductions returned 42 instead of 41. [Regression tests](../tests/e2e/runtime/portable-first-capture.test.ts) verify the original pre-reducer state survives with and without the new metadata. Older builds use the general path and can require a separate intent even for a pure step. Recompile to restore eligibility.
+
+The file benchmark's untimed diagnostic used to replace the switch to observe every callback. That invalidated the new proof. The diagnostic now observes the pure evaluator on a terminal resume and requires exactly one invocation there. Callback counts, persisted rows, replay, timed code and timing boundaries are unchanged.
+
+| Worker on zeppelin | First | Repeat | p50 twice | p95 twice | Both twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Open SQLite | [36/40](./transition-proof-1.json) | [36/40](./transition-proof-2.json) | 39/40 | 34/40 | **34/40** |
+| WAL FULL reopen | [1/6](./reopen-proof-1.json) | [2/6](./reopen-proof-2.json) | 2/6 | 1/6 | **1/6** |
+
+With cleared SQL after one previous step, ordinary delivery took 123.7 / 210.4 µs p50 / p95 versus replay's 117.9 / 196.8 µs, then 113.3 / 143.4 µs versus 108.9 / 135.2 µs. Five additional cases missed on p95 alone. These were pure reused at 1 and 10, ordinary reused at 1 and ordinary cleared at 5 and 10. The previous 38/40 and this 34/40 are separate control runs. They do not isolate the effect of the identity check.
+
+On WAL FULL, only the pure step after 500 won both percentiles twice. Ordinary one-step reopen p50 was 2.34 and 2.61 ms against 1.74 and 1.88 ms. Each p95 is the slowest of 15 trials. The [full-cell results below](#cold-controls-after-the-initial-input-change) predate the worker-only recovery change. The [interactive report](./resume-report.html) includes both full-cell rounds and both newer worker rounds. Open the HTML locally and select a cell to inspect its four comparisons.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-proof-1.json benchmarks/transition-proof-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-proof-1.json benchmarks/reopen-proof-2.json
+```
+
+## Cold controls after the initial input change
+
+Both rounds ran on zeppelin with the compiled fixture and native executable hashes in the reports. The tested code was `546046c`, before the portable worker started verifying the identity of every static reducer. Both groups used the original history lengths. A case passes only when both percentiles beat the replay script every time.
+
+| Path | First | Repeat | p50 twice | p95 twice | Both twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full cell | [23/40](./resume-entry-1.json) | [21/40](./resume-entry-2.json) | 22/40 | 23/40 | **21/40** |
+| Portable worker | [38/40](./transition-entry-1.json) | [39/40](./transition-entry-2.json) | 39/40 | 38/40 | **38/40** |
+| Worker reopening WAL FULL | [1/6](./reopen-entry-1.json) | [2/6](./reopen-entry-2.json) | 2/6 | 1/6 | **1/6** |
+
+For full cells the shortest history that passed at every larger measured count was 10 for pure final steps with reused statements, 100 for pure steps with cleared SQL, 100 for ordinary steps with reused SQL, and 500 for ordinary steps with cleared SQL. After one previous step the last case took 0.679 and 0.432 ms at p50 against 0.194 and 0.116 ms for replay.
+
+The portable worker missed ordinary delivery at five prior steps with reused statements (first p95) and one with cleared statements (both medians and first p95). On file reopen, only the pure step at 500 passed twice. At one prior step the ordinary path took 2.930 and 2.633 ms at p50 against 1.957 and 2.008 ms for replay. All strict checks failed.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-entry-1.json benchmarks/resume-entry-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-entry-1.json benchmarks/transition-entry-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-entry-1.json benchmarks/reopen-entry-2.json
+```
+
 ## Starting with a large input
 
 The compiler identifies entries that create the first step without editing user input. The portable worker can copy the frame header and slot map, then take the independent mutation snapshot from the checkpoint writer. This avoids encoding and decoding the whole frame before the provider intent. The input is still detached from the caller. The provider still runs after the first commit and the receipt and result become durable together in the second.
