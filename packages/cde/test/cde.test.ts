@@ -19,6 +19,26 @@ const SPEC_PATH = path.resolve(
   "PREMIER_CDE_WIRE_SPEC.md",
 );
 
+test("growing a checkpoint around a large field preserves trailing values and exact byte limits", () => {
+  for (const n of [511, 512, 513, 65_535, 65_536]) {
+    const bytes = new Uint8Array(n).fill(0x5a);
+    for (const value of [bytes, "s".repeat(n)]) {
+      const record = { field: value, done: true, next: { key: "x".repeat(160), count: 42 } };
+      const encoded = encode(record, "STORAGE_LOCAL");
+      assert.equal(encoded.buffer.byteLength, encoded.length);
+      assert.deepEqual(decode(encoded, "STORAGE_LOCAL"), record);
+      assert.deepEqual(encode(record, "STORAGE_LOCAL", { maxBytes: encoded.length }), encoded);
+      assert.throws(() => encode(record, "STORAGE_LOCAL", { maxBytes: encoded.length - 1 }),
+        { code: "PREMIER_E_CDE_MAX_BYTES_EXCEEDED" });
+      for (const profile of ["WIRE_EXTERNAL", "WIRE_SANDBOX"] as const) {
+        const wire = encode(record, profile);
+        assert.deepEqual(decode(wire, profile), record);
+        assert.deepEqual(encode({ next: record.next, done: true, field: value }, profile), wire);
+      }
+    }
+  }
+});
+
 test("decoded byte strings own their bytes even when the transport reuses a Node Buffer", () => {
   const packet = Buffer.from(encode(new Uint8Array([1, 2, 3]), "STORAGE_LOCAL"));
   const bytes = decode(packet, "STORAGE_LOCAL") as Uint8Array;

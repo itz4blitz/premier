@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/wake-comparison.ts [--validation | --queue | --captures] [--promises] [--smoke] > report.json
+// node benchmarks/wake-comparison.ts [--validation | --queue | --captures | --growth] [--promises] [--smoke] > report.json
 // Diagnostic before/after pairs at one prior step. Replay has its own gates.
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
@@ -16,9 +16,10 @@ import type { WorkflowHandle } from "../packages/testing/src/index.ts";
 
 const validation = process.argv.includes("--validation");
 const queue = process.argv.includes("--queue");
-const captures = process.argv.includes("--captures");
+const growth = process.argv.includes("--growth");
+const captures = growth || process.argv.includes("--captures");
 assert.ok([validation, queue, captures].filter(Boolean).length <= 1, "Choose one baseline");
-const base = captures ? "dde1ec9" : queue ? "31271a7" : validation ? "a584438" : "ab5664f";
+const base = growth ? "65363d4" : captures ? "dde1ec9" : queue ? "31271a7" : validation ? "a584438" : "ab5664f";
 const smoke = process.argv.includes("--smoke");
 // Count promise initializations in a separate process from latency runs.
 // Enabling async hooks changes scheduling overhead, so never report its times.

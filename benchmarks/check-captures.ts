@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/check-captures.ts first.json repeat.json
+// node benchmarks/check-captures.ts [--growth] first.json repeat.json
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -9,6 +9,8 @@ type Row = {
   samples: [number[], number[]]; before: Sample; after: Sample; medianSavings: number;
 };
 const files = process.argv.slice(2);
+const growth = files[0] === "--growth";
+if (growth) files.shift();
 assert.equal(files.length, 2, "Supply two independent reports");
 const phases = ["reused", "cleared", "reopen"].flatMap(cache =>
   ["full", "worker"].flatMap(driver => [0, 1024, 65536].map(n => [cache, driver, n])));
@@ -28,7 +30,7 @@ const rounds = files.map(file => {
   dates.add(date);
   assert.equal(env.smoke, false);
   assert.equal(env.units, "microseconds");
-  assert.equal(env.base, "dde1ec9");
+  assert.equal(env.base, growth ? "65363d4" : "dde1ec9");
   assert.match(env.revision, /^[a-f0-9]{7,40}$/);
   assert.notEqual(env.base, env.revision);
   assert.match(env.node, /^v\d+\.\d+\.\d+$/);

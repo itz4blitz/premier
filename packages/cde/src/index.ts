@@ -293,7 +293,10 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   }
 
   const room = (n: number): void => {
-    if (pos + n > buf.length) { const b = new Uint8Array(Math.max(buf.length * 2, pos + n)); b.set(buf); buf = b; }
+    // Leave space for trailing checkpoint fields after a large string or byte
+    // array. Growing to exactly pos + n copies the entire field again as
+    // soon as the encoder sees the next key.
+    if (pos + n > buf.length) { const b = new Uint8Array(Math.max(buf.length * 2, pos + n + 512)); b.set(buf); buf = b; }
   };
   const put = (b: Uint8Array): void => {
     if (pos + b.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos + b.length);
