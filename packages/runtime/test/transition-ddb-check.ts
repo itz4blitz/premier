@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { DynamoTransitionStore, type DynamoDocumentClient } from "../src/dynamo-transitions.ts";
 import { conformance } from "./transition-conformance.ts";
+import { inboxConformance } from "../../../examples/portable-inbox/conformance.ts";
 
 // Optional real DynamoDB Local integration. The isolated LocalStack image supplies
 // both the DynamoDB Local jar and boto3. Only 127.0.0.1 inside the container is used.
@@ -54,14 +55,23 @@ const client: DynamoDocumentClient = {
 };
 const open = async () => new DynamoTransitionStore({client,tableName});
 const keys = (partition:string, sort:string) => [{AttributeName:partition,KeyType:"HASH"},{AttributeName:sort,KeyType:"RANGE"}];
-await request("create_table",{
+const create = (tableName: string) => request("create_table",{
   TableName:tableName, BillingMode:"PAY_PER_REQUEST",
   AttributeDefinitions:["pk","sk","dueShard","alarmAtMs"].map(AttributeName => ({AttributeName,AttributeType:AttributeName==="alarmAtMs"?"N":"S"})),
   KeySchema:keys("pk","sk"), GlobalSecondaryIndexes:[{IndexName:"due",KeySchema:keys("dueShard","alarmAtMs"),Projection:{ProjectionType:"ALL"}}],
 });
+await create(tableName);
 try {
   await conformance(await open(),open);
   console.log("DynamoDB Local passed compact transition conformance");
+  const queue = tableName + "_inbox";
+  await create(queue);
+  try {
+    await inboxConformance(await open(), new DynamoTransitionStore({ client, tableName: queue }));
+    console.log("DynamoDB Local passed early approvals across two tables");
+  } finally {
+    await request("delete_table", { TableName: queue });
+  }
 } finally {
   await request("delete_table",{TableName:tableName});
 }

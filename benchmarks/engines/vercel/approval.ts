@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process] [--phases].
+// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process] [--phases] [--http-effect].
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -17,6 +17,7 @@ import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
 import { createPostgresTransitionStore, createTransitionWorker } from "../../../packages/runtime/src/transition-driver.ts";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
 import { build } from "./build.ts";
+import { serveEffects } from "../http-effect.ts";
 
 const smoke = process.argv.includes("--smoke");
 const direct = process.argv.includes("--in-process");
@@ -28,11 +29,13 @@ const pairs = smoke ? 1 : 100;
 const warmups = smoke ? 0 : 12;
 const input = { amount: 41, note: "a".repeat(1000) };
 const effects = new Map<string, number>();
+await using http = process.argv.includes("--http-effect") ? await serveEffects(effects) : null;
 let calls = 0;
 async function provider(key: string, n: number, attempt: number) {
   assert.ok(key);
   assert.equal(attempt, 1);
   calls++;
+  if (http) return http.invoke(key, n);
   if (!effects.has(key)) effects.set(key, n + 1);
   return effects.get(key)!;
 }
@@ -225,6 +228,7 @@ const report = await withPostgres(async (url, image) => {
           calls = 0;
           const { dt, since, acknowledged } = await engine[name](randomUUID(), count);
           assert.equal(calls, count);
+          http?.check(count);
           assert.equal(effects.size, count);
           if (i >= 0) samples[name].push(dt);
           // Await observers only after the caller has its result. Notifications
@@ -274,6 +278,7 @@ const report = await withPostgres(async (url, image) => {
           "times mark successful storage or queue promise resolution in Node. Premier resumes inline without a queue. " +
           "Completion is the run_completed write or the final receipt and completed state in the same commit.",
       }),
+      provider: http?.description ?? { transport: "in-process" },
       queueConcurrency, payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)), warmups, pairs, rows };
   } finally {
     await world.close?.();
@@ -283,5 +288,5 @@ const report = await withPostgres(async (url, image) => {
 });
 mkdirSync("target/benchmarks", { recursive: true });
 writeFileSync("target/benchmarks/vercel-approval" + (direct ? "-direct" : "") + (phases ? "-phases" : "") +
-  (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
+  (http ? "-http-effect" : "") + (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
 for (const r of report.rows) console.log(r.count, "steps, p50/p95 ms", { vercel: [r.vercel.p50Ms, r.vercel.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });

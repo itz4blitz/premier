@@ -9,6 +9,7 @@ import test, { type TestContext } from "node:test";
 import { openNodeSqliteStorage } from "../src/node-sqlite.ts";
 import { createPostgresTransitionStore, createSqliteTransitionStore, type TransitionSqlClient, type TransitionStore } from "../src/transition.ts";
 import { conformance, data } from "./transition-conformance.ts";
+import { inboxConformance } from "../../../examples/portable-inbox/conformance.ts";
 
 function file(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "premier-transition-"));
@@ -31,6 +32,10 @@ function file(t: TestContext) {
 test("SQLite compact transition conformance through file reopen", async t => {
   const f = file(t);
   await conformance(f.db, f.reopen);
+});
+
+test("SQLite delivers early approvals from an independent inbox file", async t => {
+  await inboxConformance(file(t).db, file(t).db);
 });
 
 test("an existing SQLite file skips schema writes and repairs any missing transition object", async t => {
@@ -190,6 +195,10 @@ function pgFixture(t: TestContext, container: string): TransitionSqlClient {
 }
 
 const container = process.env.PREMIER_TEST_POSTGRES_CONTAINER;
+if (container) test("PostgreSQL delivers early approvals across two schemas", async t => {
+  await inboxConformance(await createPostgresTransitionStore(pgFixture(t, container)),
+    await createPostgresTransitionStore(pgFixture(t, container)));
+});
 if (container) test("PostgreSQL alarm pages resume across equal deadlines and a deleted cursor row", async t => {
   const client = pgFixture(t, container);
   await alarmPages(await createPostgresTransitionStore(client), async id => {
