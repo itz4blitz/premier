@@ -1,6 +1,28 @@
 # Portable worker measurements
 
-All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
+Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
+
+## Linux container on zeppelin
+
+The [container runner](./README.md#run-the-same-builds-on-another-host) ran on Docker Desktop with WSL2, Node 24.24.0 x64, SQLite 3.54.1 and a writable overlay filesystem. The local image digest was `sha256:e0c60f90190aba3b9b2e7223750bf95e34cf8f4a6ad786494496f126f0fc24c6`. The Windows compiler produced both modules once. Both rounds used that manifest and the worker with retained-build routing enabled in code and no old versions registered. The Linux and Windows runs share a physical CPU. These results cannot isolate OS effects or predict hosted latency.
+
+| Comparison against local replay | First | Second | Won p50 and p95 twice |
+| --- | ---: | ---: | ---: |
+| Full runtime | [17/40](./linux-resume-matrix-1.json) | [17/40](./linux-resume-matrix-2.json) | **17/40** |
+| Preview worker | [39/40](./linux-transition-matrix-1.json) | [38/40](./linux-transition-matrix-2.json) | **37/40** |
+| Preview worker after WAL FULL reopen | [1/6](./linux-worker-reopen-1.json) | [2/6](./linux-worker-reopen-2.json) | **1/6** |
+
+The full runtime first won consistently at 50 prior steps for a pure final step with reused SQL, 250 for pure with cleared SQL or ordinary with reused SQL, and 500 for ordinary with cleared SQL. At one prior step, ordinary delivery with cleared SQL took 476 and 486 µs at p50 against 115 and 119 µs for replay. The measured full path includes reconstructing the runtime and checking for interrupted work.
+
+The worker won every in-memory median twice. Three ordinary p95 measurements with cleared statements missed. At 25 steps in round one it took 235 µs against 190 µs for replay. At 1 and 5 steps in round two it took 199 and 232 µs against 161 and 196 µs. Each case has 35 measured samples after five warmups.
+
+The only repeatable file win was pure delivery with 500 prior steps. At one prior step, ordinary delivery took 4.07 and 4.27 ms at p50 against 2.88 and 2.98 ms. Premier commits intent before dispatch and the receipt afterward. File replay commits once after the callback. The p95 here is the maximum of 15 samples. The second round included spikes up to 39.61 ms. The runner verified persisted results after a second reopen and kept every sample.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/linux-resume-matrix-1.json benchmarks/linux-resume-matrix-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/linux-transition-matrix-1.json benchmarks/linux-transition-matrix-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/linux-worker-reopen-1.json benchmarks/linux-worker-reopen-2.json
+```
 
 ## Checked arithmetic before an effect
 

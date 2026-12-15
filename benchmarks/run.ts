@@ -19,6 +19,9 @@ import type { DurableContext } from "../packages/core/src/index.ts";
 import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../packages/testing/src/index.ts";
 
+import { artifact, loadArtifacts } from "./resume-artifacts.ts";
+
+const artifacts = loadArtifacts();
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const STEP_COUNTS = [10, 50, 100, 250, 500] as const;
@@ -139,12 +142,18 @@ async function compileAndLoadWorkflow<I = unknown, O = unknown>(
   const outPath = path.join(workDir, `${name}.compiled.ts`);
   fs.writeFileSync(srcPath, tsSource, "utf8");
 
-  const t0 = performance.now();
-  const res = runCompiler(["compile", srcPath, "--json", "-o", outPath], compilerBin);
-  const compileMs = performance.now() - t0;
-  const env = JSON.parse(res.stdout) as CompilerEnvelope;
-  if (!env.ok || res.exitCode !== 0) {
-    throw new Error(`premier-compile failed for ${name}: ${JSON.stringify(env.diagnostics)}`);
+  const prepared = artifacts?.read("step", tsSource);
+  let compileMs = 0;
+  if (prepared) {
+    fs.writeFileSync(outPath, prepared.code);
+  } else {
+    const t0 = performance.now();
+    const res = runCompiler(["compile", srcPath, "--json", "-o", outPath], compilerBin);
+    compileMs = performance.now() - t0;
+    const env = JSON.parse(res.stdout) as CompilerEnvelope;
+    if (!env.ok || res.exitCode !== 0) {
+      throw new Error(`premier-compile failed for ${name}: ${JSON.stringify(env.diagnostics)}`);
+    }
   }
 
   const compiledBytes = fs.readFileSync(outPath);
@@ -156,6 +165,7 @@ async function compileAndLoadWorkflow<I = unknown, O = unknown>(
   const uncompiled = uncompiledMod[exportName];
   assert.ok(compiled && compiled.$kind === "premier.compiled", `missing compiled export ${exportName}`);
   assert.ok(uncompiled && uncompiled.$kind === "premier.durable", `missing uncompiled export ${exportName}`);
+  if (prepared) assert.equal(compiled.bundleHash, prepared.bundleHash);
   return { srcPath, outPath, compiledCode, moduleSha256, compiled, uncompiled, compileMs };
 }
 
@@ -532,7 +542,7 @@ async function profileResume(workDir: string, compilerBin: string) {
 async function runBenchmark1(workDir: string, compilerBin: string, control?: ResumeControl): Promise<{
   warmupTrials: number;
   measuredTrials: number;
-  compileMs: number;
+  compileMs: number | null;
   bundleHash: string;
   moduleSha256: string;
   optimizations: WorkflowOptimizations;
@@ -639,7 +649,7 @@ async function runBenchmark1(workDir: string, compilerBin: string, control?: Res
   return {
     warmupTrials: WARMUP,
     measuredTrials: TRIALS,
-    compileMs: Number(compileMs.toFixed(2)),
+    compileMs: artifacts ? null : Number(compileMs.toFixed(2)),
     bundleHash: workflow.bundleHash,
     moduleSha256,
     optimizations,
@@ -1137,9 +1147,13 @@ async function runBenchmark3(workDir: string, compilerBin: string): Promise<{
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  const compilerBin = resolveCompilerBinary();
-  const compilerProfile = compilerProfileOf(compilerBin);
-  const compilerSha256 = sha256File(compilerBin);
+  if (artifacts) {
+    assert.ok(["--resume-matrix", "--check-resume-sql", "--transition-smoke", "--transition-matrix"]
+      .includes(process.argv[2]), "Precompiled artifacts only support the resume matrices and their checks");
+  }
+  const compilerBin = artifacts?.compilerBinary ?? resolveCompilerBinary();
+  const compilerProfile = artifacts?.compilerProfile ?? compilerProfileOf(compilerBin);
+  const compilerSha256 = artifacts?.compilerSha256 ?? sha256File(compilerBin);
   const cpus = os.cpus();
   const envInfo = {
     date: new Date().toISOString(),
@@ -1150,6 +1164,7 @@ async function main(): Promise<void> {
     compilerBinary: path.basename(compilerBin),
     compilerProfile,
     compilerSha256,
+    precompiled: artifacts?.precompiled,
   };
 
   console.log("Premier Reproducible Benchmark Suite");
@@ -1164,6 +1179,24 @@ async function main(): Promise<void> {
   prepareWorkspaceDir(workDir);
 
   try {
+    if (process.argv.includes("--prepare-resume")) {
+      assert.equal(process.argv.length, 3);
+      const step = await compileAndLoadWorkflow(workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain", compilerBin);
+      const { source } = await import("./host-workflow.ts");
+      const { compileSource } = await import("../tests/e2e/compiler/harness.ts");
+      const host = await compileSource(source);
+      assert.ok(host.mod?.Chain, JSON.stringify(host.envelope.diagnostics));
+      const out = path.join(ROOT, "target", "benchmarks", "resume-artifacts.json");
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, JSON.stringify({
+        format: 1, buildPlatform: process.platform + "/" + process.arch,
+        compilerBinary: envInfo.compilerBinary, compilerProfile, compilerSha256,
+        step: artifact(STEP_CHAIN_SOURCE, step.compiledCode, step.compiled.bundleHash),
+        host: artifact(source, fs.readFileSync(host.outPath, "utf8"), host.mod.Chain.bundleHash),
+      }) + "\n");
+      console.log("Wrote", path.relative(ROOT, out));
+      return;
+    }
     const matrix = process.argv.includes("--resume-matrix");
     const sqlCheck = process.argv.includes("--check-resume-sql");
     if (process.argv.includes("--transition-hints")) {

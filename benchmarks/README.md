@@ -50,6 +50,19 @@ This runs all three benchmarks end-to-end, verifies that Premier and the event-s
    - Measures both end-to-end CLI wall-clock time (including OS subprocess spawn) and internal Rust compiler time (`envelope.durationMs`) for `premier inspect <new> --diff <old>` across compatible edits (exit `0`) and breaking edits (removing or reordering checkpoints, exit `1` with `PREMIER_E_VERSION_MISMATCH`).
    - Contrasts this directly against running the same breaking edit on the event-sourced replay baseline, where the build succeeds silently and the workflow crashes at runtime with `REPLAY_NONDETERMINISM` when a parked execution wakes.
 
+## Run the same builds on another host
+
+Run `node benchmarks/run.ts --prepare-resume` on the build machine. Copy the checkout and `target/benchmarks/resume-artifacts.json` to the runtime host. Set `PREMIER_RESUME_ARTIFACTS` to that file for `--resume-matrix`, `--transition-matrix`, their SQL and smoke checks, or `node benchmarks/worker-reopen.ts`. Each host still runs the original TypeScript replay fixture. The compiled module, fixture source and bundle are checked against the manifest before timing. The reports identify the compiler and build platform separately from the executing Node host. Precompiled runs omit native compilation time. Only load files you built or trust. A matching hash in the same file cannot establish who produced the code.
+
+For an existing local Linux image with Node 24, run both commands from the checkout. Replace `my-node-image` with the local image name.
+
+```sh
+node benchmarks/resume-container.ts my-node-image --smoke
+node benchmarks/resume-container.ts my-node-image
+```
+
+The container runner compiles the fixtures on the host, disables Docker pulls and networking, and copies a small source tree into the writable container layer. It runs two rounds in a fixed order using a new Node process for each suite. SQLite files stay inside the container. It writes six reports to a fresh `target/benchmarks/container-*/reports` directory and scores the two rounds together for each suite. Use `repeat-resume.ts --require-wins` with each pair to enforce the [strict gate](#performance-acceptance-test). Keep results from different hosts separate.
+
 ## Checking the resume optimization
 
 `node benchmarks/run.ts --resume-controls` writes `target/benchmarks/resume-controls.json` and leaves the published results intact. The ordinary run removes only the optional terminal evaluator from the compiled module. Each cache miss clears the Node adapter’s prepared statements before the timer starts. The connection and database remain open.

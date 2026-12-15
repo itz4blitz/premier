@@ -12,7 +12,8 @@ import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
 import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
 import { openNodeSqliteStorage, type NodeSqliteStorage } from "../packages/runtime/src/node-sqlite.ts";
 import { createSqliteTransitionStore, createTransitionWorker } from "../packages/runtime/src/transition-driver.ts";
-import { compileSource } from "../tests/e2e/compiler/harness.ts";
+import { loadArtifacts } from "./resume-artifacts.ts";
+import { compileSource, writeModule } from "../tests/e2e/compiler/harness.ts";
 import { source } from "./host-workflow.ts";
 import { handle, type Input, type Phase } from "./hosts-cell.ts";
 
@@ -26,11 +27,23 @@ type Engine = typeof engines[number];
 type Native = Parameters<typeof handle>[2];
 const id = "example", event = { bonus: 17 };
 const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-const compiler = resolveCompilerBinary();
-const compilerSha256 = sha(compiler);
-const { mod, srcPath, outPath, envelope } = await compileSource(source);
-assert.ok(mod?.Chain, JSON.stringify(envelope.diagnostics));
-const chain = mod.Chain;
+const artifacts = loadArtifacts();
+const compiler = artifacts?.compilerBinary ?? resolveCompilerBinary();
+const compilerSha256 = artifacts?.compilerSha256 ?? sha(compiler);
+async function loadChain() {
+  if (!artifacts) {
+    const { mod, srcPath, outPath, envelope } = await compileSource(source);
+    assert.ok(mod?.Chain, JSON.stringify(envelope.diagnostics));
+    return { chain: mod.Chain, srcPath, outPath };
+  }
+  const prepared = artifacts.read("host", source);
+  const srcPath = writeModule(source, { "source.compiled.ts": prepared.code });
+  const outPath = resolve(srcPath, "../source.compiled.ts");
+  const chain: CompiledWorkflow = (await import(pathToFileURL(outPath).href)).Chain;
+  assert.equal(chain.bundleHash, prepared.bundleHash);
+  return { chain, srcPath, outPath };
+}
+const { chain, srcPath, outPath } = await loadChain();
 const native: Native = (await import(pathToFileURL(srcPath).href)).Chain;
 const workflows = { terminal: chain, ordinary: { ...chain, terminalSteps: undefined } };
 assert.ok(Object.keys(chain.terminalSteps ?? {}).length, "missing pure evaluator");
@@ -181,7 +194,8 @@ try {
   writeFileSync(output, JSON.stringify({
     date: new Date().toISOString(), node: process.version, sqlite: process.versions.sqlite,
     platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model,
-    compilerBinary: basename(compiler), compilerProfile: profile === "debug" || profile === "release" ? profile : "installed",
+    compilerBinary: basename(compiler), precompiled: artifacts?.precompiled,
+    compilerProfile: artifacts?.compilerProfile ?? (profile === "debug" || profile === "release" ? profile : "installed"),
     compilerSha256, moduleSha256, bundleHash: chain.bundleHash,
     optimizations: { terminalSteps: "terminal only", dispatchSteps: !!Object.keys(chain.dispatchSteps ?? {}).length,
       returnClears: /\breturnClears\s*:/.test(chain.step.toString()) },

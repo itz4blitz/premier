@@ -101,6 +101,54 @@ test("the separate transition smoke benchmark verifies all four controls", () =>
   }
 });
 
+test("precompiled smoke runs preserve provenance and reject mixed sources or modules", t => {
+  // Each script writes to its own checkout-relative target directory.
+  fs.mkdirSync(path.join(ROOT, "target"), { recursive: true });
+  const dir = fs.mkdtempSync(path.join(ROOT, "target", "resume-fixtures-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["packages", "tests"]) fs.symlinkSync(path.join(ROOT, name), path.join(dir, name), "junction");
+  fs.mkdirSync(path.join(dir, "benchmarks"));
+  for (const name of ["run", "worker-reopen", "resume-artifacts", "host-workflow", "hosts-cell"]) {
+    const file = "benchmarks/" + name + ".ts";
+    fs.copyFileSync(path.join(ROOT, file), path.join(dir, file));
+  }
+
+  const output = (name: string) => path.join(dir, "target", "benchmarks", name + ".json");
+  const manifest = output("resume-artifacts");
+  const run = (script: string, flag: string) => execFileSync(process.execPath, ["benchmarks/" + script + ".ts", flag], {
+    cwd: dir, stdio: "pipe", env: {
+      ...process.env,
+      PREMIER_COMPILE_BIN: flag === "--prepare-resume" ? path.resolve(resolveCompilerBinary()) : process.execPath,
+      PREMIER_RESUME_ARTIFACTS: flag === "--prepare-resume" ? "" : manifest,
+    },
+  });
+
+  run("run", "--prepare-resume");
+  const build = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  const expected = expectedCompilerMeta();
+  const provenance = { buildPlatform: process.platform + "/" + process.arch, manifestSha256: sha256File(manifest) };
+  for (const [script, flag, report, fixture] of [
+    ["run", "--transition-smoke", "transition-smoke", build.step],
+    ["worker-reopen", "--smoke", "worker-reopen-smoke", build.host],
+  ] as const) {
+    run(script, flag);
+    const result = JSON.parse(fs.readFileSync(output(report), "utf8"));
+    const env = result.environment ?? result;
+    assert.deepEqual(env.precompiled, provenance);
+    assert.equal(env.compilerBinary, expected.compilerBinary);
+    assert.equal(env.compilerSha256, expected.compilerSha256);
+    assert.equal(env.compilerProfile, build.compilerProfile);
+    assert.equal(result.moduleSha256, fixture.moduleSha256);
+    assert.equal(result.bundleHash, fixture.bundleHash);
+  }
+
+  build.step.sourceSha256 = build.host.sourceSha256;
+  build.host.code += "\n// changed";
+  fs.writeFileSync(manifest, JSON.stringify(build));
+  assert.throws(() => run("run", "--transition-smoke"), /precompiled fixture source changed/);
+  assert.throws(() => run("worker-reopen", "--smoke"), /precompiled module changed/);
+});
+
 test("benchmarks/hosts.ts --smoke records compiler, module, and optimization metadata", () => {
   const expected = expectedCompilerMeta();
   const runHost = (args: string[]) => {
