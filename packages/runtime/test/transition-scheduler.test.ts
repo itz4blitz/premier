@@ -98,6 +98,16 @@ test("a fresh scheduler finds a missed deadline after the SQLite file reopens", 
   } finally { await scheduler.stop(); }
 });
 
+test("unpaged custom stores support manual polling but cannot start a resident scheduler", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const store = { ...createSqliteTransitionStore(rt.storage), duePage: undefined };
+  const worker = createTransitionWorker({ store, workflows: [] });
+  assert.throws(() => startTransitionScheduler({ worker, onError(error) { throw error; } }), /duePage/);
+  assert.deepEqual(await worker.poll(), []);
+  assert.deepEqual(await worker.pollPage(), { outcomes: [], next: undefined });
+});
+
 test("an incompatible build cannot strand the next page of a recovery sweep", async t => {
   const { Job } = await load(`
     export const Job = premier.durable({ name: "paged" }, async (ctx, label) => {
@@ -153,6 +163,7 @@ test("notifications survive a frozen sweep and a failed continuation without spi
   const scheduler = startTransitionScheduler({
     intervalMs: 20, pageSize: 2,
     worker: {
+      supportsPaging: true,
       async pollPage(limit, after) {
         scans.push([limit, after]);
         if (scans.length === 1) {
@@ -191,7 +202,7 @@ test("a later timer cannot hide an earlier wake and shutdown drains delivery", a
   const starts: number[] = [];
   const scheduler = startTransitionScheduler({
     intervalMs: 1000,
-    worker: { async pollPage() {
+    worker: { supportsPaging: true, async pollPage() {
       starts.push(Date.now());
       if (starts.length === 4) await gate.promise;
       return { outcomes: [], next: undefined };
@@ -254,7 +265,7 @@ test("a host recovers missing notifications and coalesces many hints at one dead
   const tick = clock(t);
   const scans: number[] = [];
   const options = {
-    worker: { async pollPage() { scans.push(Date.now()); return { outcomes: [], next: undefined }; } },
+    worker: { supportsPaging: true, async pollPage() { scans.push(Date.now()); return { outcomes: [], next: undefined }; } },
     intervalMs: 100, onError: assert.fail,
   };
   for (const intervalMs of [0, -1, NaN, 0.5, 0x8000_0000]) {

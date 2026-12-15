@@ -107,6 +107,42 @@ If each invocation starts a new worker, use `pollPage(limit, after)`. Save its `
 
 All three stores create a run and persist its first checkpoint, deadline and optional provider intent in a single transaction. A version and owner epoch fence later state writes. Explicit takeover with `openTransitionExecution` fences the previous writer, so reserve it for hosts that own routing. Keep the original workflow build available through completion.
 
+### Schedule retries and sleeps in a long-lived process
+
+If the host can keep a timer running, start one scheduler per worker. This example uses the same `createWorker(store)` helper for SQLite, PostgreSQL and DynamoDB.
+
+```ts
+import { startTransitionScheduler } from "@premierdev/runtime/transition-scheduler";
+
+const worker = createWorker(store);
+const scheduler = startTransitionScheduler({
+  worker,
+  intervalMs: 1000,
+  pageSize: 16,
+  onError(error, wake) { console.error("Alarm delivery failed", wake?.id, error); },
+});
+
+async function approveOrder(id: string, eventId: string) {
+  const state = await worker.deliverEvent(id, eventId, "approved", { ok: true });
+  scheduler.notify(state);
+  return state;
+}
+
+// During shutdown, drain incoming requests first.
+async function shutdown() {
+  await scheduler.stop();
+  // It is now safe to close the store connection.
+}
+```
+
+Pass the returned state to `scheduler.notify` after `worker.start` and `worker.deliverEvent`. A notification brings the next scan forward. It carries only a deadline. The worker reads the due index and checks the recorded version before advancing a workflow. It follows subsequent sleeps and retries automatically.
+
+A custom store must implement `duePage` to start the scheduler. That lets it scan past overdue alarms for older workflow versions. Stores with only `due` still support manual polling of a single page.
+
+The scheduler checks storage on startup and after each recovery interval, even if another instance handled the request or the process lost a notification. The recovery interval defaults to one second. The scheduler keeps up to 1,024 distinct deadlines in memory, coalesces equal deadlines and relies on recovery scans for overflow. Timer delays and delayed index visibility can make delivery late. Use the system wall clock for the worker.
+
+One page runs at a time. Calls within a page can run concurrently. Slow providers and observers can delay the next page. Keep observers brief and call `stop()` outside them, since shutdown waits for both delivery and observers. For short-lived functions, keep the external scheduler and [persist the page cursor](#retry-a-provider-call) between invocations.
+
 ### Group concurrent PostgreSQL deliveries
 
 When a worker receives bursts of independent approvals, share one store across deliveries. Use the same primary pool and schema as the ordinary PostgreSQL store. The server must use deterministic text equality, autocommit and binary bytea decoding. Run schema setup once before using this example.

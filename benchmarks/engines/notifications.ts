@@ -77,6 +77,7 @@ async function measure(store: TransitionStore) {
   const scheduler = startTransitionScheduler({
     intervalMs,
     worker: {
+      supportsPaging: worker.supportsPaging,
       async pollPage(limit, cursor) {
         const page = await worker.pollPage(limit, cursor);
         ready.resolve();

@@ -242,7 +242,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         // Other blocks can execute arbitrary reducers and need a deep copy.
         saved = wf.dispatchSteps?.[frame.$pc] ? { ...frame, s: { ...frame.s } } : pack(frame);
         op = advance(wf, frame);
-        if (retry && op.kind !== "step") throw new Error("Pending intent no longer matches workflow");
+        if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
         // A failed timer continuation must consume that wake or every poll
         // can keep returning the same due row. A pending intent stays armed.
@@ -412,6 +412,8 @@ export function createTransitionWorker(options: WorkerOptions & {
     },
     async inspect(id: string) { return load(id, await store.read(id)).snapshot()!; },
     alarm,
+    /** Legacy stores can still poll one page, but cannot continue past blocked rows. */
+    supportsPaging: typeof store.duePage === "function",
     async pollPage(limit = 16, after?: Sweep) {
       const { alarms, next } = await select(limit, after);
       return { outcomes: await deliver(alarms), next };

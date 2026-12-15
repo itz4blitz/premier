@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import type { createTransitionWorker, TransitionAlarm, TransitionSnapshot } from "./transition-driver.ts";
 
-type Worker = Pick<ReturnType<typeof createTransitionWorker>, "pollPage">;
+type Worker = Pick<ReturnType<typeof createTransitionWorker>, "pollPage" | "supportsPaging">;
 type Cursor = Parameters<Worker["pollPage"]>[1];
 
 /**
@@ -20,6 +20,7 @@ export function startTransitionScheduler(options: {
   onResult?(wake: TransitionAlarm, state: TransitionSnapshot): void;
 }) {
   const { worker, intervalMs = 1000, pageSize = 16 } = options;
+  if (!worker.supportsPaging) throw new TypeError("The scheduler requires a store with duePage()");
   if (!Number.isInteger(intervalMs) || intervalMs < 1 || intervalMs > 0x7fff_ffff) throw new RangeError("Invalid recovery interval");
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 1024) throw new RangeError("Invalid alarm page size");
 

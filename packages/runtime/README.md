@@ -8,6 +8,8 @@ Use `createTransitionWorker` from `@premierdev/runtime/transitions` for steps wi
 
 The [approval example](../../examples/portable-client/approval.ts) connects an HTTP handler and a scheduled job to the same store. The full runtime stays out of the worker bundle. The host must authenticate requests, isolate tenants, arrange periodic polling and keep the correct compiled code available. A reachable provider can complete a request even if the worker dies before storing the receipt. Forward the idempotency key to the provider.
 
+A long-lived process can use [`startTransitionScheduler`](../../apps/docs/src/content/docs/docs/where-it-runs.mdx#schedule-retries-and-sleeps-in-a-long-lived-process) from `@premierdev/runtime/transition-scheduler`. Call `scheduler.notify(state)` after starting a workflow or delivering an event to bring the next poll forward. The scheduler scans on startup and periodically to recover lost notifications. Custom stores need `duePage` to scan past failed deliveries. Drain requests and await `scheduler.stop()` before closing the store.
+
 ### Reuse a PostgreSQL schema
 
 Run `await createPostgresTransitionStore(pool)` once during deployment before starting concurrent workers. The default creates any missing tables and the due index. For subsequent starts on the same database and search path use `await createPostgresTransitionStore(pool, { initializeSchema: false })`. This sends no setup queries. The worker needs access to the existing schema and its data. Missing tables surface on first use and a missing index can slow polling. Provision each new schema before opting in.
