@@ -2,6 +2,33 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Starting with a large input
+
+The compiler identifies entries that create the first step without editing user input. The portable worker can copy the frame header and slot map, then take the independent mutation snapshot from the checkpoint writer. This avoids encoding and decoding the whole frame before the provider intent. The input is still detached from the caller. The provider still runs after the first commit and the receipt and result become durable together in the second.
+
+The [paired test](./worker-first.ts) starts an initialized worker with an amount and optional binary input. It compares the same compiled workflow with and without the entry hint. Each local callback succeeds on its first attempt. The timer spans start through completion, including the two writes and excluding open and verification. Both arms share an open connection and alternate order. File trials use WAL FULL and verify all results and receipts after reopening. There are 192 pairs after 24 warmups per memory case, 64 after eight warmups per file case, in each of two fresh processes.
+
+The [first](./worker-first-capture-1.json) and [reverse](./worker-first-capture-2.json) runs at `a5b9b73` improved both percentiles twice for both binary sizes on both stores. Always using the general checkpoint encoder cost the small memory case 1.1 and 4.9 µs at p50. It won 119/384 of those pairs.
+
+The [revised forward](./worker-first-small-1.json) and [reverse](./worker-first-small-2.json) runs used the source hash of `546046c`, recorded before committing that change on top of `a5b9b73`. Small slot trees can use the existing record encoder. The two sets of reports compare each candidate to its own control.
+
+| Input and store | First p50 / p95, ms | Reverse p50 / p95, ms | Faster pairs |
+| --- | --- | --- | ---: |
+| Amount only, memory | 0.0543 / 0.1044 → 0.0519 / 0.0922 | 0.0765 / 0.2138 → 0.0731 / 0.1525 | 272/384 |
+| 64 KiB, memory | 0.6888 / 1.1956 → 0.4637 / 0.8526 | 0.7248 / 1.5820 → 0.4780 / 0.8385 | 368/384 |
+| 256 KiB, memory | 1.8456 / 3.6904 → 1.2315 / 5.1853 | 1.8865 / 5.9139 → 1.3363 / 2.4733 | 346/384 |
+| Amount only, file | 0.7087 / 1.0088 → 0.7249 / 1.7883 | 0.7065 / 0.9883 → 0.8217 / 1.4567 | 53/128 |
+| 64 KiB, file | 1.5472 / 3.3475 → 1.2745 / 2.4976 | 1.6517 / 3.8147 → 1.3802 / 2.3888 | 109/128 |
+| 256 KiB, file | 3.0296 / 7.6019 → 2.4962 / 4.2500 | 3.3248 / 7.4620 → 2.6210 / 7.0530 | 101/128 |
+
+Four of six cases improved at both percentiles in both rounds. The amount-only file case regressed twice, and 256 KiB in memory lost its first p95. The large inputs model local processing, with no actual upload. [Recovery tests](../tests/e2e/runtime/portable-first-capture.test.ts) cover interrupted admission, mutation, caller isolation, a retry, shared references, old descriptors, wrapping and checkpoint limits.
+
+```sh
+node benchmarks/worker-first.ts > target/forward.json
+node benchmarks/worker-first.ts --reverse > target/reverse.json
+node benchmarks/check-worker-first.ts target/forward.json target/reverse.json
+```
+
 ## Starting steps with literal retry policies
 
 At `25e2aa9` the Rust compiler can reserve a step at creation, after a wait or with a preceding receipt when the callback and retry policy are both inline literals. The ordinary driver still executes the callback and handles failures. Custom keys, compensation, dynamic options, methods, getters, spreads and computed keys do not take this shortcut. [Compiler checks](../crates/premier_lower/src/terminal.rs) limit the proof to a function plus positive integer attempts or nonnegative integer backoff, both in the JavaScript safe integer range.
