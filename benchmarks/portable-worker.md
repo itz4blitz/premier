@@ -2,6 +2,47 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The reports record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Deferred exclusion checks
+
+Revision `d65ff47` lets SQLite look up the execution and root fiber by primary key before checking for queued events, children, detached compensation and buffered schedules. A [lazy SQL CASE](https://www.sqlite.org/lang_expr.html#the_case_expression) keeps those checks conditional on the wait being eligible. The [rollback and delivery tests](../tests/e2e/runtime/wait-eligibility.test.ts) exercise all four exclusions. The eight and 14 statement limits and the commit boundaries are unchanged. Revision `1dede09` also shares the CDE byte comparator in the preview worker and reduces the cost of [PostgreSQL checkpoints](./engines/README.md#postgresql-checkpoint-cost). The PostgreSQL optimization does not apply to the SQLite rows below.
+
+The [one-step comparison](./guard-pair.json) alternated `3ab0fbd` and `1dede09` with one compiled module. In-memory rows used 32 warmups and 256 measured pairs. File reopen used eight warmups and 64 pairs. The last column is the median of paired differences. Negative values mean the new code took longer. The runner initially labeled the current checkout with the previous experiment's revision. The report records the metadata correction. All timings are unchanged.
+
+| Full runtime, µs | Previous p50 / p95 | Current p50 / p95 | Median time saved per pair |
+| --- | ---: | ---: | ---: |
+| Final, reused | 101.4 / 155.1 | 101.4 / 168.4 | -0.4 |
+| Ordinary, reused | 226.1 / 362.4 | 225.8 / 359.3 | -0.5 |
+| Final, cleared | 254.5 / 393.2 | 250.1 / 406.9 | 9.2 |
+| Ordinary, cleared | 460.2 / 711.7 | 447.9 / 691.5 | 7.4 |
+| Final, reopen | 2545.6 / 3486.9 | 2698.9 / 3434.8 | 43.2 |
+| Ordinary, reopen | 3272.1 / 4160.6 | 3206.8 / 4093.6 | 138.0 |
+
+Ordinary delivery with cleared statements improved at both percentiles. The final step's p95 worsened with both reused and cleared SQL. Reopening a file showed considerable variation, including a higher median for the final step despite positive paired savings. The [separate instrumented run](./resume-guard-profile.json) measured 344.4 µs of SQL preparation for ordinary cleared delivery at the median, up from 254 µs in the previous profile. Wait admission and the idle check still cost 98.3 and 66.7 µs respectively in that run. The paired improvement is small relative to the remaining gap.
+
+### Two independent rounds
+
+The strict score counts a case only when Premier beats the corresponding replay control at both p50 and p95 in each round. Ties count as misses. The matrix uses five warmups and 35 trials per case. File reopen uses two warmups and 15 trials per case. With only 15 observations the nearest-rank p95 is the maximum. The file run includes opening the SQLite file with WAL and `synchronous=FULL` and reading the response body. Closing and post-run checks fall outside the timer.
+
+| Test | First | Repeat | Won in both |
+| --- | ---: | ---: | ---: |
+| Full runtime | [22/40](./resume-guard-1.json) | [24/40](./resume-guard-2.json) | **22/40** |
+| Preview worker | [38/40](./transition-guard-1.json) | [39/40](./transition-guard-2.json) | **38/40** |
+| Preview worker, file reopen | [2/6](./reopen-guard-1.json) | [1/6](./reopen-guard-2.json) | **1/6** |
+
+The preview worker missed ordinary delivery with one prior step and cleared SQL twice. The first p50 / p95 was 113.8 / 156.7 µs versus 112.7 / 157.7 µs for replay. The second was 113.2 / 167.2 µs versus 112.2 / 137.2 µs. At five prior steps the first p95 missed by 0.2 µs, so the repeat win does not count toward the strict score.
+
+With a file reopen, only the final step after 500 prior steps won in both rounds. Ordinary delivery after 500 prior steps won once, then lost at p50 by 24 µs. At one prior step, ordinary delivery took 2.65 and 2.30 ms at the median versus 1.93 and 1.71 ms for replay. The worker commits its intent before calling the provider, while the reference script saves the event and the new result together after the callback.
+
+The full runtime won the same nine final-step cases with reused statements and five with cleared statements in both rounds. Both ordinary modes led at 250, 500, 1,000 and 10,000 prior steps. Reused SQL also won at 50 and 100 steps in the repeat only. With one prior step and cleared statements, ordinary delivery took 437.9 / 571.6 µs against 112.7 / 160.5 µs for replay in the first round, then 558.7 / 589.5 µs against 145.6 / 158.3 µs. Compared with the [previous study](#shared-checkpoint-encoder), both in-memory scores dropped by one repeated win. File reopen held steady. The measurements do not establish a broad improvement.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-guard-1.json benchmarks/resume-guard-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-guard-1.json benchmarks/transition-guard-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-guard-1.json benchmarks/reopen-guard-2.json
+```
+
+The commands above intentionally exit with an error on any loss. The file checker also recomputes percentiles and validates callback counts. See [the separate engine comparisons](./engines/README.md) for caller-visible completion with the local Cloudflare Workflows emulator and two PostgreSQL SDKs.
+
 ## Shared checkpoint encoder
 
 Revision `8a745cc` uses the preview worker's bounded encoder in the full runtime. It keeps the STORAGE_LOCAL representation. Explicit byte limits still use the general codec, as do tagged values, shared references, accessors and unsupported shapes. The SQL changes remove whitespace in 46 statements. The call budgets remain eight for a terminal wake and 14 for an ordinary wake.

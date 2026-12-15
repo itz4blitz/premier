@@ -14,8 +14,61 @@ let environment: unknown;
 let moduleHash: string | undefined;
 let bundleHash: string | undefined;
 let kind: string | undefined;
+const observations = new Set<string>();
+const reopenCounts = [1, 5, 500];
+type Sample = { p50Ms: number; p95Ms: number; samplesMs: number[] };
+function score(key: string, a: Sample, b: Sample, round: number) {
+  const misses = (["p50Ms", "p95Ms"] as const).filter(p => a[p] >= b[p]);
+  if (!misses.length) {
+    wins.set(key, (wins.get(key) ?? 0) + 1);
+    return true;
+  }
+  const missed = trials.get(key) ?? [];
+  missed.push("round " + (round + 1) + " " + misses.join(", "));
+  trials.set(key, missed);
+  return false;
+}
+function verifyReopen(sample: Sample) {
+  assert.equal(sample.samplesMs.length, 15);
+  assert.ok(sample.samplesMs.every(x => Number.isFinite(x) && x > 0));
+  const sorted = sample.samplesMs.toSorted((a, b) => a - b);
+  assert.equal(sample.p50Ms, sorted[7]);
+  assert.equal(sample.p95Ms, sorted[14]);
+}
 for (const [round, file] of files.entries()) {
   const doc = JSON.parse(readFileSync(file, "utf8"));
+  const raw = JSON.stringify(doc.runs ?? doc.rows);
+  assert.ok(!observations.has(raw), "Duplicate observations");
+  observations.add(raw);
+  if (doc.rows) {
+    const { date, rows, wins: claimed, ...host } = doc;
+    kind ??= "file-reopen";
+    assert.equal(kind, "file-reopen");
+    assert.ok(Number.isFinite(Date.parse(date)) && !dates.has(date), "Duplicate or missing run date");
+    dates.add(date);
+    assert.deepEqual([host.counts, host.warmups, host.trials, host.verified], [reopenCounts, 2, 15, true]);
+    assert.match(host.timing, /^WAL FULL file reopen /);
+    assert.match(host.compilerSha256, /^[a-f0-9]{64}$/);
+    assert.match(host.moduleSha256, /^[a-f0-9]{64}$/);
+    assert.match(host.bundleHash, /^sha256:[a-f0-9]{64}$/);
+    assert.deepEqual(host.optimizations, { terminalSteps: "terminal only", dispatchSteps: true, returnClears: true });
+    environment ??= host;
+    assert.deepEqual(host, environment, "File host, compiler, module or workload changed");
+    assert.deepEqual(rows.map((r: { driver: string; steps: number }) => [r.driver, r.steps]),
+      ["terminal", "ordinary"].flatMap(driver => reopenCounts.map(n => [driver, n])));
+    let passed = 0;
+    for (const r of rows) {
+      verifyReopen(r.worker);
+      verifyReopen(r.replay);
+      assert.deepEqual(r.callbackCounts, { worker: r.steps + Number(r.driver === "ordinary"), replay: r.steps + 1 });
+      const win = score(r.driver + "/" + r.steps, r.worker, r.replay, round);
+      assert.equal(r.win, win);
+      if (win) passed++;
+    }
+    assert.equal(claimed, passed);
+    console.log(file, passed + "/6");
+    continue;
+  }
   const { date, ...host } = doc.environment;
   assert.ok(Number.isFinite(Date.parse(date)) && !dates.has(date), "Duplicate or missing run date");
   dates.add(date);
@@ -50,20 +103,13 @@ for (const [round, file] of files.entries()) {
         assert.ok(Number.isFinite(sample.p50Ms) && sample.p50Ms > 0 &&
           Number.isFinite(sample.p95Ms) && sample.p95Ms >= sample.p50Ms);
       }
-      const misses = ["p50Ms", "p95Ms"].filter(p => a[p] >= b[p]);
-      if (!misses.length) {
-        passed++;
-        wins.set(key, (wins.get(key) ?? 0) + 1);
-      } else {
-        const missed = trials.get(key) ?? [];
-        missed.push("round " + (round + 1) + " " + misses.join(", "));
-        trials.set(key, missed);
-      }
+      if (score(key, a, b, round)) passed++;
     }
   }
   console.log(file, passed + "/40");
 }
 const retained = [...wins.values()].filter(n => n === files.length).length;
-console.log(kind, retained + "/40 won at p50 and p95 in every round");
+const total = kind === "file-reopen" ? 6 : 40;
+console.log(kind, retained + "/" + total + " won at p50 and p95 in every round");
 for (const [key, misses] of trials) console.log(key, misses.join(" | "));
-if (process.argv.includes("--require-wins") && retained !== 40) process.exitCode = 1;
+if (process.argv.includes("--require-wins") && retained !== total) process.exitCode = 1;
