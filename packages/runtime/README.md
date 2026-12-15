@@ -12,6 +12,14 @@ The [approval example](../../examples/portable-client/approval.ts) connects an H
 
 Run `await createPostgresTransitionStore(pool)` once during deployment before starting concurrent workers. The default creates any missing tables and the due index. For subsequent starts on the same database and search path use `await createPostgresTransitionStore(pool, { initializeSchema: false })`. This sends no setup queries. The worker needs access to the existing schema and its data. Missing tables surface on first use and a missing index can slow polling. Provision each new schema before opting in.
 
+### Share PostgreSQL calls across a burst
+
+Import `createGroupedPostgresTransitionStore` from `@premierdev/runtime/postgres-group`. On a provisioned schema, call `await createGroupedPostgresTransitionStore(pool, { initializeSchema: false, limit: 32 })` and reuse that store across concurrent deliveries. Use an autocommit primary with deterministic text equality and bytea decoding. The ordinary store uses the same tables and works well for isolated requests.
+
+Independent reads, starts and updates arriving before a microtask runs can share a statement of each kind. The limit defaults to 32 (1 disables grouping, maximum 256). A group holds at most 1 MiB of combined state, receipt and event bytes. Larger writes run alone. Version and owner checks still apply per execution. A provider runs after its intent commits and its result commits separately.
+
+Only a confirmed duplicate on a Premier history table and constraint causes automatic resubmission as individual writes. Other SQL errors reject the group. Inspect durable state after an uncertain response. Await dependent operations and drain in-flight calls before closing the pool or changing owners.
+
 ### Implement a store
 
 Implement the [seven operations](./src/transition.ts) and run the shared [conformance suite](./test/transition-conformance.ts) against a disposable database. Supply a function that reopens the same durable data using a new client. The suite checks a real compiled workflow before and after an interrupted receipt, concurrent writers, stale alarms, duplicate keys and rollback.

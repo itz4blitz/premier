@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/engines/load.ts [--smoke]
+// node benchmarks/engines/load.ts [--smoke] [--grouped]
 // One fixed burst at a time. The two pools have equal limits. The DBOS
 // listener, polling limiter and background jobs keep their normal behavior.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { DBOS } from "@dbos-inc/dbos-sdk";
+import { premierProvenance } from "./premier-provenance.ts";
 import pg from "pg";
 import { decode } from "../../packages/cde/src/index.ts";
 import { resolveCompilerBinary } from "../../packages/cli/src/index.ts";
@@ -13,12 +13,15 @@ import { createPostgresTransitionStore, createTransitionWorker } from "../../pac
 import { load } from "../../tests/e2e/runtime/helpers.ts";
 import { withPostgres } from "./local-pg.ts";
 
-if (process.env.DBOS__CLOUD || process.env.DBOS__CONDUCTOR_KEY) throw Error("Run in a local DBOS environment");
+const grouped = process.argv.includes("--grouped");
+const limit = 32;
+const provenance = premierProvenance();
+if (!grouped && (process.env.DBOS__CLOUD || process.env.DBOS__CONDUCTOR_KEY)) throw Error("Run in a local DBOS environment");
 const smoke = process.argv.includes("--smoke");
 const widths = [1, 32, 256];
 const max = 10, timeoutMs = 30_000, payloadJsonBytes = 1024;
 const topic = "approval";
-const order = ["dbos", "premier"] as const;
+const order = grouped ? ["ungrouped", "grouped"] as const : ["dbos", "premier"] as const;
 type Engine = typeof order[number];
 type Input = { amount: number; note: string };
 const version = (name: string): string => JSON.parse(readFileSync(new URL("./node_modules/" + name +
@@ -35,6 +38,7 @@ async function bounded<T>(label: string, work: Promise<T>) {
 // is registered before this query. Observe all empty reads and remove the
 // instrumentation before the first send. Fail closed on a changed SDK query.
 async function parkDbos(pool: pg.Pool, ids: string[]) {
+  assert.ok(DBOS && approve);
   const pending = new Set(ids);
   const ready = Promise.withResolvers<void>();
   const query = pool.query;
@@ -69,7 +73,10 @@ async function provider(key: string, amount: number, attempt = 1) {
   return amount + 1;
 }
 
-const approve = DBOS.registerWorkflow(async function approveBurst() {
+// The two Premier lanes run without importing or launching the DBOS SDK.
+const DBOS = grouped ? undefined : (await import("@dbos-inc/dbos-sdk")).DBOS;
+const approve = DBOS?.registerWorkflow(async function approveBurst() {
+  assert.ok(DBOS);
   const event = await DBOS.recv<Input>(topic, { timeoutSeconds: 90 });
   assert.ok(event);
   return DBOS.runStep(() => provider(DBOS.workflowID + ":" + DBOS.stepID, event.amount),
@@ -94,9 +101,11 @@ async function wal(pool: pg.Pool) {
   return BigInt(rows[0].bytes);
 }
 
-async function measure(pool: pg.Pool, jobs: Receiver[], inputs: Input[]) {
+type Counter = { calls: number };
+async function measure(pool: pg.Pool, jobs: Receiver[], inputs: Input[], counter?: Counter) {
   assert.equal(calls.size, 0);
   const before = await wal(pool);
+  const callsAtRelease = counter?.calls ?? 0;
   const cpu = process.cpuUsage();
   const release = performance.now();
   const results = await Promise.all(jobs.map(async job => {
@@ -107,6 +116,7 @@ async function measure(pool: pg.Pool, jobs: Receiver[], inputs: Input[]) {
       ...(ackAt !== undefined && { ackMs: ackAt - start }) };
   }));
   const usage = process.cpuUsage(cpu);
+  const sqlCalls = counter && counter.calls - callsAtRelease;
   const walBytes = Number(await wal(pool) - before);
   const makespanMs = Math.max(...results.map(r => r.offsetMs + r.latencyMs));
   assert.equal(calls.size, jobs.length);
@@ -122,6 +132,7 @@ async function measure(pool: pg.Pool, jobs: Receiver[], inputs: Input[]) {
   return {
     makespanMs, requestsPerSecond: jobs.length * 1000 / makespanMs,
     nodeCpuMs: (usage.user + usage.system) / 1000, walBytes,
+    ...(sqlCalls !== undefined && { sqlCalls }),
     requests: results.map(({ result, ...timing }) => timing),
   };
 }
@@ -137,8 +148,17 @@ function summarize(bursts: Burst[], width: number, engine: Engine) {
   const requests = bursts.flatMap(b => b.requests);
   assert.equal(requests.length, width * bursts.length);
   assert.ok(requests.every(r => (r.ackMs !== undefined) === (engine === "dbos")));
+  if (grouped) {
+    for (const { sqlCalls } of bursts) {
+      // One state read, one intent and one receipt per approval. A group can
+      // cover at most 'limit' IDs per query. Never assume groups fill.
+      const floor = 3 * (engine === "ungrouped" ? width : Math.ceil(width / limit));
+      assert.ok(sqlCalls !== undefined && Number.isSafeInteger(sqlCalls) && sqlCalls >= floor && sqlCalls <= 3 * width);
+    }
+  }
   return {
     completed: requests.length, errors: 0, unfinished: 0,
+    ...(grouped && { sqlCalls: stats(bursts.map(b => b.sqlCalls!)) }),
     latencyMs: stats(requests.map(r => r.latencyMs)),
     fromReleaseMs: stats(requests.map(r => r.offsetMs + r.latencyMs)),
     ...(engine === "dbos" && { sendAckMs: stats(requests.map(r => r.ackMs!)) }),
@@ -150,23 +170,43 @@ function summarize(bursts: Burst[], width: number, engine: Engine) {
   };
 }
 
+async function makeLane(pool: pg.Pool, batch: boolean) {
+  const counter = { calls: 0 };
+  const client = grouped ? {
+    query(sql: string, values: unknown[]) {
+      counter.calls++;
+      return pool.query(sql, values);
+    },
+  } : pool;
+  const store = batch
+    ? await (await import("../../packages/runtime/src/postgres-group.ts")).createGroupedPostgresTransitionStore(client, { limit })
+    : await createPostgresTransitionStore(client);
+  const worker = createTransitionWorker({ store, workflows: [Approval] });
+  // In the grouped comparison both lanes park and verify through the
+  // ordinary store on their own pool. Only delivery changes.
+  const control = grouped ? await createPostgresTransitionStore(pool, { initializeSchema: false }) : store;
+  const observer = grouped ? createTransitionWorker({ store: control, workflows: [Approval] }) : worker;
+  return { worker, observer, store: control, counter: grouped ? counter : undefined };
+}
+
 const report = await withPostgres(async (url, image) => {
   const config = { connectionString: url, max, connectionTimeoutMillis: timeoutMs, statement_timeout: timeoutMs };
-  const pools = { dbos: new pg.Pool(config), premier: new pg.Pool(config) };
-  DBOS.setConfig({ name: "premier-burst", systemDatabaseUrl: url, systemDatabasePool: pools.dbos,
+  const primary = new pg.Pool(config), baseline = new pg.Pool(config);
+  DBOS?.setConfig({ name: "premier-burst", systemDatabaseUrl: url, systemDatabasePool: baseline,
     logLevel: "error", enableOTLP: false });
   try {
-    const { rows: [db] } = await pools.premier.query(`SELECT current_setting('server_version') AS version,
+    const { rows: [db] } = await primary.query(`SELECT current_setting('server_version') AS version,
       current_setting('synchronous_commit') AS synchronous_commit, current_setting('fsync') AS fsync`);
     assert.equal(db.synchronous_commit, "on");
     assert.equal(db.fsync, "on");
-    const store = await createPostgresTransitionStore(pools.premier);
-    const worker = createTransitionWorker({ store, workflows: [Approval] });
-    await bounded("DBOS launch", DBOS.launch());
+    const main = await makeLane(primary, grouped);
+    const ungrouped = grouped ? await makeLane(baseline, false) : undefined;
+    if (DBOS) await bounded("DBOS launch", DBOS.launch());
     async function park(engine: Engine, inputs: Input[]): Promise<Receiver[]> {
       const ids = inputs.map(() => randomUUID());
       if (engine === "dbos") {
-        const handles = await parkDbos(pools.dbos, ids);
+        assert.ok(DBOS);
+        const handles = await parkDbos(baseline, ids);
         return ids.map((id, i) => ({
           async deliver() {
             await DBOS.send(id, inputs[i], topic, id);
@@ -186,8 +226,9 @@ const report = await withPostgres(async (url, image) => {
           },
         }));
       }
+      const { worker, store, observer } = engine === "ungrouped" ? ungrouped! : main;
       return Promise.all(ids.map(async (id, i): Promise<Receiver> => {
-        const wait = await worker.start(id, Approval.name, null);
+        const wait = await observer.start(id, Approval.name, null);
         assert.equal(wait.phase, "waiting");
         assert.equal(wait.event, topic);
         return {
@@ -196,7 +237,7 @@ const report = await withPostgres(async (url, image) => {
             return { result: done.result };
           },
           async verify(key) {
-            const done = await worker.inspect(id);
+            const done = await observer.inspect(id);
             assert.equal(done.phase, "completed");
             assert.equal(done.count, 2);
             assert.equal(done.result, inputs[i].amount + 1);
@@ -218,37 +259,43 @@ const report = await withPostgres(async (url, image) => {
         assert.equal(Buffer.byteLength(JSON.stringify(input)), payloadJsonBytes);
         return input;
       });
-      const samples: Record<Engine, Burst[]> = { dbos: [], premier: [] };
+      const samples: Record<Engine, Burst[]> = { dbos: [], premier: [], grouped: [], ungrouped: [] };
       for (let i = -warmups; i < pairs; i++) {
         for (const engine of i % 2 ? [...order].reverse() : order) {
           calls.clear();
           const label = [engine, width, i].join("-");
           const jobs = await bounded(label + " parking", park(engine, inputs));
-          const burst = await bounded(label + " delivery and verification", measure(pools[engine], jobs, inputs));
+          const first = engine === order[0];
+          const burst = await bounded(label + " delivery and verification",
+            measure(first ? baseline : primary, jobs, inputs, first ? ungrouped?.counter : main.counter));
           if (i >= 0) samples[engine].push(burst);
         }
       }
-      rows.push({ width, warmups, pairs, premier: summarize(samples.premier, width, "premier"),
-        dbos: summarize(samples.dbos, width, "dbos") });
+      rows.push({ width, warmups, pairs, ...Object.fromEntries(order.map(engine =>
+        [engine, summarize(samples[engine], width, engine)])) });
       console.log("Verified width", width, "with", pairs, "paired bursts");
     }
     return { date: new Date().toISOString(), smoke, verified: true, node: process.version, platform: process.platform,
-      arch: process.arch, db, image, dbos: version("@dbos-inc/dbos-sdk"), pg: version("pg"),
+      arch: process.arch, db, image, ...provenance, pg: version("pg"),
+      ...(grouped ? { groupLimit: limit } : { dbos: version("@dbos-inc/dbos-sdk") }),
       bundleHash: Approval.bundleHash, compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
       payloadJsonBytes, timeoutMs, poolLimitPerEngine: max,
-      workload: "Fixed bursts of warm approvals, one in-process increment each. Fresh IDs. Even pairs DBOS first, odd pairs Premier first.",
+      workload: "Fixed bursts of warm approvals, one in-process increment each. Fresh IDs. " +
+        (grouped ? "Even pairs ungrouped first, odd pairs grouped first." : "Even pairs DBOS first, odd pairs Premier first."),
       timing: "Caller invocation to completed result including pool queueing. Offset from common burst release. Makespan ends at last result.",
-      delivery: "DBOS send plus live handle getResult, separate send ack. Premier preview deliverEvent through inline completion at an active wait.",
-      diagnostics: "Node process CPU and cluster WAL insertion delta per burst include background work. Verification and parking excluded.",
+      delivery: grouped ? "Same compiled workflow and shared PostgreSQL schema, separate equal pools. Both park and verify ungrouped. Compare deliverEvent through completion with and without grouping."
+        : "DBOS send plus live handle getResult, separate send ack. Premier preview deliverEvent through inline completion at an active wait.",
+      diagnostics: "Node process CPU and cluster WAL insertion delta per burst include background work. Verification and parking excluded." +
+        (grouped ? " SQL calls count store client.query invocations during delivery only." : ""),
       verification: "Any error or unfinished request aborts the run. Verify persisted input, output, provider key and exactly one call per request.",
       rows };
   } finally {
-    await bounded("DBOS shutdown", DBOS.shutdown());
-    await bounded("Pool shutdown", Promise.all(Object.values(pools).filter(p => !p.ending).map(p => p.end())));
+    if (DBOS) await bounded("DBOS shutdown", DBOS.shutdown());
+    await bounded("Pool shutdown", Promise.all([primary, baseline].filter(p => !p.ending).map(p => p.end())));
   }
 });
 mkdirSync("target/benchmarks", { recursive: true });
-const output = "target/benchmarks/pg-load" + (smoke ? "-smoke" : "") + ".json";
+const output = "target/benchmarks/pg-load" + (grouped ? "-grouped" : "") + (smoke ? "-smoke" : "") + ".json";
 // Keep raw, full-precision observations on one line per burst.
 writeFileSync(output, JSON.stringify(report, null, 2).replace(
   /"requests": (\[[^\]]*\])/g, (_, data) => '"requests": ' + JSON.stringify(JSON.parse(data)),

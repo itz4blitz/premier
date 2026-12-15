@@ -31,6 +31,7 @@
     "./host": "./src/host.ts",
     "./transitions": "./src/transition-driver.ts",
     "./sqlite-group": "./src/sqlite-group.ts",
+    "./postgres-group": "./src/postgres-group.ts",
     "./node-host": "./src/node-host.ts",
     "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
@@ -113,6 +114,10 @@
       "./sqlite-group": {
         "types": "./dist/sqlite-group.d.ts",
         "default": "./dist/sqlite-group.js"
+      },
+      "./postgres-group": {
+        "types": "./dist/postgres-group.d.ts",
+        "default": "./dist/postgres-group.js"
       },
       "./host": {
         "types": "./dist/host.d.ts",

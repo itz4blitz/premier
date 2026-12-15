@@ -6,7 +6,7 @@ import { TransitionConflict, next } from "./transition-validation.ts";
 
 export const insertState = `INSERT INTO _premier_transition_state(id,epoch,version,state,due)
   VALUES (?,1,1,?,?) ON CONFLICT(id) DO NOTHING`;
-export const sqliteRead = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
+export const readState = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
 // All commits compare the caller's epoch and version. Only an alarm delivery
 // must additionally prove the deadline is still armed at that version.
 export const advance = `UPDATE _premier_transition_state SET state=?,due=?,version=?
@@ -37,7 +37,7 @@ export function commitSqlite(storage: DoStorageAdapter, c: TransitionCommit) {
       const version = c.version;
       const updated = changed(storage, c.alarmToken === undefined ? advance : sqliteWake,
         [c.state, c.alarmAtMs, version + 1, c.id, c.epoch, version]);
-      if (!updated) classify(c, storage.get(sqliteRead, [c.id]));
+      if (!updated) classify(c, storage.get(readState, [c.id]));
     }
     // Each history table has exactly one unique constraint, its primary key.
     // A zero change count below still rolls back the entire transition.

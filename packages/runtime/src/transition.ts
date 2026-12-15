@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import type { DoStorageAdapter } from "./schema.ts";
-import { advance, classify, commitSqlite, insertState, sqliteRead } from "./transition-sqlite-write.ts";
+import { advance, classify, commitSqlite, insertState, readState } from "./transition-sqlite-write.ts";
 import { TransitionConflict, alarmCursor, bounds, bytes, integer, key, next, parseAlarmCursor, remoteCommit, validate } from "./transition-validation.ts";
 export { TransitionConflict } from "./transition-validation.ts";
 
@@ -100,7 +100,6 @@ const upsert = `INSERT INTO _premier_transition_state(id,epoch,version) VALUES (
   ON CONFLICT(id) DO UPDATE SET epoch=_premier_transition_state.epoch`;
 const initialize = upsert + " RETURNING *";
 const claim = upsert + "+1 RETURNING *";
-const read = "SELECT * FROM _premier_transition_state WHERE id=?";
 const step = "SELECT result FROM _premier_transition_steps WHERE id=? AND step_key=?";
 const event = "SELECT payload FROM _premier_transition_events WHERE id=? AND event_id=?";
 const dueSelect = "SELECT id,due,version FROM _premier_transition_state WHERE due<=?";
@@ -155,7 +154,7 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
     async initialize(id) { return snapshot(storage.get(initialize, [key(id)])!); },
     async claim(id) { return snapshot(storage.get(claim, [key(id)])!); },
     async read(id) {
-      const row = storage.get(sqliteRead, [key(id)]);
+      const row = storage.get(readState, [key(id)]);
       return row && snapshot(row, id);
     },
     async step(id, k) {
@@ -211,7 +210,7 @@ const pgCommit = `WITH owner AS MATERIALIZED (
    WHERE id IN (SELECT id FROM owner WHERE epoch=$2 AND version=$3 AND ($6::bigint IS NULL OR due IS NOT NULL))
      AND ($10::text IS NULL OR $10=$9::text OR EXISTS (
        SELECT 1 FROM _premier_transition_steps WHERE id=$1 AND step_key=$10 AND result IS NULL))
-   RETURNING id,epoch,version,due
+   RETURNING id
 ), admitted AS (
   INSERT INTO _premier_transition_events(id,event_id,payload)
     SELECT id,$7,$8 FROM advanced WHERE $7::text IS NOT NULL
@@ -222,9 +221,7 @@ const pgCommit = `WITH owner AS MATERIALIZED (
   INSERT INTO _premier_transition_steps(id,step_key,result)
     SELECT id,$9,CASE WHEN $10=$9 THEN $11::bytea END FROM advanced WHERE $9 IS NOT NULL
 )
-SELECT epoch, version, due, true AS advanced FROM advanced
-UNION ALL
-SELECT epoch, version, due, false FROM owner WHERE NOT EXISTS (SELECT 1 FROM advanced)`;
+SELECT epoch,version,due,EXISTS (SELECT 1 FROM advanced) AS advanced FROM owner`;
 
 /** Set up the schema once before starting concurrent workers. On an existing
  * schema, pass { initializeSchema: false } to skip setup on every cold start.
@@ -241,8 +238,8 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient,
     async initialize(id) { return snapshot(await one(initialize, [key(id)])); },
     async claim(id) { return snapshot(await one(claim, [key(id)])); },
     async read(id) {
-      const row = await one(read, [key(id)]);
-      return row && snapshot(row);
+      const row = await one(readState, [key(id)]);
+      return row && snapshot(row, id);
     },
     async event(id, eventId) {
       const row = await one(event, [key(id), key(eventId)]);
@@ -278,10 +275,13 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient,
           ])).rows[0];
         }
       } catch (error) {
-        const e = error as { code?: string; constraint?: string };
+        // Legacy clients may supply only the constraint. Honor table metadata when present.
+        const e = error as { code?: string; table?: string; constraint?: string };
         if (e?.code === "23505") {
-          if (e.constraint === "premier_transition_event_key") throw new TransitionConflict("duplicate-event");
-          if (e.constraint === "premier_transition_step_key") throw new TransitionConflict("duplicate-step");
+          if (e.constraint === "premier_transition_event_key" &&
+              (e.table === undefined || e.table === "_premier_transition_events")) throw new TransitionConflict("duplicate-event");
+          if (e.constraint === "premier_transition_step_key" &&
+              (e.table === undefined || e.table === "_premier_transition_steps")) throw new TransitionConflict("duplicate-step");
         }
         throw error;
       }

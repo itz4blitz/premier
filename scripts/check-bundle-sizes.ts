@@ -45,6 +45,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 145_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/transitions", dir: "runtime", entry: "src/transition-driver.ts", platform: "node", maxGzipBytes: 14_500, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/sqlite-group", dir: "runtime", entry: "src/sqlite-group.ts", platform: "node", maxGzipBytes: 4_000, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime/postgres-group", dir: "runtime", entry: "src/postgres-group.ts", platform: "node", maxGzipBytes: 4_700, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 1_800, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
