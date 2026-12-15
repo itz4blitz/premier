@@ -195,6 +195,28 @@ function pgFixture(t: TestContext, container: string): TransitionSqlClient {
 }
 
 const container = process.env.PREMIER_TEST_POSTGRES_CONTAINER;
+if (container) test("PostgreSQL checkpoints race on version and epoch without touching history", async t => {
+  const client = pgFixture(t, container);
+  const db = await createPostgresTransitionStore(client);
+  const start = await db.commit({ create: true, id: "backoff", epoch: 1, version: 0,
+    state: data(1), alarmAtMs: 1, intent: "charge", eventId: "approved", eventPayload: data(9) });
+  // A retry backoff changes the checkpoint and its deadline while preserving the intent.
+  const attempts = await Promise.allSettled([2, 3].map(n =>
+    db.commit({ ...start, state: data(n), alarmAtMs: n })));
+  const wins = attempts.filter(a => a.status === "fulfilled");
+  assert.equal(wins.length, 1);
+  assert.ok(attempts.some(a => a.status === "rejected" && a.reason.code === "stale"));
+  const winner = wins[0].value;
+  assert.equal(winner.version, 2);
+  assert.deepEqual(await db.read(start.id), winner);
+  assert.deepEqual(await db.due(3), [{ id: start.id, token: 2, atMs: winner.alarmAtMs }]);
+  const takeover = await db.claim(start.id);
+  await assert.rejects(db.commit({ ...winner, state: data(4), alarmAtMs: null }), { code: "stale" });
+  assert.deepEqual(await db.read(start.id), takeover);
+  assert.deepEqual(await db.step(start.id, "charge"), { key: "charge", result: null });
+  assert.deepEqual(await db.event(start.id, "approved"), data(9));
+});
+
 if (container) test("PostgreSQL delivers early approvals across two schemas", async t => {
   await inboxConformance(await createPostgresTransitionStore(pgFixture(t, container)),
     await createPostgresTransitionStore(pgFixture(t, container)));

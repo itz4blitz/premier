@@ -2,7 +2,7 @@
 // Opt-in, compact execution protocol. All durable boundaries use TransitionStore.
 // The SQL cell runtime remains responsible for the full workflow language.
 import { randomUUID } from "node:crypto";
-import { decode } from "@premierdev/cde";
+import { compareCdeKeyBytes, decode } from "@premierdev/cde";
 import { pack } from "./transition-record.ts";
 import { DurableOp, type DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
@@ -50,11 +50,6 @@ export interface TransitionExecutionOptions {
 }
 
 const unpack = (value: Uint8Array) => decode(value, "STORAGE_LOCAL");
-function equal(a: Uint8Array, b: Uint8Array) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
 type Provider = (ctx: DurableStepContext) => unknown;
 type Retry = { maxAttempts: number; backoffMs: number };
 type Dispatch = { kind: "step"; run: Provider; retry?: Retry; frame: CompiledFrame; before: Uint8Array; directReturn: boolean }
@@ -286,7 +281,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       try {
         const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
         rejected = false;
-        if (!equal(op.before, pack(op.frame.s))) throw new Error("Step mutated its captures");
+        if (compareCdeKeyBytes(op.before, pack(op.frame.s)) !== 0) throw new Error("Step mutated its captures");
         result = pack(value);
       } catch {
         // A backoff keeps the original intent and pre-provider frame. Never
@@ -295,7 +290,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         if (rejected && op.retry && failures < op.retry.maxAttempts) {
           const deadline = now() + op.retry.backoffMs;
           let unchanged = false;
-          try { unchanged = equal(op.before, pack(op.frame.s)); } catch { /* invalid captures */ }
+          try { unchanged = compareCdeKeyBytes(op.before, pack(op.frame.s)) === 0; } catch { /* invalid captures */ }
           if (unchanged && Number.isSafeInteger(deadline) && deadline >= 0) {
             const pending = head()!;
             pending.failures = failures;

@@ -107,9 +107,9 @@ const read = "SELECT * FROM _premier_transition_state WHERE id=?";
 const sqliteRead = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
 // All commits compare the caller's epoch and version. Only an alarm delivery
 // must additionally prove the deadline is still armed at that version.
-const sqliteAdvance = `UPDATE _premier_transition_state SET state=?,due=?,version=?
+const advance = `UPDATE _premier_transition_state SET state=?,due=?,version=?
   WHERE id=? AND epoch=? AND version=?`;
-const sqliteWake = sqliteAdvance + " AND due IS NOT NULL";
+const sqliteWake = advance + " AND due IS NOT NULL";
 // These fixed three-column history records follow schema() in declaration
 // order. Keep the insert shapes in sync if the format changes. Omit column
 // resolution on cold prepares, but ignore only uniqueness conflicts.
@@ -213,7 +213,7 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
           if (!changed(storage, insertState, [c.id, c.state, c.alarmAtMs])) throw new TransitionConflict("stale");
         } else {
           const version = c.version;
-          const updated = changed(storage, c.alarmToken === undefined ? sqliteAdvance : sqliteWake,
+          const updated = changed(storage, c.alarmToken === undefined ? advance : sqliteWake,
             [c.state, c.alarmAtMs, version + 1, c.id, c.epoch, version]);
           if (!updated) classify(c, storage.get(sqliteRead, [c.id]));
         }
@@ -247,6 +247,10 @@ function pg(sql: string): string {
   return sql.replaceAll("?", () => "$" + ++i);
 }
 
+// A checkpoint without history mutations or an alarm token has exactly
+// one possible conflict. PostgreSQL rechecks the epoch and version after
+// acquiring the row lock, and a stale writer gets no RETURNING row.
+const pgCheckpoint = pg(advance) + " RETURNING true AS advanced";
 const pgInsert = `WITH advanced AS (${pg(insertState)} RETURNING id), started AS (
   INSERT INTO _premier_transition_steps(id,step_key)
     SELECT id,$4 FROM advanced WHERE $4::text IS NOT NULL
@@ -315,15 +319,19 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient)
       const c = remoteCommit(change);
       let row: Row | undefined;
       try {
-        row = (c.create
-          ? c.eventId === undefined
+        if (c.create) {
+          row = (c.eventId === undefined
             ? await client.query(pgStart, [c.id, c.state, c.alarmAtMs, c.intent ?? null])
-            : await client.query(pgEnqueue, [c.id, c.state, c.alarmAtMs, c.intent ?? null, c.eventId, c.eventPayload ?? null])
-          : await client.query(pgCommit, [
+            : await client.query(pgEnqueue, [c.id, c.state, c.alarmAtMs, c.intent ?? null, c.eventId, c.eventPayload ?? null])).rows[0];
+        } else if (c.eventId === undefined && c.intent === undefined && !c.receipt && c.alarmToken === undefined) {
+          row = (await client.query(pgCheckpoint, [c.state, c.alarmAtMs, c.version + 1, c.id, c.epoch, c.version])).rows[0];
+        } else {
+          row = (await client.query(pgCommit, [
             c.id, c.epoch, c.version, c.state, c.alarmAtMs, c.alarmToken ?? null,
             c.eventId ?? null, c.eventPayload ?? null,
             c.intent ?? null, c.receipt?.key ?? null, c.receipt?.result ?? null,
           ])).rows[0];
+        }
       } catch (error) {
         const e = error as { code?: string; constraint?: string };
         if (e?.code === "23505") {
