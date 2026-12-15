@@ -200,6 +200,17 @@ const pgStart = pgInsert + "SELECT true AS advanced FROM advanced";
 const pgEnqueue = pgInsert + `INSERT INTO _premier_transition_events(id,event_id,payload)
   SELECT id,$5,$6 FROM advanced RETURNING true AS advanced`;
 
+// Waking a wait can create an intent or record a pure result in that
+// new intent. No earlier receipt needs to be found or completed. Feed
+// RETURNING rows forward so a stale owner inserts nothing and a conflict
+// in either history table rolls back the entire statement.
+const pgAdmit = `WITH advanced AS (${pg(advance)} RETURNING id), admitted AS (
+  INSERT INTO _premier_transition_events(id,event_id,payload)
+    SELECT id,$7,$8 FROM advanced RETURNING id
+)
+INSERT INTO _premier_transition_steps(id,step_key,result)
+  SELECT id,$9,$10 FROM admitted RETURNING true AS advanced`;
+
 // The versioned row serializes writers. All history writes depend on its
 // RETURNING row. A duplicate primary key aborts the entire statement. The
 // receipt and intent CTEs always target distinct keys in the same snapshot.
@@ -267,6 +278,12 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient,
             : await client.query(pgEnqueue, [c.id, c.state, c.alarmAtMs, c.intent ?? null, c.eventId, c.eventPayload ?? null])).rows[0];
         } else if (c.eventId === undefined && c.intent === undefined && !c.receipt && c.alarmToken === undefined) {
           row = (await client.query(pgCheckpoint, [c.state, c.alarmAtMs, c.version + 1, c.id, c.epoch, c.version])).rows[0];
+        } else if (c.alarmToken === undefined && c.eventId !== undefined && c.intent !== undefined &&
+            (!c.receipt || c.receipt.key === c.intent)) {
+          row = (await client.query(pgAdmit, [
+            c.state, c.alarmAtMs, c.version + 1, c.id, c.epoch, c.version,
+            c.eventId, c.eventPayload ?? null, c.intent, c.receipt?.result ?? null,
+          ])).rows[0];
         } else {
           row = (await client.query(pgCommit, [
             c.id, c.epoch, c.version, c.state, c.alarmAtMs, c.alarmToken ?? null,

@@ -243,6 +243,50 @@ if (container) test("PostgreSQL checkpoints race on version and epoch without to
   assert.deepEqual(await db.event(start.id, "approved"), data(9));
 });
 
+if (container) test("PostgreSQL admits event and intent history only for the winning version and epoch", async t => {
+  const db = await createPostgresTransitionStore(pgFixture(t, container));
+  const id = "admission";
+  const parked = await db.commit({ create: true, id, epoch: 1, version: 0, state: data(0), alarmAtMs: null });
+  // Each fixture query opens an independent connection. Distinct history keys
+  // ensure that only the head's version can decide the winner.
+  const writes = [1, 2].map(n => ({ ...parked, state: data(n), alarmAtMs: 10 + n,
+    eventId: "event-" + n, eventPayload: data(n, 1), intent: "pay-" + n }));
+  const race = await Promise.allSettled(writes.map(change => db.commit(change)));
+  const index = race[0].status === "fulfilled" ? 0 : 1;
+  const win = race[index], loss = race[1 - index];
+  assert.equal(win.status, "fulfilled");
+  assert.equal(loss.status, "rejected");
+  assert.equal(loss.reason.code, "stale");
+  const accepted = writes[index], rejected = writes[1 - index];
+  assert.deepEqual(await db.read(id), { id, epoch: parked.epoch, version: parked.version + 1,
+    state: accepted.state, alarmAtMs: accepted.alarmAtMs });
+  assert.equal(await db.event(id, rejected.eventId), undefined);
+  assert.equal(await db.step(id, rejected.intent), undefined);
+
+  const owner = await db.claim(id);
+  assert.deepEqual(owner, { ...win.value, epoch: win.value.epoch + 1 });
+  const pure = { ...owner, state: data(3), alarmAtMs: null, eventId: "confirm", eventPayload: data(4),
+    intent: "total", receipt: { key: "total", result: data(5) } };
+  await assert.rejects(db.commit({ ...pure, epoch: win.value.epoch }), { code: "stale" });
+  await assert.rejects(db.commit({ ...pure, eventId: accepted.eventId }), { code: "duplicate-event" });
+  await assert.rejects(db.commit({ ...pure, intent: accepted.intent, receipt: undefined }), { code: "duplicate-step" });
+  assert.deepEqual(await db.read(id), owner);
+  assert.equal(await db.event(id, pure.eventId), undefined);
+  assert.equal(await db.step(id, pure.intent), undefined);
+  assert.deepEqual(await db.event(id, accepted.eventId), accepted.eventPayload);
+  assert.deepEqual(await db.step(id, accepted.intent), { key: accepted.intent, result: null });
+
+  const done = await db.commit(pure);
+  assert.deepEqual(await db.read(id), { ...owner, version: owner.version + 1, state: pure.state, alarmAtMs: null });
+  assert.equal(done.version, owner.version + 1);
+  assert.deepEqual(await db.event(id, pure.eventId), pure.eventPayload);
+  assert.deepEqual(await db.step(id, pure.intent), pure.receipt);
+  const signal = { ...done, state: data(7), alarmToken: done.version, eventId: "late", intent: "send" };
+  await assert.rejects(db.commit(signal), { code: "stale-alarm" });
+  assert.equal(await db.event(id, "late"), undefined);
+  assert.equal(await db.step(id, "send"), undefined);
+});
+
 if (container) test("PostgreSQL delivers early approvals across two schemas", async t => {
   await inboxConformance(await createPostgresTransitionStore(pgFixture(t, container)),
     await createPostgresTransitionStore(pgFixture(t, container)));

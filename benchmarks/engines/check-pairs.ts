@@ -245,7 +245,7 @@ for (const file of files) {
       const samples = rows as { size: number; before: Samples; after: Samples }[];
       assert.deepEqual(samples.map(r => r.size), [512, 4096]);
       for (const r of samples) {
-        report("checkpoint vs " + environment.baseline + " " + r.size + " B", r.after, r.before,
+        report((environment.workload ?? "checkpoint") + " vs " + environment.baseline + " " + r.size + " B", r.after, r.before,
           r.after.samplesMs, r.before.samplesMs);
       }
     }

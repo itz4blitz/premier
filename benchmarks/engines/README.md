@@ -68,6 +68,26 @@ node benchmarks/engines/pg-attach.ts
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-attach-1.json benchmarks/engines/pg-attach-2.json
 ```
 
+## PostgreSQL event admission
+
+The preview worker now uses a smaller PostgreSQL statement when an event opens a step and there is no previous receipt to complete. A [conditional update](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED) checks the owner and version. The event insert consumes its [returned ID](https://www.postgresql.org/docs/17/queries-with.html#QUERIES-WITH-MODIFYING) and passes that ID to the step insert. A stale writer inserts neither record. A duplicate key rolls back the whole transaction. An ordinary step still commits its intent before the callback. A pure step may save its result with that intent. Deliveries with an alarm token or a previous step's receipt still take the general path.
+
+We alternated the [store](../../packages/runtime/src/transition.ts) with its version at `1b5cecf` on the same connection. Each run used 25 warmup and 250 measured pairs per size in a fresh local PostgreSQL 17.12 container on zeppelin with `fsync=on` and `synchronous_commit=on`. State was repeated bytes, which can compress. The other revision read the checkpoint and event after each commit. The writer read the intent and any receipt. The timed interval covers one commit and excludes reads for verification, pool startup and provider work.
+
+| Event and state size | First p50 / p95, ms before → after | Repeat before → after | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Pending intent, 512 B | 1.81 / 2.11 → 1.41 / 1.68 | 1.86 / 2.14 → 1.43 / 1.73 | 485/500 |
+| Pending intent, 4,096 B | 1.86 / 2.06 → 1.51 / 1.68 | 1.87 / 2.23 → 1.51 / 1.85 | 493/500 |
+| Pure receipt, 512 B | 1.77 / 2.15 → 1.36 / 1.66 | 1.81 / 2.02 → 1.39 / 1.61 | 495/500 |
+| Pure receipt, 4,096 B | 1.86 / 2.12 → 1.50 / 1.72 | 1.88 / 2.17 → 1.51 / 1.70 | 492/500 |
+
+All four cases improved at both percentiles twice, with 1,965 faster commits in 2,000 pairs. From the repository root run `node benchmarks/engines/checkpoint.ts --admit` and `node benchmarks/engines/checkpoint.ts --pure`. Preserve each `target/benchmarks/pg-{admit,pure}.json` and repeat in reverse order. Verify the [first](./pg-admit-1.json) and [second](./pg-admit-2.json) intent runs separately from the [first](./pg-pure-1.json) and [second](./pg-pure-2.json) pure runs.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-admit-1.json benchmarks/engines/pg-admit-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-pure-1.json benchmarks/engines/pg-pure-2.json
+```
+
 ## PostgreSQL checkpoint cost
 
 The [checkpoint runner](./checkpoint.ts) alternates two revisions of Premier's PostgreSQL store on the same connection. Both versions update an execution with a pending intent and change its deadline. Revision `1dede09` uses a conditional update when no events, intents, receipts or alarm deliveries are involved. [PostgreSQL rechecks the update predicate](https://www.postgresql.org/docs/17/transaction-iso.html) after a concurrent update at Read Committed. A stale epoch or version returns no row. The [concurrency test](../../packages/runtime/test/transition.test.ts) covers competing writers, takeover and history preservation.

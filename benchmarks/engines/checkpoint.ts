@@ -10,7 +10,10 @@ import { withPostgres } from "./local-pg.ts";
 import { createPostgresTransitionStore } from "../../packages/runtime/src/transition.ts";
 
 const file = "packages/runtime/src/transition.ts";
-const baseline = "3ab0fbd";
+const mode = process.argv[2];
+assert.ok(!mode || mode === "--admit" || mode === "--pure", "Expected --admit or --pure");
+const admission = !!mode, pure = mode === "--pure";
+const baseline = admission ? "1b5cecf" : "3ab0fbd";
 const previous = execFileSync("git", ["show", baseline + ":" + file], { encoding: "utf8" });
 const url = new URL("../../" + file + "?before", import.meta.url).href;
 const hook = registerHooks({
@@ -46,18 +49,25 @@ const report = await withPostgres(async (connectionString, image) => {
           const store = stores[n];
           const id = [size, i, n].join("-");
           const start = await store.commit({ id, create: true, epoch: 1, version: 0,
-            state: Uint8Array.of(0), alarmAtMs: 1, intent: "call" });
-          const change = { ...start, alarmAtMs: 5000, state };
+            state: Uint8Array.of(0), alarmAtMs: admission ? null : 1, intent: admission ? undefined : "call" });
+          const change = { ...start, alarmAtMs: pure ? null : 5000, state,
+            ...(admission && { eventId: "approval", eventPayload: Uint8Array.of(1, 0, 255), intent: "call" }),
+            ...(pure && { receipt: { key: "call", result: Uint8Array.of(0, 5) } }),
+          };
           const t = performance.now();
           const updated = await store.commit(change);
           const ms = performance.now() - t;
           assert.equal(updated.version, 2);
           const persisted = await stores[1 - n].read(id);
-          assert.equal(persisted?.alarmAtMs, 5000);
+          assert.equal(persisted?.alarmAtMs, pure ? null : 5000);
           assert.equal(persisted?.version, 2);
           assert.ok(persisted?.state);
           assert.deepEqual(new Uint8Array(persisted.state), state);
-          assert.deepEqual(await store.step(id, "call"), { key: "call", result: null });
+          const receipt = await store.step(id, "call");
+          assert.equal(receipt?.key, "call");
+          if (pure) assert.deepEqual(Array.from(receipt!.result!), [0, 5]);
+          else assert.equal(receipt?.result, null);
+          if (admission) assert.deepEqual(Array.from((await stores[1 - n].event(id, "approval"))!), [1, 0, 255]);
           if (i >= 0) samples[n].push(ms);
         }
       }
@@ -68,11 +78,16 @@ const report = await withPostgres(async (connectionString, image) => {
 });
 mkdirSync("target/benchmarks", { recursive: true });
 const sha = (text: string) => createHash("sha256").update(text.replaceAll("\r", "")).digest("hex");
-writeFileSync("target/benchmarks/pg-checkpoint.json", JSON.stringify({
+const workload = pure ? "pure" : admission ? "admit" : "checkpoint";
+writeFileSync("target/benchmarks/pg-" + workload + ".json", JSON.stringify({
+  workload,
   date: new Date().toISOString(), baseline, node: process.version, platform: process.platform,
   beforeSha256: sha(previous), afterSha256: sha(readFileSync(file, "utf8")),
-  timing: "Alternating pairs on one connection. One checkpoint and alarm change with an existing pending intent. Repeated bytes.",
-  verification: "The other store reads the version, state and due time. The writer reads the pending intent. Both use one connection.", trials, warmups, ...report,
+  timing: admission ? "Alternating pairs on one connection. One event and a new intent" +
+    (pure ? " with its result." : " with a recovery deadline.") + " Repeated state bytes." :
+    "Alternating pairs on one connection. One checkpoint and alarm change with an existing pending intent. Repeated bytes.",
+  verification: "The other store reads the version, state, due time and any event. The writer reads the intent and any result.",
+  trials, warmups, ...report,
 }, null, 2) + "\n");
 console.table(report.rows.map(({ size, before, after }) =>
   ({ size, before: before.p50Ms, after: after.p50Ms, before95: before.p95Ms, after95: after.p95Ms })));
