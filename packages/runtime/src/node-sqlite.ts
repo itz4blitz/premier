@@ -23,7 +23,8 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
       return row ? deserialize(row.value as Uint8Array) : undefined;
     },
     put: (key: string, value: unknown): void => {
-      this.run("INSERT OR REPLACE INTO _premier_node_kv (key, value) VALUES (?, ?)", [key, serialize(value)]);
+      this.run(`INSERT INTO _premier_node_kv (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE value <> excluded.value`, [key, serialize(value)]);
     },
     delete: (key: string): void => {
       this.run("DELETE FROM _premier_node_kv WHERE key = ?", [key]);
@@ -37,7 +38,10 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
 
   setAlarm(tsMs: number): void {
     if (!Number.isSafeInteger(tsMs) || tsMs < 0) throw new RangeError("Expected a non-negative epoch millisecond deadline");
-    this.run("INSERT OR REPLACE INTO _premier_node_alarm (slot, deadline) VALUES (1, ?)", [tsMs]);
+    // Reconciliation often computes the same deadline after a restart or a
+    // non-advancing turn. Compare in SQLite so rollback and reopen need no JS cache.
+    this.run(`INSERT INTO _premier_node_alarm (slot, deadline) VALUES (1, ?)
+      ON CONFLICT(slot) DO UPDATE SET deadline = excluded.deadline WHERE deadline <> excluded.deadline`, [tsMs]);
   }
 
   deleteAlarm(): void {
@@ -46,14 +50,16 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
 
   transactionSync<T>(fn: () => T): T {
     const name = "premier_tx_" + this.#depth;
-    this.db.exec("SAVEPOINT " + name);
+    // get() executes to completion for rowless statements. It reuses the
+    // prepared savepoint and release without allocating a run() result.
+    this.get("SAVEPOINT " + name);
     this.#depth++;
     try {
       const result = fn();
       if (typeof (result as { then?: unknown } | null)?.then === "function") {
         throw new TypeError("transactionSync requires a synchronous callback");
       }
-      this.db.exec("RELEASE " + name);
+      this.get("RELEASE " + name);
       return result;
     } catch (error) {
       this.db.exec("ROLLBACK TO " + name + "; RELEASE " + name);
@@ -90,6 +96,7 @@ export function openNodeSqliteStorage(path: string): NodeSqliteStorage {
     // exit releases it without requiring a separate lock-file recovery protocol.
     db.exec(`
       PRAGMA locking_mode = EXCLUSIVE;
+      PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       BEGIN EXCLUSIVE;
       CREATE TABLE IF NOT EXISTS _premier_node_kv (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;

@@ -46,6 +46,8 @@ export async function shutdown() {
 
 Call `alarms.refresh()` after each external operation that can change the deadline, including event delivery and cancellation. The database persists the deadline. The process delivers it when running and picks up overdue work on restart. Run under a supervisor. Back up the database and retained plans together, test restores, and route a cell to exactly one owner. This adapter supplies no replication or automatic failover.
 
+The Node adapter uses SQLite write-ahead logging with full synchronization. Keep the database and its `-wal` file together after an interruption. For a file backup, drain the process and close the connection cleanly first. Copying just the main file while the cell is live can lose committed work.
+
 ### Choosing a deployment
 
 - **AWS** — A Node service on an EC2 instance with an [EBS volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html) can own the file. Fence the old instance before moving a cell. Lambda handlers can call a deployed service.

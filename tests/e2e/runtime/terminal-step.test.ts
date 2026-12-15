@@ -49,6 +49,30 @@ test("a terminal wake commits the same rows as ordinary delivery and a separate 
   assert.equal(rt.storage.alarmAtMs, control.rt.storage.alarmAtMs);
 });
 
+test("ordinary admission rolls back with the event and survives eviction before the next step", async (t) => {
+  const rt = await createTestRuntime({ doId: "ordinary-cell" });
+  t.after(() => rt.close());
+  const h = await rt.start({ ...Add, terminalSteps: undefined }, { amount: 40 }, { executionId: "ordinary" });
+  await rt.simulateEviction(h);
+  const before = persisted(rt);
+  rt.storage.exec("CREATE TEMP TRIGGER interrupt_write AFTER INSERT ON _premier_events BEGIN SELECT RAISE(ABORT, 'interrupted write'); END");
+  assert.throws(() => rt.runtime.dispatchEvent(h.executionId, "go", { amount: 1 }), /interrupted write/);
+  rt.storage.exec("DROP TRIGGER interrupt_write");
+  assert.deepEqual(persisted(rt), before);
+  const { woke, completed } = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });
+  assert.equal(woke, true);
+  assert.equal(completed, undefined);
+  const admitted = persisted(rt);
+  assert.equal(admitted.fibers[0].status, "READY");
+  assert.equal(admitted.steps.length, 0);
+  assert.deepEqual(admitted.events.map(e => e.consumed), [1]);
+  await rt.simulateEviction(h);
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(rt.runtime.dispatchEvent(h.executionId, "go", { amount: 4 }).woke, false);
+  assert.equal(persisted(rt).steps.length, 1);
+  assert.equal(persisted(rt).events.length, 1);
+});
+
 test("atomic delivery returns the persisted snapshot and schedules retention", async (t) => {
   const { rt, h } = await parked(t, { retentionMs: 5000 });
   const { completed } = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });

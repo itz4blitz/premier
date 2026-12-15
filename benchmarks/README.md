@@ -44,16 +44,18 @@ Run `node benchmarks/run.ts --resume-matrix --require-wins` on an idle host. It 
 
 The controls deliberately disable the generated evaluator or clear the statement cache. Both engines keep their in-memory SQLite connection. The replay reference prepares statements on demand. This experiment measures resume latency for a synthetic workflow. Use the [approval drill](./hosted.md) for provider, queue and recovery behavior.
 
-The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in 18 of 40 cases. Release checks ran concurrently on the same Windows desktop, so use the sample to identify the remaining gaps and repeat it on an idle host before drawing conclusions about small differences. No hosted provider was measured.
+The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in 21 of 40 cases. Release checks ran concurrently on the same Windows desktop, so use the sample to identify the remaining gaps and repeat it on an idle host before drawing conclusions about small differences. No hosted provider was measured.
 
 | Driver | Statements | Prior step counts where Premier won both p50 and p95 |
 | --- | --- | --- |
-| Pure final step | Reused | 10, 25, 50, 100, 250, 500, 1,000, 10,000 |
+| Pure final step | Reused | 5, 10, 25, 50, 100, 250, 500, 1,000, 10,000 |
 | Pure final step | Cleared | 100, 250, 500, 1,000, 10,000 |
-| Ordinary | Reused | 500, 1,000, 10,000 |
-| Ordinary | Cleared | 1,000, 10,000 |
+| Ordinary | Reused | 250, 500, 1,000, 10,000 |
+| Ordinary | Cleared | 500, 1,000, 10,000 |
 
-CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 34 calls respectively, including simulated eviction. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 28 calls respectively, including simulated eviction. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+
+The [persistent host tests](./hosts.md) also close and reopen real SQLite files and restart local workerd. They use a separate replay control and include host overhead. Compare engines within one host and test methodology.
 
 ## Files
 

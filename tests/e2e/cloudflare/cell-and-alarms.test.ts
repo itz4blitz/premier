@@ -114,7 +114,7 @@ test("alarm: an execution that cannot be driven does not stop the others, and is
   // Storage refuses the write that starts a's next step, so a's turn throws.
   const exec = state.storage.sql.exec;
   state.storage.sql.exec = (query: string, ...bindings: unknown[]) => {
-    if (bindings[0] === "a" && /INSERT OR IGNORE INTO _premier_steps/.test(query)) throw new Error("disk I/O error");
+    if (bindings[0] === "a" && /INSERT(?: OR IGNORE)? INTO _premier_steps/.test(query)) throw new Error("disk I/O error");
     return exec(query, ...bindings);
   };
 

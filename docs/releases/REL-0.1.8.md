@@ -10,6 +10,9 @@ See [Where it runs](https://premier.dev/docs/where-it-runs/). Existing `DoStorag
 
 ## Resume and scheduling
 
+- For eligible ordinary waits the event and the ready frame now commit together. The next step runs after that commit. First attempts on eligible root steps record the running receipt and attempt count in one write before calling the provider.
+- The Node adapter avoids rewriting unchanged alarm deadlines and KV values. The [cold restart harness](../../benchmarks/hosts.md) checks both drivers on persistent Node SQLite and local workerd, including a second restart to verify receipts.
+
 - An eligible event can complete a pure final step atomically before a timeout, including workflows with a finite duration limit. An existing receipt still wins. Provider calls, pending recovery and other ineligible work use the ordinary driver.
 - The runtime combines the wake count and execution read, rechecks deadlines when another turn parks during an active alarm, and retries a transient synchronous alarm write once. Invalid service deadlines now produce a diagnostic with bounded exponential backoff.
 - Replacing a named timer replaces its identity and payload together. Delivery and acknowledgement check the timer generation.

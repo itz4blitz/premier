@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { PremierCellRuntime, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY } from "@premierdev/runtime";
+import { PremierCellRuntime, SCHEMA_VERSION, SCHEMA_WATERMARK_KEY, SqliteStatements } from "@premierdev/runtime";
 import { openNodeSqliteStorage } from "@premierdev/runtime/node-sqlite";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
 
@@ -22,6 +25,86 @@ function cellFile(t: TestContext) {
     return handle;
   };
 }
+
+test("Node reopens a WAL after process exit and recovers only committed work", t => {
+  const dir = mkdtempSync(join(tmpdir(), "premier-wal-"));
+  const path = join(dir, "cell.sqlite");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL("./fixtures/exit-in-transaction.ts", import.meta.url)), path],
+    { encoding: "utf8", timeout: 15000 });
+  assert.equal(child.status, 23, child.stderr);
+  const storage = openNodeSqliteStorage(path);
+  try {
+    assert.equal(storage.get("PRAGMA journal_mode")?.journal_mode, "wal");
+    assert.equal(storage.get("PRAGMA synchronous")?.synchronous, 2);
+    assert.equal(storage.getAlarm(), 123);
+    assert.equal(storage.kv.get("progress"), "committed");
+  } finally {
+    storage.close();
+  }
+});
+
+test("statement pressure retains reused SQL, while exec and reopened connections start cold", t => {
+  const db = new DatabaseSync(":memory:");
+  const prepare = t.mock.method(db, "prepare");
+  const log: string[] = [];
+  const storage = new SqliteStatements(db, sql => log.push(sql));
+  t.after(() => storage.close());
+  const query = "SELECT * FROM tasks WHERE id = ?";
+  const count = () => prepare.mock.calls.filter(call => call.arguments[0] === query).length;
+  storage.exec("CREATE TABLE tasks(id INTEGER PRIMARY KEY, state TEXT); INSERT INTO tasks VALUES (1,'open'),(2,'done')");
+  storage.prepare(query);
+  for (let i = 0; i < 1000; i++) {
+    assert.equal(storage.get("SELECT " + i + " AS value")?.value, i);
+    assert.equal(storage.get(query, [1 + i % 2])?.state, i % 2 ? "done" : "open");
+  }
+  assert.equal(count(), 1);
+  assert.equal(log.filter(sql => sql === query).length, 1000);
+  storage.run("UPDATE tasks SET state = ? WHERE id = ?", ["changed", 1]);
+  assert.equal(storage.get(query, [1])?.state, "changed");
+  storage.exec("ALTER TABLE tasks ADD COLUMN added INTEGER DEFAULT 17");
+  assert.equal(storage.get(query, [1])?.added, 17);
+  assert.equal(count(), 2);
+  storage.exec("");
+  assert.equal(storage.all(query, [2])[0].state, "done");
+  assert.equal(count(), 3);
+  const cold = new SqliteStatements(db);
+  assert.equal(cold.get(query, [3]), undefined);
+  assert.equal(count(), 4);
+});
+
+test("reconciling identical alarm and KV values on warm and cold SQLite avoids writes", t => {
+  const open = cellFile(t);
+  let storage = open();
+  const changes = () => Number(storage.get("SELECT total_changes() AS n")?.n);
+  const sync = () => storage.transactionSync(() => {
+    storage.setAlarm(3000);
+    storage.kv.put("key", { x: 1n });
+  });
+  sync();
+  const baseline = changes();
+  sync();
+  assert.equal(changes(), baseline);
+  storage.close();
+  storage = open();
+  assert.equal(storage.get("PRAGMA synchronous")?.synchronous, 2);
+  const reopened = changes();
+  sync();
+  assert.equal(changes(), reopened);
+  assert.throws(() => storage.transactionSync(() => {
+    storage.setAlarm(5000);
+    storage.kv.put("key", { x: 2n });
+    throw Error("rollback");
+  }), /rollback/);
+  assert.equal(storage.getAlarm(), 3000);
+  assert.deepEqual(storage.kv.get("key"), { x: 1n });
+  storage.setAlarm(5000);
+  storage.kv.put("key", { x: 2n });
+  storage.close();
+  storage = open();
+  assert.equal(storage.getAlarm(), 5000);
+  assert.deepEqual(storage.kv.get("key"), { x: 2n });
+});
 
 test("Node SQLite keeps exclusive ownership between writes and rolls back SQL, KV and alarms together", t => {
   const open = cellFile(t);

@@ -25,6 +25,42 @@ async function call(cell: { fetch(r: Request): Promise<Response> }, method: stri
 
 const execRow = (state: State, id: string) => state.rows(`SELECT status FROM _premier_executions WHERE execution_id = '${id}'`)[0]?.status;
 
+test("provider dispatch observes a committed attempt and recovery reuses its identity", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const attempts: Record<string, unknown>[] = [];
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<string>();
+  const { Send } = await load(
+    `export const Send = premier.durable({ name: "seam-send" }, async (ctx) => {
+      await ctx.waitEvent("gate", "go");
+      return await ctx.step("send", () => send());
+    });`,
+    { send() {
+      attempts.push(rt.storage.get("SELECT status, runs, idempotency_key FROM _premier_steps")!);
+      if (attempts.length === 1) {
+        started.resolve();
+        return pending.promise;
+      }
+      return "sent";
+    } },
+  );
+  const h = await rt.start(Send, {}, { executionId: "send" });
+  const abandoned = rt.deliverEvent(h, "go", {});
+  await Promise.race([started.promise, abandoned.then(() => assert.fail("provider never started"))]);
+  assert.equal(attempts[0].status, "RUNNING");
+  assert.equal(attempts[0].runs, 1);
+  assert.ok(attempts[0].idempotency_key);
+  await rt.simulateEviction(h);
+  pending.resolve("late");
+  await Promise.allSettled([abandoned]);
+  assert.equal(await h.result(), "sent");
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].runs, 2);
+  assert.equal(attempts[1].idempotency_key, attempts[0].idempotency_key);
+  assert.equal(rt.storage.all("SELECT * FROM _premier_steps").length, 1);
+});
+
 test("alarm: a cell evicted in the middle of a rollback finishes it at the next cold start, with nothing calling in", async () => {
   const log: string[] = [];
   const mod = await load(
@@ -152,7 +188,7 @@ test("alarm: a turn that keeps failing is retried with a growing, capped delay, 
       await call(cell, "premier.start", { executionId: "e", workflow: "seam-flaky", input: {} });
 
       // The storage refuses the write that starts the next step: the turn throws before any workflow code runs.
-      let broken = /INSERT OR IGNORE INTO _premier_steps/;
+      let broken = /INSERT(?: OR IGNORE)? INTO _premier_steps/;
       const exec = state.storage.sql.exec;
       state.storage.sql.exec = (query: string, ...bindings: unknown[]) => {
         if (broken.test(query)) throw new Error("disk I/O error");
@@ -176,7 +212,7 @@ test("alarm: a turn that keeps failing is retried with a growing, capped delay, 
         continue;
       }
 
-      if (variant === "rollback fails too") broken = /INSERT OR IGNORE INTO _premier_steps|FROM _premier_compensations/;
+      if (variant === "rollback fails too") broken = /INSERT(?: OR IGNORE)? INTO _premier_steps|FROM _premier_compensations/;
       const fired = await fireAlarms(state, cell, clock, wake + 30 * 24 * HOUR);
       const gaps = [wake + 7 * MINUTE, ...fired].map((t, i, all) => (i ? (t - all[i - 1]) / MINUTE : 0)).slice(1);
       // Doubling up to an hour, eight tries in all; then the rollback, driven at once (by the alarm that saw the eighth
@@ -222,7 +258,7 @@ test("alarm: a turn that throws under a caller, not under the alarm, is picked u
   let broken = true;
   const exec = state.storage.sql.exec;
   state.storage.sql.exec = (query: string, ...bindings: unknown[]) => {
-    if (broken && /INSERT OR IGNORE INTO _premier_steps/.test(query)) throw new Error("disk I/O error");
+    if (broken && /INSERT(?: OR IGNORE)? INTO _premier_steps/.test(query)) throw new Error("disk I/O error");
     return exec(query, ...bindings);
   };
   const started = await call(cell, "premier.start", { executionId: "e", workflow: "seam-one", input: {} });
