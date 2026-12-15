@@ -646,6 +646,60 @@ async function runBenchmark1(workDir: string, compilerBin: string, control?: Res
   };
 }
 
+// Isolate the hints on a fixed module. Every variant passes through the same
+// wrapper. Keep provider calls enabled except in the explicit pure control.
+async function transitionHints(workDir: string, compilerBin: string) {
+  const { createSqliteTransitionStore, createTransitionWorker } = await import("../packages/runtime/src/transition-driver.ts");
+  const { compiled, moduleSha256 } = await compileAndLoadWorkflow(workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain", compilerBin);
+  assert.deepEqual(inspectOptimizations(compiled), { terminalSteps: true, dispatchSteps: true, returnClears: true });
+  const variants = ["neither", "dispatch", "return", "both", "pure"] as const;
+  const warmups = 40, trials = 320;
+  const lanes = variants.map(name => {
+    const dispatch = name !== "return" && name !== "neither";
+    const fold = name !== "dispatch" && name !== "neither";
+    const workflow: CompiledWorkflow = {
+      ...compiled,
+      terminalSteps: name === "pure" ? compiled.terminalSteps : undefined,
+      dispatchSteps: dispatch ? compiled.dispatchSteps : undefined,
+      step(...args) {
+        const result = compiled.step(...args);
+        if (!fold) result.returnClears = undefined;
+        return result;
+      },
+    };
+    return { name, workflow, samples: [] as number[] };
+  });
+  for (let i = -warmups; i < trials; i++) {
+    const offset = (i + warmups) % lanes.length;
+    for (const lane of [...lanes.slice(offset), ...lanes.slice(0, offset)]) {
+      const rt = await createTestRuntime();
+      try {
+        const store = createSqliteTransitionStore(rt.storage);
+        const boot = () => createTransitionWorker({ store, workflows: [lane.workflow] });
+        const id = "exec_1";
+        const wait = await boot().start(id, compiled.name, { steps: 1 });
+        assert.equal(wait.phase, "waiting");
+        rt.storage.exec("SELECT 1");
+        const start = performance.now();
+        const result = await boot().deliverEvent(id, "evt", "go", { bonus: 42 });
+        const elapsed = performance.now() - start;
+        assert.equal(result.version - wait.version, lane.name === "pure" ? 1 : 2);
+        assert.deepEqual(result.result, { steps: 1, total: 42 });
+        assert.deepEqual(await boot().inspect(id), result);
+        assert.ok(await store.event(id, "evt"));
+        assert.equal(rt.storage.get("SELECT COUNT(*) n FROM _premier_transition_steps WHERE result IS NOT NULL")?.n, 2);
+        if (i >= 0) lane.samples.push(elapsed);
+      } finally { rt.close(); }
+    }
+  }
+  const rows = lanes.map(({ name, samples }) => ({
+    name, ...summarize(samples), samplesMs: samples.map(x => Number(x.toFixed(6))),
+  }));
+  console.table(rows.map(({ name, p50Ms, p95Ms }) => ({ name, p50Ms, p95Ms })));
+  return { moduleSha256, bundleHash: compiled.bundleHash, warmups, trials,
+    timing: "Rotating groups, 1 prior step, cleared SQLite, fresh worker on open store. Pure control alone bypasses ordinary dispatch.", rows };
+}
+
 // Separate experiment. A new worker uses the already-open store after parking.
 // This cannot replace the full runtime's resume gate or its SQL assertions.
 async function transitionMatrix(workDir: string, compilerBin: string, smoke: boolean) {
@@ -1111,6 +1165,14 @@ async function main(): Promise<void> {
   try {
     const matrix = process.argv.includes("--resume-matrix");
     const sqlCheck = process.argv.includes("--check-resume-sql");
+    if (process.argv.includes("--transition-hints")) {
+      if (process.argv.length !== 3) throw new Error("Run the compiler hint experiment separately");
+      const report = await transitionHints(workDir, compilerBin);
+      const out = path.join(ROOT, "target", "benchmarks", "transition-hints.json");
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, JSON.stringify({ environment: envInfo, ...report }, null, 2) + "\n");
+      return;
+    }
     if (process.argv.includes("--transition-matrix") || process.argv.includes("--transition-smoke")) {
       if (process.argv.length !== 3) throw new Error("Run the compact worker experiment separately");
       const smoke = process.argv.includes("--transition-smoke");
