@@ -62,9 +62,9 @@ function record(value: unknown, buf: Uint8Array): Uint8Array | undefined {
   return buf.slice(0, pos);
 }
 
-export function pack(value: unknown): Uint8Array {
+export function pack(value: unknown, maxBytes?: number): Uint8Array {
   const buf = scratch;
-  if (buf && typeof types.isProxy === "function") {
+  if (maxBytes === undefined && buf && typeof types.isProxy === "function") {
     scratch = undefined;
     try {
       const bytes = record(value, buf);
@@ -74,5 +74,5 @@ export function pack(value: unknown): Uint8Array {
       scratch = buf;
     }
   }
-  return encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy });
+  return encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy, maxBytes });
 }

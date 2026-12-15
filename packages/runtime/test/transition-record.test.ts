@@ -18,6 +18,16 @@ function parity(value: unknown, message?: string) {
   assert.deepEqual(outcome(() => pack(value)), expected, message);
 }
 
+test("explicit byte limits keep the storage encoder's validation and diagnostics", () => {
+  for (const value of [1, { a: { b: 65536 } }, "a".repeat(500), { value: new Uint8Array(600) }]) {
+    const size = reference(value).byteLength;
+    for (const maxBytes of [4, size - 1, size, size + 1, PROFILES.STORAGE_LOCAL.maxBytes * 2]) {
+      const expected = outcome(() => encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy, maxBytes }));
+      assert.deepEqual(outcome(() => pack(value, maxBytes)), expected);
+    }
+  }
+});
+
 test("transition records match storage bytes at integer, text, map and buffer boundaries", () => {
   for (const n of [-1, -0, 0, 23, 24, 255, 256, 65535, 65536, 0x8000_0000, 0xffff_ffff, 2 ** 32,
     Number.MAX_SAFE_INTEGER, 0.5, Math.PI, NaN, Infinity, -Infinity]) {
