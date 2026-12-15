@@ -2,7 +2,39 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The reports record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
-## Latest results
+## Two fixed rounds on the same host
+
+At `a32e4bd` we ran two rounds, each in this order. We measured a new preview worker on an open SQLite store, the preview worker reopening a WAL file with FULL synchronization, then the full runtime after simulated eviction. No other benchmarks ran concurrently. Each matrix used the same ten history counts and the original replay implementation. A case passes only if p50 and p95 are both strictly lower. The last column requires the **same case** to pass in both rounds.
+
+| Test | Round 1 | Round 2 | Passed both |
+| --- | ---: | ---: | ---: |
+| Full runtime | [23/40](./resume-records-1.json) | [22/40](./resume-records-2.json) | **22/40** |
+| Preview worker | [39/40](./transition-records-1.json) | [38/40](./transition-records-2.json) | **38/40** |
+| Preview worker, file reopen | [2/6](./reopen-records-1.json) | [2/6](./reopen-records-2.json) | **2/6** |
+
+| In-memory matrix | Final, reused | Final, cleared | Ordinary, reused | Ordinary, cleared |
+| --- | ---: | ---: | ---: | ---: |
+| Full runtime, passed both | 9/10 | 5/10 | 5/10 | 3/10 |
+| Preview worker, passed both | 10/10 | 10/10 | 9/10 | 9/10 |
+
+- The preview worker's one-step ordinary resume with cleared SQL took 114.6 / 124.6 µs in round one versus replay at 111.3 / 133.5 µs. In round two it took 112.8 / 161.0 µs versus 110.2 / 153.1 µs. At five steps with reused SQL the second round missed at p95 by 4.7 µs. Both rounds used five warmups and 35 pairs per case.
+- The full runtime's corresponding one-step cleared medians were 441.7 and 457.6 µs. The [one-step profile](./resume-records-profile.json) measured 245.4 µs of preparation at the median, including 75.0 µs on wait admission and 47.1 µs on the idle check. Its checks cover buffered schedules, competing work, children and compensation. The preview worker has a smaller feature set.
+- Both file runs beat replay only at 500 prior steps, once per driver. At one step the ordinary worker took 2.22 and 2.15 ms at the median versus 1.57 and 1.55 ms. Each reopen case has 15 pairs, so p95 is the slowest sample. The ordinary worker commits intent before the provider call. Replay commits after the callback.
+
+The runtime shares one parameterized tenant and operating-mode read, and the idle probe stops after the first match. The small-record reader and the preview worker's bounded encoder retain the existing CDE storage format. Node can resolve all three transition tables and their due index on reopen without issuing schema writes. The current compiler emitted the same module as the earlier matrix. These observations include host variability and cannot attribute any change in win count to a single edit.
+
+### Check repeated results
+
+Run `node benchmarks/run.ts --transition-matrix`, `node benchmarks/worker-reopen.ts` and `node benchmarks/run.ts --resume-matrix --require-wins` in each round. Copy each JSON from `target/benchmarks/` before the next round. The full gate writes its report before exiting with an error on a latency miss. Validate all collected matrices with the [repeat checker](./repeat-resume.ts). Both commands below intentionally exit nonzero on the recorded losses.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-records-1.json benchmarks/resume-records-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-records-1.json benchmarks/transition-records-2.json
+```
+
+The checker requires distinct dates, identical environment and compiler metadata, matching emitted code and optimization flags, all 40 cases and the original trial counts. It cannot establish that two files came from independent runs or that a machine was idle. Keep every run in a prespecified series.
+
+## Earlier single-run results
 
 At `23dbf24` the [full runtime](./resume-evictions.json) won **21 of 40** and the [preview worker](./transition-bindings.json) won **39 of 40** against local SQLite replay. Both the median and p95 must be strictly lower. The [previous full run](./resume-startup-matrix.json) won 21 and the [previous worker run](./transition-startup-matrix.json) won 37. These are individual observations, not evidence that the two extra wins are repeatable. Each case has five warmups and 35 measured pairs. The compiler and emitted module hashes match across all four reports.
 
