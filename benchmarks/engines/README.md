@@ -7,6 +7,8 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | Does a new build improve resume latency? | [Paired revision measurements](../portable-worker.md) | Change only the Premier build and alternate their order. |
 | Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
 | How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
+| What happens when approvals arrive together? | [Concurrent approvals](#concurrent-approvals) | Include connection pool queueing and time through the last result. |
+| What if a provider commits and the caller dies? | [Lost response](#lost-provider-response) | Verify stable keys, repeated requests, persisted receipts and distinct effects. |
 | How does the full runtime handle a persisted wait? | [Local Workflows](#full-cells-and-local-cloudflare-workflows) | Restart workerd between phases and compare caller-visible completion. |
 | What happens if a worker disappears? | [Process restart](#process-restart) | Kill the parked executor. Keep the database. Verify the replacement finishes without rerunning earlier calls. |
 
@@ -88,6 +90,31 @@ node benchmarks/engines/approval.ts
 ```
 
 The full command writes `target/benchmarks/pg-approval.json`. Each index in the two sample arrays identifies a pair. Compare image IDs as well as version numbers when reproducing the result.
+
+## Concurrent approvals
+
+The [burst runner](./load.ts) compares the Premier preview worker with DBOS 5.7.0 on local PostgreSQL 17.12 with fsync and synchronous commit. Both use ten-connection pools, fresh workflow IDs, a waiting receiver, a 1,024-byte JSON approval and one local asynchronous increment. Each pair runs sequentially with alternating engine order. The timer includes pool queueing, [DBOS message delivery](https://docs.dbos.dev/typescript/tutorials/workflow-communication) plus waiting on a live handle, or Premier inline delivery through the completed result. DBOS accepts messages before a receiver is ready. This experiment tests only active waits.
+
+| Simultaneous approvals | Engine | First p50 / p95 / p99, ms | Repeat p50 / p95 / p99, ms | First / repeat approvals per active second |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Premier preview | 5.15 / 5.78 / 6.20 | 4.74 / 5.24 / 5.72 | 192 / 207 |
+| 1 | DBOS | 19.05 / 20.86 / 23.64 | 17.88 / 19.47 / 20.42 | 52 / 55 |
+| 32 | Premier preview | 21.35 / 26.02 / 27.50 | 21.56 / 25.86 / 26.90 | 1,258 / 1,241 |
+| 32 | DBOS | 84.87 / 95.76 / 99.49 | 84.43 / 95.35 / 98.26 | 336 / 337 |
+| 256 | Premier preview | 165.68 / 209.55 / 226.52 | 172.15 / 216.35 / 231.46 | 1,260 / 1,212 |
+| 256 | DBOS | 504.92 / 742.73 / 784.22 | 517.25 / 766.32 / 831.27 | 340 / 335 |
+
+The [first run](./pg-load-1.json) and [repeat](./pg-load-2.json) each verified 5,860 measured approvals per engine on zeppelin. Each execution had one provider call, a distinct key and the expected durable input, output and receipt. The runner aborts on an error, timeout or missing result. Each run measured 100 single-request pairs and 20 pairs at each higher width after 12 and four warmups respectively.
+
+Request latency starts when the caller invokes delivery. The reports also include offsets from the common start, elapsed time to the last result, and the DBOS send acknowledgement. Throughput is total completions divided by summed burst durations, excluding setup and verification. Increasing the width from 32 to 256 grew the queue and latency with little increase in throughput. These closed bursts do not measure sustained offered load. Requests in a burst share the same conditions, so 5,120 requests at width 256 represent only 20 bursts per run.
+
+At width 256, median process CPU per burst was 141 and 171 ms for Premier and 500 and 499 ms for DBOS. Median PostgreSQL WAL insertion was around 1.07 MB and 1.41 MB respectively. These diagnostics include background work. CPU excludes the database and can round to zero on short intervals. WAL insertion counts bytes generated across the entire test cluster.
+
+Run `node benchmarks/engines/load.ts` twice, saving `target/benchmarks/pg-load.json` after each process. The [checker](./check-load.ts) recomputes percentiles and throughput from the two raw series and checks the environment, matrix, sample counts, unique runs and timing boundaries.
+
+```sh
+node benchmarks/engines/check-load.ts benchmarks/engines/pg-load-1.json benchmarks/engines/pg-load-2.json
+```
 
 ## Self-hosted Vercel Workflow
 
