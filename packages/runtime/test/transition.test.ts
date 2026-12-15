@@ -33,6 +33,29 @@ test("SQLite compact transition conformance through file reopen", async t => {
   await conformance(f.db, f.reopen);
 });
 
+test("an existing SQLite file skips schema writes and repairs any missing transition object", async t => {
+  const { storage, db } = file(t);
+  assert.equal(storage.canProbeSchema, true);
+  await db.initialize("record");
+  const exec = storage.exec.bind(storage);
+  let writes = 0;
+  storage.exec = sql => { writes++; exec(sql); };
+  assert.equal((await createSqliteTransitionStore(storage).read("record"))?.epoch, 1);
+  assert.equal(writes, 0);
+  for (const object of ["INDEX _premier_transition_due", "TABLE _premier_transition_events",
+    "TABLE _premier_transition_steps", "TABLE _premier_transition_state"]) {
+    exec("DROP " + object);
+    const before: number = writes;
+    createSqliteTransitionStore(storage);
+    assert.equal(writes, before + 1);
+    assert.deepEqual(await createSqliteTransitionStore(storage).due(1), []);
+    assert.equal(writes, before + 1);
+  }
+  storage.get = () => { throw new Error("storage unavailable"); };
+  assert.throws(() => createSqliteTransitionStore(storage), /storage unavailable/);
+  assert.equal(writes, 4);
+});
+
 async function alarmPages(db: TransitionStore, remove: (id: string) => Promise<void>) {
   assert.ok(db.duePage);
   for (const [id, atMs] of [["c", 10], ["a", 10], ["b:🍐", 10], ["d", 12], ["future", 13]] as const) {

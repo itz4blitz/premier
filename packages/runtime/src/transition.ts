@@ -171,7 +171,18 @@ function classify(c: TransitionCommit, row?: Row): never {
 /** Dedicated compact tables. The host schedules alarms from due(), so a
  * crash between the durable write and scheduler publication loses no deadline. */
 export function createSqliteTransitionStore(storage: DoStorageAdapter): TransitionStore {
-  storage.transactionSync(() => storage.exec(schema("BLOB").join(";\n")));
+  // Resolve all four objects without reading history on an existing file.
+  let ready = false;
+  if (storage.canProbeSchema) {
+    try {
+      storage.get(`SELECT 1 FROM _premier_transition_state INDEXED BY _premier_transition_due,
+        _premier_transition_events, _premier_transition_steps WHERE due IS NOT NULL LIMIT 0`);
+      ready = true;
+    } catch (error) {
+      if (!(error instanceof Error) || !/^no such (table|index): _premier_transition_/.test(error.message)) throw error;
+    }
+  }
+  if (!ready) storage.transactionSync(() => storage.exec(schema("BLOB").join(";\n")));
   return {
     supportsAtomicStart: true,
     async initialize(id) { return snapshot(storage.get(initialize, [key(id)])!); },

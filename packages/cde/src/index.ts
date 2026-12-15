@@ -394,11 +394,32 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   return buf.slice(0, pos);
 }
 
-// Tiny unflagged storage frames often contain only nested records and uint32
-// counters. Any other shape or malformed input goes through the full decoder,
-// including canonicality diagnostics. The 128-byte cap bounds nodes and depth.
-function counterRecord(bytes: Uint8Array): unknown {
+function ascii(bytes: Uint8Array, pos: number, n: number): string | null {
+  let s = "";
+  for (let end = pos + n; pos < end; pos++) {
+    const c = bytes[pos];
+    if (c > 127) return null;
+    s += fromCharCode(c);
+  }
+  return s;
+}
+
+// Small unflagged checkpoints often contain only records, strings and uint32
+// counters. Bound depth explicitly and nodes by the 512-byte frame. Leave
+// other shapes and all diagnostics to the general decoder.
+function smallRecord(bytes: Uint8Array): unknown {
   let pos = 4;
+  function text(b: number): string | null {
+    const n = b === 0x78 ? bytes[pos++] : b - 0x60;
+    if (!(b >= 0x60 && b <= 0x78 && pos + n <= bytes.length)) return null;
+    if (b === 0x78) {
+      if (n < 24) return null;
+      try { return TD.decode(bytes.subarray(pos, pos += n)); } catch { return null; }
+    }
+    const s = ascii(bytes, pos, n);
+    pos += n;
+    return s;
+  }
   function read(depth: number): unknown {
     const b = bytes[pos++];
     if (b < 24) return b;
@@ -408,18 +429,12 @@ function counterRecord(bytes: Uint8Array): unknown {
       for (let end = pos + width; pos < end; pos++) n = n * 256 + bytes[pos];
       return n >= (width === 1 ? 24 : width === 2 ? 256 : 65536) ? n : null;
     }
-    if (!(b >= 0xa0 && b < 0xb8) || depth > 4) return null;
+    if (b < 0xa0) return text(b);
+    if (!(b < 0xb8) || depth > 5) return null;
     const out: Record<string, unknown> = {};
     for (let i = 0; i < b - 0xa0; i++) {
-      const len = bytes[pos++] - 0x60;
-      if (!(len >= 0 && len < 24 && pos + len <= bytes.length)) return null;
-      let key = "";
-      for (let end = pos + len; pos < end; pos++) {
-        const c = bytes[pos];
-        if (c > 127) return null;
-        key += fromCharCode(c);
-      }
-      if (BAD_KEYS.has(key) || key in out) return null;
+      const key = text(bytes[pos++]);
+      if (key === null || BAD_KEYS.has(key) || key in out) return null;
       const value = read(depth + 1);
       if (value === null) return null;
       out[key] = value;
@@ -440,8 +455,8 @@ export function decode(
   if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
   if (raw[0] !== MAGIC[0] || raw[1] !== MAGIC[1] || raw[2] !== MAGIC[2]) fail("BAD_MAGIC");
   const fl = raw[3];
-  if (!fl && !lim.sorted && raw.length <= 128 && raw[4] >= 0xa0 && raw[4] <= 0xa3 && !(CDE_TAG in Object.prototype)) {
-    const record = counterRecord(raw);
+  if (!fl && !lim.sorted && raw.length <= 512 && raw[4] >= 0xa0 && raw[4] < 0xb8 && !(CDE_TAG in Object.prototype)) {
+    const record = smallRecord(raw);
     if (record !== null) return record;
   }
   const tick = mkTick(lim);
@@ -497,13 +512,8 @@ export function decode(
     if (mt < 4) {
       const n = rArg(ai); need(n);
       if (mt === 3 && n < 24) {
-        let text = "";
-        for (let i = 0; i < n; i++) {
-          const c = body[pos + i];
-          if (c > 127) break;
-          text += fromCharCode(c);
-        }
-        if (text.length === n) { pos += n; return text; }
+        const text = ascii(body, pos, n);
+        if (text !== null) { pos += n; return text; }
       }
       const s = body.subarray(pos, pos += n);
       // Buffer.slice() aliases the transport's memory. Always copy byte strings.

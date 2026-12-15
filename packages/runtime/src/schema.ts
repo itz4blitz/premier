@@ -22,6 +22,9 @@ export interface DoStorageAdapter {
   /** An inner transactionSync failure rolls back to a savepoint. Its caller
    * can catch the error and commit the outer transaction independently. */
   readonly nestedSavepoints?: true;
+  /** Existing SQLite file with INDEXED BY and native missing-table/index errors.
+   * Allows transition store startup to resolve its schema without issuing DDL. */
+  readonly canProbeSchema?: boolean;
   /** False on managed hosts that prohibit changing SQLite foreign key enforcement. */
   readonly canToggleForeignKeys?: boolean;
   /** Compile parameterized SQL for a known continuation, if the connection caches statements.

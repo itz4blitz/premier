@@ -67,6 +67,26 @@ test("small counter records match a general decode for integer boundaries, trunc
   }
 });
 
+test("checkpoint headers match the general reader for UTF-8, truncation and malformed lengths", () => {
+  for (const n of [0, 23, 24, 254, 255, 256]) {
+    const value = { format: 1, phase: "waiting", scope: "x".repeat(n), plan: "\ufeff" + "é".repeat(34),
+      frame: { s: { nested: { ["q".repeat(n)]: "📦" } } } };
+    const bytes = Buffer.from(encode(value, profile));
+    assert.deepEqual(decode(bytes, profile), value);
+    for (let i = 4; i < bytes.length; i++) {
+      const truncated = bytes.subarray(0, i);
+      assert.deepEqual(outcome(truncated, false), outcome(truncated, true));
+    }
+  }
+  for (const n of [0, 1, 23, 24, 255]) {
+    const text = [0x78, n, ...new Array(n).fill(97)];
+    for (const bytes of [raw(0xa1, ...text, 1), raw(0xa1, 0x60, ...text),
+      raw(0xa1, 0x60, 0x78, n + 1, 0xff, ...text.slice(2))]) {
+      assert.deepEqual(outcome(bytes, false), outcome(bytes, true));
+    }
+  }
+});
+
 test("the record reader preserves canonical checks, inherited names and wire ordering", () => {
   const duplicate = raw(0xa2, 0x61, 97, 1, 0x61, 97, 2);
   assert.throws(() => decode(duplicate, profile), { code: "PREMIER_E_CDE_DUPLICATE_KEY" });

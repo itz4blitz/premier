@@ -29,6 +29,8 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
     this.#ready = ready;
   }
 
+  get canProbeSchema(): boolean { return this.#ready; }
+
   // KV, schema watermarks, alarms and workflow rows share a single transaction.
   readonly kv = {
     get: (key: string): unknown => {

@@ -2,8 +2,8 @@
 // Opt-in, compact execution protocol. All durable boundaries use TransitionStore.
 // The SQL cell runtime remains responsible for the full workflow language.
 import { randomUUID } from "node:crypto";
-import { types } from "node:util";
-import { encode, decode } from "@premierdev/cde";
+import { decode } from "@premierdev/cde";
+import { pack } from "./transition-record.ts";
 import { DurableOp, type DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
 import { key as checkId } from "./transition-validation.ts";
@@ -49,7 +49,6 @@ export interface TransitionExecutionOptions {
   maxSteps?: number;
 }
 
-const pack = (value: unknown) => encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy });
 const unpack = (value: Uint8Array) => decode(value, "STORAGE_LOCAL");
 function equal(a: Uint8Array, b: Uint8Array) {
   if (a.length !== b.length) return false;

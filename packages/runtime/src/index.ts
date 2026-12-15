@@ -1213,6 +1213,7 @@ interface TurnInfo {
   begin?: (status: unknown) => void;
 }
 
+const SELECT_META = "SELECT value FROM _premier_meta WHERE key = ?";
 const SELECT_EXECUTION = "SELECT * FROM _premier_executions WHERE execution_id = ?";
 const SELECT_ROOT = "SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'";
 const HAS_LOSER = "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1";
@@ -1247,21 +1248,23 @@ const COMPLETE_EXECUTION = `UPDATE _premier_executions SET status='COMPLETED', r
   last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
 const COMPLETE_ROOT = `UPDATE _premier_fibers SET status='COMPLETED', pc=?, res_slot=NULL, wait_kind=NULL,
   wait_label=NULL, wait_event=NULL, wake_at_ms=NULL, slots_cde=? WHERE execution_id=? AND fiber_id='root'`;
-const COLD_PENDING = `EXISTS (SELECT 1 FROM _premier_executions WHERE retry_at_ms IS NOT NULL)
-      OR EXISTS (SELECT 1 FROM _premier_executions WHERE status='BLOCKED')
-      OR EXISTS (SELECT 1 FROM _premier_fibers WHERE status='WAITING' AND wake_at_ms IS NOT NULL)
-      OR EXISTS (SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING'))
-      OR (? AND EXISTS (SELECT 1 FROM _premier_executions WHERE status IN ('COMPLETED','FAILED','CANCELLED')))`;
-const ACTIVE_PENDING = `EXISTS (SELECT 1 FROM _premier_executions WHERE status IN ('RUNNING','BLOCKED'))`;
+// Stop at the first matching index entry. Workerd limits each compound SELECT to five terms.
 const CELL_BUSY = `
-      OR EXISTS (SELECT 1 FROM _premier_schedules WHERE state=1 AND next_fire_ms IS NOT NULL)
-      OR EXISTS (SELECT 1 FROM _premier_schedules WHERE buffered_fire_ms IS NOT NULL AND active_run_id IS NOT NULL)
-      OR EXISTS (SELECT 1 FROM _premier_timers WHERE fired=0 AND due_at_ms<=9223372036854775807)
-      OR EXISTS (SELECT 1 FROM _premier_leases WHERE kind IN (0,1) AND expires_at_ms<=9223372036854775807)
-      OR EXISTS (SELECT 1 FROM _premier_generations WHERE state='REAPING')
-      OR EXISTS (SELECT 1 FROM _premier_compensations WHERE status='LOSER' AND execution_id>'')`;
-const AFTER_TERMINAL = "SELECT 1 AS busy WHERE " + ACTIVE_PENDING + CELL_BUSY;
-const ON_BOOT = "SELECT 1 AS busy WHERE " + COLD_PENDING + CELL_BUSY;
+      UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND next_fire_ms IS NOT NULL
+      UNION ALL SELECT 1 FROM _premier_schedules WHERE buffered_fire_ms IS NOT NULL AND active_run_id IS NOT NULL
+      UNION ALL SELECT 1 WHERE EXISTS (
+        SELECT 1 FROM _premier_timers WHERE fired=0 AND due_at_ms<=9223372036854775807
+        UNION ALL SELECT 1 FROM _premier_leases WHERE kind IN (0,1) AND expires_at_ms<=9223372036854775807
+        UNION ALL SELECT 1 FROM _premier_generations WHERE state='REAPING'
+        UNION ALL SELECT 1 FROM _premier_compensations WHERE status='LOSER' AND execution_id>'')
+      LIMIT 1`;
+const AFTER_TERMINAL = "SELECT 1 AS busy FROM _premier_executions WHERE status IN ('RUNNING','BLOCKED')" + CELL_BUSY;
+const ON_BOOT = `SELECT 1 AS busy WHERE EXISTS (
+      SELECT 1 FROM _premier_executions WHERE retry_at_ms IS NOT NULL
+      UNION ALL SELECT 1 FROM _premier_executions WHERE status='BLOCKED'
+      UNION ALL SELECT 1 FROM _premier_fibers WHERE status='WAITING' AND wake_at_ms IS NOT NULL
+      UNION ALL SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING')
+      UNION ALL SELECT 1 FROM _premier_executions WHERE ? AND status IN ('COMPLETED','FAILED','CANCELLED'))` + CELL_BUSY;
 const FINISH_ROOT = `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, wait_kind = NULL, wait_label = NULL, wake_at_ms = NULL, slots_cde = ?
          WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const FINISH_EXECUTION = `UPDATE _premier_executions SET status = 'COMPLETED', retry_at_ms = NULL, drive_failures = 0, result_cde = ?, updated_at_ms = ? WHERE execution_id = ?
@@ -1571,7 +1574,7 @@ export class PremierCellRuntime {
     ensureRuntimeSchema(this.storage);
     // ADR-0013 §2.2: Write-once `_premier_meta('tenant_id')` DO binding prevents cross-tenant DO reuse (even if tenantId is omitted).
     if (enforceWriteOnceTenantBinding) {
-      const bound = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'tenant_id'`);
+      const bound = this.storage.get(SELECT_META, ["tenant_id"]);
       if (!bound) {
         if (tenantId !== undefined) {
           this.storage.run(`INSERT INTO _premier_meta (key, value) VALUES ('tenant_id', ?)`, [this.tenantId]);
@@ -2781,7 +2784,7 @@ export class PremierCellRuntime {
 
   /** Current operational mode stored in `_premier_meta('op_mode')` (ADR-0025 §2.1/§2.2). */
   get opMode(): CellOpMode {
-    const row = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'op_mode'`);
+    const row = this.storage.get(SELECT_META, ["op_mode"]);
     const v = row ? String(row.value) : "ACTIVE";
     return v === "RESTORED_PAUSED" || v === "SHREDDING" || v === "SHREDDED" ? v : "ACTIVE";
   }
@@ -2806,7 +2809,7 @@ export class PremierCellRuntime {
 
   /** Verify caller tenant matches this Cell's write-once bound `tenant_id` (ADR-0013 §2.2). */
   assertCallerTenant(callerTenantId: string): void {
-    const bound = this.storage.get(`SELECT value FROM _premier_meta WHERE key = 'tenant_id'`);
+    const bound = this.storage.get(SELECT_META, ["tenant_id"]);
     const expected = bound ? String(bound.value) : this.tenantId;
     if (callerTenantId !== expected) {
       throw Object.assign(
@@ -5735,16 +5738,7 @@ export class PremierCellRuntime {
           // Tier 1 (intentional DomainRollbackError / RepoNotFoundError / SQLITE_CONSTRAINT):
           // transactionSync already rolled back ALL partial domain writes; journal deterministic FAILED outcome in `_premier_steps`
           // in a clean tiny second transaction so `try/catch` replays deterministically without re-running the failed mutation!
-          if (suspendResult.stepWhere && isIntentionalDomainRollback(inTxFailed.error)) {
-            const errBlob = encodeSafe(recordableError(inTxFailed.error, (s) => this.#scrub(s)));
-            const sw = suspendResult.stepWhere;
-            this.storage.transactionSync(() => {
-              this.storage.run(
-                `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation) VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
-                [sw[0], sw[1], sw[2], `idem:${String(sw[2])}`, errBlob, activeGen],
-              );
-            });
-          }
+          if (suspendResult.stepWhere) this.#journalRollback(suspendResult.stepWhere, activeGen, inTxFailed.error);
           await this.#unwind(executionId, wf, frame, { t: 2, error: inTxFailed.error });
           continue;
         }
@@ -6184,6 +6178,17 @@ export class PremierCellRuntime {
       if (r?.parked && r.wakeAtMs != null) min = min === null ? r.wakeAtMs : Math.min(min, r.wakeAtMs);
     }
     return min;
+  }
+
+  #journalRollback(where: unknown[], activeGen: number, err: unknown): void {
+    if (!isIntentionalDomainRollback(err)) return;
+    const errBlob = encodeSafe(recordableError(err, (s) => this.#scrub(s)));
+    this.storage.transactionSync(() => {
+      this.storage.run(
+        `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation) VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
+        [where[0], where[1], where[2], `idem:${String(where[2])}`, errBlob, activeGen],
+      );
+    });
   }
 
   /** In the domain transaction, preserve the exact CDE result before any asynchronous upload.
@@ -6730,15 +6735,7 @@ export class PremierCellRuntime {
         });
         return { parked: false, value: this.#dec(resBlob) };
       } catch (err) {
-        if (isIntentionalDomainRollback(err)) {
-          const errBlob = encodeSafe(recordableError(err, (s) => this.#scrub(s)));
-          this.storage.transactionSync(() => {
-            this.storage.run(
-              `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation) VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
-              [where[0], where[1], where[2], `idem:${stepKey}`, errBlob, activeGen],
-            );
-          });
-        }
+        this.#journalRollback(where, activeGen, err);
         return { parked: false, threw: true, error: err };
       }
     }
@@ -6887,15 +6884,7 @@ export class PremierCellRuntime {
           });
         } catch (err) {
           if (isFatalTurnAbort(err) || isTransientStorageError(err)) throw err;
-          if (isIntentionalDomainRollback(err)) {
-            const errBlob = encodeSafe(recordableError(err, (s) => this.#scrub(s)));
-            this.storage.transactionSync(() => {
-              this.storage.run(
-                `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation) VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
-                [where[0], where[1], where[2], `idem:${stepKey}`, errBlob, activeGen],
-              );
-            });
-          }
+          this.#journalRollback(where, activeGen, err);
           return { parked: false, threw: true, error: err };
         }
         if (!this.blobStore || resBlob.byteLength <= this.spilloverThresholdBytes) {
@@ -7940,65 +7929,26 @@ export class PremierCellRuntime {
         return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `${kind} "${raceKey}" finished after generation ${activeGen} ended`) };
       }
 
-      if (winRes.threw) {
-        // ctx.race first-failure settlement: persist winner failure, release ALL losing-branch events (including nested/earlier-turn), mark loser comps, delete losers.
-        const winRecorded = recordableError(winRes.error, (s) => this.#scrub(s));
-        this.storage.transactionSync(() => {
+      const winRecorded = winRes.threw ? recordableError(winRes.error, s => this.#scrub(s)) : undefined;
+      const winVal = winRecorded ? undefined : winRes.value;
+      const winBlob = winRecorded ? undefined : await this.#store(executionId, winVal, `ctx.${kind}`);
+      if (!winRecorded && !this.#genLive(executionId, activeGen)) {
+        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `${kind} "${raceKey}" finished after generation ${activeGen} ended`) };
+      }
+      this.storage.transactionSync(() => {
+        if (winRecorded) {
           this.storage.run(
             `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, error_cde, generation)
              VALUES (?, ?, ?, ?, 'FAILED', 1, ?, ?)`,
             [raceWhere[0], raceWhere[1], raceWhere[2], `idem:${raceKey}:win:${winnerIdx}`, encodeSafe(winRecorded), activeGen],
           );
-          this.#releaseAndDeleteChildFibers(
-            executionId,
-            `fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ? AND wait_kind IS NOT 'Call'`,
-            [`${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
-          );
+        } else {
           this.storage.run(
-            `UPDATE _premier_compensations
-                SET status = 'LOSER'
-              WHERE execution_id = ?
-                AND fiber_id LIKE ?
-                AND fiber_id != ?
-                AND fiber_id NOT LIKE ?
-                AND status = 'PENDING'`,
-            [executionId, `${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
+            `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, generation)
+             VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?, ?)`,
+            [raceWhere[0], raceWhere[1], raceWhere[2], `idem:${raceKey}:win:${winnerIdx}`, winBlob, activeGen],
           );
-          for (let bi = 0; bi < perBranchComps.length; bi++) {
-            if (bi === winnerIdx) continue;
-            const bKeys = perBranchComps[bi];
-            for (let ki = 0; ki < bKeys.length; ki++) {
-              this.storage.run(
-                `UPDATE _premier_compensations SET status = 'LOSER' WHERE execution_id = ? AND comp_key = ? AND fiber_id LIKE ? AND fiber_id != ? AND fiber_id NOT LIKE ? AND status = 'PENDING'`,
-                [executionId, bKeys[ki], `${racePrefix}.%`, winBranchFiber, `${winBranchFiber}.%`],
-              );
-            }
-          }
-          // Delete winning branch's non-WaitEvent rows too (winner is memoized in _premier_steps).
-          this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND wait_kind IS NOT 'Call'`, [
-            executionId,
-            racePrefix,
-            `${racePrefix}.%`,
-          ]);
-        });
-        if (branchComps) {
-          const wKeys = perBranchComps[winnerIdx];
-          for (let ki = 0; ki < wKeys.length; ki++) rtIdxPush(branchComps, wKeys[ki]);
         }
-        return settleLosers(undefined, winRes.error);
-      }
-
-      const winVal = winRes.value;
-      const winBlob = await this.#store(executionId, winVal, `ctx.${kind}`);
-      if (!this.#genLive(executionId, activeGen)) {
-        return { parked: false, threw: true, error: coded("PREMIER_E_STALE_GENERATION", `${kind} "${raceKey}" finished after generation ${activeGen} ended`) };
-      }
-      this.storage.transactionSync(() => {
-        this.storage.run(
-          `INSERT OR REPLACE INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, generation)
-           VALUES (?, ?, ?, ?, 'COMPLETED', 1, ?, ?)`,
-          [raceWhere[0], raceWhere[1], raceWhere[2], `idem:${raceKey}:win:${winnerIdx}`, winBlob, activeGen],
-        );
         // P1-A: atomically un-consume ALL events consumed by ANY losing branch (same-turn, earlier-turn, or nested) and delete losing rows.
         this.#releaseAndDeleteChildFibers(
           executionId,
@@ -8026,8 +7976,8 @@ export class PremierCellRuntime {
             );
           }
         }
-        // For non-root race/any, keep the winning branch's completed WaitEvent rows (with rng_seq > 0) so an enclosing outer race/any can still un-consume them if THIS race/any loses later!
-        if (fiberId === "root") {
+        // A successful nested winner may still lose an outer race. Keep its consumed event rows until then.
+        if (winRecorded || fiberId === "root") {
           this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (fiber_id = ? OR fiber_id LIKE ?) AND wait_kind IS NOT 'Call'`, [
             executionId,
             racePrefix,
@@ -8044,7 +7994,7 @@ export class PremierCellRuntime {
         const wKeys = perBranchComps[winnerIdx];
         for (let ki = 0; ki < wKeys.length; ki++) rtIdxPush(branchComps, wKeys[ki]);
       }
-      return settleLosers(winVal);
+      return settleLosers(winVal, winRecorded ? winRes.error : undefined);
     }
 
     if (kind === "map") {
