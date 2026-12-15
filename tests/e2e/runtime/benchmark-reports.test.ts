@@ -47,6 +47,16 @@ test("the file gate validates raw timings, callback counts and wins across both 
   gate.reject(r => { r.rows = JSON.parse(readFileSync(join(benchmarks, "reopen-guard-1.json"), "utf8")).rows; });
 });
 
+test("winning every median cannot pass a gate with different p95 misses in each round", t => {
+  const gate = checker(t, "repeat-resume.ts", "linux-transition-matrix");
+  const strict = gate.strict();
+  assert.equal(strict.status, 1);
+  assert.match(strict.stdout, /transition-worker 37\/40 won/);
+  assert.match(strict.stdout, /p50 40\/40 \| p95 37\/40/);
+  gate.reject(r => { r.environment.precompiled.manifestSha256 = "a".repeat(64); });
+  gate.reject(r => { r.moduleSha256 = "b".repeat(64); });
+});
+
 test("a local Workflows comparison requires the same delivery mode and raw completion times", t => {
   const gate = checker(t, "engines/check-pairs.ts", "engines/workerd-ordinary");
   gate.reject(r => { r.terminalSteps = true; });

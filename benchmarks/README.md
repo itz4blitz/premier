@@ -2,6 +2,12 @@
 
 Reproducible local benchmarks measuring Premier's shipped Rust compiler (`premier-compile`), `@premierdev/core`, `@premierdev/runtime`, `@premierdev/cde`, and `@premierdev/testing` (`node:sqlite` + real `simulateEviction` cold starts).
 
+## Current local evidence
+
+The [Linux replay matrices](./portable-worker.md#linux-container-on-zeppelin) on zeppelin produced 17/40 repeated wins for the full runtime, 37/40 for the preview worker and 1/6 for the worker on file reopen. The worker won all 40 in-memory medians. Three p95s kept it below the target. A win requires both percentiles to be lower in every round.
+
+A separate [PostgreSQL comparison](./engines/README.md#approval-after-the-postgresql-admission-change) at `436333a` used the real DBOS and Workflow SDKs. The preview worker returned warm approvals sooner in all 800 pairs at zero and 16 prior steps. These tests cover one active workflow on a local database.
+
 ## Which benchmark answers which question?
 
 - Use the [replay matrix](#performance-acceptance-test) to track fixed resume costs and the cost of reading longer histories. Replay is a local reference script. It cannot rank products.

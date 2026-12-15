@@ -250,6 +250,26 @@ That pattern is consistent with [V8's Windows wall-clock resampling in Node 24.2
 node benchmarks/engines/vercel/check-retry.ts benchmarks/engines/vercel/pg-retry-clock-1.json benchmarks/engines/vercel/pg-retry-clock-2.json
 ```
 
+## Approval after the PostgreSQL admission change
+
+At `436333a` the preview worker returned the completed result first in 400/400 pairs against DBOS and 400/400 pairs against Workflow. These reruns use the [same history workload and commands](#does-a-longer-history-change-approval-time) as the earlier reports below. For each engine and history depth we ran two fresh processes, each with 12 warmup and 100 measured pairs. Each report records Premier's revision, runtime source hash, compiler, workflow bundle and PostgreSQL image.
+
+| Local peer and reports | Prior steps | Premier p50 / p95, ms | Peer p50 / p95, ms | Premier repeat | Peer repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DBOS 5.7.0 [first](./pg-approval-admit-1.json) · [repeat](./pg-approval-admit-2.json) | 0 | 4.24 / 4.78 | 18.17 / 19.61 | 4.38 / 4.85 | 18.70 / 19.83 |
+| DBOS | 16 | 4.36 / 5.04 | 18.25 / 20.90 | 4.30 / 4.84 | 18.21 / 19.92 |
+| Workflow 5.10.1 [first](./vercel/pg-approval-admit-1.json) · [repeat](./vercel/pg-approval-admit-2.json) | 0 | 4.34 / 6.16 | 63.38 / 76.26 | 4.33 / 4.81 | 62.32 / 75.30 |
+| Workflow | 16 | 4.38 / 6.08 | 68.53 / 78.34 | 4.28 / 7.02 | 65.34 / 74.89 |
+
+These are warm approvals to a live receiver, one workflow at a time on zeppelin. All used PostgreSQL 17.12 with full synchronization, Node 24.22.2, an in-process provider and a 1,023-byte event. Workflow used Postgres World 5.6.3 with two queue slots and its generated handler. Graphile Worker warned that executable file detection is unavailable on Windows. The runner registers its handlers in process. Premier dispatches inline.
+
+The [paired revision test](#postgresql-event-admission) isolates the write improvement. Elapsed time between different SDK runs also includes storage, queueing, worker scheduling and delivering the result. In the 16-step Workflow repeat, for example, Premier's 7.02 ms p95 exceeded the earlier 6.95 ms despite a lower median. Neither comparison measures hosted latency, failover or throughput under load.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-approval-admit-1.json benchmarks/engines/pg-approval-admit-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/vercel/pg-approval-admit-1.json benchmarks/engines/vercel/pg-approval-admit-2.json
+```
+
 ## Does a longer history change approval time?
 
 The [same Premier workflow](./history.ts) ran against both SDKs. Each workflow increments a scalar zero or 16 times, parks, adds the approved amount and increments once more. Setup and prior steps are outside the timer. We time approval submission through the caller receiving the completed result. The harness checks the running total before approval, the final result, distinct provider keys, exact callback count and stored step records. Repeating an earlier provider call fails the trial even if the provider deduplicates it.

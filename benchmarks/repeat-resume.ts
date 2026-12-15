@@ -10,6 +10,7 @@ const expected = ["terminal/reused", "terminal/cleared", "ordinary/reused", "ord
 const dates = new Set<string>();
 const wins = new Map<string, number>();
 const trials = new Map<string, string[]>();
+const missed = { p50Ms: new Set<string>(), p95Ms: new Set<string>() };
 let environment: unknown;
 let moduleHash: string | undefined;
 let bundleHash: string | undefined;
@@ -23,9 +24,10 @@ function score(key: string, a: Sample, b: Sample, round: number) {
     wins.set(key, (wins.get(key) ?? 0) + 1);
     return true;
   }
-  const missed = trials.get(key) ?? [];
-  missed.push("round " + (round + 1) + " " + misses.join(", "));
-  trials.set(key, missed);
+  for (const metric of misses) missed[metric].add(key);
+  const failures = trials.get(key) ?? [];
+  failures.push("round " + (round + 1) + " " + misses.join(", "));
+  trials.set(key, failures);
   return false;
 }
 function verifyReopen(sample: Sample) {
@@ -111,5 +113,7 @@ for (const [round, file] of files.entries()) {
 const retained = [...wins.values()].filter(n => n === files.length).length;
 const total = kind === "file-reopen" ? 6 : 40;
 console.log(kind, retained + "/" + total + " won at p50 and p95 in every round");
+console.log("Won in every round by percentile | p50", (total - missed.p50Ms.size) + "/" + total,
+  "| p95", (total - missed.p95Ms.size) + "/" + total);
 for (const [key, misses] of trials) console.log(key, misses.join(" | "));
 if (process.argv.includes("--require-wins") && retained !== total) process.exitCode = 1;
