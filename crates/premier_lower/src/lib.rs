@@ -1125,12 +1125,64 @@ const d = import("../shared/" + x);
         let cp = &module.functions[0].checkpoints;
         assert_eq!(cp.len(), 3);
         assert!(js.contains("terminalSteps: Object.freeze("), "{js}");
+        assert!(js.contains("dispatchSteps: Object.freeze("), "{js}");
+        assert!(js.contains(&format!(
+            r#"{}: Object.freeze({{ label: "add", pc: {}, eventSlot: "gate", resultSlot: "result" }})"#,
+            cp[1].resume_pc, cp[2].resume_pc
+        )));
         assert!(js.contains(&format!(
             "{}: Object.freeze({{ label: \"add\", pc: {}, resultSlot: \"result\"",
             cp[1].resume_pc, cp[2].resume_pc
         )));
         assert!(js.contains("Object.getOwnPropertyDescriptor("));
         assert!(js.contains("switch ($f.$pc)"));
+    }
+
+    #[test]
+    fn dispatch_describes_adjacent_effects_without_emitting_their_bodies_twice() {
+        let module = lower(
+            r#"export const W = premier.durable({ name: "w" }, async (c, req) => {
+                const event = await c.waitEvent("gate", "go");
+                const paid = await c.step("pay", async s => charge(event.id, s.idempotencyKey));
+                const sent = await c.step("send", () => notify(paid));
+                return sent;
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert!(!js.contains("terminalSteps:"));
+        assert_eq!(js.matches("charge(").count(), 1);
+        assert_eq!(js.matches("notify(").count(), 1);
+        let dispatch = js.split_once("dispatchSteps: Object.freeze({\n").unwrap().1;
+        assert_eq!(
+            dispatch.split_once("  }),\n").unwrap().0,
+            format!(
+                "    {}: Object.freeze({{ label: \"pay\", pc: {}, eventSlot: \"event\", resultSlot: \"paid\" }}),\n    {}: Object.freeze({{ label: \"send\", pc: {}, eventSlot: \"paid\", resultSlot: \"sent\" }}),\n",
+                cp[0].resume_pc, cp[1].resume_pc, cp[1].resume_pc, cp[2].resume_pc
+            )
+        );
+    }
+
+    #[test]
+    fn dispatch_does_not_speculate_across_user_code_or_custom_step_options() {
+        for tail in [
+            r#"const n = event.id; return await c.step("x", () => n);"#,
+            r#"inspect(event); return await c.step("x", () => event.id);"#,
+            r#"if (event.ok) return await c.step("x", () => event.id); return false;"#,
+            r#"return await c.step("x", { run: () => event.id });"#,
+            r#"return await c.step("x", makeCallback(event));"#,
+            r#"return await c.step(event.name, () => event.id);"#,
+            r#"try { return await c.step("x", () => event.id); } finally { close(); }"#,
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, req) => {{
+                    const event = await c.waitEvent("gate", "go");
+                    {tail}
+                }});"#
+            );
+            let compiled = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", &src), None);
+            assert!(!compiled.js_code.contains("dispatchSteps:"), "{tail}");
+        }
     }
 
     #[test]

@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import assert from "node:assert/strict";
+import { decode } from "@premierdev/cde";
+import { load } from "../../../tests/e2e/runtime/helpers.ts";
+import { openTransitionExecution } from "../src/transition-driver.ts";
+import { TransitionConflict, type TransitionCommit, type TransitionStore } from "../src/transition.ts";
+export const data = (...bytes: number[]) => Uint8Array.of(...bytes);
+const rejected = (code: TransitionConflict["code"]) =>
+  (error: unknown) => error instanceof TransitionConflict && error.code === code;
+
+export async function conformance(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  await compiled(db, reopen);
+  db = await reopen();
+  assert.equal(await db.read("job"), undefined);
+  const [first, concurrent] = await Promise.all([db.initialize("job"), db.initialize("job")]);
+  assert.deepEqual(first, concurrent);
+  assert.deepEqual(first, { id: "job", version: 0, epoch: 1, alarmAtMs: null, state: null });
+  const admission = {
+    ...first, state: data(0, 255, 99), alarmAtMs: 100, eventId: "it's ready", eventPayload: data(0, 4), intent: "charge",
+  };
+  const ready = await db.commit(admission);
+  assert.equal(ready.version, 1);
+  assert.deepEqual(await db.initialize("job"), ready, "a delayed starter must not fence a running provider");
+  admission.state.fill(0);
+  db = await reopen();
+  assert.deepEqual((await db.read("job"))?.state, data(0, 255, 99));
+  assert.deepEqual(await db.event("job", "it's ready"), data(0, 4));
+  assert.equal(await db.event("job", "unknown"), undefined);
+  assert.deepEqual(await db.step("job", "charge"), { key: "charge", result: null });
+  assert.deepEqual(await db.due(99), []);
+  const alarms = [{ id: "job", token: 1, atMs: 100 }];
+  assert.deepEqual(await db.due(100), alarms);
+  assert.deepEqual(await db.due(101), alarms);
+
+  const recovered = await db.claim("job");
+  assert.deepEqual(await db.initialize("job"), recovered, "takeover survives late initialization");
+  assert.equal(recovered.epoch, 2);
+  assert.equal(recovered.version, 1);
+  const checkpoint: TransitionCommit = {
+    ...recovered, state: data(11), alarmAtMs: 200,
+    receipt: { key: "charge", result: data(9, 0, 255) }, intent: "ship",
+  };
+  await assert.rejects(db.commit({ ...checkpoint, epoch: first.epoch }), rejected("stale"));
+  await assert.rejects(db.commit({ ...checkpoint, eventId: "it's ready" }), rejected("duplicate-event"));
+  await assert.rejects(db.commit({ ...checkpoint, receipt: { key: "missing", result: data() } }), rejected("duplicate-step"));
+  await assert.rejects(db.commit({ ...checkpoint, alarmToken: 0 }), rejected("stale-alarm"));
+  assert.deepEqual(await db.read("job"), recovered);
+  assert.deepEqual(await db.due(100), alarms);
+  assert.equal(await db.step("job", "ship"), undefined);
+  assert.equal((await db.step("job", "charge"))?.result, null);
+
+  const after = await db.commit({ ...checkpoint, alarmToken: 1 });
+  await assert.rejects(db.commit({ ...checkpoint, alarmToken: 1 }), rejected("stale-alarm"));
+  await assert.rejects(db.commit(checkpoint), rejected("stale"));
+  assert.equal((await db.step("job", "ship"))?.result, null);
+  assert.deepEqual((await db.step("job", "charge"))?.result, data(9, 0, 255));
+  const done = { ...after, state: data(12), alarmAtMs: null, receipt: { key: "ship", result: data() } };
+  // A duplicate intent aborts all writes, including the receipt and event.
+  await assert.rejects(db.commit({ ...done, intent: "charge", eventId: "rollback" }), rejected("duplicate-step"));
+  assert.equal(await db.event("job", "rollback"), undefined);
+  assert.equal((await db.step("job", "ship"))?.result, null);
+  assert.deepEqual(await db.read("job"), after);
+  assert.deepEqual(await db.due(200), [{ id: "job", token: 2, atMs: 200 }]);
+  const finish = await db.commit({ ...done, eventId: "ok" });
+  db = await reopen();
+  assert.deepEqual(await db.read("job"), finish);
+  assert.deepEqual((await db.step("job", "ship"))?.result, data());
+  assert.equal(await db.event("job", "ok"), null);
+  assert.deepEqual(await db.due(200), []);
+  await assert.rejects(db.commit({ ...finish, state: data(), alarmToken: 3 }), rejected("stale-alarm"));
+  await assert.rejects(db.commit({ ...done, version: finish.version }), rejected("duplicate-step"));
+
+  const [a, b] = await Promise.all([db.claim("other"), db.claim("other")]);
+  assert.deepEqual([a.epoch, b.epoch].sort(), [1, 2]);
+  const live = (a.epoch > b.epoch ? a : b);
+  await assert.rejects(db.commit({ ...live, epoch: 1, state: data() }), rejected("stale"));
+  const pure = { ...live, state: data(), alarmAtMs: 10, intent: "instant", receipt: { key: "instant", result: data(10) } };
+  const attempts = await Promise.allSettled([db.commit(pure), db.commit(pure)]);
+  assert.equal(attempts.filter(a => a.status === "fulfilled").length, 1);
+  assert.ok(attempts.some(a => a.status === "rejected" && rejected("stale")(a.reason)));
+  assert.deepEqual((await db.step("other", "instant"))?.result, data(10));
+  await db.commit({ ...await db.claim("earlier"), state: data(), alarmAtMs: 5 });
+  assert.deepEqual(await db.due(15, 1), [{ id: "earlier", token: 1, atMs: 5 }]);
+  await assert.rejects(db.due(100, -1), RangeError);
+  await assert.rejects(db.claim(""), TypeError);
+  await assert.rejects(db.commit({ ...pure, alarmAtMs: Number.NaN }), RangeError);
+}
+
+// Compile a real callback. Its effect is idempotent by provider key, so a
+// crash between provider acceptance and the receipt can safely repeat the call.
+async function compiled(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  const keys: string[] = [];
+  const effects = new Map<string, number>();
+  const { Invoice } = await load(`
+    export const Invoice = premier.durable({ name: "invoice" }, async ctx => {
+      const order = await ctx.waitEvent<{ amount: number }>("order", "pay");
+      return await ctx.step("charge", s => charge(s.idempotencyKey, order.amount));
+    });
+  `, { charge(key: string, amount: number) {
+    keys.push(key);
+    if (!effects.has(key)) effects.set(key, amount);
+    return effects.get(key);
+  } });
+  assert.equal(Invoice.terminalSteps, undefined);
+  for (const interrupt of [false, true]) {
+    const id = interrupt ? "recover" : "success";
+    let now = 1000;
+    const open = () => openTransitionExecution({ workflow: Invoice, store: db, id, now: () => now, recoveryMs: 50 });
+    const started = await open();
+    assert.equal((await started.start({})).phase, "waiting");
+    db = await reopen();
+    const store = db;
+    if (interrupt) {
+      db = {
+        initialize: id => store.initialize(id),
+        claim: id => store.claim(id),
+        read: id => store.read(id),
+        due: (now, n) => store.due(now, n),
+        event: (id, event) => store.event(id, event),
+        step: (id, k) => store.step(id, k),
+        async commit(c) {
+          if (c.receipt) throw new Error("crash before receipt");
+          return store.commit(c);
+        },
+      };
+    }
+    const active = await open();
+    const pending = active.deliverEvent("order-1", "pay", { amount: 42 });
+    if (interrupt) {
+      await assert.rejects(pending, /crash before receipt/);
+      db = await reopen();
+      const oldKey = keys.at(-1)!;
+      assert.equal((await db.step(id, oldKey))?.result, null);
+      now += 50;
+      const alarm = (await db.due(now)).find(a => a.id === id)!;
+      const recovered = await open();
+      assert.equal((await recovered.alarm(alarm.token)).phase, "completed");
+      assert.equal(keys.at(-1), oldKey);
+    } else {
+      const finished = await pending;
+      assert.equal(finished.phase, "completed");
+      assert.equal(finished.version, 3, "park, admission with intent, receipt with result");
+    }
+    db = await reopen();
+    const closed = await open();
+    assert.equal(closed.snapshot()?.result, 42);
+    assert.equal(closed.snapshot()?.alarmAtMs, null);
+    assert.deepEqual(decode((await db.event(id, "order-1"))!, "STORAGE_LOCAL"), { amount: 42 });
+    assert.equal(decode((await db.step(id, keys.at(-1)!))!.result!, "STORAGE_LOCAL"), 42);
+    await assert.rejects(closed.deliverEvent("order-1", "pay", { amount: 99 }));
+    assert.equal(keys.length, interrupt ? 3 : 1);
+    assert.equal(effects.size, interrupt ? 2 : 1);
+  }
+}

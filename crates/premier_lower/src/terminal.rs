@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A guarded evaluator for the last step after an event. The normal state machine
-//! remains authoritative, including when a runtime value fails a guard.
+//! Static dispatch metadata and a guarded evaluator for pure terminal steps.
+//! The normal state machine remains authoritative for ordinary callbacks.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKey};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use premier_ir::{CfgFunction, CfgTerminator, SuspendKind};
+use premier_ir::{CfgFunction, CfgInstr, CfgTerminator, SuspendKind};
 use std::fmt::Write as _;
 
 // Only decoded frame data reaches this function. Do not invoke accessors, follow
@@ -31,12 +31,16 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     {
         return;
     }
+    let mut dispatch = String::new();
     let mut any = false;
-    for wait in &f.checkpoints {
-        if wait.kind != SuspendKind::WaitEvent || wait.result_slot.is_none() {
+    for prior in &f.checkpoints {
+        if !matches!(prior.kind, SuspendKind::WaitEvent | SuspendKind::Step) {
             continue;
         }
-        let Some(step) = f.blocks.get(wait.resume_pc) else {
+        let Some(input) = &prior.result_slot else {
+            continue;
+        };
+        let Some(step) = f.blocks.get(prior.resume_pc) else {
             continue;
         };
         let CfgTerminator::Suspend {
@@ -53,9 +57,35 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let Some(ret) = f.blocks.get(*resume_pc) else {
             continue;
         };
+        // Dispatch describes only the *next* suspension. The switch still
+        // performs liveness deletions and constructs the deferred callback.
+        // Never speculate across an initializer, expression or branch.
+        if !step
+            .instrs
+            .iter()
+            .all(|i| matches!(i, CfgInstr::NullSlots(_)))
+        {
+            continue;
+        }
+        let alloc = Allocator::default();
+        let Ok(op) = Parser::new(&alloc, op_expr_js, SourceType::ts()).parse_expression() else {
+            continue;
+        };
+        let Some(callback) = step_callback(&op, &f.param_ctx, label) else {
+            continue;
+        };
+        let _ = writeln!(
+            dispatch,
+            "    {}: Object.freeze({{ label: {}, pc: {resume_pc}, eventSlot: {}, resultSlot: {} }}),",
+            prior.resume_pc,
+            quote(label),
+            quote(input),
+            quote(result),
+        );
         // Match exactly what the switch would persist. The intermediate frame
         // has no deletions, and the return block leaves an empty frame.
-        if !step.instrs.is_empty()
+        if prior.kind != SuspendKind::WaitEvent
+            || !step.instrs.is_empty()
             || !step.dead_in.is_empty()
             || step.dead_out.iter().any(|s| !used_slots.contains(s))
             || !ret.instrs.is_empty()
@@ -67,7 +97,7 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         {
             continue;
         }
-        let Some(expr) = evaluator(op_expr_js, &f.param_ctx, label) else {
+        let Some(expr) = evaluator(callback) else {
             continue;
         };
         if !any {
@@ -77,10 +107,10 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let _ = writeln!(
             out,
             "    {}: Object.freeze({{ label: {}, pc: {resume_pc}, resultSlot: {}, eventSlot: {}, cleared: Object.freeze({}), run(s: Record<string, any>): unknown {{",
-            wait.resume_pc,
+            prior.resume_pc,
             quote(label),
             quote(result),
-            serde_json::to_string(&wait.result_slot).unwrap(),
+            quote(input),
             serde_json::to_string(&ret.dead_in).unwrap()
         );
         if !used_slots.is_empty() {
@@ -91,6 +121,11 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     if any {
         out.push_str("  }),\n");
     }
+    if !dispatch.is_empty() {
+        out.push_str("  dispatchSteps: Object.freeze({\n");
+        out.push_str(&dispatch);
+        out.push_str("  }),\n");
+    }
 }
 
 fn quote(s: &str) -> String {
@@ -99,25 +134,36 @@ fn quote(s: &str) -> String {
 
 // Parse after slot rewriting, so references to external names cannot be
 // confused with persisted locals. No source snippets are spliced into run.
-fn evaluator(op: &str, ctx: &str, label: &str) -> Option<String> {
-    let alloc = Allocator::default();
-    let expr = Parser::new(&alloc, op, SourceType::ts())
-        .parse_expression()
-        .ok()?;
+fn step_callback<'a>(
+    expr: &'a Expression<'a>,
+    ctx: &str,
+    label: &str,
+) -> Option<&'a Expression<'a>> {
     let Expression::CallExpression(call) = expr.get_inner_expression() else {
         return None;
     };
     let Expression::StaticMemberExpression(method) = &call.callee else {
         return None;
     };
-    if method.property.name != "step"
+    if call.optional
+        || method.optional
+        || method.property.name != "step"
         || !matches!(&method.object, Expression::Identifier(id) if id.name == ctx)
         || call.arguments.len() != 2
         || !matches!(call.arguments[0].as_expression()?, Expression::StringLiteral(l) if l.value.as_str()? == label)
     {
         return None;
     }
-    let Expression::ArrowFunctionExpression(arrow) = call.arguments[1].as_expression()? else {
+    let callback = call.arguments[1].as_expression()?;
+    match callback {
+        Expression::ArrowFunctionExpression(_) => Some(callback),
+        Expression::FunctionExpression(f) if !f.generator && f.body.is_some() => Some(callback),
+        _ => None,
+    }
+}
+
+fn evaluator(callback: &Expression<'_>) -> Option<String> {
+    let Expression::ArrowFunctionExpression(arrow) = callback else {
         return None;
     };
     if arrow.r#async || !arrow.params.items.is_empty() || arrow.params.rest.is_some() {

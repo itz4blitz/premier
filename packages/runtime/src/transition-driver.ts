@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Opt-in, compact execution protocol. All durable boundaries use TransitionStore.
+// The SQL cell runtime remains responsible for the full workflow language.
+import { randomUUID } from "node:crypto";
+import { types } from "node:util";
+import { encode, decode } from "@premierdev/cde";
+import { DurableOp, type DurableStepContext } from "@premierdev/core";
+import { parseDurationMs } from "./duration.ts";
+import type { CompiledFrame, CompiledWorkflow } from "./index.ts";
+import { TransitionConflict, type TransitionAlarm, type TransitionCommit, type TransitionState, type TransitionStore } from "./transition.ts";
+export * from "./transition.ts";
+export * from "./dynamo-transitions.ts";
+
+type Phase = "waiting" | "sleeping" | "running" | "completed" | "failed";
+interface Head {
+  format: 1;
+  name: string;
+  plan: string;
+  scope: string;
+  count: number;
+  phase: Phase;
+  frame?: CompiledFrame;
+  event?: string;
+  key?: string;
+  attempt?: number;
+  result?: unknown;
+  failure?: string;
+}
+export interface TransitionSnapshot {
+  phase: Phase;
+  version: number;
+  alarmAtMs: number | null;
+  count: number;
+  event?: string;
+  result?: unknown;
+  failure?: string;
+}
+
+export interface TransitionExecutionOptions {
+  store: TransitionStore;
+  workflow: CompiledWorkflow;
+  id: string;
+  now?: () => number;
+  /** An interrupted attempt can be dispatched again after this delay. */
+  recoveryMs?: number;
+  maxSteps?: number;
+}
+
+const pack = (value: unknown) => encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy });
+const unpack = (value: Uint8Array) => decode(value, "STORAGE_LOCAL");
+const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+type Provider = (ctx: DurableStepContext) => unknown;
+type Dispatch = { kind: "step"; run: Provider; frame: CompiledFrame; before: Uint8Array; directReturn: boolean }
+  | { kind: "wait"; event: string } | { kind: "sleep"; ms: number } | { kind: "return"; result: unknown };
+
+function unsupported(): never {
+  throw new TypeError("Compact execution supports plain steps, untimed event waits, sleeps and returns only");
+}
+
+// Constructing the operation must never start a provider. Reject dropped
+// operations and options instead of silently changing the requested contract.
+function advance(wf: CompiledWorkflow, frame: CompiledFrame): Dispatch {
+  let op: DurableOp | undefined;
+  const create = (kind: string, value: unknown) => {
+    if (op) unsupported();
+    return op = new DurableOp(kind, value);
+  };
+  const result = wf.step(frame, {
+    step(label: string, run: Provider, ...extra: unknown[]) {
+      if (!label || typeof run !== "function" || extra.length) unsupported();
+      return create("step", run);
+    },
+    waitEvent(label: string, event: string = label, ...extra: unknown[]) {
+      if (typeof event !== "string" || !event || extra.length) unsupported();
+      return create("wait", event);
+    },
+    sleep(_label: string, delay: number | string, ...extra: unknown[]) {
+      if (extra.length) unsupported();
+      return create("sleep", Math.ceil(parseDurationMs(delay)));
+    },
+  }, undefined, false);
+  if (result.kind === "RETURN" && !op) return { kind: "return", result: result.value };
+  if (result.kind !== "SUSPEND" || !op || op !== result.op) unsupported();
+  if (op.kind === "wait") return { kind: "wait", event: op.payload as string };
+  if (op.kind === "sleep") return { kind: "sleep", ms: op.payload as number };
+  return { kind: "step", run: op.payload as Provider, frame, before: pack(frame.s),
+    directReturn: result.returnClears !== undefined && !!frame.$resSlot };
+}
+
+function assign(frame: CompiledFrame, value: unknown) {
+  if (frame.$resSlot) frame.s[frame.$resSlot] = value;
+  frame.$resSlot = null;
+  return frame;
+}
+
+type Writes = Partial<Pick<TransitionCommit, "eventId" | "eventPayload" | "intent" | "receipt" | "alarmToken">>;
+
+/**
+ * Claim one execution after routing to its exclusive owner. Opening a second
+ * owner fences the first owner's writes. A provider accepting a request just
+ * before a crash must deduplicate the stable idempotency key.
+ */
+export async function openTransitionExecution(options: TransitionExecutionOptions) {
+  return bindExecution(options, undefined);
+}
+
+async function bindExecution(options: TransitionExecutionOptions, current: TransitionState | undefined, decoded?: Head) {
+  const { workflow: wf, store, id, now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
+  const meta = wf.meta as { checkpoints?: Array<{ kind: string }> };
+  if (wf.$kind !== "premier.compiled" || wf.exTable.length || wf.functions?.length ||
+      wf.compensations && Object.keys(wf.compensations).length ||
+      Object.keys(wf.config ?? {}).some(k => k !== "name") ||
+      !meta?.checkpoints || meta.checkpoints.some(c => !["Step", "WaitEvent", "Sleep"].includes(c.kind))) unsupported();
+  if (![maxSteps, recoveryMs].every(n => Number.isSafeInteger(n) && n > 0)) throw new RangeError("Invalid execution bounds");
+  // Layout compatibility alone cannot authorize rerunning a pending provider
+  // with different code. Pin both the workflow bundle and its checkpoint plan.
+  const plan = JSON.stringify([wf.bundleHash, wf.replayPlanHash]);
+  let row = current ?? await store.claim(id);
+  let busy = false;
+  // Consume the freshly read head once. The reducer mutates its frame, so
+  // subsequent calls (including retries after a rollback) must decode anew.
+  let first = decoded ?? (row.state === null ? undefined : unpack(row.state) as Head);
+  if (first && (first.format !== 1 || first.name !== wf.name || first.plan !== plan)) {
+    throw new Error("Incompatible compact workflow or checkpoint");
+  }
+  const head = (): Head | undefined => {
+    if (row.state === null) return;
+    const h = first ?? unpack(row.state) as Head;
+    first = undefined;
+    return h;
+  };
+  function view(h: Head | undefined): TransitionSnapshot | undefined {
+    if (!h) return;
+    return { phase: h.phase, count: h.count, event: h.event, version: row.version,
+      alarmAtMs: row.alarmAtMs, result: h.result, failure: h.failure };
+  }
+  const snapshot = () => view(head());
+  async function exclusive(fn: () => Promise<TransitionSnapshot>) {
+    if (busy) throw new Error("Execution already active");
+    busy = true;
+    try { return await fn(); } finally { busy = false; }
+  }
+  async function save(h: Head, alarmAtMs: number | null, writes: Writes) {
+    let state: Uint8Array;
+    try {
+      if (alarmAtMs !== null && (!Number.isSafeInteger(alarmAtMs) || alarmAtMs < 0)) throw new RangeError("Invalid deadline");
+      state = pack(h);
+    } catch (error) {
+      // Reject deterministic checkpoint errors before sending a transaction.
+      // Preserve the preceding effect, without starting or charging another.
+      const previous = head();
+      const expiredSleep = writes.alarmToken !== undefined && previous?.phase === "sleeping";
+      if (!expiredSleep && (!writes.receipt || writes.intent === writes.receipt.key)) throw error;
+      const failed: Head = { format: 1, scope: h.scope, name: h.name, plan,
+        count: previous!.count, phase: "failed", failure: "continuation" };
+      row = await store.commit({ id, version: row.version, epoch: row.epoch, alarmAtMs: null,
+        state: pack(failed), receipt: writes.receipt, alarmToken: writes.alarmToken });
+      return false;
+    }
+    row = await store.commit({ id, version: row.version, epoch: row.epoch, alarmAtMs, state, ...writes });
+    return true;
+  }
+  // A direct return has already round-tripped through the receipt codec.
+  // Share that canonical value with the caller after the final commit.
+  async function finish(h: Head, count: number, result: Uint8Array, writes: Writes) {
+    const done: Head = { format: 1, name: wf.name, plan, scope: h.scope, count,
+      phase: "completed", result: unpack(result) };
+    return await save(done, null, writes) ? view(done)! : snapshot()!;
+  }
+  // Keep the original pre-step frame until the callback returns. A crash
+  // reconstructs its closure by reducing only that block with the same key.
+  async function drive(h: Head, initial: CompiledFrame, writes: Writes, retry = false): Promise<TransitionSnapshot> {
+    let frame = initial;
+    let count = h.count;
+    const base = { format: 1 as const, name: wf.name, plan, scope: h.scope };
+    for (;;) {
+      let saved: CompiledFrame | Uint8Array;
+      let op: Dispatch;
+      try {
+        // Static dispatch blocks only clear dead slots and construct the
+        // closure. Copy those two containers, preserving all value aliases.
+        // Other blocks can execute arbitrary reducers and need a deep copy.
+        saved = wf.dispatchSteps?.[frame.$pc] ? { ...frame, s: { ...frame.s } } : pack(frame);
+        op = advance(wf, frame);
+        if (retry && op.kind !== "step") throw new Error("Pending intent no longer matches workflow");
+      } catch (error) {
+        // A failed timer continuation must consume that wake or every poll
+        // can keep returning the same due row. A pending intent stays armed.
+        if (!writes.receipt && !(writes.alarmToken !== undefined && h.phase === "sleeping")) throw error;
+        await save({ ...base, count, phase: "failed", failure: "continuation" }, null, writes);
+        return snapshot()!;
+      }
+      if (op.kind === "return") {
+        await save({ ...base, count, phase: "completed", result: op.result }, null, writes);
+        return snapshot()!;
+      }
+      if (!retry && ++count > maxSteps) {
+        await save({ ...base, count: count - 1, phase: "failed", failure: "step-limit" }, null, writes);
+        return snapshot()!;
+      }
+      if (op.kind === "wait") {
+        await save({ ...base, count, phase: "waiting", frame, event: op.event }, null, writes);
+        return snapshot()!;
+      }
+      if (op.kind === "sleep") {
+        await save({ ...base, count, phase: "sleeping", frame }, now() + op.ms, writes);
+        return snapshot()!;
+      }
+      const key = h.scope + ":" + count;
+      if (retry && h.key !== key) throw new Error("Mismatched provider intent");
+      const attempt = retry ? h.attempt! + 1 : 1;
+      if (!retry) writes.intent = key;
+      // First commit includes the event. Each following commit pairs the
+      // preceding receipt with the next intent. No provider runs under a lock.
+      const parked = saved instanceof Uint8Array ? unpack(saved) as CompiledFrame : saved;
+      if (!await save({ ...base, count, phase: "running", frame: parked, key, attempt },
+        now() + recoveryMs, writes)) return snapshot()!;
+      let result: Uint8Array;
+      try {
+        const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
+        if (!equal(op.before, pack(op.frame.s))) throw new Error("Step mutated its captures");
+        result = pack(value);
+      } catch {
+        await save({ ...base, count, phase: "failed", failure: "step" }, null,
+          { receipt: { key, result: pack(new Error("Step failed")) } });
+        return snapshot()!;
+      }
+      writes = { receipt: { key, result } };
+      if (op.directReturn) return finish(h, count, result, writes);
+      frame = assign(op.frame, unpack(result));
+      retry = false;
+    }
+  }
+  return {
+    snapshot,
+    start(input: unknown) {
+      return exclusive(async () => {
+        if (row.state !== null) throw new Error("Execution already exists");
+        const frame: CompiledFrame = { $pc: 0, $loop: 0, $rng: 0, $resSlot: null,
+          s: wf.inputSlot ? { [wf.inputSlot]: unpack(pack(input)) } : {} };
+        return drive({ format: 1, name: wf.name, plan, scope: randomUUID(), count: 0, phase: "running" }, frame, {});
+      });
+    },
+    deliverEvent(eventId: string, name: string, payload: unknown) {
+      return exclusive(async () => {
+        const h = head();
+        if (h?.phase !== "waiting" || h.event !== name) throw new Error("No matching event wait");
+        const eventPayload = pack(payload);
+        const frame = h.frame!;
+        const tail = wf.terminalSteps?.[frame.$pc];
+        if (tail && tail.eventSlot === frame.$resSlot && h.count < maxSteps) {
+          let result: Uint8Array | undefined;
+          try { result = pack(tail.run({ ...frame.s, [tail.eventSlot]: unpack(eventPayload) })); }
+          catch { /* Nonprimitive operands use the ordinary generated switch. */ }
+          if (result) {
+            const key = h.scope + ":" + (h.count + 1);
+            return finish(h, h.count + 1, result,
+              { eventId, eventPayload, intent: key, receipt: { key, result } });
+          }
+        }
+        return drive(h, assign(frame, unpack(eventPayload)), { eventId, eventPayload });
+      });
+    },
+    alarm(token: number) {
+      return exclusive(async () => {
+        const h = head();
+        if (!h || token !== row.version || row.alarmAtMs === null || now() < row.alarmAtMs) {
+          throw new TransitionConflict("stale-alarm");
+        }
+        if (h.phase === "running") return drive(h, h.frame!, { alarmToken: token }, true);
+        if (h.phase !== "sleeping") throw new TransitionConflict("stale-alarm");
+        return drive(h, assign(h.frame!, undefined), { alarmToken: token });
+      });
+    },
+  };
+}
+
+/** One provider-independent entrypoint for event consumers, HTTP handlers and
+ * scheduled jobs. Use one store per routing namespace. A versioned write must
+ * win before any external call, even when two hosts receive the same event. */
+export function createTransitionWorker(options: Omit<TransitionExecutionOptions, "id" | "workflow"> & {
+  workflows: readonly CompiledWorkflow[];
+}) {
+  const { store, workflows, now = Date.now } = options;
+  const registry = new Map<string, CompiledWorkflow>();
+  for (const wf of workflows) {
+    if (registry.has(wf.name)) throw new Error("Duplicate workflow name");
+    registry.set(wf.name, wf);
+  }
+  function resolve(name: string) {
+    const wf = registry.get(name);
+    if (!wf) throw new Error("Workflow not registered");
+    return wf;
+  }
+  async function load(id: string) {
+    const row = await store.read(id);
+    if (!row?.state) throw new Error("Unknown transition execution");
+    const h = unpack(row.state) as Head;
+    return bindExecution({ ...options, id, workflow: resolve(h.name) }, row, h);
+  }
+  async function alarm({ id, token }: TransitionAlarm) {
+    return (await load(id)).alarm(token);
+  }
+  return {
+    async start(id: string, name: string, input: unknown) {
+      const workflow = resolve(name);
+      const existing = await store.initialize(id);
+      if (existing?.state) throw new Error("Execution already exists");
+      return (await bindExecution({ ...options, id, workflow }, existing)).start(input);
+    },
+    async deliverEvent(id: string, eventId: string, name: string, payload: unknown) {
+      return (await load(id)).deliverEvent(eventId, name, payload);
+    },
+    async inspect(id: string) { return (await load(id)).snapshot()!; },
+    alarm,
+    // The durable index is authoritative. A notification can be delivered
+    // early, more than once or never. Poll after a restart to repair misses.
+    async poll(limit = 16) {
+      const due = await store.due(now(), limit);
+      const outcomes = await Promise.allSettled(due.map(alarm));
+      return due.map((wake, i) => ({ wake, outcome: outcomes[i] }));
+    },
+  };
+}

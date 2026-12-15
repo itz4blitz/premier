@@ -1556,10 +1556,7 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
             "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [execId],
           )) return saved;
         }
-        let completed: ExecutionSnapshot | undefined;
-        apply(() => { completed = this.runtime.dispatchEvent(execId, eventName, a.payload).completed; });
-        if (completed) return completed;
-        return await this.runtime.driveTurn(execId);
+        return (await this.runtime.dispatchAndDrive(execId, eventName, a.payload, apply)).state;
       }
       if (method === "premier.cancel") {
         const execId = str("executionId");

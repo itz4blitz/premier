@@ -381,15 +381,12 @@ export async function createTestRuntime({
     },
     async deliverEvent(handle: Pick<WorkflowHandle, "executionId">, eventName: string, payload: unknown, schema: StandardSchemaV1 | null = null): Promise<boolean> {
       const valid = schema ? await validateStandardSchema(schema, payload) : payload;
-      const { woke, completed } = cellRuntime.dispatchEvent(handle.executionId, eventName, valid);
-      if (woke && !completed) {
-        try {
-          await cellRuntime.driveTurn(handle.executionId);
-        } catch (err) {
-          if (!isCrash(err)) throw err;
-        }
+      try {
+        return (await cellRuntime.dispatchAndDrive(handle.executionId, eventName, valid)).woke;
+      } catch (err) {
+        if (!isCrash(err)) throw err;
+        return true;
       }
-      return woke;
     },
     async cancel(handle: Pick<WorkflowHandle, "executionId">): Promise<void> {
       cellRuntime.requestCancel(handle.executionId);

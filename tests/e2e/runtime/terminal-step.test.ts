@@ -446,10 +446,10 @@ test("a savepoint removes one outer commit per ordinary root step", async t => {
       return await ctx.step("next", () => n + 1);
     });
   `);
-  async function run(batch: boolean) {
+  async function run(batch: boolean, dispatch = false) {
     const rt = await createTestRuntime();
     t.after(() => rt.close());
-    const h = await rt.start(Job, {}, { executionId: "job" });
+    const h = await rt.start(dispatch ? Job : { ...Job, dispatchSteps: undefined }, {}, { executionId: "job" });
     if (!batch) Object.defineProperty(rt.runtime.storage, "nestedSavepoints", { value: undefined });
     let commits = 0;
     const transaction = rt.storage.transactionSync.bind(rt.storage);
@@ -466,4 +466,7 @@ test("a savepoint removes one outer commit per ordinary root step", async t => {
   const batched = await run(true);
   assert.equal(separate.commits - batched.commits, 2);
   assert.deepEqual(batched.rows, separate.rows);
+  const chained = await run(true, true);
+  assert.equal(chained.commits, 3);
+  assert.deepEqual(chained.rows, separate.rows);
 });

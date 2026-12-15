@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DynamoTransitionStore, type DynamoDocumentClient } from "../src/dynamo-transitions.ts";
+import { TransitionConflict } from "../src/transition.ts";
+
+type Item = Record<string, unknown>;
+type Names = Record<string, string>;
+
+// Local fixture: an in-memory table that evaluates the expression subset the store emits,
+// enforces transaction atomicity and the one-action-per-item rule, and pages a sparse GSI.
+class FakeDocumentClient implements DynamoDocumentClient {
+  rows = new Map<string, Item>();
+  pageCap = Infinity; // stand-in for the 1 MB page limit
+  queries = 0;
+  #k = (key: { pk: string; sk: string }) => key.pk + "\u0000" + key.sk;
+
+  #cond(expr: string | undefined, n: Names, v: Item, it: Item | undefined): boolean {
+    if (!expr) return true;
+    return expr.split(" OR ").some((any) => any.split(" AND ").every((atom) => {
+      let m = /^attribute_(not_)?exists\((#\w+)\)$/.exec(atom);
+      if (m) return (it?.[n[m[2]!]!] === undefined) === Boolean(m[1]);
+      m = /^(#\w+) (=|<=) (:\w+)$/.exec(atom);
+      if (!m) throw new Error("unsupported condition " + atom);
+      const left = it?.[n[m[1]!]!];
+      return left !== undefined && (m[2] === "=" ? left === v[m[3]!] : (left as number) <= (v[m[3]!] as number));
+    }));
+  }
+
+  #update(expr: string, n: Names, v: Item, it: Item) {
+    for (const [, verb, body] of expr.matchAll(/(SET|REMOVE|ADD) (.*?)(?= (?:SET|REMOVE|ADD) |$)/g)) {
+      for (const part of body!.split(/, (?![^(]*\))/)) {
+        if (verb === "REMOVE") { delete it[n[part]!]; continue; }
+        if (verb === "ADD") { const [a, b] = part.split(" "); it[n[a!]!] = ((it[n[a!]!] as number) ?? 0) + (v[b!] as number); continue; }
+        const m = /^(#\w+) = (?:if_not_exists\((#\w+), (:\w+)\)|(:\w+))$/.exec(part);
+        if (!m) throw new Error("unsupported update " + part);
+        it[n[m[1]!]!] = m[4] ? v[m[4]] : it[n[m[2]!]!] ?? v[m[3]!];
+      }
+    }
+  }
+
+  async get(i: { Key: { pk: string; sk: string } }) {
+    const it = this.rows.get(this.#k(i.Key));
+    return { Item: it && structuredClone(it) };
+  }
+
+  async update(i: Parameters<DynamoDocumentClient["update"]>[0]) {
+    const it = { ...(this.rows.get(this.#k(i.Key)) ?? i.Key) };
+    this.#update(i.UpdateExpression, i.ExpressionAttributeNames ?? {}, i.ExpressionAttributeValues ?? {}, it);
+    this.rows.set(this.#k(i.Key), it);
+    return { Attributes: structuredClone(it) };
+  }
+
+  async transactWrite(i: { TransactItems: Item[] }) {
+    const ops = i.TransactItems.map((t) => {
+      const [kind, op] = Object.entries(t)[0] as [string, any];
+      return { kind, op, key: this.#k(kind === "Put" ? op.Item : op.Key) };
+    });
+    assert.equal(new Set(ops.map((o) => o.key)).size, ops.length, "two actions on one item");
+    const reasons = ops.map(({ op, key }) => ({
+      Code: this.#cond(op.ConditionExpression, op.ExpressionAttributeNames ?? {}, op.ExpressionAttributeValues ?? {}, this.rows.get(key)) ? "None" : "ConditionalCheckFailed",
+    }));
+    if (reasons.some((r) => r.Code !== "None")) {
+      throw Object.assign(new Error("Transaction cancelled"), { name: "TransactionCanceledException", CancellationReasons: reasons });
+    }
+    for (const { kind, op, key } of ops) {
+      if (kind === "Put") { this.rows.set(key, structuredClone(op.Item)); continue; }
+      const it = { ...this.rows.get(key)! };
+      this.#update(op.UpdateExpression, op.ExpressionAttributeNames, op.ExpressionAttributeValues, it);
+      this.rows.set(key, it);
+    }
+    return {};
+  }
+
+  async query(i: Parameters<DynamoDocumentClient["query"]>[0]) {
+    this.queries++;
+    assert.equal(i.KeyConditionExpression, "#d = :d AND #a <= :now");
+    const index = [...this.rows.values()]
+      .filter((r) => r.dueShard === i.ExpressionAttributeValues[":d"] && (r.alarmAtMs as number) <= (i.ExpressionAttributeValues[":now"] as number))
+      .sort((a, b) => (a.alarmAtMs as number) - (b.alarmAtMs as number) || String(a.pk).localeCompare(String(b.pk)));
+    const from = i.ExclusiveStartKey ? index.findIndex((r) => r.pk === i.ExclusiveStartKey!.pk) + 1 : 0;
+    const page = index.slice(from, from + Math.min(i.Limit, this.pageCap));
+    const last = page.at(-1);
+    const more = from + page.length < index.length;
+    return {
+      Items: page.map((r) => ({ pk: r.pk, sk: r.sk, dueShard: r.dueShard, alarmAtMs: r.alarmAtMs, version: r.version })),
+      LastEvaluatedKey: more && last ? { pk: last.pk, sk: last.sk, dueShard: last.dueShard, alarmAtMs: last.alarmAtMs } : undefined,
+    };
+  }
+}
+
+const b = (...n: number[]) => new Uint8Array(n);
+const setup = () => { const client = new FakeDocumentClient(); return { client, store: new DynamoTransitionStore({ client, tableName: "t" }) }; };
+const conflict = (code: string) => (e: unknown) => e instanceof TransitionConflict && (e as { code: string }).code === code;
+
+test("initialization preserves the owner when a concurrent start already committed", async () => {
+  const { store } = setup();
+  const [first, other] = await Promise.all([store.initialize("job"), store.initialize("job")]);
+  assert.deepEqual(first, other);
+  const running = await store.commit({ ...first, state: b(1), intent: "charge", alarmAtMs: 123 });
+  assert.deepEqual(await store.initialize("job"), running);
+  const complete = await store.commit({ ...running, state: b(2), receipt: { key: "charge", result: b(9) }, alarmAtMs: null });
+  assert.equal(complete.version, 2);
+  assert.deepEqual(await store.initialize("job"), complete);
+});
+
+test("claim creates an empty v0 row and bumps epoch", async () => {
+  const { store } = setup();
+  assert.equal(await store.read("a"), undefined);
+  assert.deepEqual(await store.claim("a"), { id: "a", epoch: 1, version: 0, state: null, alarmAtMs: null });
+  assert.equal((await store.claim("a")).epoch, 2);
+  assert.deepEqual(await store.read("a"), { id: "a", epoch: 2, version: 0, state: null, alarmAtMs: null });
+});
+
+test("commit bumps version, rewrites alarm, and fences stale epoch and version", async () => {
+  const { store, client } = setup();
+  const { epoch } = await store.claim("a");
+  const s1 = await store.commit({ id: "a", epoch, version: 0, state: b(1), alarmAtMs: 50 });
+  assert.deepEqual(s1, { id: "a", epoch, version: 1, state: b(1), alarmAtMs: 50 });
+  assert.deepEqual(await store.read("a"), s1);
+  await assert.rejects(store.commit({ id: "a", epoch, version: 0, state: b(2), alarmAtMs: null }), conflict("stale"));
+  await store.claim("a");
+  await assert.rejects(store.commit({ id: "a", epoch, version: 1, state: b(2), alarmAtMs: null }), conflict("stale"));
+  await assert.rejects(store.commit({ id: "never", epoch: 1, version: 0, state: b(), alarmAtMs: null }), conflict("stale"));
+  const s2 = await store.commit({ id: "a", epoch: epoch + 1, version: 1, state: b(3), alarmAtMs: null });
+  assert.equal(s2.alarmAtMs, null);
+  assert.equal(client.rows.get("c#a\u0000cell")!.dueShard, undefined, "cleared alarm leaves the sparse index");
+});
+
+test("events are exactly-once and a failed commit writes nothing", async () => {
+  const { store } = setup();
+  const { epoch } = await store.claim("a");
+  await store.commit({ id: "a", epoch, version: 0, state: b(1), alarmAtMs: null, eventId: "ev", eventPayload: b(9) });
+  await assert.rejects(store.commit({ id: "a", epoch, version: 1, state: b(2), alarmAtMs: null, eventId: "ev" }), conflict("duplicate-event"));
+  assert.equal((await store.read("a"))!.version, 1, "transaction rolled back");
+});
+
+test("step intents and receipts", async () => {
+  const { store } = setup();
+  const { epoch } = await store.claim("a");
+  const commit = (version: number, extra: object) => store.commit({ id: "a", epoch, version, state: b(), alarmAtMs: null, ...extra });
+  await assert.rejects(commit(0, { receipt: { key: "k", result: b(7) } }), conflict("duplicate-step"), "receipt needs a pending intent");
+  await commit(0, { intent: "k" });
+  assert.deepEqual(await store.step("a", "k"), { key: "k", result: null });
+  await assert.rejects(commit(1, { intent: "k" }), conflict("duplicate-step"));
+  // Receipt for k chained with the next intent m, atomically.
+  await commit(1, { receipt: { key: "k", result: b(7) }, intent: "m" });
+  assert.deepEqual(await store.step("a", "k"), { key: "k", result: b(7) });
+  assert.deepEqual(await store.step("a", "m"), { key: "m", result: null });
+  await assert.rejects(commit(2, { receipt: { key: "k", result: b(8) } }), conflict("duplicate-step"));
+  // Same key: a pure calculation recorded in one Put (the fixture asserts one action per item).
+  await commit(2, { intent: "j", receipt: { key: "j", result: b(1) } });
+  assert.deepEqual(await store.step("a", "j"), { key: "j", result: b(1) });
+  assert.equal(await store.step("a", "missing"), undefined);
+  assert.equal((await store.read("a"))!.version, 3);
+});
+
+test("events read back, and keys past the sort-key byte limit are hashed", async () => {
+  const { store } = setup();
+  const { epoch } = await store.claim("a");
+  const long = "\u4e00".repeat(512); // 1536 UTF-8 bytes
+  await store.commit({ id: "a", epoch, version: 0, state: b(), alarmAtMs: null, eventId: long, intent: long });
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(long));
+  const literal = "#" + Buffer.from(digest).toString("hex");
+  await store.commit({ id: "a", epoch, version: 1, state: b(), alarmAtMs: null, eventId: literal, eventPayload: b(4), intent: literal });
+  assert.equal(await store.event("a", long), null);
+  assert.deepEqual(await store.event("a", literal), b(4));
+  assert.deepEqual(await store.step("a", literal), { key: literal, result: null });
+  assert.equal(await store.event("a", "nope"), undefined);
+  assert.deepEqual(await store.step("a", long), { key: long, result: null });
+  await assert.rejects(store.commit({ id: "a", epoch, version: 2, state: b(), alarmAtMs: null, eventId: long }), conflict("duplicate-event"));
+  await assert.rejects(store.claim(""), TypeError);
+  await assert.rejects(store.due(0, 1025), RangeError);
+});
+
+test("due pages the sparse index and alarm tokens fence fired alarms", async () => {
+  const { store, client } = setup();
+  for (const [i, id] of ["a", "b", "c", "d", "e"].entries()) {
+    const { epoch } = await store.claim(id);
+    await store.commit({ id, epoch, version: 0, state: b(), alarmAtMs: 10 * (i + 1) });
+  }
+  client.pageCap = 2;
+  assert.deepEqual((await store.due(35)).map((a) => [a.id, a.token, a.atMs]), [["a", 1, 10], ["b", 1, 20], ["c", 1, 30]]);
+  assert.equal(client.queries, 2, "followed LastEvaluatedKey");
+  assert.deepEqual((await store.due(1000, 4)).map((a) => a.id), ["a", "b", "c", "d"]);
+
+  const [alarm] = await store.due(10);
+  await store.commit({ id: "a", epoch: 1, version: 1, state: b(), alarmAtMs: 99, alarmToken: alarm!.token });
+  assert.deepEqual((await store.due(99)).find((x) => x.id === "a"), { id: "a", atMs: 99, token: 2 });
+  // Redelivering the fired alarm is stale-alarm, not a double fire.
+  await assert.rejects(store.commit({ id: "a", epoch: 1, version: 1, state: b(), alarmAtMs: null, alarmToken: 1 }), conflict("stale-alarm"));
+  await store.commit({ id: "a", epoch: 1, version: 2, state: b(), alarmAtMs: null });
+  // Token matches the version but the alarm was disarmed.
+  await assert.rejects(store.commit({ id: "a", epoch: 1, version: 3, state: b(), alarmAtMs: null, alarmToken: 3 }), conflict("stale-alarm"));
+  // A new owner fences the old one before alarm checks.
+  await store.claim("b");
+  await assert.rejects(store.commit({ id: "b", epoch: 1, version: 1, state: b(), alarmAtMs: null, alarmToken: 1 }), conflict("stale"));
+  assert.deepEqual((await store.due(1000)).map((a) => a.id), ["b", "c", "d", "e"]);
+});
+
+test("non-condition transaction failures pass through", async () => {
+  const { store, client } = setup();
+  const { epoch } = await store.claim("a");
+  client.transactWrite = async () => { throw Object.assign(new Error("busy"), { name: "TransactionCanceledException", CancellationReasons: [{ Code: "TransactionConflict" }] }); };
+  await assert.rejects(store.commit({ id: "a", epoch, version: 0, state: b(), alarmAtMs: null }), /busy/);
+});

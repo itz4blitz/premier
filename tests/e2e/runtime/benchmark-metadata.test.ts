@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { resolveCompilerBinary } from "../../../packages/cli/src/index.ts";
+
+const ROOT = path.resolve(import.meta.dirname, "../../..");
+const HEX_64 = /^[0-9a-f]{64}$/;
+
+interface Optimizations {
+  terminalSteps: boolean;
+  dispatchSteps: boolean;
+  returnClears: boolean;
+}
+
+function sha256File(filePath: string): string {
+  return createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function expectedCompilerMeta() {
+  const compilerBin = resolveCompilerBinary();
+  return {
+    compilerBinary: path.basename(compilerBin),
+    compilerSha256: sha256File(compilerBin),
+  };
+}
+
+test("benchmarks/run.ts --check-resume-sql records compiler, module, and optimization metadata", () => {
+  const expected = expectedCompilerMeta();
+  execFileSync(process.execPath, [path.join(ROOT, "benchmarks", "run.ts"), "--check-resume-sql"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  });
+
+  const reportPath = path.join(ROOT, "target", "benchmarks", "resume-sql.json");
+  const report = JSON.parse(fs.readFileSync(reportPath, "utf8")) as {
+    environment: { compilerBinary: string; compilerSha256: string };
+    runs: Array<{
+      driver: "terminal" | "ordinary";
+      cache: "reused" | "cleared";
+      bundleHash: string;
+      moduleSha256: string;
+      optimizations: Optimizations;
+    }>;
+  };
+
+  assert.equal(report.environment.compilerBinary, expected.compilerBinary);
+  assert.equal(report.environment.compilerSha256, expected.compilerSha256);
+  assert.equal(report.runs.length, 4);
+
+  const moduleHashes = new Set<string>();
+  for (const run of report.runs) {
+    assert.match(run.bundleHash, /^sha256:[0-9a-f]{64}$/);
+    assert.match(run.moduleSha256, HEX_64);
+    moduleHashes.add(run.moduleSha256);
+    assert.deepEqual(run.optimizations, {
+      terminalSteps: run.driver === "terminal",
+      dispatchSteps: true,
+      returnClears: true,
+    });
+  }
+  assert.equal(moduleHashes.size, 1, "all control runs compile the same module");
+});
+
+test("the separate transition smoke benchmark verifies all four controls", () => {
+  execFileSync(process.execPath, [path.join(ROOT, "benchmarks", "run.ts"), "--transition-smoke"], { cwd: ROOT });
+  const file = path.join(ROOT, "target", "benchmarks", "transition-smoke.json");
+  const report = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(report.engine, "transition-worker");
+  assert.equal(report.environment.compilerSha256, expectedCompilerMeta().compilerSha256);
+  assert.equal(report.runs.length, 4);
+  for (const run of report.runs) {
+    assert.equal(run.optimizations.terminalSteps, run.driver === "terminal");
+    assert.equal(run.rows.length, 1);
+    assert.equal(run.rows[0].worker.trials, 1);
+    assert.equal(run.rows[0].replayBaseline.trials, 1);
+  }
+});
+
+test("benchmarks/hosts.ts --smoke records compiler, module, and optimization metadata", () => {
+  const expected = expectedCompilerMeta();
+  const runHost = (args: string[]) => {
+    const out = execFileSync(process.execPath, [path.join(ROOT, "benchmarks", "hosts.ts"), ...args], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    return JSON.parse(out) as {
+      smoke: boolean;
+      ordinary: boolean;
+      compilerBinary: string;
+      compilerSha256: string;
+      bundleHash: string;
+      moduleSha256: string;
+      optimizations: Optimizations;
+      verified: boolean;
+    };
+  };
+
+  const terminal = runHost(["--smoke"]);
+  const ordinary = runHost(["--smoke", "--ordinary"]);
+
+  for (const [label, report, wantTerminal] of [
+    ["terminal", terminal, true],
+    ["ordinary", ordinary, false],
+  ] as const) {
+    assert.equal(report.smoke, true, label);
+    assert.equal(report.verified, true, label);
+    assert.equal(report.compilerBinary, expected.compilerBinary, label);
+    assert.equal(report.compilerSha256, expected.compilerSha256, label);
+    assert.match(report.bundleHash, /^sha256:[0-9a-f]{64}$/, label);
+    assert.match(report.moduleSha256, HEX_64, label);
+    assert.deepEqual(
+      report.optimizations,
+      { terminalSteps: wantTerminal, dispatchSteps: true, returnClears: true },
+      label,
+    );
+  }
+  assert.equal(terminal.bundleHash, ordinary.bundleHash);
+  assert.equal(terminal.moduleSha256, ordinary.moduleSha256);
+});

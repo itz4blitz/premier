@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Run from the checkout root: node benchmarks/hosts.ts [--smoke | --matrix] [--ordinary]
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
 import { compileSource, harnessImport } from "../tests/e2e/compiler/harness.ts";
 import { openNodeSqliteStorage } from "../packages/runtime/src/node-sqlite.ts";
 import { handle, type Engine, type Phase } from "./hosts-cell.ts";
@@ -30,10 +32,25 @@ export const Chain = premier.durable({ name: "host-chain" }, async (ctx, input: 
   return await ctx.step("final", () => ({ steps: input.steps, total: (total + gate.bonus) >>> 0 }));
 });
 `;
+const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
+const compilerBin = resolveCompilerBinary();
+const normalizedCompilerBin = resolve(compilerBin);
+const compilerProfile = normalizedCompilerBin.includes(`${sep}release${sep}`)
+  ? "release"
+  : normalizedCompilerBin.includes(`${sep}debug${sep}`)
+    ? "debug"
+    : "installed";
+const compilerSha256 = sha256(readFileSync(compilerBin));
 const { mod, srcPath, outPath, envelope } = await compileSource(source);
 assert.ok(mod?.Chain, JSON.stringify(envelope.diagnostics));
+const moduleSha256 = sha256(readFileSync(outPath));
 const compiled = ordinary ? { ...mod.Chain, terminalSteps: undefined } : mod.Chain;
 if (!ordinary) assert.ok(Object.keys(compiled.terminalSteps ?? {}).length, "missing final-step evaluator");
+const optimizations = {
+  terminalSteps: Object.keys(compiled.terminalSteps ?? {}).length > 0,
+  dispatchSteps: Object.keys((compiled as { dispatchSteps?: Record<string, unknown> }).dispatchSteps ?? {}).length > 0,
+  returnClears: /\breturnClears\s*:\s*(?:Object\.freeze\s*\(\s*)?\[/.test(compiled.step.toString()),
+};
 const native = (await import(pathToFileURL(srcPath).href)).Chain;
 const quote = (path: string) => JSON.stringify(path.replaceAll("\\", "/"));
 const bundle = await build({
@@ -123,6 +140,22 @@ try {
     const percentile = (p: number) => Number(sorted[Math.ceil(values.length * p) - 1].toFixed(4));
     return { label, p50Ms: percentile(0.5), p95Ms: percentile(0.95), samplesMs: values.map(n => Number(n.toFixed(4))) };
   });
-  console.log(JSON.stringify({ smoke, ordinary, node: process.version, platform: process.platform, arch: process.arch,
-    bundleHash: compiled.bundleHash, trials, warmups, counts, verified: true, rows }, null, 2));
+  console.log(JSON.stringify({
+    smoke,
+    ordinary,
+    node: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    compilerBinary: basename(compilerBin),
+    compilerProfile,
+    compilerSha256,
+    bundleHash: compiled.bundleHash,
+    moduleSha256,
+    optimizations,
+    trials,
+    warmups,
+    counts,
+    verified: true,
+    rows,
+  }, null, 2));
 } finally { rmSync(dir, { recursive: true, force: true }); }

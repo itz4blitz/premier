@@ -1,9 +1,9 @@
 ---
 title: Where Does It Run?
-description: Run compiled workflows with SQLite on Node, workerd or Cloudflare Durable Objects. Call them from any server.
+description: Run a full SQLite cell on Node or workerd, or use the preview worker with SQLite, PostgreSQL or DynamoDB.
 ---
 
-Compile a workflow once and register it with a cell on your chosen host. A cell owns its SQLite database and wake schedule. Your application can live elsewhere and call the cell over signed HTTP.
+Compile a workflow once. For full language support, register it with a cell that owns its SQLite database and wake schedule. Your application can live elsewhere and call the cell over signed HTTP. For plain steps, event waits and sleeps, the [preview worker](#one-worker-across-stores-preview) can also run directly on a host with access to PostgreSQL or DynamoDB. The worker and HTTP adapter described here are available in this checkout and require a newer build than npm 0.1.8.
 
 ## Choose the deployment target
 
@@ -70,6 +70,42 @@ The Node adapter uses SQLite write-ahead logging with full synchronization. Keep
 - **Containers and Kubernetes** — The [deployment example](https://github.com/itz4blitz/premier/tree/main/examples/portable-host) uses one replica, a persistent volume and a readiness probe. Test disk fencing and restart on your cluster.
 - **Serverless applications** — The [client example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) adapts requests from Vercel, Lambda, Azure Functions and Google Cloud Run functions to one signed client. The cell runs on a persistent host. The examples use local request fixtures and make no claims about hosted latency.
 - **Other clouds and private infrastructure** — The same Node service needs a durable volume, correct file locking and a supervisor. Treat this as a deployment pattern until you have tested the target environment. Do not put the database on ephemeral function storage.
+
+## One worker across stores (preview)
+
+Use the same compiled workflow on a persistent server, in a regional function, or in a SQLite Durable Object. Choose a store at boot. The transition worker supports plain `ctx.step(label, callback)`, untimed `waitEvent`, fixed sleeps and returns. Keep workflows with compensation, cancellation, branches, nested durable functions, secrets, retry policies, upgrades or exception handlers on the full cell runtime. The two formats are separate. Never point an existing execution at a different driver.
+
+```ts
+import {
+  createTransitionWorker, type TransitionStore,
+} from "@premierdev/runtime/transitions";
+import { Order } from "./order.compiled.js";
+
+export function createWorker(store: TransitionStore) {
+  return createTransitionWorker({ store, workflows: [Order] });
+}
+
+// The host supplies an authenticated request and a stable event identity.
+export async function approve(store: TransitionStore, id: string, eventId: string) {
+  return createWorker(store).deliverEvent(id, eventId, "approved", { ok: true });
+}
+```
+
+Create a run with `worker.start(id, Order.name, input)`. Read it with `worker.inspect(id)`. Use globally unique execution IDs in the store's namespace. Bind the caller to the execution before invoking the worker. A duplicate event ID cannot advance an execution twice. If a reply was lost, inspect the current state before retrying.
+
+### Choose the store
+
+- **SQLite** — Call `createSqliteTransitionStore(storage)` with an open Node file or workerd storage adapter. Keep a single writer and use a persistent local disk. A workerd deployment needs Node compatibility for the runtime.
+- **PostgreSQL** — Call `await createPostgresTransitionStore(pool)` with a primary connection pool exposing `query(sql, values)`. Initialize tables before concurrent traffic. Use autocommit and binary bytea decoding. Each transition uses one conditional statement. The adapter needs permission to create its tables and index on initialization.
+- **DynamoDB** — Create `new DynamoTransitionStore({ client, tableName })` with a DynamoDBDocument-compatible client. Use string keys `pk` and `sk`. The sparse `due` index has a string partition key `dueShard`, numeric sort key `alarmAtMs` and projects `version`. Keep the shard stable for the namespace. A single hot shard limits throughput. Respect the [item and transaction limits](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html) and [eventually consistent index reads](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html).
+
+The store persists deadlines with state. Run `await worker.poll(16)` regularly and after restart. Inspect each returned outcome for failures. A queue can also deliver an entry from `store.due(Date.now())` to `worker.alarm(entry)`. Keep polling to recover missed notifications. On a Durable Object schedule the earliest due time using its platform alarm and recheck after every mutation. The worker does not provision a scheduler or start a background timer.
+
+The default recovery deadline is 30 seconds. Set `recoveryMs` longer than the expected provider call, and use the step's `idempotencyKey` downstream. A process death or an expired deadline can cause another call with that same key. An ordinary callback rejection ends the execution as failed. A version and owner epoch fence state writes. Explicit takeover with `openTransitionExecution` fences the previous writer, so reserve it for hosts that own routing. Keep the original workflow build available through completion.
+
+### Application endpoints
+
+Use `createHttpAdapter` from `@premierdev/client/http` to expose one application handler through Fetch, API Gateway v2, Azure Functions or Express-style functions. The [portable example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) includes Vercel, Netlify, Deno, Bun, Cloudflare, AWS, Azure, Google Cloud, Fly.io and Render bindings or recipes. A stateless endpoint may call a signed full cell or a regional transition worker. Temporary local storage on a function instance cannot own a durable execution.
 
 ## Local tests: Node
 

@@ -115,11 +115,13 @@ The assertion checks that the timestamp still belongs to the original request, t
 
 ## Connect your app
 
+**Portable worker preview in this checkout.** Run the same compiled workflow against SQLite, PostgreSQL or DynamoDB using [one asynchronous store interface](apps/docs/src/content/docs/docs/where-it-runs.mdx#one-worker-across-stores-preview). Choose the store at startup and poll its durable deadlines. The worker supports plain steps, untimed event waits, sleeps and returns. Keep existing executions and workflows that need cancellation, compensation, upgrades or secret resolution on the full cell runtime. The preview uses a separate state format and is absent from npm 0.1.8.
+
 Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
 
 - **Local tests** use [`@premierdev/testing`](packages/testing) with Node’s built-in SQLite, a simulated clock and crash injection.
 - **Node.js 24+** can run a single-owner cell backed by a SQLite file. The [Node starter](packages/create-premier/README.md) in this checkout includes signed HTTP, alarm recovery, a Dockerfile and an independent deployment lock. Choose `--target node`, `--target cloudflare` or `--target both`. The published 0.1.8 starter predates this selection.
-- **VMs and Kubernetes** can host the [same container](examples/portable-host/) with a persistent volume. [Serverless clients](examples/portable-client/) cover AWS Lambda, Vercel, Azure Functions and Google Cloud Run functions. The clients delegate durable work to the cell.
+- **VMs and Kubernetes** can host the [same container](examples/portable-host/) with a persistent volume. [One HTTP adapter](examples/portable-client/) covers Fetch, AWS Lambda, Azure Functions and Express-style requests, with examples for Vercel, Netlify, Google Cloud Run functions and other hosts. The example delegates durable work to the cell.
 - **Worker deployments** run on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/) or [self-hosted workerd](https://premier.dev/docs/hosting/). The starter includes a Worker entry point.
 - **Other hosts** can implement [`CellStorageAdapter`](https://premier.dev/docs/where-it-runs/). The host must commit SQLite and key-value changes together, route each cell to one owner and deliver alarms after a restart.
 - **Upgrades** need a compatible checkpoint layout. The starter’s [deployment lock](https://premier.dev/docs/deploy/#4-run-and-deploy) records the reviewed build. Check changes against that baseline and keep older builds available until [all references have drained](https://premier.dev/docs/production-operations/#step-3-verify-drain-and-remove-the-old-version).

@@ -2,6 +2,9 @@
 // @premierdev/runtime - Replay-Free 3-Phase DO SQLite Actor Runtime
 // (ADR-0004, ADR-0005, ADR-0010, ADR-0014, ADR-0015, ADR-0021)
 
+import { parseDurationMs } from "./duration.ts";
+import { changed } from "./sql-changes.ts";
+export { parseDurationMs };
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto, { createHash } from "node:crypto";
 import util from "node:util";
@@ -270,6 +273,13 @@ export interface CompiledFrame {
 }
 
 export interface CompiledWorkflow {
+  /** A static step directly following a wait or step. Never runs the callback during admission. */
+  readonly dispatchSteps?: Readonly<Record<number, {
+    readonly label: string;
+    readonly pc: number;
+    readonly resultSlot: string;
+    readonly eventSlot: string;
+  }>>;
   /** Compiler-proven pure step followed immediately by a return, keyed by the parked PC. */
   readonly terminalSteps?: Readonly<Record<number, {
     readonly label: string;
@@ -980,17 +990,6 @@ export class IsolateMemoryLeaseTable {
 /** Shared module-level memory lease table governing all co-located DOs in the same V8 isolate (8 MiB/DO, 32 MiB/isolate). */
 export const DEFAULT_ISOLATE_MEMORY_LEASE_TABLE = new IsolateMemoryLeaseTable();
 
-export function parseDurationMs(d: string | number): number {
-  let ms = Number.NaN;
-  if (typeof d === "number") ms = d;
-  else if (typeof d === "string") {
-    const m = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/.exec(String(d).trim());
-    if (m) ms = Math.round(Number(m[1]) * ({ ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as Record<string, number>)[m[2]]);
-  }
-  if (!Number.isFinite(ms) || ms < 0) throw coded("PREMIER_E_INVALID_DURATION", `Invalid Premier duration: ${String(d)}`);
-  return ms;
-}
-
 function deterministicUuid(execId: string, seq: number, effectScope?: string): string {
   // Replay the original sequence for existing executions. New runs also separate two
   // cells that reuse a business ID, even when a step uses ctx.uuid() as its own key.
@@ -1163,7 +1162,19 @@ const MAX_CONCURRENT_BLOB_DELETES = 16;
 const RECOVERY_BATCH_SIZE = 32;
 const RECOVERY_CURSOR_KEY = "_premier:alarm_recovery_cursor";
 const MAX_EVENT_NAME_LENGTH = 256;
+interface PreparedStep {
+  key: string;
+  providerKey: string;
+  row: Record<string, unknown>;
+  slots?: Record<string, unknown>;
+}
+interface Admission {
+  prepared?: PreparedStep;
+  failed?: { error: unknown };
+}
 interface TurnInfo {
+  prepared?: PreparedStep;
+  wakeCharged?: boolean;
   alarmReconciled?: boolean;
   yielded: boolean;
   keepRetryAt: boolean;
@@ -1173,7 +1184,7 @@ interface TurnInfo {
 // Only an isolated root wait may complete in the admission transaction.
 // Leave queued events, detached work and buffered schedules to the ordinary driver.
 const TERMINAL_WAIT = `SELECT durable_name, replay_plan_hash, active_generation, effect_scope, wake_count,
-    pc, res_slot, loop_iter, slots_cde, wake_at_ms, generation_started_at_ms, created_at_ms
+    pc, res_slot, loop_iter, rng_seq, slots_cde, wake_at_ms, generation_started_at_ms, created_at_ms, traceparent, total_steps
   FROM _premier_executions e CROSS JOIN _premier_fibers f
   WHERE e.execution_id=? AND f.execution_id=? AND fiber_id='root' AND e.status='RUNNING' AND retry_at_ms IS NULL AND error_cde IS NULL
     AND jurisdiction=? AND total_steps < ? AND last_step_label LIKE 'waitEvent:%'
@@ -1188,16 +1199,16 @@ const RESUME_ROOT = `UPDATE _premier_fibers SET status = 'READY', res_slot = NUL
        wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'
        AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
+// A cold recovery at this PC must reuse the existing charge, just like a retry.
+const RESUME_CHARGED = RESUME_ROOT.replace("wait_kind = NULL, wait_label = NULL", "wait_kind = 'Retry', wait_label = ?");
+const CLAIM_STEP = `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation)
+              VALUES (?, ?, ?, ?, 'RUNNING', 0, 1, ?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
+const CHARGE_WAKE = `UPDATE _premier_executions SET updated_at_ms=?, wake_count=wake_count+1,
+  bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?,
+  consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
 const TERMINAL_RECEIPT = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,result_cde,generation)
   VALUES (?,'root',?,?,'COMPLETED',1,1,?,?)
   ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
-// Prefer the connection's direct change count. RETURNING builds a temporary
-// result table even for a single-row write. Managed adapters may only expose rows.
-function changed(db: DoStorageAdapter, sql: string, args: unknown[]): boolean {
-  if (!db.reportsChanges) return !!db.get(sql + " RETURNING 1 AS inserted", args);
-  const result = db.run(sql, args) as { changes: number | bigint };
-  return result.changes === 1 || result.changes === 1n;
-}
 const COMPLETE_EXECUTION = `UPDATE _premier_executions SET status='COMPLETED', result_cde=?, updated_at_ms=?,
   wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1,
   last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
@@ -1218,7 +1229,7 @@ const CELL_BUSY = `
       OR EXISTS (SELECT 1 FROM _premier_compensations WHERE status='LOSER' AND execution_id>'')`;
 const AFTER_TERMINAL = "SELECT 1 AS busy WHERE " + ACTIVE_PENDING + CELL_BUSY;
 const ON_BOOT = "SELECT 1 AS busy WHERE " + COLD_PENDING + CELL_BUSY;
-const FINISH_ROOT = `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, wait_kind = NULL, wake_at_ms = NULL, slots_cde = ?
+const FINISH_ROOT = `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, wait_kind = NULL, wait_label = NULL, wake_at_ms = NULL, slots_cde = ?
          WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const FINISH_EXECUTION = `UPDATE _premier_executions SET status = 'COMPLETED', retry_at_ms = NULL, drive_failures = 0, result_cde = ?, updated_at_ms = ? WHERE execution_id = ?
          RETURNING durable_name, status, active_generation, wake_count, error_cde`;
@@ -2463,6 +2474,14 @@ export class PremierCellRuntime {
           throw coded("PREMIER_E_UPGRADE_FAILED", `parked ${waitKind} execution "${executionId}" has no wait_label`);
         }
         const cp = findUniqueCheckpoint(curLabel, null);
+        // A prepared effect already owns a provider key derived from the
+        // resume PC. An upgrade must find that precise intent again.
+        if (waitKind === "Retry" && fib.status === "READY" &&
+            (cp.kind !== "Step" || curLabel !== fib.wait_label ||
+             !this.storage.get("SELECT 1 FROM _premier_steps WHERE execution_id=? AND fiber_id='root' AND step_key=?",
+               [executionId, deterministicStepKey(executionId, Number(exec.active_generation), "root", cp.resume_pc, Number(fib.loop_iter), curLabel)]))) {
+          throw coded("PREMIER_E_UPGRADE_FAILED", "Cannot change a prepared step key");
+        }
         const hasChildFibers = this.storage.get(
           `SELECT 1 AS x FROM _premier_fibers WHERE execution_id = ? AND fiber_id != 'root' LIMIT 1`,
           [executionId],
@@ -3515,11 +3534,38 @@ export class PremierCellRuntime {
     return this.#admitEvent(executionId, eventName, payload, true);
   }
 
+  /** Admit and immediately drive a wake. The provider always runs after commit.
+   * A signed host can wrap admission with its own synchronous RPC claim. */
+  async dispatchAndDrive(executionId: string, eventName: string, payload: unknown,
+    commit?: (admit: () => void) => void): Promise<{ woke: boolean; state?: ExecutionSnapshot | null }> {
+    const next: Admission = {};
+    let admission: ReturnType<PremierCellRuntime["dispatchEvent"]> | undefined;
+    const admit = () => { admission = this.#admitEvent(executionId, eventName, payload, true, next); };
+    if (commit) commit(admit);
+    else admit();
+    if (next.failed) throw next.failed.error;
+    if (admission?.completed) return { woke: true, state: admission.completed };
+    if (!admission?.woke && !commit) return { woke: false };
+    // A host may reenter the runtime between admission and returning its RPC
+    // claim. Never dispatch a cached frame after a cancellation or takeover.
+    const wakeCharged = !!next.prepared;
+    if (commit && next.prepared) {
+      const { row, key } = next.prepared;
+      if (!this.storage.get(`SELECT 1 FROM _premier_fibers f JOIN _premier_executions e USING(execution_id)
+          JOIN _premier_steps s USING(execution_id, fiber_id)
+          WHERE execution_id=? AND f.fiber_id='root' AND f.status='READY' AND f.wait_kind='Retry'
+          AND f.pc=? AND f.slots_cde=? AND e.status='RUNNING' AND e.active_generation=? AND e.replay_plan_hash=?
+          AND s.step_key=? AND s.status='RUNNING' AND s.runs=1`,
+          [executionId, row.pc, row.slots_cde, row.active_generation, row.replay_plan_hash, key])) next.prepared = undefined;
+    }
+    return { woke: admission?.woke ?? false, state: await this.#startTurn(executionId, next.prepared, wakeCharged) };
+  }
+
   protected hasStepHooks(): boolean {
     return this.crashHooks.size > 0 || !!this.stepFailureHook;
   }
 
-  #admitEvent(executionId: string, eventName: string, payload: unknown, drive: boolean): { woke: boolean; completed?: ExecutionSnapshot } {
+  #admitEvent(executionId: string, eventName: string, payload: unknown, drive: boolean, next?: Admission): { woke: boolean; completed?: ExecutionSnapshot } {
     this.#assertResumeId(executionId);
     this.assertOperational();
     if (typeof eventName !== "string" || eventName.length === 0 || eventName.length > MAX_EVENT_NAME_LENGTH) {
@@ -3533,7 +3579,7 @@ export class PremierCellRuntime {
     let removeDeadline = false;
     let committedAlarm: number | undefined;
     const { woke, completed } = this.storage.transactionSync(() => {
-      const outcome = eligible ? this.#admitIsolatedWait(executionId, eventName, blob, () => { removeDeadline = true; }) : undefined;
+      const outcome = eligible ? this.#admitIsolatedWait(executionId, eventName, blob, () => { removeDeadline = true; }, next) : undefined;
       const woke = !!outcome || this.#deliverEventInTx(executionId, eventName, blob);
       const completed = outcome === "ready" ? undefined : outcome;
       // A file-backed cell can make READY and its recovery alarm durable in
@@ -3565,7 +3611,7 @@ export class PremierCellRuntime {
     return { woke };
   }
 
-  #admitIsolatedWait(id: string, event: string, payload: Uint8Array, timed: () => void): ExecutionSnapshot | "ready" | undefined {
+  #admitIsolatedWait(id: string, event: string, payload: Uint8Array, timed: () => void, next?: Admission): ExecutionSnapshot | "ready" | undefined {
     const row = this.storage.get(TERMINAL_WAIT, [id, id, this.jurisdiction, Math.min(this.maxExecutionSteps, Number.MAX_SAFE_INTEGER), event]);
     if (!row) return;
     if (row.wake_at_ms != null) {
@@ -3583,6 +3629,7 @@ export class PremierCellRuntime {
     if (tail && (!tail.label || tail.eventSlot !== slot || tail.resultSlot.length > 128 || tail.resultSlot in Object.prototype)) return;
     if (!tail && (wf.functions?.length || Number.isFinite(this.maxExecutionDurationMs))) return;
     let encoded: Uint8Array;
+    let slots: Record<string, unknown>;
     let result: unknown;
     // The decoded records are disjoint. Combining <=4 KiB of inputs, <=4 KiB
     // of result and two <=128-character keys needs <10 KiB, at most 9
@@ -3591,7 +3638,7 @@ export class PremierCellRuntime {
     try {
       const release = this.#acquireMemoryLease(id, 10 * 1024);
       try {
-        const slots = cdeDecode(raw, "STORAGE_LOCAL") as Record<string, unknown>;
+        slots = cdeDecode(raw, "STORAGE_LOCAL") as Record<string, unknown>;
         slots[slot] = cdeDecode(payload, "STORAGE_LOCAL");
         if (!smallRecord(slots)) return;
         if (tail) {
@@ -3613,7 +3660,32 @@ export class PremierCellRuntime {
       return;
     }
     if (!tail) {
-      if (!changed(this.storage, RESUME_ROOT, [encoded, id])) return;
+      const step = wf.dispatchSteps?.[Number(row.pc)];
+      if (next && step?.eventSlot === slot && step.label && !wf.exTable.length &&
+          this.storage.nestedSavepoints && this.storage.transactionalAlarms && !this.storage.flushAlarms &&
+          this.#alarmCooldownUntilMs <= this.clock.now()) {
+        const key = deterministicStepKey(id, generation, "root", step.pc, Number(row.loop_iter), step.label);
+        const providerKey = this.#scopedKey("idem", row.effect_scope, "root", key);
+        // Preserve event admission on an intent failure. The recovery alarm
+        // can retry from READY without charging an attempt that never ran.
+        try {
+          const claimed = this.storage.transactionSync(() => {
+            if (!changed(this.storage, CLAIM_STEP, [id, "root", key, providerKey, generation])) return false;
+            this.storage.run(CHARGE_WAKE, [this.clock.now(), "step:" + step.label, id]);
+            return true;
+          });
+          if (claimed) next.prepared = { key, providerKey, slots, row: {
+            ...row, slots_cde: encoded, total_steps: Number(row.total_steps) + 1, last_step_label: "step:" + step.label,
+          } };
+        } catch (error) {
+          next.failed = { error };
+        }
+      }
+      if (!changed(this.storage, next?.prepared ? RESUME_CHARGED : RESUME_ROOT,
+        next?.prepared ? [step!.label, encoded, id] : [encoded, id])) {
+        if (next?.prepared) throw new Error("Root changed during step admission");
+        return;
+      }
       this.storage.run(CONSUMED_EVENT, [id, event, generation, payload]);
       return "ready";
     }
@@ -3943,6 +4015,10 @@ export class PremierCellRuntime {
    * Turns for one execution run one at a time, whoever calls.
    */
   driveTurn(executionId: string): Promise<ExecutionSnapshot | null> {
+    return this.#startTurn(executionId);
+  }
+
+  #startTurn(executionId: string, prepared?: PreparedStep, wakeCharged = false): Promise<ExecutionSnapshot | null> {
     this.#assertResumeId(executionId);
     try {
       this.assertOperational();
@@ -3950,7 +4026,7 @@ export class PremierCellRuntime {
       return Promise.reject(err);
     }
     const run = () => {
-      const info: TurnInfo = { yielded: false, keepRetryAt: false };
+      const info: TurnInfo = { yielded: false, keepRetryAt: false, prepared, wakeCharged };
       const ac = new AbortController();
       this.#turnAborts.set(executionId, ac);
       this.#yielded.delete(executionId);
@@ -4087,7 +4163,8 @@ export class PremierCellRuntime {
         // After the retry bookkeeping: a blob-store read that fails here is the caller's error, not a failed turn.
         .then((state) => this.#hydrateState(state));
     };
-    return this.#enqueue(executionId, run);
+    if (prepared && this.#turnQueues.has(executionId)) prepared = undefined;
+    return this.#enqueue(executionId, run, !!prepared);
   }
 
   // Alarm selection skips queued executions. Recheck a racing wake once the last turn leaves.
@@ -4097,9 +4174,12 @@ export class PremierCellRuntime {
   }
 
   /** Run `work` after everything already queued for the execution, and before anything queued later. */
-  #enqueue<T>(executionId: string, work: () => Promise<T>): Promise<T> {
-    const previous = this.#turnQueues.get(executionId) ?? Promise.resolve();
-    const next = previous.then(work).finally(() => {
+  #enqueue<T>(executionId: string, work: () => Promise<T>, immediate = false): Promise<T> {
+    // Publish ownership before entering a prepared turn. There must be no
+    // microtask between the admitting commit and consuming the frame.
+    const start = immediate ? Promise.withResolvers<T>() : undefined;
+    const task = start?.promise ?? (this.#turnQueues.get(executionId) ?? Promise.resolve()).then(work);
+    const next = task.finally(() => {
       if (this.#turnQueues.get(executionId) !== tail) return;
       this.#turnQueues.delete(executionId);
       // Until the queue drained this execution was excluded from deadline selection.
@@ -4108,6 +4188,9 @@ export class PremierCellRuntime {
     });
     const tail = next.catch(() => {});
     this.#turnQueues.set(executionId, tail);
+    if (start) {
+      try { start.resolve(work()); } catch (error) { start.reject(error); }
+    }
     return next;
   }
 
@@ -4978,14 +5061,20 @@ export class PremierCellRuntime {
     const turnSecrets = new Set<string>();
     this.#turnSecrets.set(executionId, turnSecrets);
     try {
-    let firstPass = true;
+    let firstPass = !info.wakeCharged;
     let stepsInTurn = 0;
     while (true) {
       // Every pass of this loop starts from what is stored, so the turn can stop at any pass: past the cap it yields
       // and the execution is due again at once, leaving the isolate to other executions and other alarms.
       let exec: Record<string, unknown> | undefined;
       let fib: Record<string, unknown> | undefined;
-      this.storage.transactionSync(() => {
+      const prepared = info.prepared;
+      info.prepared = undefined;
+      if (prepared) {
+        exec = { ...prepared.row, status: "RUNNING" };
+        fib = { pc: exec.pc, loop_iter: exec.loop_iter, rng_seq: exec.rng_seq, slots_cde: exec.slots_cde, status: "READY" };
+        firstPass = false;
+      } else this.storage.transactionSync(() => {
         // Count a wake exactly once, reading that same version of the row.
         exec = firstPass
           ? this.storage.get(
@@ -5069,7 +5158,7 @@ export class PremierCellRuntime {
 
       // A detached loser can outlive its winner's turn. Its rollback must not depend
       // on an unrelated event ever arriving for the waiting root.
-      if (stepsInTurn === 1 && this.storage.get(
+      if (!prepared && stepsInTurn === 1 && this.storage.get(
         "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [executionId],
       )) {
         await this.#runCompensations(executionId, wf, "status = 'LOSER'", [], new Set());
@@ -5102,7 +5191,7 @@ export class PremierCellRuntime {
         ? { raw: bytes, release: this.#acquireMemoryLease(executionId, bytes.byteLength) }
         : await this.#hydrate(executionId, bytes);
       rtIdxPush(reads.releases, release);
-      const slots = this.#dec(slotsRaw) as Record<string, unknown>;
+      const slots = prepared?.slots ?? this.#dec(slotsRaw) as Record<string, unknown>;
       const pendingCompRaw = fib.pending_comp == null ? null
         : await this.#frameReads.run(reads, () => this.#decodePendingComp(executionId, fib!.pending_comp));
       const frame: CompiledFrame = {
@@ -5391,7 +5480,13 @@ export class PremierCellRuntime {
         }
         // ADR-0015 §2.4: Per-execution total steps & consecutive identical step-label spin-loop circuit breakers.
         // Skip re-counting when re-entering an already-running step on retry backoff or a parked combinator join!
-        const isRetryReentry = fib.wait_kind === "Retry" || fib.wait_kind === "Join";
+        // A hook or process exit may interrupt a step after the charge but
+        // before the next frame. A repeated label alone is not a receipt.
+        const label = (op.payload as { label?: string } | null)?.label;
+        const isRetryReentry = !!prepared || fib.wait_kind === "Retry" || fib.wait_kind === "Join" ||
+          (stepsInTurn === 1 && op.kind === "step" && label && exec.last_step_label === "step:" + label &&
+            this.storage.get("SELECT 1 FROM _premier_steps WHERE execution_id=? AND fiber_id='root' AND step_key=?",
+              [executionId, deterministicStepKey(executionId, activeGen, "root", frame.$pc, frame.$loop, label)]));
         let charge: unknown[] | undefined;
         if (!isRetryReentry) {
           const plan = this.#stepCharge(executionId, exec, op);
@@ -5430,11 +5525,11 @@ export class PremierCellRuntime {
             });
             continue;
           }
-          const batch = !!charge && this.storage.nestedSavepoints && fib.status === "READY" && !fib.wait_kind &&
+          const batch = (!!prepared || !!charge) && this.storage.nestedSavepoints && fib.status === "READY" && !fib.wait_kind &&
             !frame.$comp && !frame.$unwind && !wf.functions?.length && !callers(frame) &&
             !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
             !this.#capabilityInterceptor && !this.#replayRecorder;
-          suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal, undefined, charge, batch));
+          suspendResult = await this.#frameReads.run(reads, () => this.#handleSuspendOp(executionId, wf, frame, op, activeGen, "root", signal, undefined, charge, batch, prepared));
         } catch (err) {
           // Promise.all rejects on the first failed admission. Drain already admitted GETs
           // before rollback or retry so they cannot starve the recovery turn.
@@ -5528,7 +5623,31 @@ export class PremierCellRuntime {
                 throw error; // rolls the transaction back
               }
             }
-            if (slotsBlob) return writeFrame(slotsBlob);
+            if (slotsBlob) {
+              writeFrame(slotsBlob);
+              // Only an isolated root may hand off a second static dispatch.
+              // The previous receipt survives a failed next intent. Check the
+              // current fiber again because the provider may have cancelled.
+              const step = wf.dispatchSteps?.[frame.$pc];
+              if (prepared && inline && !resultBlob && resultSlot && step?.eventSlot === resultSlot &&
+                  step.label && "step:" + step.label !== prepared.row.last_step_label &&
+                  stepsInTurn < this.maxStepsPerTurn && Number(prepared.row.total_steps) < this.maxExecutionSteps &&
+                  slotsBlob.length <= 4096 && slotsBlob[3] === 0 && !signal.aborted && !this.hasStepHooks() &&
+                  !this.#isCancelling(executionId)) {
+                const key = deterministicStepKey(executionId, activeGen, "root", step.pc, frame.$loop, step.label);
+                const providerKey = this.#scopedKey("idem", prepared.row.effect_scope, "root", key);
+                if (changed(this.storage, CLAIM_STEP, [executionId, "root", key, providerKey, activeGen])) {
+                  const total = Number(prepared.row.total_steps) + 1;
+                  this.storage.run(CHARGE_STEP, [total, "step:" + step.label, 1, executionId]);
+                  this.storage.run("UPDATE _premier_fibers SET wait_kind='Retry', wait_label=? WHERE execution_id=? AND fiber_id='root'", [step.label, executionId]);
+                  info.prepared = { key, providerKey, row: {
+                    ...prepared.row, total_steps: total, last_step_label: "step:" + step.label,
+                    pc: frame.$pc, rng_seq: frame.$rng, loop_iter: frame.$loop, slots_cde: slotsBlob,
+                  } };
+                }
+              }
+              return;
+            }
             if (frame.$resSlot) {
               frame.s[frame.$resSlot] = value;
               frame.$resSlot = null;
@@ -6273,6 +6392,7 @@ export class PremierCellRuntime {
     branchComps?: string[],
     charge?: unknown[],
     batch = false,
+    prepared?: PreparedStep,
   ): Promise<OpResult> {
     const kind = op.kind;
     const payload = op.payload as Record<string, unknown>;
@@ -7080,10 +7200,11 @@ export class PremierCellRuntime {
         return { beforeBytes, snap: this.#dec(beforeBytes) as Record<string, unknown> };
       };
       let captured: ReturnType<typeof snapshot> | undefined;
-      let claimedKey: string | undefined;
+      let claimedKey = prepared?.providerKey;
+      if (prepared && prepared.key !== stepKey) throw new Error("Dispatch descriptor does not match the compiled step");
       const claim = fiberId === "root" && !comp && payload.idempotent !== true && !this.hasStepHooks();
       if (charge && !claim) this.storage.run(CHARGE_STEP, charge);
-      if (claim) {
+      if (claim && !prepared) {
         const shadow = this.#stepShadows.has(frame);
         try { if (!shadow) captured = snapshot(); }
         catch (error) {
@@ -7094,8 +7215,7 @@ export class PremierCellRuntime {
         }
         if (shadow || captured) {
           const key = typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : this.#providerKey("idem", executionId, fiberId, stepKey);
-          const insert = () => changed(this.storage, `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation)
-              VALUES (?, ?, ?, ?, 'RUNNING', 0, 1, ?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`,
+          const insert = () => changed(this.storage, CLAIM_STEP,
               [executionId, fiberId, stepKey, key, activeGen]);
           const inserted = charge ? this.storage.transactionSync(() => {
             this.storage.run(CHARGE_STEP, charge);

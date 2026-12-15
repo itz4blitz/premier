@@ -27,10 +27,9 @@ export async function handle(
     await storage.flushAlarms?.();
     if (state?.waitKind !== "WaitEvent") throw new Error("Premier failed to park");
   } else if (phase === "resume") {
-    const admitted = rt.dispatchEvent(execution, "go", event);
-    const done = admitted.completed ?? await rt.driveTurn(execution);
+    const { woke, state: done } = await rt.dispatchAndDrive(execution, "go", event);
     await storage.flushAlarms?.();
-    if (!admitted.woke || done?.status !== "COMPLETED") throw new Error("Premier failed to resume");
+    if (!woke || done?.status !== "COMPLETED") throw new Error("Premier failed to resume");
     return Response.json(done.result);
   }
   // Full-table verification runs only before timing and after a second restart.
