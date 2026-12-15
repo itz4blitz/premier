@@ -47,6 +47,25 @@ test("the file gate validates raw timings, callback counts and wins across both 
   gate.reject(r => { r.rows = JSON.parse(readFileSync(join(benchmarks, "reopen-guard-1.json"), "utf8")).rows; });
 });
 
+test("paired host reports distinguish combined results from resume and parking", t => {
+  const gate = checker(t, "check-idle-pairs.ts", "idle-pairs");
+  const strict = gate.strict();
+  assert.equal(strict.status, 1);
+  assert.match(strict.stdout, /active 9\/9 lower/);
+  assert.match(strict.stdout, /resume 8\/9 lower/);
+  gate.reject(r => { r.rows[0].candidate.active.samplesMs[0] += 1; });
+  gate.reject(r => { r.baselineRuntimeSha256 = r.candidateRuntimeSha256; });
+});
+
+test("a wait cache delivery win cannot hide extra SQL or an active p95 loss", t => {
+  const gate = checker(t, "engines/check-wait-cache.ts", "engines/wait-cache");
+  const strict = gate.strict();
+  assert.equal(strict.status, 1);
+  assert.match(strict.stdout, /delivery in 4\/4 cases and active time in 3\/4/);
+  gate.reject(r => { r.rows[0].candidate.delivery.queries++; });
+  gate.reject(r => { r.rows[0].baseline.active.p95Ms = 0; });
+});
+
 test("winning every median cannot pass a gate with different p95 misses in each round", t => {
   const gate = checker(t, "repeat-resume.ts", "linux-transition-matrix");
   const strict = gate.strict();

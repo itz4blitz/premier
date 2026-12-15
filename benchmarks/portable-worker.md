@@ -2,6 +2,26 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Versioned events and cold controls at `2ced4da`
+
+The optional [versioned event API](../packages/runtime/src/transition-waits.ts) identifies an individual wait by execution and version. A compatible compiler and a worker holding a private copy of that wait can replace one read with a conditional write. In [paired PostgreSQL delivery](./engines/README.md#versioned-approvals-on-postgresql), the option improved both delivery percentiles in all four cases twice. The no-delay, sixteen-step comparison lost p95 for total active time.
+
+The cold controls below still create a new worker with no cache. Neither uses `deliverEventAt`. Results apply to the ordinary transition API on Windows x64 with Node 24.22.2, SQLite 3.53.4 and the compiler recorded in the reports.
+
+| Cold resume | First round | Second round | Lower p50 twice | Lower p50 and p95 twice |
+| --- | ---: | ---: | ---: | ---: |
+| Open SQLite | [38/40](./transition-wait-1.json) | [39/40](./transition-wait-2.json) | 39/40 | **38/40** |
+| Reopen WAL FULL | [2/6](./reopen-wait-1.json) | [2/6](./reopen-wait-2.json) | 2/6 | **1/6** |
+
+Both open-store misses were ordinary delivery after one earlier step. The reused p95 lost in the first round. With cleared statements Premier took 117.5 / 130.7 µs at p50 / p95 versus replay's 113.6 / 122.0 µs. In the second round it took 114.4 / 133.8 µs versus 110.7 / 136.5 µs. The previous [open-store result](#unchanged-replay-controls) was 39/40.
+
+On file reopen only the pure final step after 500 prior steps won both percentiles twice. Ordinary delivery after one earlier step took 2.96 and 2.72 ms at p50 versus 2.33 and 1.90 ms for replay. Each file case uses 15 measured trials, so p95 is the slowest sample. Both strict commands exit nonzero.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-wait-1.json benchmarks/transition-wait-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-wait-1.json benchmarks/reopen-wait-2.json
+```
+
 ## Scheduling beside another workflow at `f7edb27`
 
 The full runtime now finds the first eligible waiting fiber on startup, on park and at completion. It writes that deadline or clears the recovery alarm in the transaction that completes the root on transactional hosts. A live turn, retry, timer, lease, buffered schedule, retention cleanup or other source of work can still require the general scheduler. Only the choice of SQL statement carries over between calls. Each decision reads live rows.

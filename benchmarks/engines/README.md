@@ -68,6 +68,31 @@ node benchmarks/engines/pg-attach.ts
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-attach-1.json benchmarks/engines/pg-attach-2.json
 ```
 
+## Versioned approvals on PostgreSQL
+
+When the same worker receives an approval for a wait it just saved, the local copy can replace the preliminary read. At `2ced4da` this reduced delivery from **three SQL requests to two**. The first write checks the expected version and epoch and saves the event, intent and recovery deadline. The provider runs after it commits. The second write saves the receipt and result. [PostgreSQL rechecks an update's conditions](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED) after a conflicting update commits. A stale copy cannot authorize a provider call.
+
+The [first](./wait-cache-1.json) and [reverse](./wait-cache-2.json) rounds ran the [history approval workflow](./history.ts) on PostgreSQL 17.12 with fsync and synchronous commit enabled, one warm loopback connection, a 1,023-byte JSON payload and an in-process provider. Each case had four warmups and 48 measured pairs. Execution order alternated within each round and reversed across rounds. Both arms used `deliverEventAt`. The only setting changed was the local budget, from zero to 65,536 bytes. Each trial verifies the event, result, keys, callback count, attempts, receipts, alarm, version, store calls and SQL count.
+
+| Prior steps | Timer requested per delivery request | First delivery p50 / p95, ms | Reverse delivery p50 / p95, ms | Faster pairs |
+| ---: | --- | --- | --- | ---: |
+| 0 | None | 5.301 / 6.066 → 4.316 / 5.130 | 4.779 / 5.618 → 3.895 / 4.917 | 94/96 |
+| 16 | None | 4.781 / 6.018 → 3.959 / 4.727 | 4.863 / 6.134 → 4.110 / 5.338 | 90/96 |
+| 0 | 5 ms | 42.152 / 43.627 → 26.509 / 27.703 | 42.308 / 43.286 → 26.468 / 28.188 | 96/96 |
+| 16 | 5 ms | 45.128 / 54.818 → 29.026 / 38.850 | 51.413 / 55.331 → 35.477 / 38.684 | 95/96 |
+
+Delivery p50 and p95 improved in **4/4** cases twice. Active time, the sum of start through park and approval through result for each trial, improved at both percentiles twice in **3/4**. With 16 earlier calls and no injected delay, parking p95 rose by 1.47 and 1.70 ms. Active p95 rose from 46.718 to 48.103 ms and 47.824 to 48.733 ms. This comparison cannot attribute all variation in a 17-commit start to copying a single wait.
+
+**The timer rows do not estimate a 5 ms network.** Windows timers overshot. Total median delay per delivery was 35–44 ms for three calls and 21–29 ms for two. Use the rows without timers for the measured local effect. Every cached request had worker affinity. Fresh processes, old compiler output lacking the relevant check, incompatible callbacks and evicted rows use a durable read. This comparison does not measure hosted providers or other engines.
+
+```sh
+node benchmarks/engines/wait-cache.ts > target/pg-first.json
+node benchmarks/engines/wait-cache.ts --reverse > target/pg-reverse.json
+node benchmarks/engines/check-wait-cache.ts --require-wins target/pg-first.json target/pg-reverse.json
+```
+
+The strict check exits nonzero on the active-time miss. The script uses the local PostgreSQL container fixture with a separate disposable database in each round.
+
 ## PostgreSQL event admission
 
 The preview worker now uses a smaller PostgreSQL statement when an event opens a step and there is no previous receipt to complete. A [conditional update](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED) checks the owner and version. The event insert consumes its [returned ID](https://www.postgresql.org/docs/17/queries-with.html#QUERIES-WITH-MODIFYING) and passes that ID to the step insert. A stale writer inserts neither record. A duplicate key rolls back the whole transaction. An ordinary step still commits its intent before the callback. A pure step may save its result with that intent. Deliveries with an alarm token or a previous step's receipt still take the general path.

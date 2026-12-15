@@ -99,6 +99,31 @@ export async function approve(store: TransitionStore, id: string, eventId: strin
 
 Create a run with `worker.start(id, Order.name, input)`. Read it with `worker.inspect(id)`. Use globally unique execution IDs in the store's namespace. Bind the caller to the execution before invoking the worker. A duplicate event ID cannot advance an execution twice. If a reply was lost, inspect the current state before retrying.
 
+### Answer one specific wait
+
+If the same event name can recur, send the **version returned when the workflow parked** with the approval. Reuse a worker in a long-lived process to avoid a read when it still has the matching checkpoint. A fresh worker can use the same API.
+
+```ts
+import { createVersionedWorker } from "@premierdev/runtime/transition-waits";
+
+const worker = createVersionedWorker({
+  store, workflows: [Order], waitCacheBytes: 65_536,
+});
+
+const wait = await worker.start(id, Order.name, input);
+if (wait.phase === "waiting" && wait.event === "approved") {
+  // Persist the version with the approval request.
+  await sendApprovalRequest({ id, version: wait.version });
+}
+
+// Later, after the host authorizes the caller for this request.
+await worker.deliverEventAt(id, request.version, eventId, "approved", { ok: true });
+```
+
+A stale version raises `TransitionConflict` with code `stale`. Inspect the run before responding to a conflict. Never substitute a newer version to make a late approval go through. A version identifies a wait and grants no access by itself. Keep the same event ID when retrying an ambiguous response.
+
+The default budget is zero. A positive budget covers private copies of encoded waits and execution ID strings. Allow extra memory for map entries. Each worker evicts the oldest copies first, and a delivery attempt consumes its copy. The shortcut needs the original frozen compiler output for a direct-return step or a checked numeric update before that step. Pure terminal evaluators, wrappers, unsupported continuations and cache misses use the store. The store must still accept the version and ownership epoch before any provider runs. No affinity is required for correctness. See the [PostgreSQL comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#versioned-approvals-on-postgresql) for the measured gains and parking overhead.
+
 ### Deploy a new workflow build
 
 A waiting order can outlive a deployment. Register one current build per workflow name in `workflows` and pass older builds in `retainedWorkflows`. The same worker can then poll deadlines and accept events for both versions.

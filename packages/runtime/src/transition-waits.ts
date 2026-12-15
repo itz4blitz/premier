@@ -66,7 +66,8 @@ export function createVersionedWorker(options: Parameters<typeof createTransitio
           // Require an immutable data property on the workflow. A proxy could
           // advertise the original method while dispatching through a wrapper.
           // Pure evaluators have a separate identity and use the durable read.
-          const step = !types.isProxy(wf) && Object.isFrozen(wf) && !("terminalSteps" in wf)
+          const step = typeof types.isProxy === "function" && !types.isProxy(wf)
+            && Object.isFrozen(wf) && !("terminalSteps" in wf)
             && Object.getOwnPropertyDescriptor(wf, "step")?.value;
           const guard = wf.guardedDispatchSteps?.[frame.$pc];
           if (step && (wf.ordinaryTailV1?.(step, frame.$pc) ||

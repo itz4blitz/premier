@@ -172,3 +172,29 @@ test("the byte budget evicts the oldest parked row and a failed delivery spends 
   await worker.deliverEventAt("warm", 1, "evt", "go", { amount: 2 });
   assert.deepEqual(reads, ["cold", "warm"]);
 });
+
+test("the numeric dispatch guard requires both the original switch and finite operands", async t => {
+  const { options, reads } = await fixture(t);
+  const { Update } = await load(`
+    export const Update = premier.durable({ name: "update" }, async ctx => {
+      let n = 40;
+      const event = await ctx.waitEvent("approval");
+      n = n + event.amount;
+      return await ctx.step("send", s => send(n, s.attempt));
+    });
+  `, { send: (value: unknown, attempt: number) => [value, attempt] });
+  const [pc, guard] = Object.entries(Update.guardedDispatchSteps!)[0];
+  const legacy = Object.freeze({ ...Update,
+    guardedDispatchSteps: { [pc]: { ...guard, isOriginalStep: undefined } } });
+  const wrapped: typeof Update = Object.freeze({ ...Update, step: (...args: Parameters<typeof Update.step>) => Update.step(...args) });
+  for (const [id, workflow, amount] of [
+    ["hit", Update, 2], ["text", Update, "2"], ["old", legacy, 2], ["wrapped", wrapped, 2],
+  ] as const) {
+    const worker = createVersionedWorker({ ...options, workflows: [workflow], waitCacheBytes: budget });
+    const wait = await worker.start(id, workflow.name, {});
+    reads.length = 0;
+    const done = await worker.deliverEventAt(id, wait.version, "a", "approval", { amount });
+    assert.deepEqual(reads, id === "hit" ? [] : [id]);
+    assert.deepEqual(done.result, [id === "text" ? "402" : 42, 1]);
+  }
+});
