@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Run from repo root with node benchmarks/engines/approval.ts [--smoke] [--http-effect | --queued].
+// Run from repo root with node benchmarks/engines/approval.ts [--smoke] [--http-effect | --queued | --history].
 // Time a warm SDK call through its completed response, never just the enqueue.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,9 +12,12 @@ import { resolveCompilerBinary } from "../../packages/cli/src/index.ts";
 import { createPostgresTransitionStore, createTransitionWorker } from "../../packages/runtime/src/transition-driver.ts";
 import { withPostgres } from "./local-pg.ts";
 import { serveEffects } from "./http-effect.ts";
+import { checkPriorSteps, historyApprovalSource, historyCases } from "./history.ts";
 
 const smoke = process.argv.includes("--smoke");
 const queued = process.argv.includes("--queued");
+const withHistory = process.argv.includes("--history");
+if (withHistory && (queued || process.argv.includes("--http-effect"))) throw Error("--history requires local effects and a single approval");
 if (queued && process.argv.includes("--http-effect")) throw Error("Choose either --queued or --http-effect");
 const pairs = smoke ? 2 : 100;
 const warmups = smoke ? 0 : 12;
@@ -33,7 +36,18 @@ async function provider(key: string, value: number) {
 
 // Keep the pre-approval workload identical. Both engines execute real steps
 // sequentially, using the durable key provided by their respective SDK.
-const approve = DBOS.registerWorkflow(async function approve(count: number) {
+const approve = DBOS.registerWorkflow(withHistory ? async function approveHistory(priorSteps: number) {
+  let n = 0;
+  for (let i = 0; i < priorSteps; i++) {
+    n = await DBOS.runStep(() => provider(DBOS.workflowID + ":" + DBOS.stepID, n),
+      { name: "effect", retriesAllowed: false });
+  }
+  const event = await DBOS.recv<typeof input>(topic, { timeoutSeconds: 60 });
+  assert.ok(event);
+  n += event.amount;
+  return await DBOS.runStep(() => provider(DBOS.workflowID + ":" + DBOS.stepID, n),
+    { name: "effect", retriesAllowed: false });
+} : async function approve(count: number) {
   if (queued) assert.equal(await DBOS.recv<boolean>("release", { timeoutSeconds: 60 }), true);
   const event = await DBOS.recv<typeof input>(topic, { timeoutSeconds: 60 });
   assert.ok(event);
@@ -44,7 +58,7 @@ const approve = DBOS.registerWorkflow(async function approve(count: number) {
   }
   return n;
 });
-const { Approval } = await load(`
+const { Approval } = await load(withHistory ? historyApprovalSource : `
   export const Approval = premier.durable({name: "pg-approval"}, async (ctx, count) => {${queued ? '\n    await ctx.waitEvent("release");' : ""}
     const event = await ctx.waitEvent("approval");
     let n = event.amount;
@@ -115,8 +129,9 @@ const report = await withPostgres(async (url, image) => {
     });
     await DBOS.launch();
     const engine = {
-      async dbos(id: string, count: number) {
-        const handle = await ready(id, () => DBOS.startWorkflow(approve, { workflowID: id })(count));
+      async dbos(id: string, count: number, priorSteps: number) {
+        const handle = await ready(id, () => DBOS.startWorkflow(approve, { workflowID: id })(withHistory ? priorSteps : count));
+        if (withHistory) checkPriorSteps(priorSteps, calls, effects);
         const start = performance.now();
         await DBOS.send(id, input, topic, id);
         const firstSend = queued ? ms(start) : undefined;
@@ -126,10 +141,14 @@ const report = await withPostgres(async (url, image) => {
         }
         const result = await handle.getResult();
         const dt = ms(start);
-        assert.equal(result, input.amount + count);
+        assert.equal(result, input.amount + priorSteps + count);
         const status = await handle.getStatus();
         assert.equal(status?.status, "SUCCESS");
         const history = (await DBOS.listWorkflowSteps(id))!;
+        if (withHistory) {
+          assert.equal(status?.output, result);
+          assert.deepEqual(history.filter(s => s.name === "DBOS.recv").map(s => s.output), [input]);
+        }
         if (queued) {
           assert.equal(status?.output, result);
           assert.deepEqual(history.filter(s => s.name === "DBOS.recv").map(s => s.output), [true, input]);
@@ -143,7 +162,7 @@ const report = await withPostgres(async (url, image) => {
           ]);
         }
         const steps = history.filter(s => s.name === "effect");
-        assert.equal(steps.length, count);
+        assert.equal(steps.length, priorSteps + count);
         for (const step of steps) {
           const key = id + ":" + step.functionID;
           assert.ok(!step.error && effects.has(key));
@@ -151,9 +170,13 @@ const report = await withPostgres(async (url, image) => {
         }
         return { dt, firstSend };
       },
-      async premier(id: string, count: number) {
-        const wait = await worker.start(id, Approval.name, count);
+      async premier(id: string, count: number, priorSteps: number) {
+        const wait = await worker.start(id, Approval.name, withHistory ? priorSteps : count);
         assert.equal(wait.phase, "waiting");
+        if (withHistory) {
+          assert.equal(wait.event, topic);
+          checkPriorSteps(priorSteps, calls, effects);
+        }
         if (inbox) assert.equal(wait.event, "release");
         const start = performance.now();
         let firstSend: number | undefined;
@@ -167,11 +190,15 @@ const report = await withPostgres(async (url, image) => {
         }
         const done = inbox ? await worker.inspect(id) : await worker.deliverEvent(id, id, topic, input);
         const dt = ms(start);
-        assert.equal(done.result, input.amount + count);
+        assert.equal(done.result, input.amount + priorSteps + count);
         assert.equal(done.phase, "completed");
         assert.deepEqual(await worker.inspect(id), done);
         const event = await store.event(id, id);
         assert.ok(event);
+        if (withHistory) {
+          assert.equal(done.count, priorSteps + 1 + count);
+          assert.deepEqual(decode(event, "STORAGE_LOCAL"), input);
+        }
         if (inbox) {
           assert.deepEqual(deliveries, ["accepted", "duplicate", "accepted", "delivered", "delivered"]);
           assert.equal(done.count, count + 2);
@@ -184,23 +211,24 @@ const report = await withPostgres(async (url, image) => {
         for (const [key, expected] of effects) {
           const result = (await store.step(id, key))?.result;
           assert.ok(result);
-          if (inbox) assert.equal(decode(result, "STORAGE_LOCAL"), expected);
+          if (inbox || withHistory) assert.equal(decode(result, "STORAGE_LOCAL"), expected);
         }
         return { dt, firstSend };
       },
     };
     const rows = [];
-    for (const count of [1, 3]) {
+    const cases = withHistory ? historyCases : [1, 3].map(count => ({ priorSteps: 0, count }));
+    for (const { priorSteps, count } of cases) {
       const samples: Record<keyof typeof engine, number[]> = { dbos: [], premier: [] };
       const acknowledgments: Record<keyof typeof engine, number[]> = { dbos: [], premier: [] };
       for (let i = -warmups; i < pairs; i++) {
         for (const name of i % 2 ? ["premier", "dbos"] as const : ["dbos", "premier"] as const) {
           effects.clear();
           calls = 0;
-          const { dt, firstSend } = await engine[name](randomUUID(), count);
-          assert.equal(calls, count);
+          const { dt, firstSend } = await engine[name](randomUUID(), count, priorSteps);
+          assert.equal(calls, priorSteps + count);
           http?.check(count);
-          assert.equal(effects.size, count);
+          assert.equal(effects.size, priorSteps + count);
           if (i >= 0) {
             samples[name].push(dt);
             if (queued) {
@@ -210,13 +238,16 @@ const report = await withPostgres(async (url, image) => {
           }
         }
       }
-      rows.push({ count, dbos: stats(samples.dbos), premier: stats(samples.premier),
+      rows.push({ ...(withHistory && { priorSteps }), count, dbos: stats(samples.dbos), premier: stats(samples.premier),
         ...(queued && { firstSendAck: { dbos: stats(acknowledgments.dbos), premier: stats(acknowledgments.premier) } }) });
     }
     return { date: new Date().toISOString(), node: process.version, db, image,
       dbos: version("@dbos-inc/dbos-sdk"), pg: version("pg"), bundleHash: Approval.bundleHash,
       compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
-      workload: queued
+      workload: withHistory
+        ? "Warm approval after priorSteps sequential increments, retaining a scalar total. One increment after approval. " +
+          "Timing starts at approval and ends at the returned result. DBOS receiver stays live. One workflow, shared pool."
+        : queued
         ? "Warm release wait, early approval sent twice with one ID, then release through completed result. " +
           "Premier uses a separate inbox pool and schema on the same database, two inline pumps and inspect. " +
           "First send acknowledgment and caller-visible completion share a start time and paired sample indices."
@@ -230,6 +261,6 @@ const report = await withPostgres(async (url, image) => {
   }
 });
 mkdirSync("target/benchmarks", { recursive: true });
-writeFileSync("target/benchmarks/pg-approval" + (http ? "-http-effect" : queued ? "-queued" : "") +
+writeFileSync("target/benchmarks/pg-approval" + (http ? "-http-effect" : queued ? "-queued" : withHistory ? "-history" : "") +
   (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
-for (const r of report.rows) console.log(r.count, "steps, p50/p95 ms", { dbos: [r.dbos.p50Ms, r.dbos.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });
+for (const r of report.rows) console.log(withHistory ? r.priorSteps + " prior, " + r.count : r.count, "steps, p50/p95 ms", { dbos: [r.dbos.p50Ms, r.dbos.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });

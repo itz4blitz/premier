@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { StandaloneBuilder } from "@workflow/builders";
 
-export async function build() {
+export async function build(entry: "approve" | "approveHistory" = "approve") {
   const root = join(import.meta.dirname, "target");
   mkdirSync(root, { recursive: true });
   const workingDir = mkdtempSync(join(root, "approval-"));
@@ -23,7 +23,7 @@ export async function build() {
   process.chdir(root);
   try { await builder.build(); } finally { process.chdir(cwd); }
   const manifest = JSON.parse(readFileSync(join(routes, "manifest.json"), "utf8"));
-  const workflowId: string = manifest.workflows["workflow.ts"].approve.workflowId;
+  const workflowId: string = manifest.workflows["workflow.ts"][entry].workflowId;
   assert.ok(workflowId);
   return {
     workflowId,

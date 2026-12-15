@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process] [--phases] [--http-effect].
+// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process] [--phases] [--http-effect] [--history].
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -18,10 +18,12 @@ import { createPostgresTransitionStore, createTransitionWorker } from "../../../
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
 import { build } from "./build.ts";
 import { serveEffects } from "../http-effect.ts";
+import { checkPriorSteps, historyApprovalSource, historyCases } from "../history.ts";
 
 const smoke = process.argv.includes("--smoke");
 const direct = process.argv.includes("--in-process");
 const phases = process.argv.includes("--phases");
+const withHistory = process.argv.includes("--history");
 // A second slot lets Postgres World offer live subscriptions while another
 // delivery holds the first slot. Each engine still runs one workflow at a time.
 const queueConcurrency = direct ? 2 : 1;
@@ -40,7 +42,7 @@ async function provider(key: string, n: number, attempt: number) {
   return effects.get(key)!;
 }
 Object.assign(globalThis, { approvalProvider: provider });
-const { Approval } = await load(`
+const { Approval } = await load(withHistory ? historyApprovalSource : `
   export const Approval = premier.durable({name: "pg-approval"}, async (ctx, count) => {
     const event = await ctx.waitEvent("approval");
     let n = event.amount;
@@ -75,7 +77,7 @@ async function bounded<T>(promise: Promise<T>) {
 }
 
 process.env.WORKFLOW_TARGET_WORLD = "@workflow/world-postgres";
-const bundles = await build();
+const bundles = await build(withHistory ? "approveHistory" : "approve");
 const report = await withPostgres(async (url, image) => {
   execFileSync(process.execPath, [join(import.meta.dirname, "node_modules/@workflow/world-postgres/bin/setup.js")], {
     cwd: import.meta.dirname, env: { ...process.env, WORKFLOW_POSTGRES_URL: url }, windowsHide: true,
@@ -84,9 +86,10 @@ const report = await withPostgres(async (url, image) => {
   const world = createWorld({ pool, queueConcurrency, applicationManagedShutdown: true });
   let latch: PromiseWithResolvers<void> | undefined;
   let token: string | undefined;
+  let registered: PromiseWithResolvers<void> | undefined;
   let workflowRun: (ReturnType<typeof observeRun> & { enqueue: PromiseWithResolvers<number> }) | undefined;
   let premierRun: ReturnType<typeof observeRun> | undefined;
-  if (direct || phases) {
+  if (direct || phases || withHistory) {
     // A live handler can keep its slot for five seconds AFTER registration.
     // Observe the committed hook write and confirm it via getHookByToken
     // without forcing that live subscription to expire before the approval.
@@ -94,9 +97,12 @@ const report = await withPostgres(async (url, image) => {
       apply(target, receiver, args) {
         const result = Reflect.apply(target, receiver, args);
         const event = args[1];
-        if (direct && latch && event?.eventType === "hook_created" && event.eventData.token === token) {
+        if ((direct || withHistory) && latch && event?.eventType === "hook_created" && event.eventData.token === token) {
           const ready = latch;
-          result.then(() => ready.resolve(), ready.reject);
+          result.then(() => {
+            if (direct) ready.resolve();
+            else registered = ready;
+          }, ready.reject);
         }
         if (workflowRun && args[0] === workflowRun.id) {
           if (event?.eventType === "hook_received") observeSuccess(result, workflowRun.first);
@@ -144,7 +150,9 @@ const report = await withPostgres(async (url, image) => {
       }));
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(Buffer.from(await response.arrayBuffer()));
       assert.ok(response.ok, "Workflow HTTP " + response.status);
-      registration?.resolve();
+      // Earlier HTTP deliveries can finish pre-approval steps. Wait for
+      // the successful response from the delivery that registered the hook.
+      if (!withHistory || registration === registered) registration?.resolve();
     } catch (e) {
       if (!res.headersSent) res.writeHead(500).end();
       registration?.reject(e);
@@ -177,25 +185,28 @@ const report = await withPostgres(async (url, image) => {
     const worker = createTransitionWorker({ store, workflows: [Approval] });
     await world.start();
     const engine = {
-      async vercel(id: string, count: number) {
+      async vercel(id: string, count: number, priorSteps: number) {
         token = id;
         latch = Promise.withResolvers<void>();
-        const [run] = await bounded(Promise.all([start({ workflowId: bundles.workflowId }, [id, count]), latch.promise]));
+        const [run] = await bounded(Promise.all([
+          start({ workflowId: bundles.workflowId }, [id, withHistory ? priorSteps : count]), latch.promise,
+        ]));
         latch = undefined;
         token = undefined;
         assert.equal((await getHookByToken(id)).runId, run.runId);
+        if (withHistory) checkPriorSteps(priorSteps, calls, effects);
         if (phases) workflowRun = { ...observeRun(run.runId), enqueue: Promise.withResolvers<number>() };
         const since = performance.now();
         await resumeHook(id, input);
         const acknowledged = phases ? performance.now() : undefined;
         const result = await bounded(run.returnValue);
         const dt = elapsed(since);
-        assert.equal(result, input.amount + count);
+        assert.equal(result, priorSteps + input.amount + count);
         assert.equal(await run.status, "completed");
         const events = await pool.query("SELECT id FROM workflow.workflow_events WHERE run_id=$1 AND type='hook_received'", [run.runId]);
         assert.equal(events.rowCount, 1);
         const { rows } = await pool.query("SELECT step_id, status, attempt FROM workflow.workflow_steps WHERE run_id = $1", [run.runId]);
-        assert.equal(rows.length, count);
+        assert.equal(rows.length, priorSteps + count);
         for (const row of rows) {
           assert.equal(row.status, "completed");
           assert.equal(row.attempt, 1);
@@ -203,13 +214,16 @@ const report = await withPostgres(async (url, image) => {
         }
         return { dt, since, acknowledged };
       },
-      async premier(id: string, count: number) {
-        assert.equal((await worker.start(id, Approval.name, count)).phase, "waiting");
+      async premier(id: string, count: number, priorSteps: number) {
+        const wait = await worker.start(id, Approval.name, withHistory ? priorSteps : count);
+        assert.equal(wait.phase, "waiting");
+        assert.equal(wait.event, "approval");
+        if (withHistory) checkPriorSteps(priorSteps, calls, effects);
         if (phases) premierRun = observeRun(id);
         const since = performance.now();
         const done = await worker.deliverEvent(id, id, "approval", input);
         const dt = elapsed(since);
-        assert.equal(done.result, input.amount + count);
+        assert.equal(done.result, priorSteps + input.amount + count);
         assert.equal(done.phase, "completed");
         assert.deepEqual(await worker.inspect(id), done);
         assert.ok(await store.event(id, id));
@@ -218,7 +232,8 @@ const report = await withPostgres(async (url, image) => {
       },
     };
     const rows = [];
-    for (const count of [1, 3]) {
+    const cases = withHistory ? historyCases : [1, 3].map(count => ({ priorSteps: 0, count }));
+    for (const { priorSteps, count } of cases) {
       const samples: Record<keyof typeof engine, number[]> = { vercel: [], premier: [] };
       const observed = { hookReceived: [] as number[], enqueue: [] as number[], resumeHook: [] as number[],
         runCompleted: [] as number[], eventAndIntent: [] as number[], finalReceipt: [] as number[] };
@@ -226,10 +241,11 @@ const report = await withPostgres(async (url, image) => {
         for (const name of i % 2 ? ["premier", "vercel"] as const : ["vercel", "premier"] as const) {
           effects.clear();
           calls = 0;
-          const { dt, since, acknowledged } = await engine[name](randomUUID(), count);
-          assert.equal(calls, count);
-          http?.check(count);
-          assert.equal(effects.size, count);
+          const { dt, since, acknowledged } = await engine[name](randomUUID(), count, priorSteps);
+          assert.equal(calls, priorSteps + count);
+          http?.check(priorSteps + count);
+          assert.equal(effects.size, priorSteps + count);
+          if (withHistory) assert.equal([...effects.values()].at(-1), priorSteps + input.amount + count);
           if (i >= 0) samples[name].push(dt);
           // Await observers only after the caller has its result. Notifications
           // and write acknowledgments can arrive on different connections.
@@ -256,7 +272,7 @@ const report = await withPostgres(async (url, image) => {
           }
         }
       }
-      rows.push({ count, vercel: stats(samples.vercel), premier: stats(samples.premier),
+      rows.push({ ...(withHistory && { priorSteps }), count, vercel: stats(samples.vercel), premier: stats(samples.premier),
         ...(phases && { phases: {
           vercel: { hookReceivedCommit: stats(observed.hookReceived), hookWakeEnqueued: stats(observed.enqueue),
             resumeHookReturned: stats(observed.resumeHook), completionCommit: stats(observed.runCompleted) },
@@ -271,7 +287,9 @@ const report = await withPostgres(async (url, image) => {
       workflowSha256: createHash("sha256").update(readFileSync(join(import.meta.dirname, "workflow.ts"))).digest("hex"),
       compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
       workload: "Warm SDK approval to returned result, shared pool. Workflow uses Graphile Worker and " +
-        (direct ? "an in-process handler" : "loopback HTTP") + ". Premier runs inline.",
+        (direct ? "an in-process handler" : "loopback HTTP") + ". Premier runs inline." +
+        (withHistory ? " Before timing, both engines complete priorSteps increments from zero and park at approval. " +
+          "After approval, both add the amount to the running total and perform one increment." : ""),
       ...(phases && {
         phaseTiming: "Cumulative ms from approval submission. The same samplesMs index identifies a pair across all " +
           "series within a row. Top-level vercel and premier times end at the caller-visible result. Commit and queue " +
@@ -287,6 +305,7 @@ const report = await withPostgres(async (url, image) => {
   }
 });
 mkdirSync("target/benchmarks", { recursive: true });
-writeFileSync("target/benchmarks/vercel-approval" + (direct ? "-direct" : "") + (phases ? "-phases" : "") +
+writeFileSync("target/benchmarks/vercel-approval" + (direct ? "-direct" : "") + (withHistory ? "-history" : "") + (phases ? "-phases" : "") +
   (http ? "-http-effect" : "") + (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
-for (const r of report.rows) console.log(r.count, "steps, p50/p95 ms", { vercel: [r.vercel.p50Ms, r.vercel.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });
+for (const r of report.rows) console.log(withHistory ? `${r.priorSteps} prior, ${r.count}` : r.count,
+  "steps, p50/p95 ms", { vercel: [r.vercel.p50Ms, r.vercel.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });

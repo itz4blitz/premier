@@ -18,3 +18,12 @@ export async function approve(token: string, count: number): Promise<number> {
   for (let i = 0; i < count; i++) n = await effect(n);
   return n;
 }
+
+export async function approveHistory(token: string, priorSteps: number): Promise<number> {
+  "use workflow";
+  let n = 0;
+  for (let i = 0; i < priorSteps; i++) n = await effect(n);
+  using hook = createHook<{ amount: number; note: string }>({ token });
+  const event = await hook;
+  return await effect(n + event.amount);
+}

@@ -40,13 +40,35 @@ The full command writes `target/benchmarks/pg-approval.json`. Each index in the 
 
 The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. [Separate observations](./vercel/README.md#approval-and-completion-milestones) cover queue acknowledgment, durable completion and the caller-visible result. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
 
+## Does a longer history change approval time?
+
+The [same Premier workflow](./history.ts) ran against both SDKs. Each workflow increments a scalar zero or 16 times, parks, adds the approved amount and increments once more. Setup and prior steps are outside the timer. We time approval submission through the caller receiving the completed result. The harness checks the running total before approval, the final result, distinct provider keys, exact callback count and stored step records. Repeating an earlier provider call fails the trial even if the provider deduplicates it.
+
+Each cell shows **p50 / p95 in milliseconds** on zeppelin. Each run used 12 warmup pairs and 100 alternating measured pairs per depth. The two SDKs have separate paired Premier samples. All four runs used Node 24.22.2, PostgreSQL 17.12 with fsync and synchronous commit, the same compiler and Premier bundle, a 1,023-byte approval and one active workflow.
+
+| Paired reports | Prior steps | Premier preview, first | Peer, first | Premier preview, repeat | Peer, repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DBOS 5.7.0 [first](./pg-approval-history-1.json) · [repeat](./pg-approval-history-2.json) | 0 | 4.86 / 5.51 | 17.99 / 19.32 | 4.93 / 5.44 | 18.18 / 19.71 |
+| DBOS | 16 | 4.83 / 5.22 | 18.05 / 19.68 | 4.85 / 5.32 | 17.95 / 19.16 |
+| Workflow 5.10.1 [first](./vercel/pg-approval-direct-history-1.json) · [repeat](./vercel/pg-approval-direct-history-2.json) | 0 | 4.72 / 5.45 | 63.67 / 72.44 | 4.90 / 5.61 | 63.84 / 74.72 |
+| Workflow | 16 | 4.81 / 5.97 | 66.07 / 74.50 | 4.83 / 6.95 | 63.97 / 73.04 |
+
+The preview worker returned first in 800 of 800 pairs. **All three engines showed similar medians across these two depths.** DBOS kept its receiver live. Workflow used its generated handler, two queue slots, live subscriptions and Postgres World. Premier resumed inline. The queue and caller notification contribute to the Workflow times. These results establish warm end-to-end latency under those configurations. They leave cold recovery, longer histories, concurrency, managed hosting and the full Premier runtime unmeasured against these SDKs.
+
+Run each command in a fresh process after the setup steps for [DBOS](#reproduce) and [Workflow](./vercel/README.md). Save each report from `target/benchmarks` before repeating.
+
+```sh
+node benchmarks/engines/approval.ts --history
+node benchmarks/engines/vercel/approval.ts --history --in-process
+```
+
 ## Provider time and queueing
 
 The earlier workload performs the effect immediately. These experiments use the same PostgreSQL settings and compiler and exercise two additional cases. Each row has 12 warmup pairs and 100 measured pairs in alternating order. Each pair compares Premier with a single engine in a fresh local database for that run. Times below are p50 / p95 in milliseconds.
 
 ### HTTP provider with a 20 ms delay
 
-The [same loopback HTTP service](./http-effect.ts) handled every SDK's POST, waited 20 ms and deduplicated by the caller's stable provider key. The benchmark checks the request count, distinct keys, durable step outputs and workflow result. Each request includes the real HTTP stack and timer scheduling on Windows. The requested delay is a minimum. A single process holds the deduplication records for each trial. This fixture cannot measure recovery from provider loss.
+The [same loopback HTTP service](./http-effect.ts) handled every SDK's POST, waited 20 ms and deduplicated by the caller's stable provider key. The benchmark checks the request count, distinct keys, completed step records and workflow result. Each request includes the real HTTP stack and timer scheduling on Windows. The requested delay is a minimum. A single process holds the deduplication records for each trial. This fixture cannot measure recovery from provider loss.
 
 | Peer and report | Calls | Premier preview | Peer |
 | --- | ---: | ---: | ---: |
@@ -71,10 +93,16 @@ DBOS handles messages with its native queue. The [Premier inbox example](../../e
 | Atomic enqueue, first | 3 | 2.43 / 2.98 | 3.47 / 4.18 | 35.72 / 39.30 | 50.30 / 55.96 |
 | [Atomic enqueue, repeat](./pg-approval-atomic-2.json) | 1 | 2.48 / 3.86 | 3.47 / 4.42 | 31.57 / **51.26** | 38.37 / **45.00** |
 | Atomic enqueue, repeat | 3 | 2.42 / 2.92 | 3.40 / 4.03 | 35.13 / 41.69 | 48.91 / 58.82 |
+| [Reuse reservation, first](./pg-approval-reserved-1.json) | 1 | 2.35 / 2.67 | 3.31 / 3.67 | 27.36 / 30.08 | 36.94 / 39.69 |
+| Reuse reservation, first | 3 | 2.32 / 2.76 | 3.38 / 3.73 | 31.55 / 33.51 | 48.97 / 51.98 |
+| [Reuse reservation, repeat](./pg-approval-reserved-2.json) | 1 | 2.39 / 2.76 | 3.38 / 3.86 | 27.62 / 30.26 | 37.50 / 40.89 |
+| Reuse reservation, repeat | 3 | 2.31 / 2.64 | 3.29 / 3.70 | 31.20 / 34.01 | 47.49 / 49.70 |
 
 The initial implementation at `caa7ad8` waited for two commits to acknowledge the first message. DBOS acknowledged first in all 200 pairs. The next revision overlaps the first two reads and creates the queue, deadline and event in one commit. Both rounds led on first acknowledgement at both percentiles. These before and after measurements come from separate processes. They do not isolate the contribution of each change.
 
 The preview worker returned the completed result first in 390 of 400 pairs with atomic enqueue. **One-call p95 lost on the repeat.** Eight Premier samples in that case exceeded 40 ms, including one at 156.80 ms. Its first acknowledgement took 2.64 ms. The harness cannot identify which later operation stalled. Both rounds are included without trimming or replacement.
+
+The latest inbox avoids four serial reads in this uncontended sequence. It checks a duplicate against the still-pending message, rechecks the wait only when using reserved capacity and uses each of the two committed reservations for the first acknowledgment attempt. A stale acknowledgment reloads the inbox. Each delivery still requires proof of event consumption in the separate execution store. Premier completed first in 400 of 400 pairs and acknowledged first in 398. The one-call median fell from 31.77 and 31.57 ms to 27.36 and 27.62 ms across separate runs. Two better p95 results cannot rule out another stall.
 
 ```sh
 node benchmarks/engines/approval.ts --http-effect
