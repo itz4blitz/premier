@@ -512,20 +512,9 @@ export interface AppSchemaWatermark {
 }
 
 const ALLOWED_MIGRATION_VERBS = new Set(["create", "alter", "drop", "insert", "update", "delete", "replace", "with"]);
-const FORBIDDEN_MIGRATION_VERBS = new Set([
-  "pragma",
-  "attach",
-  "detach",
-  "vacuum",
-  "reindex",
-  "begin",
-  "commit",
-  "rollback",
-  "savepoint",
-  "release",
-  "analyze",
-  "explain",
-]);
+// Also forbidden inside trigger bodies, apart from their opening BEGIN.
+const FORBIDDEN_BODY_VERBS = new Set(["pragma", "attach", "detach", "vacuum", "reindex", "begin", "commit", "rollback", "savepoint", "release"]);
+const OBJECT_PREFIXES = new Set(["from", "join", "into", "update", "table", "index", "view", "trigger", "exists", "on", "to", "rename", "references"]);
 
 /** Split a migration SQL body into discrete statements respecting `CREATE TRIGGER ... BEGIN ... END;` blocks. */
 const scFnCall = Function.prototype.call;
@@ -603,7 +592,7 @@ function validateAppMigrationDdl(m: CompiledAppMigration): void {
     const stmt = stmts[si];
     const first = scTokAt(stmt, 0);
     const verb = first?.kind === "word" ? first.value : "";
-    if (!verb || scSetHas(FORBIDDEN_MIGRATION_VERBS, verb) || !scSetHas(ALLOWED_MIGRATION_VERBS, verb)) {
+    if (!scSetHas(ALLOWED_MIGRATION_VERBS, verb)) {
       throw scAssign(
         new Error(
           `PREMIER_E506: Migration v${m.version} ("${m.name}") contains forbidden SQL statement "${verb.toUpperCase() || "UNKNOWN"}" (ADR-0017 §2.3)`,
@@ -659,14 +648,12 @@ function validateAppMigrationDdl(m: CompiledAppMigration): void {
           );
         }
         // Reject transaction/PRAGMA/ATTACH verbs even inside multi-clause bodies (except BEGIN/END inside CREATE TRIGGER)
-        if (t.kind === "word" && scSetHas(FORBIDDEN_MIGRATION_VERBS, t.value)) {
+        if (t.kind === "word" && scSetHas(FORBIDDEN_BODY_VERBS, t.value)) {
           if (isTrigger && t.value === "begin") continue;
-          if (t.value === "pragma" || t.value === "attach" || t.value === "detach" || t.value === "vacuum" || t.value === "reindex" || t.value === "begin" || t.value === "commit" || t.value === "rollback" || t.value === "savepoint" || t.value === "release") {
-            throw scAssign(
-              new Error(`PREMIER_E506: Migration v${m.version} ("${m.name}") contains forbidden keyword "${t.value.toUpperCase()}"`),
-              { code: "PREMIER_E506" },
-            );
-          }
+          throw scAssign(
+            new Error(`PREMIER_E506: Migration v${m.version} ("${m.name}") contains forbidden keyword "${t.value.toUpperCase()}"`),
+            { code: "PREMIER_E506" },
+          );
         }
       }
       // Guard single-quoted table/object names everywhere SQLite accepts them (`main.'_premier_steps'`,
@@ -676,19 +663,7 @@ function validateAppMigrationDdl(m: CompiledAppMigration): void {
         if (
           (prev?.kind === "punct" && (prev.value === "." || prev.value === ",")) ||
           (prev?.kind === "word" &&
-            (prev.value === "from" ||
-              prev.value === "join" ||
-              prev.value === "into" ||
-              prev.value === "update" ||
-              prev.value === "table" ||
-              prev.value === "index" ||
-              prev.value === "view" ||
-              prev.value === "trigger" ||
-              prev.value === "exists" ||
-              prev.value === "on" ||
-              prev.value === "to" ||
-              prev.value === "rename" ||
-              prev.value === "references"))
+            scSetHas(OBJECT_PREFIXES, prev.value))
         ) {
           throw scAssign(
             new Error(`PREMIER_E303: Migration v${m.version} ("${m.name}") cannot touch internal table "${t.value}"`),
