@@ -15,11 +15,13 @@ test("a wrapper around the same switch still sees the full context", async t => 
     });
   `, { finish: (v: number) => v + 1 });
   const calls: number[] = [];
-  const wrapped: typeof Job = { ...Job, step(...args) {
+  let lookups = 0;
+  const wrapper: typeof Job.step = (...args) => {
     calls.push(args[0].$pc);
     assert.equal(typeof args[1].waitEvent, "function");
     return Job.step(...args);
-  } };
+  };
+  const wrapped: typeof Job = { ...Job, get step() { lookups++; return wrapper; } };
   const rt = await createTestRuntime();
   t.after(() => rt.close());
   const h = await rt.start(wrapped, {});
@@ -27,9 +29,27 @@ test("a wrapper around the same switch still sees the full context", async t => 
   assert.equal(Job.ordinaryTailV1?.(Job.step, pc), true);
   assert.equal(wrapped.ordinaryTailV1?.(wrapped.step, pc), false);
   await rt.simulateEviction(h);
+  lookups = 0;
   await rt.deliverEvent(h, "go", 41);
+  assert.equal(lookups, 1, "checking the compiler proof must not double-read an accessor");
   assert.equal(await h.result(), 42);
   assert.deepEqual(calls, [0, pc]);
+});
+
+test("a custom call property cannot intercept the verified switch", async t => {
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "own-call" }, async ctx => {
+      const event = await ctx.waitEvent("gate", "go");
+      return await ctx.step("finish", () => finish(event));
+    });
+  `, { finish: (v: number) => v + 1 });
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const h = await rt.start(Job, {});
+  Object.defineProperty(Job.step, "call", { value() { throw Error("unexpected call property access"); } });
+  await rt.simulateEviction(h);
+  await rt.deliverEvent(h, "go", 41);
+  assert.equal(await h.result(), 42);
 });
 
 test("a prepared direct callback cannot mutate a nested event capture", async t => {

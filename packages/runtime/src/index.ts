@@ -5420,11 +5420,13 @@ export class PremierCellRuntime {
         // decorated the switch or retained a descriptor from an older build.
         const step = prepared?.slots && wf.ordinaryTailV1 && wf.step;
         if (step && wf.ordinaryTailV1!(step, frame.$pc)) {
-          outcome = step.call(wf, frame, DIRECT_STEP, undefined, false);
+          outcome = Reflect.apply(step, wf, [frame, DIRECT_STEP, undefined, false]);
           prepared.unchanged = true;
         } else {
           const ctx = this.#makeDurableCtx(executionId, frame, activeGen);
-          outcome = this.#runInTurnToken(executionId, () => wf.step(frame, ctx, undefined, false));
+          outcome = this.#runInTurnToken(executionId, () => step
+            ? Reflect.apply(step, wf, [frame, ctx, undefined, false])
+            : wf.step(frame, ctx, undefined, false));
         }
       } catch (err) {
         this.#opTracker = prevTracker;
