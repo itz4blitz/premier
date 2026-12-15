@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createTestRuntime } from "@premierdev/testing";
+import { RefundAgent } from "../.premier/generated/RefundCell.compiled.ts";
+import { stripe } from "../src/lib.ts";
+
+test("capture after eviction", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const hold = t.mock.method(stripe, "hold");
+  const capture = t.mock.method(stripe, "capture");
+  const refund = await rt.start(RefundAgent, { orderId: "ord_1", amountCents: 2500, reason: "Arrived late" }, { executionId: "refund:ord_1" });
+  assert.equal(capture.mock.callCount(), 0);
+
+  await rt.clock.advance("2d");
+  await rt.simulateEviction(refund);
+  await rt.deliverEvent(refund, "manager-approval", { approved: true });
+
+  assert.equal(hold.mock.callCount(), 1);
+  const holdId = "h_" + hold.mock.calls[0].arguments[3];
+  assert.deepEqual(await refund.result(), { status: "refunded", holdId, riskScore: 0.1 });
+  assert.equal(capture.mock.callCount(), 1);
+  assert.equal(capture.mock.calls[0].arguments[1], holdId);
+});
+
+test("release on decline", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const hold = t.mock.method(stripe, "hold");
+  const release = t.mock.method(stripe, "release");
+  const capture = t.mock.method(stripe, "capture");
+  const refund = await rt.start(RefundAgent, { orderId: "ord_2", amountCents: 9900, reason: "Changed my mind" }, { executionId: "refund:ord_2" });
+  await rt.simulateEviction(refund);
+  await rt.deliverEvent(refund, "manager-approval", { approved: false });
+
+  await assert.rejects(() => refund.result(), /Manager declined/);
+  assert.equal(capture.mock.callCount(), 0);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(release.mock.calls[0].arguments[1], "h_" + hold.mock.calls[0].arguments[3]);
+});
+
+test("release after receipt loss and eviction", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const hold = stripe.hold;
+  const lookup = t.mock.method(stripe, "findHoldId");
+  const release = t.mock.method(stripe, "release");
+  const placed = t.mock.method(stripe, "hold", async (...args: Parameters<typeof hold>) => ({
+    ...await hold(...args),
+    readReceipt: () => "functions cannot be checkpointed",
+  }));
+  rt.setCrashHook("after-step:hold-funds", () => {
+    throw Object.assign(new Error("evicted"), { code: "INJECTED_CRASH" });
+  });
+  const refund = await rt.start(RefundAgent, { orderId: "ord_3", amountCents: 500, reason: "Damaged" }, { executionId: "refund:ord_3" });
+  assert.equal(release.mock.callCount(), 0);
+  await rt.simulateEviction(refund);
+  await assert.rejects(() => refund.result(), /cannot be checkpointed/);
+  const holdKey = placed.mock.calls[0].arguments[3];
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(lookup.mock.calls[0].arguments[1], holdKey);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(release.mock.calls[0].arguments[1], "h_" + holdKey);
+  assert.notEqual(release.mock.calls[0].arguments[2], holdKey);
+});
+
+test("reconcile an ambiguous hold when all three provider responses time out", async (t) => {
+  const rt = await createTestRuntime({ secrets: { STRIPE_KEY: "sk_test_example" } });
+  t.after(() => rt.close());
+  const original = stripe.hold;
+  const placed = t.mock.method(stripe, "hold", async (...args: Parameters<typeof original>) => {
+    await original(...args);
+    throw Object.assign(new Error("reply lost"), { code: "ETIMEDOUT" });
+  });
+  const lookup = t.mock.method(stripe, "findHoldId");
+  const release = t.mock.method(stripe, "release");
+  const refund = await rt.start(RefundAgent, { orderId: "ord_4", amountCents: 900, reason: "Delayed" });
+  await assert.rejects(() => refund.result(), /reply lost/);
+  assert.equal(placed.mock.callCount(), 3);
+  const key = placed.mock.calls[0].arguments[3];
+  assert.ok(placed.mock.calls.every(call => call.arguments[3] === key));
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(lookup.mock.calls[0].arguments[1], key);
+  assert.equal(release.mock.callCount(), 1);
+  assert.equal(release.mock.calls[0].arguments[1], "h_" + key);
+});

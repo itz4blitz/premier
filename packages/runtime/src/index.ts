@@ -304,6 +304,8 @@ export interface CompiledWorkflow {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     op?: DurablePromise<any>;
     nextPc?: number;
+    /** Slots discarded by an otherwise empty return block after an ordinary step. */
+    returnClears?: readonly string[];
   };
 }
 
@@ -3967,7 +3969,7 @@ export class PremierCellRuntime {
               this.storage.run(`UPDATE _premier_executions SET drive_failures = 0 WHERE execution_id = ?`, [executionId]);
             } else if (info.keepRetryAt) {
               this.storage.run(`UPDATE _premier_executions SET drive_failures = 0 WHERE execution_id = ?`, [executionId]);
-            } else {
+            } else if (state?.status !== "COMPLETED" || before === "COMPLETED") {
               this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = NULL WHERE execution_id = ? AND retry_at_ms IS NOT NULL`, [executionId]);
             }
             // ADR-0023 §2.1 + P1-5: synchronously enqueue any coalesced `bufferOne` fire (never blocking A's turn or skipping syncAlarm).
@@ -4822,6 +4824,28 @@ export class PremierCellRuntime {
     }
   }
 
+  #finishRoot(executionId: string, frame: CompiledFrame, resultBlob: Uint8Array, slotsBlob: Uint8Array): StoredSnapshot | undefined {
+    const completed = this.storage.transactionSync(() => {
+      const root = this.storage.get(
+        `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, slots_cde = ?
+         WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'
+         RETURNING pc, wait_kind, wake_at_ms`,
+        [frame.$pc, frame.$loop, frame.$rng, slotsBlob, executionId],
+      );
+      if (!root) return;
+      const saved = this.storage.get(
+        `UPDATE _premier_executions SET status = 'COMPLETED', retry_at_ms = NULL, drive_failures = 0, result_cde = ?, updated_at_ms = ? WHERE execution_id = ?
+         RETURNING durable_name, status, active_generation, wake_count, error_cde`,
+        [resultBlob, this.clock.now(), executionId],
+      );
+      if (!saved) throw new Error("Missing execution while committing root");
+      return { ...saved, ...root, result_cde: resultBlob };
+    });
+    if (!completed) return;
+    this.#execReplayRecorders.delete(executionId);
+    return this.#snapshotFromRow(executionId, completed);
+  }
+
   async #turn(executionId: string, info: { yielded: boolean; keepRetryAt: boolean }, signal: AbortSignal): Promise<StoredSnapshot | null> {
     // A turn cut off between a block and its flush leaves nothing behind: that block runs again from its checkpoint.
     this.#deferredRollbacks.delete(executionId);
@@ -5139,24 +5163,9 @@ export class PremierCellRuntime {
           // Pending `return v` from inside try/catch completes now after all enclosing finally blocks!
           const resultBlob = await this.#store(executionId, comp.v, "workflow return", true);
           const slotsBlob = await this.#store(executionId, frame.s, "checkpoint", true);
-          let racedCancel = false;
-          this.storage.transactionSync(() => {
-            if (this.#isCancelling(executionId)) {
-              racedCancel = true;
-              return;
-            }
-            this.storage.run(
-              `UPDATE _premier_executions SET status = 'COMPLETED', result_cde = ?, updated_at_ms = ? WHERE execution_id = ?`,
-              [resultBlob, this.clock.now(), executionId],
-            );
-            this.storage.run(
-              `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'`,
-              [frame.$pc, frame.$rng, slotsBlob, executionId],
-            );
-          });
-          if (racedCancel) continue;
-          this.#execReplayRecorders.delete(executionId);
-          return this.#readSnapshot(executionId);
+          const completed = this.#finishRoot(executionId, frame, resultBlob, slotsBlob);
+          if (!completed) continue;
+          return completed;
         }
         if (comp && comp.t === 2 && typeof comp.target === "number") {
           frame.$pc = comp.target;
@@ -5216,25 +5225,9 @@ export class PremierCellRuntime {
           if (await handleSpillBreaker(err)) continue;
           throw err;
         }
-        const completed = this.storage.transactionSync(() => {
-          const root = this.storage.get(
-            `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, slots_cde = ?
-             WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'
-             RETURNING pc, wait_kind, wake_at_ms`,
-            [frame.$pc, frame.$rng, slotsBlob, executionId],
-          );
-          if (!root) return;
-          const saved = this.storage.get(
-            `UPDATE _premier_executions SET status = 'COMPLETED', result_cde = ?, updated_at_ms = ? WHERE execution_id = ?
-             RETURNING durable_name, status, active_generation, wake_count, error_cde`,
-            [resultBlob, this.clock.now(), executionId],
-          );
-          if (!saved) throw new Error("Missing execution while committing root");
-          return { ...saved, ...root, result_cde: resultBlob };
-        });
+        const completed = this.#finishRoot(executionId, frame, resultBlob, slotsBlob);
         if (!completed) continue;
-        this.#execReplayRecorders.delete(executionId);
-        return this.#snapshotFromRow(executionId, completed);
+        return completed;
       }
 
       if (outcome.kind === "CONTINUE_AS_NEW") {
@@ -5332,6 +5325,7 @@ export class PremierCellRuntime {
         let value = suspendResult.value;
         let inTxFailed: { error: unknown } | undefined;
         const { eventSeq } = suspendResult;
+        const resultSlot = frame.$resSlot;
         let slotsBlob: Uint8Array | undefined;
         try {
           compEncoded = frame.$comp ? await this.#encodePendingComp(executionId, frame.$comp) : null;
@@ -5339,6 +5333,20 @@ export class PremierCellRuntime {
         } catch (err) {
           if (await handleSpillBreaker(err)) continue;
           throw err;
+        }
+        // A direct return needs no separate READY checkpoint or second frame read.
+        // Provider dispatch, retries, parity checks and the durable step receipt
+        // have already run. A crash here re-enters through that receipt.
+        const clears = outcome.returnClears;
+        if (clears && resultSlot && slotsBlob && slotsBlob.length <= 4096 && slotsBlob[3] === 0 &&
+            op.kind === "step" && fib.status === "READY" && !fib.wait_kind && !frame.$comp && !frame.$unwind &&
+            !callers(frame) && !wf.functions?.length && stepsInTurn < this.maxStepsPerTurn &&
+            !this.hasStepHooks() && !this.blobStore && !this.compressCheckpoints && !this.onLifecycleEvent &&
+            !this.#capabilityInterceptor && !this.#replayRecorder && !signal.aborted &&
+            this.clock.now() - genStartedAt <= this.maxExecutionDurationMs &&
+            Object.keys(frame.s).every(key => key === resultSlot || clears.includes(key))) {
+          const completed = this.#finishRoot(executionId, frame, this.#encFor(executionId, value, "workflow return"), EMPTY_SLOTS);
+          if (completed) return completed;
         }
         const writeFrame = (blob: Uint8Array): void => {
           // P0: delete root combinator child fibers atomically with committing the new $pc and frame slots so a

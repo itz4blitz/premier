@@ -73,6 +73,34 @@ test("ordinary admission rolls back with the event and survives eviction before 
   assert.equal(persisted(rt).events.length, 1);
 });
 
+test("direct return folds only the final checkpoint and reuses a receipt after an interrupted commit", async t => {
+  const calls: number[] = [];
+  const { Bill } = await load(`
+    export const Bill = premier.durable({ name: "bill" }, async ctx => {
+      const event = await ctx.waitEvent<{ amount: number }>("gate", "go");
+      return await ctx.step("charge", () => charge(event.amount));
+    });
+  `, { charge(amount: number) { calls.push(amount); return { amount }; } });
+  assert.equal(Bill.terminalSteps, undefined);
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const h = await rt.start(Bill, {}, { executionId: "bill" });
+  await rt.simulateEviction(h);
+  rt.storage.exec(`CREATE TEMP TRIGGER fail_completion BEFORE UPDATE ON _premier_executions
+    WHEN NEW.status='COMPLETED' BEGIN SELECT RAISE(ABORT, 'completion interrupted'); END`);
+  const start = rt.storage.sqlLog.length;
+  await assert.rejects(rt.deliverEvent(h, "go", { amount: 17 }), /completion interrupted/);
+  rt.storage.exec("DROP TRIGGER fail_completion");
+  assert.deepEqual(calls, [17]);
+  assert.equal(persisted(rt).steps[0].status, "COMPLETED");
+  assert.ok(!rt.storage.sqlLog.slice(start).some(sql => sql.includes("SET pc = ?, loop_iter = ?")));
+  await rt.simulateEviction(h);
+  await rt.runtime.driveTurn(h.executionId);
+  assert.deepEqual(await h.result(), { amount: 17 });
+  assert.deepEqual(calls, [17]);
+  assert.equal(persisted(rt).steps.length, 1);
+});
+
 test("atomic delivery returns the persisted snapshot and schedules retention", async (t) => {
   const { rt, h } = await parked(t, { retentionMs: 5000 });
   const { completed } = rt.runtime.dispatchEvent(h.executionId, "go", { amount: 2 });

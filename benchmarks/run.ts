@@ -900,7 +900,7 @@ async function main(): Promise<void> {
         for (const cache of ["reused", "cleared"] as const) {
           const run = await runBenchmark1(workDir, { driver, cache });
           if (sqlCheck) {
-            const budget = driver === "terminal" ? 8 : 28;
+            const budget = driver === "terminal" ? 8 : 23;
             for (const { steps, premier } of run.rows) {
               assert.ok(premier.sqlQueriesOnResume <= budget,
                 `${driver}/${cache}/${steps} used ${premier.sqlQueriesOnResume} SQL calls on resume, budget ${budget}`);

@@ -794,10 +794,13 @@ export function ensureRuntimeSchema(storage: DoStorageAdapter, migrations: reado
     );
   }
   storage.transactionSync(() => {
-    // A missing watermark alone does not prove the database is empty. Never replace a partial or custom schema.
+    // A missing watermark alone does not prove the database is empty. The Node
+    // adapter and host create their own tables before the runtime can read KV.
+    // Any other Premier object requires migration.
     let from = current;
     if (current === 0 && migrations === MIGRATIONS && BOOTSTRAP_VERSION <= migrations.length &&
-        !storage.get("SELECT 1 AS present FROM sqlite_master WHERE name GLOB '_premier_*' LIMIT 1")) {
+        !storage.get(`SELECT 1 AS present FROM sqlite_master WHERE name GLOB '_premier_*'
+          AND NOT (type='table' AND name IN ('_premier_node_kv','_premier_node_alarm','_premier_host_owner')) LIMIT 1`)) {
       storage.exec(BOOTSTRAP_SQL);
       from = BOOTSTRAP_VERSION;
     }

@@ -28,6 +28,8 @@
     "./uploads": "./src/uploads.ts",
     "./router": "./src/router.ts",
     "./node-sqlite": "./src/node-sqlite.ts",
+    "./host": "./src/host.ts",
+    "./node-host": "./src/node-host.ts",
     "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
     "./search": "./src/search.ts",
@@ -101,6 +103,14 @@
       "./node-sqlite": {
         "types": "./dist/node-sqlite.d.ts",
         "default": "./dist/node-sqlite.js"
+      },
+      "./host": {
+        "types": "./dist/host.d.ts",
+        "default": "./dist/host.js"
+      },
+      "./node-host": {
+        "types": "./dist/node-host.d.ts",
+        "default": "./dist/node-host.js"
       },
       "./uploads": {
         "types": "./dist/uploads.d.ts",

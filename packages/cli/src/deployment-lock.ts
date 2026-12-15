@@ -20,7 +20,8 @@ function fail(reason: string): never {
 // Bind the actual compiled plans to their cell, Worker and local dependencies.
 // A types.lock alone cannot detect a binding swap or a changed provider implementation.
 export function deploymentLock(root: string, config: PremierConfig, mode: Mode) {
-  const filename = "premier.deployment.lock.json";
+  const node = config.deploy?.tool === "node";
+  const filename = node ? "premier.node.deployment.lock.json" : "premier.deployment.lock.json";
   const baseline = path.join(root, filename);
   if (mode === "check" && !fs.existsSync(baseline)) {
     fail(`Missing ${filename}. Restore the reviewed release lock. Only a new application should use --deployment-lock init.`);
@@ -38,7 +39,7 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
     files.set(relative, digest(fs.readFileSync(file, "utf8")));
     return relative;
   }
-  const entrypoint = track(config.entrypoint ?? "./worker.ts");
+  const entrypoint = track(config.entrypoint ?? (node ? "./server.ts" : "./worker.ts"));
   const cells: Array<Record<string, unknown>> = [];
   return {
     record(cell: PremierCellConfig, compiled: Compilation) {
@@ -59,15 +60,18 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
       let workerSha256: string | undefined;
       if (artifact.tool !== "workerd") {
         const { build } = await import("esbuild");
+        // esbuild starts bare-package lookup at the generated module's directory.
+        // On the first locked build only its staged sibling exists.
+        fs.mkdirSync(path.join(root, ".premier/generated"), { recursive: true });
         const result = await build({
           absWorkingDir: root, entryPoints: [entrypoint], bundle: true, write: false,
-          metafile: true, format: "esm", target: "esnext", platform: "neutral",
-          mainFields: ["module", "main"], conditions: ["workerd", "worker", "browser"],
-          external: ["node:*", "cloudflare:*"], plugins: [stagedCells(staged)],
+          metafile: true, format: "esm", target: "esnext", platform: node ? "node" : "neutral",
+          mainFields: node ? ["main"] : ["module", "main"], conditions: node ? ["node"] : ["workerd", "worker", "browser"],
+          external: node ? ["node:*"] : ["node:*", "cloudflare:*"], plugins: [stagedCells(staged)],
           logLevel: "silent", minifyWhitespace: true, legalComments: "none",
         }).catch((error: import("esbuild").BuildFailure) => {
           const location = error.errors?.[0]?.location;
-          fail(`Cannot bundle Worker for deployment review${location ? " at " + location.file + ":" + location.line : ""}. Check imports and installed dependencies.`);
+          fail(`Cannot bundle ${node ? "Node server" : "Worker"} for deployment review${location ? " at " + location.file + ":" + location.line : ""}. Check imports and installed dependencies.`);
         });
         workerSha256 = digest(result.outputFiles[0].text);
         for (const file of Object.keys(result.metafile.inputs)) {
@@ -92,7 +96,7 @@ export function deploymentLock(root: string, config: PremierConfig, mode: Mode) 
       const manifest = {
         schemaVersion: "premier.deployment.v1", appId: config.appId, entrypoint, cells,
         // Hash the final output after transforms. Never copy binding values into the lock.
-        deployment: { tool: artifact.tool, sha256: digest(artifact.content), ...(workerSha256 && { workerSha256 }) },
+        deployment: { tool: artifact.tool, sha256: digest(artifact.content), ...(node ? { serverSha256: workerSha256 } : workerSha256 && { workerSha256 }) },
         sources: Object.fromEntries([...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
       };
       if (mode !== "check") {

@@ -94,6 +94,9 @@ jobs:
         run: |
           node benchmarks/hosts.ts --smoke
           node benchmarks/hosts.ts --smoke --ordinary
+      - name: Exercise portable function clients against a persistent service
+        if: matrix.suite == 'Framework'
+        run: node --test examples/portable-client/contract.test.ts
       - name: Differential fuzzing with cold starts
         if: matrix.suite == 'Framework'
         run: node scripts/fuzz-differential.ts

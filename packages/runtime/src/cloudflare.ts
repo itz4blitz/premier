@@ -274,7 +274,8 @@ export interface CloudflareDoStateLike {
   storage: WorkerdDoStorageLike | DoStorageAdapter;
   /** The Durable Object's id. Its name (or, for an unnamed id, its string form) is what an RPC signature is bound to. */
   id?: { name?: string; jurisdiction?: string; toString(): string };
-  blockConcurrencyWhile<T>(fn: () => Promise<T> | T): Promise<T>;
+  /** Hosts without a startup barrier must await cell.ready() before admission. */
+  blockConcurrencyWhile?<T>(fn: () => Promise<T> | T): Promise<T>;
   acceptWebSocket?(ws: CloudflareWebSocketLike, tags?: string[]): void;
   getWebSockets?(tag?: string): CloudflareWebSocketLike[];
   setWebSocketAutoResponse?(pair: unknown): void;
@@ -748,6 +749,13 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
         });
       }
       await this.#boot;
+    }
+
+    /** Hosts that control admission themselves await this before serving traffic. */
+    async ready(): Promise<void> {
+      await this.#verifyBoot();
+      this.runtime.assertOperational();
+      await this.runtime.flushAlarms();
     }
 
     async #checkOperational(): Promise<Response | null> {

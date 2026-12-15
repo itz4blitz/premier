@@ -1,0 +1,28 @@
+import type { Secret } from "@premierdev/core";
+
+// Stateless demo. Real providers must persist receipts, deduplicate writes,
+// reject key conflicts and confirm the hold before release.
+const demoHoldId = (holdKey: string) => "h_" + holdKey;
+
+export const stripe = {
+  async hold(key: Secret<string>, orderId: string, amountCents: number, idempotencyKey: string) {
+    key.expose("stripe-hold");
+    return { holdId: demoHoldId(idempotencyKey), orderId, amountCents, idempotencyKey };
+  },
+  async findHoldId(key: Secret<string>, holdKey: string) {
+    key.expose("stripe-lookup");
+    return demoHoldId(holdKey);
+  },
+  async capture(key: Secret<string>, holdId: string, idempotencyKey: string) {
+    key.expose("stripe-capture");
+    return { holdId, idempotencyKey, status: "captured" };
+  },
+  async release(key: Secret<string>, holdId: string, idempotencyKey: string) {
+    key.expose("stripe-release");
+    return { holdId, idempotencyKey, status: "released" };
+  },
+};
+
+export async function riskModel(opts: { prompt?: string }) {
+  return { output: { score: 0.1, summary: `Low risk (${opts.prompt?.length ?? 0} characters assessed)` }, costNanos: 120_000n };
+}

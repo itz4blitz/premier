@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PremierCellRuntime, createWorkerdStorageAdapter, type CellStorageAdapter } from "../../../packages/runtime/src/index.ts";
 import { openNodeSqliteStorage } from "../../../packages/runtime/src/node-sqlite.ts";
+import { openCellHost } from "../../../packages/runtime/src/host.ts";
+import { signRpcRequest } from "../../../packages/runtime/src/crypto.ts";
+import { createPremierClient } from "../../../packages/client/src/index.ts";
 import { createWorkerdShapedState } from "../cloudflare/helpers.ts";
 import { load } from "./helpers.ts";
 
@@ -15,6 +18,33 @@ const { Quote } = await load(`
     return await ctx.step("total", () => ({ due: input.price - discount.amount }));
   });
 `);
+
+test("a host can reopen a signed RPC cell using just the portable storage and fetch contracts", async () => {
+  const state = createWorkerdShapedState();
+  const secret = crypto.randomUUID();
+  const open = (cellId = "quotes") => openCellHost({
+    storage: createWorkerdStorageAdapter(state.storage), cellId, workflows: [Quote],
+    rpcKeyRing: { activeKid: "v1", keys: { v1: secret } },
+  });
+  let service = await open();
+  const client = createPremierClient({
+    baseUrl: "https://cell.example",
+    fetch: (input, init) => service.fetch(new Request(input, init)),
+    headers: req => signRpcRequest({ ...req, cellId: "quotes", kid: "v1", secret, tsMs: Date.now(), nonce: crypto.randomUUID() }),
+  });
+  const executionId = "quote-1";
+  const parked = await client.call<{ waitKind: string }>("premier.start", [
+    { executionId, workflow: "quote", input: { price: 80 } },
+  ]);
+  assert.equal(parked.waitKind, "WaitEvent");
+  await assert.rejects(open("different-cell"), /another Premier cell/);
+  service = await open();
+  const done = await client.call<{ status: string }>("premier.deliverEvent", [
+    { executionId, eventName: "apply", payload: { amount: 10 } },
+  ]);
+  assert.equal(done.status, "COMPLETED");
+  assert.deepEqual(service.runtime.getExecutionState(executionId)?.result, { due: 70 });
+});
 
 for (const host of ["node", "workerd-shaped", "workerd-shaped-sql-kv"] as const) {
   test(host + " reopens the same timed plan, consumes once and disarms the clock", async t => {

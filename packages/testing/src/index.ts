@@ -19,7 +19,9 @@ export type { CrashPhase, CrashPoint, CrashSchedule } from "./faults.ts";
 export { runScenario, type ScenarioDriver, type ScenarioEvent, type ScenarioExpectation, type ScenarioOptions, type ScenarioReport, type WorkflowWait } from "./scenario.ts";
 
 class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
-  kvMap = new Map<string, unknown>();
+  #kvMap = new Map<string, unknown>();
+  #kvBaseline?: Map<string, unknown>;
+  #kvExposed = false;
   readonly sqlLog: string[] = [];
   alarmAtMs: number | null = null;
   txDepth = 0;
@@ -27,17 +29,35 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
     super(new DatabaseSync(":memory:"), sql => this.sqlLog.push(sql));
   }
 
+  // SQL-only turns need no copy of the entire KV store. Each nested savepoint
+  // shares its initial map until the first write at that level.
+  #writableKv(): Map<string, unknown> {
+    if (this.#kvMap === this.#kvBaseline) this.#kvMap = new Map(this.#kvMap);
+    return this.#kvMap;
+  }
+
+  // Tests can retain and mutate the raw map. Once it escapes, eagerly snapshot
+  // future savepoints because those writes no longer go through the KV methods.
+  get kvMap(): Map<string, unknown> {
+    this.#kvExposed = true;
+    return this.#writableKv();
+  }
+  set kvMap(map: Map<string, unknown>) {
+    this.#kvExposed = true;
+    this.#kvMap = map;
+  }
+
   // Values are copied in and out, as real storage serializes them: a caller that mutates what it put or got changes nothing stored.
   readonly kv = {
     get: (k: string) => {
-      const v = this.kvMap.get(k);
+      const v = this.#kvMap.get(k);
       return typeof v === "object" && v !== null ? structuredClone(v) : v;
     },
     put: (k: string, v: unknown) => {
-      this.kvMap.set(k, typeof v === "object" && v !== null ? structuredClone(v) : v);
+      this.#writableKv().set(k, typeof v === "object" && v !== null ? structuredClone(v) : v);
     },
-    delete: (k: string) => { this.kvMap.delete(k); },
-    snapshot: () => structuredClone(Object.fromEntries(this.kvMap.entries())),
+    delete: (k: string) => { this.#writableKv().delete(k); },
+    snapshot: () => structuredClone(Object.fromEntries(this.#kvMap.entries())),
   };
 
   // One slot, as on a Durable Object: the last call wins.
@@ -51,9 +71,13 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
 
   // A savepoint per level, as on a Durable Object: a nested transaction that throws loses only its own writes.
   transactionSync<T>(fn: () => T): T {
-    const savepoint = `premier_tx_${this.txDepth++}`;
-    const kvBackup = new Map(this.kvMap);
+    const savepoint = `premier_tx_${this.txDepth}`;
+    const outer = this.#kvBaseline;
+    const kvBackup = this.#kvExposed ? new Map(this.#kvMap) : this.#kvMap;
+    const alarm = this.alarmAtMs;
     this.db.exec(`SAVEPOINT ${savepoint}`);
+    this.txDepth++;
+    this.#kvBaseline = kvBackup;
     try {
       const res = fn();
       this.db.exec(`RELEASE ${savepoint}`);
@@ -61,9 +85,11 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
     } catch (err) {
       this.db.exec(`ROLLBACK TO ${savepoint}`);
       this.db.exec(`RELEASE ${savepoint}`);
-      this.kvMap = kvBackup;
+      this.#kvMap = kvBackup;
+      this.alarmAtMs = alarm;
       throw err;
     } finally {
+      this.#kvBaseline = outer;
       this.txDepth--;
     }
   }

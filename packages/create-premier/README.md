@@ -1,10 +1,44 @@
 # create-premier
 
-Create a new Premier project. Use Node.js 24.22 or later in the 24.x series, or 26.12 or later in the 26.x series, to run the included Cloudflare CLI. The compiler comes prebuilt.
+Create a durable TypeScript workflow, its tests and the hosts you want to run. Use Node.js 24.22+ in the 24.x series or 26.12+ in the 26.x series. The compiler comes prebuilt.
 
-`create-premier <directory>` writes a small working project (a durable workflow, a Worker entry, a test) into an empty directory and prints the next commands.
+The target flags below require the generator, runtime and CLI from this checkout. The published 0.1.8 starter only includes the Worker entrypoint.
 
-Edit `premier.config.ts` to change the Worker and its cells. After installation, `npm run build` generates the modules and Cloudflare config under `.premier/generated/`. Commit `premier.do-migrations.lock.json` to preserve the history of Durable Object classes. See [Deploy](https://premier.dev/docs/deploy) for local secrets and deployment.
+```sh
+npm create premier@latest orders
+cd orders
+npm install
+npm test
+```
+
+Choose an empty directory. Both hosts use the same refund workflow and tests. The payment and risk providers are local examples.
+
+| Starter | Command | Includes |
+| --- | --- | --- |
+| Both (default) | `npm create premier@latest orders` | Both entry points, a Node container recipe and Worker tooling |
+| Node | `npm create premier@latest orders -- --target node` | Persistent SQLite service and a Dockerfile for a server or cloud VM |
+| Cloudflare | `npm create premier@latest orders -- --target cloudflare` | Worker, Durable Object and Cloudflare CLI |
+
+The JavaScript API accepts the same targets through `scaffoldProject(directory, { target: "node" })`.
+
+## Node service
+
+Set `PREMIER_RPC_KEY` and `STRIPE_KEY` in the service environment. Use a random signing key and a fake Stripe value for the demo. Run `npm run dev:node` to compile and serve locally. To build and start separately, use `npm run build:node` followed by `npm start`. The default starter uses `premier.node.config.ts` for this build. The Node-only starter uses `premier.config.ts`.
+
+The default address is `http://127.0.0.1:8787`. Set `HOST` and `PORT` to change it. Check `GET /healthz` and use signed requests on `POST /_premier/rpc` with key ID `k1` and cell ID `default`. Terminate TLS at a reverse proxy before exposing it publicly.
+
+Set `PREMIER_DB` to a persistent local file (default `./refunds.sqlite`). Keep exactly one active owner per file. Use a process supervisor and drain the service before moving a database. A container needs persistent storage that supports SQLite file locks. An ephemeral function filesystem cannot retain the cell across invocations.
+
+For a new Node deployment, run `npm run lock:node` once and review and commit `premier.node.deployment.lock.json`. Run `npm run check:node` on later builds. The container build runs this check and requires the `package-lock.json` produced by npm. Export both environment variables before running these commands.
+
+```sh
+docker build -t orders .
+docker run --rm -p 127.0.0.1:8787:8787 -v orders-data:/data -e PREMIER_RPC_KEY -e STRIPE_KEY orders
+```
+
+## Cloudflare Worker
+
+Set `PREMIER_RPC_KEY` and `STRIPE_KEY` in `.dev.vars` for local use and run `npm run dev`. Edit `premier.config.ts` to change the Worker and its cells. After installation, `npm run build` generates the modules and Cloudflare config under `.premier/generated/`. Commit `premier.do-migrations.lock.json` to preserve the history of Durable Object classes. See [Deploy](https://premier.dev/docs/deploy) for local secrets and deployment.
 
 After `npm run build`, run `npx cf build` to bundle the Worker locally. The starter includes Wrangler as the Cloudflare CLI's build driver. Keep development dependencies installed on your build runner.
 

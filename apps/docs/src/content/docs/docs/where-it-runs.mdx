@@ -3,7 +3,23 @@ title: Where Does It Run?
 description: Run compiled workflows with SQLite on Node, workerd or Cloudflare Durable Objects. Call them from any server.
 ---
 
-Compile a workflow once and register it with a cell on your chosen host. A cell owns its SQLite database and wake schedule. Your application can live elsewhere and call a deployed Worker over signed HTTP.
+Compile a workflow once and register it with a cell on your chosen host. A cell owns its SQLite database and wake schedule. Your application can live elsewhere and call the cell over signed HTTP.
+
+## Choose the deployment target
+
+The source checkout includes three starter targets. The npm 0.1.8 starter predates these options. Use matching builds of the generator, CLI and runtime.
+
+| Target | Build | Local service |
+| --- | --- | --- |
+| `--target node` | `npm run build:node` | `npm run dev:node` |
+| `--target cloudflare` | `npm run build:cloudflare` | `npm run dev:cloudflare` |
+| `--target both` (default) | Either build with the same workflow | Run the selected host |
+
+For Node, set `PREMIER_RPC_KEY` and `STRIPE_KEY` in the process environment. The example payment adapter accepts a dummy Stripe value. The server uses key ID `k1`, cell ID `default`, and a database at `PREMIER_DB` (default `./refunds.sqlite`). The readiness endpoint is `GET /healthz`. Run `npm run doctor:node` after building to check Node, SQLite, the entrypoint and the generated modules.
+
+The service in `@premierdev/runtime/node-host` listens for signed RPC and delivers persisted alarms. To use your own HTTP server or scheduler, import `openCellHost` from `@premierdev/runtime/host`. Give it a `CellStorageAdapter`, a stable `cellId`, the retained workflows and an RPC key ring. Await startup, route signed requests to `host.fetch(request)` and invoke `host.alarm()` when the persisted deadline arrives. Your host owns exclusive access and shutdown. The service does not implement Worker WebSocket hibernation, stream routes or automatic failover.
+
+For a new Node service run `npm run lock:node` once, review and commit `premier.node.deployment.lock.json`, and use `npm run check:node` on subsequent builds. This lock tracks server imports and compiled plans independently of the Worker lock. A Node-only project needs no Worker tooling or Durable Object migration file.
 
 ## Persistent Node service (preview)
 
@@ -51,7 +67,8 @@ The Node adapter uses SQLite write-ahead logging with full synchronization. Keep
 ### Choosing a deployment
 
 - **AWS** — A Node service on an EC2 instance with an [EBS volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html) can own the file. Fence the old instance before moving a cell. Lambda handlers can call a deployed service.
-- **Vercel** — Use a server-side route or action to call a deployed Worker with the signed client below. Keep the cell and its durable timers on a persistent host. This integration does not run the cell inside a Vercel Function.
+- **Containers and Kubernetes** — The [deployment example](https://github.com/itz4blitz/premier/tree/main/examples/portable-host) uses one replica, a persistent volume and a readiness probe. Test disk fencing and restart on your cluster.
+- **Serverless applications** — The [client example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) adapts requests from Vercel, Lambda, Azure Functions and Google Cloud Run functions to one signed client. The cell runs on a persistent host. The examples use local request fixtures and make no claims about hosted latency.
 - **Other clouds and private infrastructure** — The same Node service needs a durable volume, correct file locking and a supervisor. Treat this as a deployment pattern until you have tested the target environment. Do not put the database on ephemeral function storage.
 
 ## Local tests: Node
@@ -78,7 +95,7 @@ try {
 
 If you implement `DoStorageAdapter`, make sure `get()` returns rows from SQLite statements such as `UPDATE … RETURNING`. Premier uses the returned row to confirm that a checkpoint or event update succeeded. In Node, check `statement.columns().length` to see whether the statement returns rows. Keep the checkpoint and event updates in the same synchronous transaction.
 
-## Production: Cloudflare Durable Objects
+## Cloudflare Durable Objects
 
 `createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. A parked workflow can resume after eviction. Other executions in the same cell can still make progress while it waits.
 

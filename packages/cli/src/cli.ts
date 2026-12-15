@@ -23,7 +23,7 @@ Commands:
   check <file...>                 Report every diagnostic the compiler has for one or more cell files
   compile <file...> [-o <out>]    Compile cell files to their durable state machines (TypeScript), written to <out>
                                   (one file only) or printed. --sourcemap also writes <out>.map
-  build [--config <path>]         Compile cells and emit cf or Wrangler config. Add --target self-host
+  build [--config <path>]         Compile cells for node, cloudflare or self-host. Add --target self-host
                                   to bundle the Worker and SQLite cells for native workerd
   serve [--bundle dist]           Serve a self-host build on loopback with persistent state
   versions <command> --db <file>  Inspect and manage versions. Repeat --db for multiple cells.
@@ -289,14 +289,25 @@ if (args[0] === "build") {
     }
     emitBuildError(2, "PREMIER_E_CLI_USAGE", `Unexpected argument for build: ${a}`);
   }
-  if (target !== "cloudflare" && target !== "self-host") {
-    emitBuildError(2, "PREMIER_E_UNSUPPORTED_TARGET", `Unsupported build target "${target}". Supported targets: "cloudflare", "self-host".`);
+  if (!["node", "cloudflare", "self-host"].includes(target)) {
+    emitBuildError(2, "PREMIER_E_UNSUPPORTED_TARGET", `Unsupported build target "${target}". Supported targets: "node", "cloudflare", "self-host".`);
   }
   try {
+    if (target === "node" && !configPath && fs.existsSync(path.join(cwd, "premier.node.config.ts"))) {
+      configPath = "premier.node.config.ts";
+    }
     const loaded = await loadPremierConfig(cwd, configPath);
     const projectRoot = path.dirname(loaded.path);
     const compiledCells: Array<{ className: string; entry: string; outPath: string }> = [];
     if (loaded.config.runtime === "self-hosted" && !args.includes("--target")) target = "self-host";
+    if (loaded.config.deploy?.tool === "node" && !args.includes("--target")) target = "node";
+    if (target === "node" && !loaded.config.deploy?.tool) loaded.config = { ...loaded.config, deploy: { tool: "node" } };
+    if ((target === "node") !== (loaded.config.deploy?.tool === "node")) {
+      emitBuildError(2, "PREMIER_E_CONFIG", "Build target conflicts with deploy.tool. Select a matching --config.");
+    }
+    if (target === "node" && !fs.statSync(path.resolve(projectRoot, loaded.config.entrypoint ?? "./server.ts"), { throwIfNoEntry: false })?.isFile()) {
+      emitBuildError(2, "PREMIER_E_CONFIG", "Node server entrypoint missing. Set entrypoint to a local server module.");
+    }
     if (loaded.config.typeOracle?.strictLocks) verifyProjectLock(projectRoot, loaded.config);
     const deployment = lockMode && deploymentLock(projectRoot, loaded.config, lockMode);
     const staged = stageBuild(projectRoot);

@@ -5,6 +5,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import zlib from "node:zlib";
 import { effectiveWorkerSettings, type PremierConfig } from "./config.ts";
@@ -133,12 +134,55 @@ const MAX_CLIENT_GZIP_BYTES = 15 * 1024; // 15 KiB (ADR-0026 DOC-10)
 const MAX_ADAPTER_GZIP_BYTES = 4 * 1024; // 4 KiB (ADR-0026 DOC-10)
 const MAX_DRILL_AGE_MS = 36 * 3_600_000; // 36h (ADR-0026 DOC-12)
 
-/** Run all 12 `premier doctor` checks (`DOC-01`–`DOC-12`) with highest-severity exit-code precedence (`4 > 3 > 2 > 1 > 0`). */
-export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorReport> {
-  const { projectRoot, config } = opts;
-  const live = opts.live === true;
-  const probeWrite = live && opts.probeWrite === true;
-  const nowMs = opts.nowMs ?? Date.now();
+// The first four checks describe the deployment target. Resolve from the
+// application's entrypoint without loading a server or touching its database.
+function nodeChecks(projectRoot: string, config: PremierConfig): DoctorCheckResult[] {
+  const entry = path.resolve(projectRoot, config.entrypoint ?? "./server.ts");
+  const sqlite = isBuiltin("node:sqlite");
+  const supported = Number(process.versions.node.split(".")[0]) >= 24 && sqlite;
+  const usable = (file: string) => {
+    try {
+      const stat = fs.statSync(file);
+      return stat.isFile() && stat.size > 0;
+    } catch {
+      return false;
+    }
+  };
+  const hasEntry = usable(entry);
+  const host = "@premierdev/runtime/node-host";
+  let resolved = false;
+  try {
+    resolved = usable(createRequire(entry).resolve(host));
+  } catch { /* Missing package or a release without the Node host export. */ }
+  const cells = (config.cells ?? []).filter(cell => cell.entry);
+  const missing = cells.filter(cell => !usable(path.join(projectRoot, ".premier/generated", cell.className + ".compiled.ts")));
+  return [
+    {
+      check: "DOC-01", binding_name: "node:sqlite", present: sqlite,
+      status: supported ? "pass" : "fail", exitCode: supported ? 0 : 2, detail: process.version,
+      remediation: supported ? "" : "Use Node.js 24 or later with the built-in SQLite module enabled.",
+    },
+    {
+      check: "DOC-02", binding_name: "entrypoint", present: hasEntry,
+      status: hasEntry ? "pass" : "fail", exitCode: hasEntry ? 0 : 2,
+      remediation: hasEntry ? "" : "Set entrypoint to an existing, nonempty Node server file relative to the project config.",
+    },
+    {
+      check: "DOC-03", binding_name: host, present: resolved,
+      status: resolved ? "pass" : "fail", exitCode: resolved ? 0 : 2,
+      remediation: resolved ? "" : "Install a matching @premierdev/runtime release that exports the Node host in this project.",
+    },
+    {
+      check: "DOC-04", binding_name: "compiledCells", present: cells.length > missing.length,
+      status: missing.length ? "fail" : cells.length ? "pass" : "skip", exitCode: missing.length ? 2 : 0,
+      remediation: missing.length
+        ? redactDoctorText(`${missing[0].className}.compiled.ts is missing or empty. Run premier build with this Node config.`)
+        : cells.length ? "" : "No cell source entries configured.",
+    },
+  ];
+}
+
+function workerChecks(config: PremierConfig): DoctorCheckResult[] {
   const checks: DoctorCheckResult[] = [];
 
   // DOC-01 (Static, exit 2): compatibility_flags includes nodejs_als or nodejs_compat
@@ -213,6 +257,17 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorReport> {
           `Remove maxInstances from container "${badContainer!.name}" when schedulingPolicy is "durable_object"`,
         ),
   });
+
+  return checks;
+}
+
+/** Run all 12 `premier doctor` checks (`DOC-01`–`DOC-12`) with highest-severity exit-code precedence (`4 > 3 > 2 > 1 > 0`). */
+export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorReport> {
+  const { projectRoot, config } = opts;
+  const live = opts.live === true;
+  const probeWrite = live && opts.probeWrite === true;
+  const nowMs = opts.nowMs ?? Date.now();
+  const checks = config.deploy?.tool === "node" ? nodeChecks(projectRoot, config) : workerChecks(config);
 
   // DOC-05 (Static, exit 4): PREMIER_UNTRUSTED_EXECUTOR declares strictly zero secret env bindings
   const untrustedSecrets = [

@@ -783,9 +783,27 @@ fn emit_function(f: &CfgFunction, helpers: &str, out: &mut String, marks: &mut V
                         None => "null".to_owned(),
                     }
                 );
+                // The ordinary driver still runs the operation and persists its receipt.
+                // Only fold a continuation that does nothing except return the result.
+                let mut direct = String::new();
+                if *kind == premier_ir::SuspendKind::Step
+                    && f.ex_table.is_empty()
+                    && f.cell_slots.is_empty()
+                    && f.compensations.is_empty()
+                    && let Some(slot) = result_slot
+                    && let Some(ret) = f.blocks.get(*resume_pc)
+                    && ret.instrs.is_empty()
+                    && matches!(&ret.term, CfgTerminator::Return { expr_js: Some(js), .. } if js == &format!("$f.s.{slot}"))
+                    && ret.dead_out.contains(slot)
+                {
+                    direct = format!(
+                        ", returnClears: {}",
+                        serde_json::to_string(&ret.dead_in).unwrap()
+                    );
+                }
                 let _ = writeln!(
                     out,
-                    "          return {{ kind: \"SUSPEND\" as const, suspendKind: {}, label: {}, op: $op, nextPc: {resume_pc} }};",
+                    "          return {{ kind: \"SUSPEND\" as const, suspendKind: {}, label: {}, op: $op, nextPc: {resume_pc}{direct} }};",
                     serde_json::to_string(kind).unwrap(),
                     serde_json::to_string(label).unwrap()
                 );

@@ -53,9 +53,15 @@ The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in
 | Ordinary | Reused | 250, 500, 1,000, 10,000 |
 | Ordinary | Cleared | 500, 1,000, 10,000 |
 
-CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 28 calls respectively, including simulated eviction. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 23 calls respectively, including simulated eviction. The ordinary driver runs the actual step, records its receipt and folds an empty return continuation when safe. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
 
 The [persistent host tests](./hosts.md) also close and reopen real SQLite files and restart local workerd. They use a separate replay control and include host overhead. Compare engines within one host and test methodology.
+
+### Portable host development run
+
+The [development matrix](./portable-resume.json) passed both latency thresholds in 20 of 40 cases. The strict command exited unsuccessfully. The first measured win at both percentiles was 5 prior steps for a pure final step with reused statements, 250 with cleared statements, 250 for the ordinary driver with reused statements and 500 with cleared statements. At one prior step replay won in all four cases. SQL budgets passed at eight and 23 calls. Lower query counts alone do not establish lower latency.
+
+In separate persistent runs, replay won the median at 1 and 500 steps on both Node and local workerd for both the [ordinary driver](./portable-host-ordinary.json) and [final step](./portable-host-terminal.json). These measurements shared a Windows development machine with other checks. No hosted provider was timed.
 
 ## Files
 

@@ -44,6 +44,7 @@ const GATES: Gate[] = [
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
   { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 142_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 1_800, forbid: NO_EVAL },
+  { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
   // Measured 2026-12-10/11: crypto 8370, spillover 9234, otel 1560, channel 10766, stream 3853, mcp, replay.
   { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_900, forbid: NO_EVAL },
