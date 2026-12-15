@@ -64,6 +64,73 @@ test("runnable checks seek each live fiber status without a temporary table", as
   assert.ok(!rt.storage.all("EXPLAIN " + sql).some(row => row.opcode === "OpenEphemeral"));
 });
 
+test("an untimed park checks deadline indexes and detects changes after the initial probe", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const wf = { ...Add, terminalSteps: undefined };
+  const h = await rt.start(wf, { amount: 40 }, { executionId: "park" });
+  const db = rt.storage;
+  const sql = db.sqlLog.find(q => q.includes("AS t WHERE NOT EXISTS") && q.includes("idx_fibers_status"));
+  assert.ok(sql);
+  const args = [Number.MAX_SAFE_INTEGER, 0];
+  const probe = () => db.get(sql, args)?.t;
+  assert.equal(probe(), null);
+  const plan = db.all("EXPLAIN QUERY PLAN " + sql, args);
+  assert.ok(plan.some(row => String(row.detail).includes("idx_fibers_status (status=? AND wake_at_ms")));
+  for (const q of plan.filter(row => row.detail === "COMPOUND QUERY")) {
+    assert.ok(plan.filter(row => row.parent === q.id).length <= 5);
+  }
+
+  const peers = ["first", "second"];
+  for (const executionId of peers) await rt.start(wf, { amount: 0 }, { executionId });
+  const now = rt.clock.now();
+  const status = (s: string) => db.run("UPDATE _premier_executions SET status=? WHERE execution_id='first'", [s]);
+  for (const [i, id] of peers.entries()) {
+    db.run("UPDATE _premier_fibers SET wake_at_ms=? WHERE execution_id=?", [now + 10 * (i + 1), id]);
+  }
+  assert.equal(probe(), now + 10);
+  status("BLOCKED");
+  assert.equal(probe(), undefined);
+  status("CANCELLED");
+  assert.equal(probe(), now + 20);
+  assert.equal(db.get(sql, [Number.MAX_SAFE_INTEGER, 1000]), undefined, "retention requires the scheduler");
+  status("RUNNING");
+  for (const s of ["READY", "CANCELLING", "COMPENSATING"]) {
+    db.run("UPDATE _premier_fibers SET status=? WHERE execution_id='first'", [s]);
+    assert.equal(probe(), undefined, s);
+  }
+  db.run("UPDATE _premier_fibers SET status='WAITING' WHERE execution_id='first'");
+  db.run("UPDATE _premier_executions SET retry_at_ms=? WHERE execution_id='first'", [now + 30]);
+  assert.equal(probe(), undefined);
+  await rt.deliverEvent(h, "go", { amount: 2 });
+  assert.deepEqual(await h.result(), { value: 42 });
+  assert.equal(db.alarmAtMs, now + 20, "the earlier wait is overridden by its retry");
+});
+
+for (const source of ["timer", "lease", "service", "ready"]) {
+  test(`a new ${source} overrides a previously idle cell on ordinary completion`, async t => {
+    const rt = await createTestRuntime();
+    t.after(() => rt.close());
+    const wf = { ...Add, terminalSteps: undefined };
+    const h = await rt.start(wf, { amount: 40 }, { executionId: "finish" });
+    await rt.start(wf, { amount: 1 }, { executionId: "untimed" });
+    assert.equal(rt.storage.alarmAtMs, null);
+    const at = rt.clock.now() + 1234;
+    if (source === "timer") {
+      rt.storage.run("INSERT INTO _premier_timers(timer_id, execution_id, kind, due_at_ms) VALUES('t','untimed','wake',?)", [at]);
+    } else if (source === "lease") {
+      rt.storage.run("INSERT INTO _premier_leases(limiter_key, lease_id, tenant_id, kind, expires_at_ms) VALUES('k','l','t',0,?)", [at]);
+    } else if (source === "service") {
+      rt.runtime.registerAlarmService({ nextDueMs: () => at, async pump() { return 0; } });
+    } else {
+      rt.runtime.startExecution("another", wf, { amount: 9 });
+    }
+    await rt.deliverEvent(h, "go", { amount: 2 });
+    assert.deepEqual(await h.result(), { value: 42 });
+    assert.equal(rt.storage.alarmAtMs, source === "ready" ? rt.clock.now() : at);
+  });
+}
+
 test("ordinary completion probes RUNNING and BLOCKED with separate indexed searches", async t => {
   const rt = await createTestRuntime();
   t.after(() => rt.close());

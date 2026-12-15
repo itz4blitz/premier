@@ -1278,12 +1278,15 @@ const AFTER_TERMINAL = `SELECT 1 AS busy FROM _premier_executions WHERE status='
 const RUNNABLE = `SELECT 1 FROM _premier_fibers WHERE status='READY'` +
       ` UNION ALL SELECT 1 FROM _premier_fibers WHERE status='COMPENSATING'` +
       ` UNION ALL SELECT 1 FROM _premier_fibers WHERE status='CANCELLING' LIMIT 1`;
-const ON_BOOT = `SELECT 1 AS busy WHERE EXISTS (` +
+// When all other alarm sources are absent, the first eligible waiting fiber
+// determines the complete cell deadline. A missing row requests a full scan.
+const FIRST_WAKE = `SELECT t FROM (${DUE_WAKE} ORDER BY t LIMIT 1)`;
+const SIMPLE_WAKE = `SELECT (${FIRST_WAKE}) AS t WHERE NOT EXISTS (` +
+      `SELECT 1 WHERE EXISTS (` +
       ` SELECT 1 FROM _premier_executions WHERE retry_at_ms IS NOT NULL` +
       ` UNION ALL SELECT 1 FROM _premier_executions WHERE status='BLOCKED'` +
-      ` UNION ALL SELECT 1 FROM _premier_fibers WHERE status='WAITING' AND wake_at_ms IS NOT NULL` +
       ` UNION ALL SELECT 1 WHERE EXISTS (${RUNNABLE})` +
-      ` UNION ALL SELECT 1 FROM _premier_executions WHERE ? AND status IN ('COMPLETED','FAILED','CANCELLED'))` + CELL_BUSY;
+      ` UNION ALL SELECT 1 FROM _premier_executions WHERE ? AND status IN ('COMPLETED','FAILED','CANCELLED'))` + CELL_BUSY + `)`;
 const FINISH_ROOT = `UPDATE _premier_fibers SET status = 'COMPLETED', pc = ?, loop_iter = ?, rng_seq = ?, pending_comp = NULL, unwind_cde = NULL, wait_kind = NULL, wait_label = NULL, wake_at_ms = NULL, slots_cde = ?` +
          ` WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const FINISH_EXECUTION = `UPDATE _premier_executions SET status = 'COMPLETED', retry_at_ms = NULL, drive_failures = 0, result_cde = ?, updated_at_ms = ? WHERE execution_id = ? RETURNING durable_name, status, active_generation, wake_count, error_cde`;
@@ -1463,6 +1466,8 @@ export class PremierCellRuntime {
   readonly maxGenBudgetNanos?: bigint;
   #lastFlowSweepMs = 0;
   #lastAlarmAtMs: number | null = null;
+  // A query selection hint only. Always read the live database.
+  #probedDeadlines = false;
   #alarmWriteFailed = false;
 
   constructor({
@@ -4241,9 +4246,12 @@ export class PremierCellRuntime {
             let bufferedIds: string[] = [];
             if (state && state.status !== before && TERMINAL.has(state.status)) {
               if (info.alarmReconciled) return state;
-              if (!this.storage.transactionalAlarms && this.#cellIdle()) {
-                this.#publishAlarm(null);
-                return state;
+              if (!this.storage.transactionalAlarms) {
+                const at = this.#simpleWake(executionId);
+                if (at !== undefined) {
+                  this.#publishAlarm(at);
+                  return state;
+                }
               }
               if (this.#metering) {
                 this.#metering.flushToOutbox({
@@ -4264,7 +4272,8 @@ export class PremierCellRuntime {
                 console.error(`Premier: failed to launch buffered schedule after "${executionId}" ended`, err);
               }
             }
-            this.syncAlarm();
+            this.assertOperational();
+            this.#writeNextAlarm(!!state?.waitKind);
             for (const nextId of bufferedIds) {
               void this.driveTurn(nextId).catch((err) => {
                 if (!isCrash(err)) console.error(`Premier: buffered scheduled run "${nextId}" failed`, err);
@@ -4420,32 +4429,39 @@ export class PremierCellRuntime {
     return !!this.storage.get(RUNNABLE);
   }
 
-  // After a terminal transition an empty cell needs neither buffered schedule
-  // dispatch nor the full deadline and interrupted-work scans. Unknown or live
-  // sources always go through the ordinary scheduler, including detached effects.
-  #cellIdle(cold = false, finishing?: string): boolean {
+  // A number means the next timed wait, null means idle. Unknown or live
+  // sources require the ordinary scheduler, including detached effects.
+  #simpleWake(finishing?: string): number | null | undefined {
     const active = this.#driver?.turnRecoveryAt;
     if (this.blobStore || this.#metering || this.#outboxDispatcher || this.#alarmServices.size ||
         (active?.size && !(active.size === 1 && finishing && active.has(finishing))) || this.#driver?.dispatchingCompensable?.size ||
-        this.#limiters?.nextSoftFlushMs() != null) return false;
-    if (!cold) {
-      if (this.retentionMs) return false;
+        this.#limiters?.nextSoftFlushMs() != null || this.#alarmCooldownUntilMs) return;
+    if (finishing) {
+      if (this.retentionMs) return;
       this.assertOperational();
+      // A first completion without a startup scan can use the smaller
+      // empty-cell probe. A RUNNING sibling may just be waiting for input.
+      if (!this.#probedDeadlines && !this.storage.get(AFTER_TERMINAL)) return null;
     }
-    // A newly opened host can have many parked untimed waits. Probe the
-    // deadline indexes before computing the first alarm on that connection.
-    return cold ? !this.storage.get(ON_BOOT, [this.retentionMs > 0 ? 1 : 0]) : !this.storage.get(AFTER_TERMINAL);
+    // Reuse the same indexed check on startup, park and completion. An
+    // untimed sibling alone must not force an extra alarm deletion commit.
+    this.#probedDeadlines = true;
+    const t = this.storage.get(SIMPLE_WAKE, [Number.MAX_SAFE_INTEGER, this.retentionMs])?.t;
+    return t == null ? t : Number(t);
   }
 
-  #writeNextAlarm(): void {
-    if (!this.#driver && this.#cellIdle(true)) return this.#publishAlarm(null);
+  #writeNextAlarm(parked = false): void {
+    if (parked || !this.#driver) {
+      const at = this.#simpleWake();
+      if (at !== undefined) return this.#publishAlarm(at);
+    }
     const now = this.clock.now();
     // Only the earliest eligible row from each deadline index can set the alarm.
     // Keep filtering inside LIMIT so a retry still overrides its fiber's wake.
     const snapshot = this.storage.get(`SELECT` +
       ` (SELECT MIN(t) FROM (` +
         ` SELECT t FROM (${DUE_RETRY} ORDER BY t LIMIT 1)` +
-        ` UNION ALL SELECT t FROM (${DUE_WAKE} ORDER BY t LIMIT 1)` +
+        ` UNION ALL ${FIRST_WAKE}` +
         ` UNION ALL SELECT MIN(due_at_ms) FROM _premier_timers WHERE fired = 0)) AS timed,` +
       ` EXISTS (SELECT 1 FROM _premier_generations WHERE state = 'REAPING') AS reaping,` +
       ` ${FLOW_DEADLINES_SQL}`, [
@@ -4541,6 +4557,10 @@ export class PremierCellRuntime {
 
   #publishAlarm(at: number | null): void {
     this.#noteAlarm(at);
+    this.#storeAlarm(at);
+  }
+
+  #storeAlarm(at: number | null): void {
     if (at === null) this.storage.deleteAlarm?.();
     else this.storage.setAlarm(at);
   }
@@ -5146,7 +5166,7 @@ export class PremierCellRuntime {
   }
 
   #finishRoot(executionId: string, frame: CompiledFrame, resultBlob: Uint8Array, slotsBlob: Uint8Array, info: TurnInfo, receipt?: () => void): StoredSnapshot | undefined {
-    let idle = false;
+    let alarm: number | null | undefined;
     const completed = this.#commitCheckpoint(receipt, () => {
       const root = changed(this.storage,
         FINISH_ROOT,
@@ -5158,18 +5178,18 @@ export class PremierCellRuntime {
         [resultBlob, this.clock.now(), executionId],
       );
       if (!saved) throw new Error("Missing execution while committing root");
-      // Persist removal of the last recovery alarm with completion. Never
-      // clear the alarm for another turn or publish a rolled-back deadline.
-      if (this.storage.transactionalAlarms && !this.onLifecycleEvent && this.#cellIdle(false, executionId)) {
-        this.storage.deleteAlarm?.();
-        idle = true;
+      // Replace the recovery wake with the live deadline in the same commit.
+      // Publish it to this isolate only after the transaction succeeds.
+      if (this.storage.transactionalAlarms && !this.onLifecycleEvent) {
+        alarm = this.#simpleWake(executionId);
+        if (alarm !== undefined) this.#storeAlarm(alarm);
       }
       return { ...saved, pc: frame.$pc, wait_kind: null, wake_at_ms: null, result_cde: resultBlob };
     });
     if (!completed) return;
-    if (idle) {
+    if (alarm !== undefined) {
       this.#turnRecoveryAt.delete(executionId);
-      this.#noteAlarm(null);
+      this.#noteAlarm(alarm);
       info.alarmReconciled = true;
     }
     this.#execReplayRecorders.delete(executionId);
