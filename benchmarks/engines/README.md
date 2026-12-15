@@ -7,9 +7,53 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | Does a new build improve resume latency? | [Paired revision measurements](../portable-worker.md) | Change only the Premier build and alternate their order. |
 | Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
 | How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
+| How does the full runtime handle a persisted wait? | [Local Workflows](#full-cells-and-local-cloudflare-workflows) | Restart workerd between phases and compare caller-visible completion. |
 | What happens if a worker disappears? | [Process restart](#process-restart) | Kill the parked executor. Keep the database. Verify the replacement finishes without rerunning earlier calls. |
 
-All real SDK comparisons here use Premier's **preview transition worker**. The full cell runtime has its own replay scores. A result applies to the tested workload, durability settings and host. Report those together.
+The PostgreSQL comparisons use Premier's **preview transition worker**. The local Workflows comparison uses Premier's **full cell runtime**. Each result applies to its workload, durability settings and host. Report those together.
+
+## Full cells and local Cloudflare Workflows
+
+The [workerd runner](./workerd.ts) executes one [TypeScript application](../host-workflow.ts) through two native entry points. Premier compiles the function and runs it in a SQLite Durable Object. The [Cloudflare entry point](./workerd-cell.ts) invokes that function through `step.do` and [`waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/). Both complete the same prior steps, wait for the same event and compute the same small result. No step makes an external request. Cloudflare describes [local Workflows as an emulation](https://developers.cloudflare.com/workflows/build/local-development/). These numbers measure local API calls and storage, and say nothing about global replication, production prices or managed service latency.
+
+Each run on zeppelin used Miniflare 5.20261207.1, workerd 1.20261207.1 and Node 24.22.2. Four fresh processes shared a temporary persistence directory. The first parked every execution, the second checked persisted waits, the third resumed them and the fourth verified results, receipts and consumed events. Process startup is outside the timer. Each timed request addresses an ID for the first time in that process. Each depth used 12 warmup pairs and 100 measured pairs per run with alternating engine order.
+
+The caller's clock runs from `dispatchFetch` through reading the response body. Premier dispatches and drives the workflow inline and flushes alarms. Premier's workflow clock is frozen to keep live alarms out of this test. Cloudflare looks up the instance, sends the event and gets the output through a completion subscription from the saved wait cursor. The coarse Worker clock also records the time through `sendEvent`. That is a separate admission measurement. Comparing it with Premier's completed result would mix endpoints and clocks.
+
+| Delivery | Prior steps | Premier p50 / p95, ms | Workflows p50 / p95, ms | Premier repeat | Workflows repeat | Premier faster |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pure final | 1 | 5.58 / 7.17 | 13.47 / 17.18 | 5.03 / 6.48 | 11.93 / 15.26 | 200 / 200 |
+| Pure final | 5 | 5.85 / 8.24 | 15.18 / 20.99 | 5.02 / 6.88 | 13.28 / 16.41 | 200 / 200 |
+| Pure final | 16 | 5.80 / 8.17 | 19.44 / 23.45 | 5.16 / 7.00 | 17.27 / 20.54 | 200 / 200 |
+| Ordinary | 1 | 5.99 / 8.96 | 12.15 / 16.04 | 5.99 / 9.01 | 11.86 / 16.97 | 200 / 200 |
+| Ordinary | 5 | 6.07 / 9.39 | 13.50 / 17.71 | 6.03 / 9.62 | 12.96 / 18.95 | 200 / 200 |
+| Ordinary | 16 | 6.20 / 8.54 | 16.77 / 23.12 | 6.07 / 9.11 | 16.38 / 23.01 | 200 / 200 |
+
+The full runtime returned the completed output sooner in 1,200 of 1,200 pairs. The [first pure run](./workerd-terminal-1.json), [pure repeat](./workerd-terminal-2.json), [first ordinary run](./workerd-ordinary-1.json) and [ordinary repeat](./workerd-ordinary-2.json) retain every measurement. These runs used the Premier runtime at `1dede09`. They do not cover external effects, concurrency or unplanned process termination.
+
+Run the two modes in separate processes. Keep each report from `target/benchmarks/workerd-engines[-ordinary].json` before repeating. The ordinary mode disables the compiler's pure final-step evaluator. Both modes still execute a calculation without external I/O.
+
+```sh
+node benchmarks/engines/workerd.ts
+node benchmarks/engines/workerd.ts --ordinary
+node benchmarks/engines/check-pairs.ts benchmarks/engines/workerd-terminal-1.json benchmarks/engines/workerd-terminal-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/workerd-ordinary-1.json benchmarks/engines/workerd-ordinary-2.json
+```
+
+## PostgreSQL checkpoint cost
+
+The [checkpoint runner](./checkpoint.ts) alternates two revisions of Premier's PostgreSQL store on the same connection. Both versions update an execution with a pending intent and change its deadline. Revision `1dede09` uses a conditional update when no events, intents, receipts or alarm deliveries are involved. [PostgreSQL rechecks the update predicate](https://www.postgresql.org/docs/17/transaction-iso.html) after a concurrent update at Read Committed. A stale epoch or version returns no row. The [concurrency test](../../packages/runtime/test/transition.test.ts) covers competing writers, takeover and history preservation.
+
+Each run used 25 warmup pairs and 250 measured pairs per size, a new local PostgreSQL 17.12 container, `fsync=on` and `synchronous_commit=on`. The payloads contain repeated bytes and can compress. After each write, the other store implementation reads the state, deadline and version. The writer reads the pending intent. The test measures one checkpoint, such as setting a retry deadline, and excludes provider time, opening the connection and reading back the result.
+
+| Payload | Previous p50 / p95, ms | Current p50 / p95, ms | Previous repeat | Current repeat |
+| --- | ---: | ---: | ---: | ---: |
+| 512 B | 1.83 / 2.08 | 1.19 / 1.41 | 1.87 / 2.11 | 1.24 / 1.44 |
+| 4,096 B | 1.93 / 2.37 | 1.32 / 1.57 | 1.90 / 2.29 | 1.31 / 1.68 |
+
+The new statement finished sooner in 994 of 1,000 paired writes. The median fell by 31–35% and p95 by 26–34% across both sizes and rounds. This path leaves event, receipt and intent transactions unchanged.
+
+Run `node benchmarks/engines/checkpoint.ts` from a checkout with revision `3ab0fbd` and the [optional dependencies](#reproduce) available. Save `target/benchmarks/pg-checkpoint.json` before repeating. Verify the [first](./pg-checkpoint-1.json) and [second](./pg-checkpoint-2.json) samples with `node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-checkpoint-1.json benchmarks/engines/pg-checkpoint-2.json`.
 
 ## PostgreSQL approval
 

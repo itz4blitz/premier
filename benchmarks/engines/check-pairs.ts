@@ -13,15 +13,15 @@ type Pair<T> = { premier: T; dbos?: T; vercel?: T };
 type Row = Pair<Samples | Restart> & { count: number; priorSteps?: number; firstSendAck?: Pair<Samples> };
 
 const files = process.argv.slice(2);
-assert.ok(files.length >= 2, "Supply at least two measurements of one workload against the same SDK");
+assert.ok(files.length >= 2, "Supply at least two measurements of one workload against the same comparison");
 const dates = new Set<string>();
 const seen = new Set<string>();
 let reference: unknown;
 const totals = new Map<string, { faster: number; tied: number; samples: number; wins: number }>();
 
-function verify(s: Summary, times: number[], pairs: number) {
+function verify(s: Summary, times: number[], pairs: number, coarse = false) {
   assert.equal(times.length, pairs);
-  assert.ok(times.every(ms => Number.isFinite(ms) && ms > 0));
+  assert.ok(times.every(ms => Number.isFinite(ms) && (coarse ? ms >= 0 : ms > 0)));
   const sorted = times.toSorted((a, b) => a - b);
   assert.equal(s.p50Ms, sorted[Math.ceil(pairs * .50) - 1]);
   assert.equal(s.p95Ms, sorted[Math.ceil(pairs * .95) - 1]);
@@ -31,7 +31,55 @@ for (const file of files) {
   const { date, rows, ...environment } = JSON.parse(readFileSync(file, "utf8"));
   assert.ok(Number.isFinite(Date.parse(date)) && !dates.has(date), "Missing or repeated report date");
   dates.add(date);
-  const { db, pairs, warmups, payloadJsonBytes, compilerSha256, bundleHash } = environment;
+  const { db, warmups, payloadJsonBytes, compilerSha256, bundleHash } = environment;
+  const pairs = environment.beforeSha256 ? environment.trials : environment.pairs;
+  const raw = JSON.stringify(rows);
+  assert.ok(!seen.has(raw), "Same observations submitted twice");
+  seen.add(raw);
+  function report(name: string, a: Summary, b: Summary, left: number[], right: number[]) {
+    verify(a, left, pairs);
+    verify(b, right, pairs);
+    const totalsForRow = totals.get(name) ?? { faster: 0, tied: 0, samples: 0, wins: 0 };
+    totalsForRow.faster += left.filter((ms, i) => ms < right[i]).length;
+    totalsForRow.tied += left.filter((ms, i) => ms === right[i]).length;
+    totalsForRow.samples += pairs;
+    totalsForRow.wins += Number(a.p50Ms < b.p50Ms && a.p95Ms < b.p95Ms);
+    totals.set(name, totalsForRow);
+  }
+
+  if (environment.miniflare || environment.beforeSha256) {
+    reference ??= environment;
+    assert.deepEqual(reference, environment, "Workload, platform, compiler or engine changed");
+    if (environment.miniflare) {
+      assert.deepEqual([pairs, warmups, environment.verified, environment.smoke], [100, 12, true, false]);
+      assert.ok(environment.workerd && typeof environment.ordinary === "boolean");
+      assert.equal(environment.terminalSteps, !environment.ordinary);
+      assert.match(compilerSha256, /^[a-f0-9]{64}$/);
+      assert.match(environment.moduleSha256, /^[a-f0-9]{64}$/);
+      assert.match(bundleHash, /^sha256:[a-f0-9]{64}$/);
+      const samples = rows as { priorSteps: number; premier: Samples; cloudflare: Samples; cloudflareAdmission: Samples }[];
+      assert.deepEqual(samples.map(r => r.priorSteps), [1, 5, 16]);
+      for (const r of samples) {
+        // Only end-to-end results share a clock. Admission is informational.
+        verify(r.cloudflareAdmission, r.cloudflareAdmission.samplesMs, pairs, true);
+        const mode = environment.ordinary ? "ordinary" : "terminal";
+        report("local Workflows " + mode + " " + r.priorSteps + " prior", r.premier, r.cloudflare,
+          r.premier.samplesMs, r.cloudflare.samplesMs);
+      }
+    } else {
+      assert.deepEqual([pairs, warmups, db.fsync, db.synchronous_commit], [250, 25, "on", "on"]);
+      assert.match(environment.beforeSha256, /^[a-f0-9]{64}$/);
+      assert.match(environment.afterSha256, /^[a-f0-9]{64}$/);
+      assert.notEqual(environment.beforeSha256, environment.afterSha256);
+      const samples = rows as { size: number; before: Samples; after: Samples }[];
+      assert.deepEqual(samples.map(r => r.size), [512, 4096]);
+      for (const r of samples) {
+        report("checkpoint vs " + environment.baseline + " " + r.size + " B", r.after, r.before,
+          r.after.samplesMs, r.before.samplesMs);
+      }
+    }
+    continue;
+  }
   assert.equal(db.fsync, "on");
   assert.equal(db.synchronous_commit, "on");
   assert.equal(payloadJsonBytes, 1023);
@@ -47,23 +95,9 @@ for (const file of files) {
     ? [[undefined, 1, queued], [undefined, 3, queued]] : [[0, 1, false], [16, 1, false]]);
   reference ??= { environment, layout };
   assert.deepEqual({ environment, layout }, reference, "Workload, SDK, compiler or database changed");
-  const raw = JSON.stringify(rows);
-  assert.ok(!seen.has(raw), "Same observations submitted twice");
-  seen.add(raw);
 
   for (const r of rows as Row[]) {
     const label = peer + " " + (r.priorSteps === undefined ? "" : r.priorSteps + " prior ") + r.count + " after";
-    function report(metric: string, a: Summary, b: Summary, left: number[], right: number[]) {
-      verify(a, left, pairs);
-      verify(b, right, pairs);
-      const name = label + " " + metric;
-      const totalsForRow = totals.get(name) ?? { faster: 0, tied: 0, samples: 0, wins: 0 };
-      totalsForRow.faster += left.filter((ms, i) => ms < right[i]).length;
-      totalsForRow.tied += left.filter((ms, i) => ms === right[i]).length;
-      totalsForRow.samples += pairs;
-      totalsForRow.wins += Number(a.p50Ms < b.p50Ms && a.p95Ms < b.p95Ms);
-      totals.set(name, totalsForRow);
-    }
     const a = r.premier, b = r[peer];
     assert.ok(b && !r[peer === "vercel" ? "dbos" : "vercel"]);
     if (restart) {
@@ -73,16 +107,16 @@ for (const file of files) {
       }
       for (const key of ["ready", "approval", "total"] as const) {
         const interval = `${key}Ms` as const;
-        report(key, a[key], b[key], a.trials.map(t => t[interval]), b.trials.map(t => t[interval]));
+        report(`${label} ${key}`, a[key], b[key], a.trials.map(t => t[interval]), b.trials.map(t => t[interval]));
       }
     } else {
       assert.ok("samplesMs" in a && "samplesMs" in b);
-      report("result", a, b, a.samplesMs, b.samplesMs);
+      report(label + " result", a, b, a.samplesMs, b.samplesMs);
       if (r.firstSendAck) {
         const x = r.firstSendAck.premier, y = r.firstSendAck[peer];
         assert.ok(y);
         assert.ok(x.samplesMs.every((v, i) => v <= a.samplesMs[i]) && y.samplesMs.every((v, i) => v <= b.samplesMs[i]));
-        report("first ack", x, y, x.samplesMs, y.samplesMs);
+        report(label + " first ack", x, y, x.samplesMs, y.samplesMs);
       }
     }
   }
