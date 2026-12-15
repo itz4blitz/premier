@@ -9,7 +9,7 @@ test("affected row counts survive eviction and exec clears transaction statement
   t.after(() => rt.close());
   rt.storage.exec("CREATE TABLE counts (n INTEGER PRIMARY KEY)");
   const prepare = t.mock.method(rt.storage.db, "prepare");
-  const savepoints = () => prepare.mock.calls.filter(call => call.arguments[0] === "SAVEPOINT premier_tx_0").length;
+  const savepoints = () => prepare.mock.calls.filter(call => /^SAVEPOINT\b/.test(call.arguments[0])).length;
   const insert = () => rt.runtime.storage.transactionSync(() =>
     rt.runtime.storage.run("INSERT OR IGNORE INTO counts VALUES (?)", [1]) as { changes: number });
   assert.equal(rt.runtime.storage.reportsChanges, true);
