@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/engines/check-concurrent-wakes.ts first.json repeat.json
+// node benchmarks/engines/check-concurrent-wakes.ts [--startup] first.json repeat.json
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { TransitionAlarm, TransitionSnapshot } from "../../packages/runtime/src/transition-driver.ts";
@@ -9,7 +9,7 @@ type Sample = {
   effects: { id: string; key: string; attempt: number; elapsedMs: number }[];
   results: { wake: TransitionAlarm; state: TransitionSnapshot; elapsedMs: number }[];
 };
-type Pair = { default: Sample; concurrent: Sample; first: string };
+type Pair = Record<typeof arms[number], Sample> & { first: string };
 type Lane = { store: string; pageSize: number; pairs: Pair[] };
 
 const unique = new Set<string>();
@@ -48,8 +48,10 @@ function check(sample: Sample, size: number) {
 }
 
 const paths = process.argv.slice(2);
+const startup = paths[0] === "--startup";
+if (startup) paths.shift();
 assert.equal(paths.length, 2, "Supply two independent runs");
-const arms = ["default", "concurrent"] as const;
+const arms = startup ? ["timer", "immediate"] as const : ["default", "concurrent"] as const;
 let environment: unknown;
 const rows = [];
 for (const [i, path] of paths.entries()) {
@@ -62,6 +64,7 @@ for (const [i, path] of paths.entries()) {
   assert.deepEqual(environment, env);
   assert.deepEqual([env.smoke, env.intervalMs, env.slowMs, env.concurrency, env.warmups, env.trials,
     env.db.fsync, env.db.synchronous_commit], [false, 1000, 30, 2, 6, 60, "on", "on"]);
+  assert.equal(env.schedulerBaseline, startup ? "199b659" : undefined);
   assert.match(env.premierRevision, /^[0-9a-f]{40}$/);
   for (const digest of [env.premierSourceSha256, env.compilerSha256, env.benchmarkSha256]) {
     assert.match(digest, /^[0-9a-f]{64}$/);

@@ -119,6 +119,19 @@ export function startTransitionScheduler(options: {
     nextScan = cursor ? 0 : Date.now() + intervalMs;
   }
 
+  function run() {
+    running = Promise.resolve().then(scan).catch(async error => {
+      // Preserve the cursor on a scan failure. Throttle even if new
+      // notifications arrive while the database is unavailable.
+      retryAt = Date.now() + intervalMs;
+      nextScan = 0;
+      await report(error);
+    }).finally(() => {
+      running = undefined;
+      arm();
+    });
+  }
+
   function arm() {
     if (stopped || running || active.size === concurrency) return;
     const at = Math.max(retryAt, Math.min(nextScan, earliest));
@@ -129,20 +142,13 @@ export function startTransitionScheduler(options: {
       timer = undefined;
       if (stopped) return;
       if (Date.now() < at) return arm();
-      running = Promise.resolve().then(scan).catch(async error => {
-        // Preserve the cursor on a scan failure. Throttle even if new
-        // notifications arrive while the database is unavailable.
-        retryAt = Date.now() + intervalMs;
-        nextScan = 0;
-        await report(error);
-      }).finally(() => {
-        running = undefined;
-        arm();
-      });
+      run();
     }, Math.max(0, Math.min(0x7fff_ffff, at - Date.now())));
   }
 
-  arm();
+  // An initial sweep is already due. Yield to the caller, without waiting
+  // for a platform timer. Subsequent pages still yield to the event loop.
+  run();
   return {
     notify,
     async stop() {

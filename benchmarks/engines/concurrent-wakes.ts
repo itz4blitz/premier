@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/engines/concurrent-wakes.ts [--smoke]
+// node benchmarks/engines/concurrent-wakes.ts [--startup] [--smoke]
 // Two independent overdue executions. The first provider waits on a local
 // timer. Measure the second effect separately from its observed onResult.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { stripTypeScriptTypes } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +22,16 @@ import { load } from "../../tests/e2e/runtime/helpers.ts";
 import { withPostgres } from "./local-pg.ts";
 import { premierProvenance } from "./premier-provenance.ts";
 
+// With --startup both arms have two slots. Only the initial timer differs.
+// Load the previous scheduler in the same process against today's worker.
+const startup = process.argv.includes("--startup");
+const base = "199b659";
+async function priorScheduler(): Promise<typeof startTransitionScheduler> {
+  const ts = execFileSync("git", ["show", base + ":packages/runtime/src/transition-scheduler.ts"], { encoding: "utf8" });
+  const js = stripTypeScriptTypes(ts);
+  return (await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"))).startTransitionScheduler;
+}
+const previous = startup ? await priorScheduler() : startTransitionScheduler;
 const smoke = process.argv.includes("--smoke");
 const trials = smoke ? 2 : 60, warmups = smoke ? 0 : 6;
 const intervalMs = 1000, slowMs = 30;
@@ -41,7 +53,7 @@ const { Job } = await load(`
 });
 
 async function measure(store: TransitionStore, pageSize: number) {
-  async function run(concurrent: boolean) {
+  async function run(candidate: boolean) {
     const prefix = randomUUID();
     const ids = [prefix + "-a", prefix + "-b"];
     const pages: string[][] = [];
@@ -64,9 +76,11 @@ async function measure(store: TransitionStore, pageSize: number) {
     const errors: unknown[] = [];
     const timeout = setTimeout(() => done.reject(Error("Timed out draining wake pair")), 5000);
     const effects: Effect[] = [];
+    const startScheduler = candidate ? startTransitionScheduler : previous;
+    const concurrent = startup || candidate;
     const start = performance.now();
     active = { start, effects };
-    const scheduler = startTransitionScheduler({
+    const scheduler = startScheduler({
       worker, intervalMs, pageSize, ...(concurrent ? { concurrency: 2 } : {}),
       onResult(wake, state) {
         results.push({ wake, state, elapsedMs: performance.now() - start });
@@ -99,10 +113,12 @@ async function measure(store: TransitionStore, pageSize: number) {
   }
   const pairs = [];
   for (let i = -warmups; i < trials; ++i) {
-    const first = i % 2 ? "concurrent" : "default";
-    const a = await run(first === "concurrent");
-    const b = await run(first !== "concurrent");
-    if (i >= 0) pairs.push({ first, default: first === "default" ? a : b, concurrent: first === "concurrent" ? a : b });
+    const reverse = i % 2 !== 0;
+    const a = await run(reverse), b = await run(!reverse);
+    const before = reverse ? b : a, after = reverse ? a : b;
+    if (i >= 0) pairs.push(startup
+      ? { first: reverse ? "immediate" : "timer", timer: before, immediate: after }
+      : { first: reverse ? "concurrent" : "default", default: before, concurrent: after });
   }
   return pairs;
 }
@@ -132,9 +148,9 @@ const report = await withPostgres(async (url, image) => {
     return { date: new Date().toISOString(), runId: randomUUID(), node: process.version, platform: process.platform,
       arch: process.arch, ...provenance, db, image, sqlite: process.versions.sqlite, bundleHash: Job.bundleHash,
       timing: "Scheduler start to fast effect, fast onResult and second onResult (drain). Page reads through stop.",
-      smoke, intervalMs, slowMs, concurrency: 2, warmups, trials, lanes };
+      ...(startup && { schedulerBaseline: base }), smoke, intervalMs, slowMs, concurrency: 2, warmups, trials, lanes };
   } finally { await pool.end(); }
 });
-const output = "target/benchmarks/concurrent-wakes" + (smoke ? "-smoke" : "") + ".json";
+const output = "target/benchmarks/concurrent-wakes" + (startup ? "-startup" : "") + (smoke ? "-smoke" : "") + ".json";
 writeFileSync(output, JSON.stringify(report) + "\n");
 console.log(trials, "paired scheduler trials per store and page size written to", output);

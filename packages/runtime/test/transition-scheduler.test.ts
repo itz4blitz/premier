@@ -18,6 +18,31 @@ function clock(t: TestContext) {
   };
 }
 
+test("startup scans in a microtask and immediate shutdown cancels it before storage access", async t => {
+  const tick = clock(t);
+  const scans: number[] = [];
+  const start = () => startTransitionScheduler({
+    worker: {
+      supportsPaging: true,
+      async pollPage() { scans.push(Date.now()); return { outcomes: [], next: undefined }; },
+    },
+    intervalMs: 100, onError: assert.fail,
+  });
+  await start().stop();
+  assert.deepEqual(scans, []);
+  const scheduler = start();
+  try {
+    assert.deepEqual(scans, []);
+    await Promise.resolve();
+    assert.deepEqual(scans, [1000]);
+    await tick(0);
+    await tick(99);
+    assert.deepEqual(scans, [1000]);
+    await tick(1);
+    assert.deepEqual(scans, [1000, 1100]);
+  } finally { await scheduler.stop(); }
+});
+
 test("a committed retry hint wakes the same intent before the periodic scan", async t => {
   const calls: [string, number][] = [];
   const { Order } = await load(`
