@@ -200,6 +200,8 @@ For each 1,023-byte approval a loopback HTTP provider returned 503 before any ef
 
 In pair 15 of each round, the wall-clock interval from consuming the rejection through receiving the retry exceeded the monotonic gap between HTTP arrivals by 2.536 ms and 1.901 ms respectively. The limit was 1 ms. Wall and monotonic samples are separate reads. These data cannot distinguish scheduling pauses from clock drift. The checker prints both discrepancies and preserves the failure. An earlier process at `d120e1e` timed out waiting for Workflow before producing a report. We added stage diagnostics and restored normal SDK port discovery for these two rounds. The cause of the timeout is unknown. The SDK warned about the fallback URL, and both completed runs used the registered in-process handler.
 
+Future reports record a monotonic timestamp immediately before and after each wall-clock read at both HTTP arrivals, rejection and completion. The checker reconstructs the request gap and elapsed time from the first timestamp at each boundary. When a comparison fails, it also reports whether the time spent reading the clocks plus the original 1 ms tolerance could explain the discrepancy. This diagnostic never converts a failed comparison into a win. The original reports lack those extra timestamps.
+
 Run `node benchmarks/engines/vercel/retry.ts` twice and save each `target/benchmarks/vercel-retry.json`. Check the files together. The stored pair fails the clock check described above.
 
 ```sh

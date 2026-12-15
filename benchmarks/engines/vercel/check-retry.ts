@@ -5,10 +5,13 @@ import { readFileSync } from "node:fs";
 
 const engines = ["premier", "workflow"] as const;
 type Engine = typeof engines[number];
+type Stamp = { beforeMs: number; wallMs: number; afterMs: number; widthMs: number };
+type Clocks = { startMs: number; first: Stamp; rejected: Stamp; second: Stamp; completed: Stamp };
 type Sample = {
   id: string; runId: string; key: string; retryKey: string; receiptKey: string;
   attempts: number[]; statuses: number[]; effects: number; result: number;
   elapsedMs: number; requestGapMs: number; rejectedMs: number; retryAtMs: number; secondMs: number; completedMs: number;
+  clocks?: Clocks;
 };
 type Pair = { first: Engine } & Record<Engine, Sample>;
 
@@ -19,10 +22,40 @@ function unique(seen: Set<string>, value: string, label: string) {
   seen.add(value);
 }
 
+type Previous = { wall: number; monotonic: number };
+function verifyClocks(sample: Sample, previous: Previous) {
+  const c = sample.clocks;
+  assert.ok(c && Number.isFinite(c.startMs) && c.startMs >= previous.monotonic, "Missing or overlapping clock brackets");
+  let wall = previous.wall, monotonic = c.startMs;
+  for (const stamp of [c.first, c.rejected, c.second, c.completed]) {
+    assert.ok(stamp && Number.isSafeInteger(stamp.wallMs) && stamp.wallMs > 0 && stamp.wallMs >= wall, "Unordered wall stamps");
+    assert.ok(Number.isFinite(stamp.beforeMs) && Number.isFinite(stamp.afterMs) &&
+      monotonic <= stamp.beforeMs && stamp.beforeMs <= stamp.afterMs, "Unordered monotonic brackets");
+    assert.equal(stamp.widthMs, stamp.afterMs - stamp.beforeMs, "Incorrect clock bracket width");
+    wall = stamp.wallMs;
+    monotonic = stamp.afterMs;
+  }
+  assert.deepEqual([c.rejected.wallMs, c.second.wallMs, c.completed.wallMs],
+    [sample.rejectedMs, sample.secondMs, sample.completedMs], "Wall stamps disagree with trial");
+  assert.equal(c.second.beforeMs - c.first.beforeMs, sample.requestGapMs, "HTTP gap disagrees with clock brackets");
+  assert.equal(c.completed.beforeMs - c.startMs, sample.elapsedMs, "Elapsed time disagrees with clock brackets");
+}
+
+// Compare the same two events for diagnosis. The strict historical gates
+// below use wider monotonic intervals and remain independent of this result.
+function diagnose(from: Stamp, to: Stamp) {
+  const wallMs = to.wallMs - from.wallMs;
+  const minMs = to.beforeMs - from.afterMs, maxMs = to.afterMs - from.beforeMs;
+  const outsideMs = Math.max(0, wallMs - maxMs, minMs - wallMs);
+  return { wallMs, minMs, maxMs, outsideMs,
+    diagnosis: outsideMs > 1 ? "skew beyond read bounds" : "consistent with read uncertainty" };
+}
+
 // Collect every cross-clock mismatch before exiting nonzero so a failed
 // check cannot hide the other engine, the second run or any outliers.
-const mismatches: { id: string; engine: Engine; gapDiffMs: number; completionDiffMs: number }[] = [];
-function verify(engine: Engine, sample: Sample, previous: number) {
+const mismatches: { id: string; engine: Engine; gapDiffMs: number; completionDiffMs: number;
+  gap?: ReturnType<typeof diagnose>; completion?: ReturnType<typeof diagnose> }[] = [];
+function verify(engine: Engine, sample: Sample, previous: Previous, bracketed: boolean) {
   const { id, runId, key, retryKey, receiptKey, attempts, statuses, effects, result,
     elapsedMs, requestGapMs, rejectedMs, retryAtMs, secondMs, completedMs } = sample;
   unique(ids, id, "execution ID");
@@ -31,15 +64,20 @@ function verify(engine: Engine, sample: Sample, previous: number) {
   unique(keys, key, "provider key");
   assert.deepEqual([retryKey, receiptKey, attempts, statuses, effects, result], [key, key, [1, 2], [503, 200], 1, 42]);
   for (const t of [rejectedMs, retryAtMs, secondMs, completedMs]) assert.ok(Number.isSafeInteger(t) && t > 0);
-  assert.ok(previous <= rejectedMs && rejectedMs + backoffMs <= retryAtMs, "Overlapping trial or short backoff");
+  assert.ok(previous.wall <= rejectedMs && rejectedMs + backoffMs <= retryAtMs, "Overlapping trial or short backoff");
   assert.ok(retryAtMs <= secondMs && secondMs <= completedMs, "Early retry or completion");
   assert.ok(Number.isFinite(elapsedMs) && Number.isFinite(requestGapMs) && requestGapMs > 0 && requestGapMs <= elapsedMs);
+  if (bracketed) verifyClocks(sample, previous);
+  else assert.equal(sample.clocks, undefined, "Clock brackets require a format marker");
   // The first request arrives before the rejection is consumed. Allow 1 ms
   // for clock granularity only when comparing wall and monotonic durations.
   const gapDiffMs = secondMs - rejectedMs - requestGapMs;
   const completionDiffMs = completedMs - rejectedMs - elapsedMs;
-  if (gapDiffMs > 1 || completionDiffMs > 1) mismatches.push({ id, engine, gapDiffMs, completionDiffMs });
-  return completedMs;
+  const c = sample.clocks;
+  if (gapDiffMs > 1 || completionDiffMs > 1) mismatches.push({ id, engine, gapDiffMs, completionDiffMs,
+    ...(c && gapDiffMs > 1 && { gap: diagnose(c.rejected, c.second) }),
+    ...(c && completionDiffMs > 1 && { completion: diagnose(c.rejected, c.completed) }) });
+  return { wall: completedMs, monotonic: c?.completed.afterMs ?? 0 };
 }
 
 function read(file: string) {
@@ -61,13 +99,15 @@ function read(file: string) {
   for (const hash of [env.bundleHash, env.image]) assert.match(hash, /^sha256:[a-f0-9]{64}$/);
   assert.ok(Array.isArray(pairs) && pairs.length === trials);
   const measured: Pair[] = pairs;
-  let previous = 0;
+  const bracketed = env.clockFormat !== undefined;
+  if (bracketed) assert.equal(env.clockFormat, "bracketed-v1", "Unknown clock format");
+  let previous = { wall: 0, monotonic: 0 };
   for (const [i, pair] of measured.entries()) {
     const first = i % 2 ? "premier" : "workflow";
     assert.equal(pair.first, first);
-    previous = verify(first, pair[first], previous);
+    previous = verify(first, pair[first], previous, bracketed);
     const second = first === "premier" ? "workflow" : "premier";
-    previous = verify(second, pair[second], previous);
+    previous = verify(second, pair[second], previous, bracketed);
   }
   for (const name of engines) unique(series, JSON.stringify(measured.map(p => p[name].elapsedMs).sort()), "latency series");
   return { date, env, pairs: measured };

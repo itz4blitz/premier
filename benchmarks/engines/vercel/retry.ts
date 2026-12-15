@@ -35,9 +35,18 @@ const sha = (...files: string[]) => {
 const version = (name: string): string =>
   JSON.parse(readFileSync(new URL("./node_modules/" + name + "/package.json", import.meta.url), "utf8")).version;
 
+// The first read retains the original monotonic timing boundary. The wall
+// sample can have happened anywhere before the second monotonic read.
+function stamp() {
+  const beforeMs = performance.now();
+  const wallMs = Date.now();
+  const afterMs = performance.now();
+  return { beforeMs, wallMs, afterMs, widthMs: afterMs - beforeMs };
+}
+type Stamp = ReturnType<typeof stamp>;
 function fresh() {
-  return { id: randomUUID(), requests: [] as { key: string; attempt: number; status: number; ms: number; wall: number }[],
-    effects: new Map<string, number>(), rejectedMs: 0 };
+  return { id: randomUUID(), requests: [] as { key: string; attempt: number; status: number; arrival: Stamp }[],
+    effects: new Map<string, number>(), rejected: undefined as Stamp | undefined };
 }
 let trial = fresh();
 await using http = createServer(async (req, res) => {
@@ -48,7 +57,7 @@ await using http = createServer(async (req, res) => {
     assert.ok(typeof key === "string" && key.length && !key.includes("undefined"));
     assert.equal(amount, input.amount);
     const status = trial.requests.length ? 200 : 503;
-    trial.requests.push({ key, attempt, status, ms: performance.now(), wall: Date.now() });
+    trial.requests.push({ key, attempt, status, arrival: stamp() });
     if (status === 503) return void res.writeHead(503).end();
     if (!trial.effects.has(key)) trial.effects.set(key, amount + 1);
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(trial.effects.get(key)));
@@ -67,7 +76,7 @@ async function increment(key: string, attempt: number, amount: number) {
   const body = await response.text();
   if (response.status === 503) {
     assert.equal(trial.effects.size, 0);
-    trial.rejectedMs = Date.now();
+    trial.rejected = stamp();
     throw Error("Provider temporarily unavailable");
   }
   assert.equal(response.status, 200);
@@ -129,11 +138,13 @@ const report = await withPostgres(async (url, image) => {
         completion = await active!.promise;
         result = completion.state.result as number;
       } else result = await workflow.deliver(id, input);
-      const elapsedMs = performance.now() - start;
-      const completedMs = Date.now();
+      const completed = stamp();
+      const elapsedMs = completed.beforeMs - start;
       active = undefined;
       assert.equal(result, 42);
-      const { requests, effects, rejectedMs } = trial;
+      const { requests, effects, rejected } = trial;
+      assert.ok(rejected);
+      const rejectedMs = rejected.wallMs;
       const { key } = requests[0];
       assert.deepEqual(requests.map(r => [r.key, r.attempt, r.status]), [[key, 1, 503], [key, 2, 200]]);
       assert.deepEqual([...effects], [[key, 42]]);
@@ -155,10 +166,13 @@ const report = await withPostgres(async (url, image) => {
       }
       assert.equal(receiptKey, key);
       assert.ok(rejectedMs > 0 && retryAtMs >= rejectedMs + backoffMs);
-      assert.ok(requests[1].wall >= retryAtMs, "Early retry");
+      const first = requests[0].arrival, second = requests[1].arrival;
+      assert.ok(second.wallMs >= retryAtMs, "Early retry");
       return { id, runId, key, retryKey: requests[1].key, receiptKey, result, effects: effects.size,
         attempts: requests.map(r => r.attempt), statuses: requests.map(r => r.status), elapsedMs,
-        requestGapMs: requests[1].ms - requests[0].ms, rejectedMs, retryAtMs, secondMs: requests[1].wall, completedMs };
+        requestGapMs: second.beforeMs - first.beforeMs, rejectedMs, retryAtMs,
+        secondMs: second.wallMs, completedMs: completed.wallMs,
+        clocks: { startMs: start, first, rejected, second, completed } };
     }
     async function bounded(engine: "premier" | "workflow") {
       const timeout = Promise.withResolvers<never>();
@@ -187,7 +201,7 @@ const report = await withPostgres(async (url, image) => {
         workflowId: workflow.workflowId, bundleHash: Approval.bundleHash, compilerSha256: sha(resolveCompilerBinary()),
         workflowSha256: sha(join(import.meta.dirname, "retry-workflow.ts")),
         benchmarkSha256: sha(import.meta.filename, join(import.meta.dirname, "retry-world.ts"), join(import.meta.dirname, "build.ts")),
-        smoke, warmups, trials, backoffMs, intervalMs, maxAttempts, queueConcurrency: 2,
+        clockFormat: "bracketed-v1", smoke, warmups, trials, backoffMs, intervalMs, maxAttempts, queueConcurrency: 2,
         payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)), pairs };
     } finally {
       await scheduler.stop();
