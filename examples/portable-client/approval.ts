@@ -10,11 +10,12 @@ type Action = "start" | "approve" | "read";
 export function createApprovalService(options: {
   store: TransitionStore;
   workflow: CompiledWorkflow;
+  retainedWorkflows?: readonly CompiledWorkflow[];
   authorize: (header: string | null, action: Action) => Promise<string | null>;
   now?: () => number;
 }) {
-  const { store, workflow, authorize, now } = options;
-  const worker = createTransitionWorker({ store, workflows: [workflow], now });
+  const { store, workflow, retainedWorkflows, authorize, now } = options;
+  const worker = createTransitionWorker({ store, workflows: [workflow], retainedWorkflows, now });
   const http = createHttpAdapter(async request => {
     const reply = (status: number, body: unknown) =>
       Response.json(body, { status, headers: { "cache-control": "no-store" } });

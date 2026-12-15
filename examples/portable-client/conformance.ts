@@ -13,11 +13,12 @@ export async function approvalConformance(open: () => Promise<{ store: Transitio
   const workflow = mod.Approval;
   const headers = { authorization: "Bearer fixture" };
   let now = 100;
-  async function invoke<T>(fn: (app: ReturnType<typeof createApprovalService>) => Promise<T>, build = workflow) {
+  async function invoke<T>(fn: (app: ReturnType<typeof createApprovalService>) => Promise<T>,
+    build = workflow, retainedWorkflows?: (typeof workflow)[]) {
     const connection = await open();
     try {
       return await fn(createApprovalService({
-        workflow: build, store: connection.store, now: () => now,
+        workflow: build, retainedWorkflows, store: connection.store, now: () => now,
         async authorize(header) { return header === headers.authorization ? "demo" : null; },
       }));
     } finally { connection.close?.(); }
@@ -56,10 +57,12 @@ export async function approvalConformance(open: () => Promise<{ store: Transitio
   assert.equal(second.outcomes[0].wake.id, "approval:demo:1");
   assert.equal(second.outcomes[0].outcome.status, "fulfilled");
   // Skipping the incompatible alarm must leave it available to its owner.
-  const remaining = await invoke(app => app.poll(), older);
+  const remaining = await invoke(app => app.poll(), workflow, [older]);
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].wake.id, "approval:demo:2");
   assert.equal(remaining[0].outcome.status, "fulfilled");
+  const restored = await invoke(app => app.fetch(new Request(origin + "/approval/2", { headers })), workflow, [older]);
+  assert.deepEqual(await restored.json(), { phase: "completed", result: { cents: 500 } });
   let response = "";
   await invoke(app => app.express({ method: "GET", originalUrl: path, headers }, {
     status(code) { assert.equal(code, 200); }, set() {}, send(body) { response = body; },

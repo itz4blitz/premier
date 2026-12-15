@@ -97,6 +97,24 @@ export async function approve(store: TransitionStore, id: string, eventId: strin
 
 Create a run with `worker.start(id, Order.name, input)`. Read it with `worker.inspect(id)`. Use globally unique execution IDs in the store's namespace. Bind the caller to the execution before invoking the worker. A duplicate event ID cannot advance an execution twice. If a reply was lost, inspect the current state before retrying.
 
+### Deploy a new workflow build
+
+A waiting order can outlive a deployment. Register one current build per workflow name in `workflows` and pass older builds in `retainedWorkflows`. The same worker can then poll deadlines and accept events for both versions.
+
+```ts
+import { Order as PreviousOrder } from "./previous/order.compiled.js";
+
+const worker = createTransitionWorker({
+  store,
+  workflows: [Order],
+  retainedWorkflows: [PreviousOrder],
+});
+```
+
+New starts use only the current build. An existing execution selects its original build by workflow name, bundle hash and replay plan hash, even when the checkpoint layout stayed the same. This also applies to `inspect()` on completed runs. A missing build rejects the request and leaves the checkpoint intact. Registering the same identity twice fails at startup.
+
+Keep previous modules **and their dependencies** together. Imported provider code can change without changing either compiler hash. Drain outstanding calls or route the new version to a separate store namespace if two incompatible versions share an identity. Retaining a build lets old runs finish on their original code. Moving a live execution to new code still requires the full runtime's upgrade mechanism.
+
 ### Choose the store
 
 - **SQLite** — Call `createSqliteTransitionStore(storage)` with an open Node file or workerd storage adapter. Keep a single writer and use a persistent local disk. A workerd deployment needs Node compatibility for the runtime.

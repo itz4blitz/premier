@@ -17,6 +17,7 @@
     ".": "./src/index.ts",
     "./schema": "./src/schema.ts",
     "./repo": "./src/repo.ts",
+    "./internal/durable-op": "./src/durable-op.ts",
     "./internal/repo-bridge": "./src/repo-bridge.ts"
   },
   "files": [
@@ -45,6 +46,10 @@
       "./repo": {
         "types": "./dist/repo.d.ts",
         "default": "./dist/repo.js"
+      },
+      "./internal/durable-op": {
+        "types": "./dist/durable-op.d.ts",
+        "default": "./dist/durable-op.js"
       },
       "./internal/repo-bridge": {
         "types": "./dist/repo-bridge.d.ts",

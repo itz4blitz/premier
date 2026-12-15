@@ -4,7 +4,8 @@
 import { randomUUID } from "node:crypto";
 import { decode } from "@premierdev/cde";
 import { compareCaptures, pack } from "./transition-record.ts";
-import { DurableOp, type DurableStepContext } from "@premierdev/core";
+import { DurableOp } from "@premierdev/core/internal/durable-op";
+import type { DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
 import { key as checkId, integer } from "./transition-validation.ts";
 import type { CompiledFrame, CompiledWorkflow } from "./index.ts";
@@ -145,6 +146,9 @@ export async function openTransitionExecution(options: TransitionExecutionOption
   };
 }
 
+// Checkpoint layout alone cannot authorize rerunning a provider with new code.
+const planOf = (wf: CompiledWorkflow) => JSON.stringify([wf.bundleHash, wf.replayPlanHash]);
+
 function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string) {
   const { store, now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
   const meta = wf.meta as { checkpoints?: Array<{ kind: string }> };
@@ -156,10 +160,7 @@ function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string
   }
   integer(maxSteps, 1, "Invalid execution bounds");
   integer(recoveryMs, 1, "Invalid execution bounds");
-  // Layout compatibility alone cannot authorize rerunning a pending provider
-  // with different code. Pin both the workflow bundle and its checkpoint plan.
-  const plan = JSON.stringify([wf.bundleHash, wf.replayPlanHash]);
-  return { wf, id, store, now, recoveryMs, maxSteps, plan };
+  return { wf, id, store, now, recoveryMs, maxSteps, plan: planOf(wf) };
 }
 
 function bindExecution(settings: ReturnType<typeof checkExecution>, row: TransitionState, decoded?: Head, create = false) {
@@ -358,7 +359,10 @@ const wakeKey = (wake: TransitionAlarm) => wake.token + ":" + wake.id;
  * scheduled jobs. Use one store per routing namespace. A versioned write must
  * win before any external call, even when two hosts receive the same event. */
 export function createTransitionWorker(options: WorkerOptions & {
+  /** One active build per workflow name. Only active builds accept new starts. */
   workflows: readonly CompiledWorkflow[];
+  /** Prior builds and their dependencies for persisted runs. Routed by name and both compiler hashes. */
+  retainedWorkflows?: readonly CompiledWorkflow[];
 }) {
   const { store, workflows, now = Date.now } = options;
   const registry = new Map<string, CompiledWorkflow>();
@@ -366,15 +370,29 @@ export function createTransitionWorker(options: WorkerOptions & {
     if (registry.has(wf.name)) throw new Error("Duplicate workflow name");
     registry.set(wf.name, wf);
   }
-  function resolve(name: string) {
-    const wf = registry.get(name);
+  // Avoid creating a version index on hosts with just the active builds.
+  // bindExecution still checks the actual descriptor against the stored head.
+  let retained: Map<string, Map<string, CompiledWorkflow>> | undefined;
+  if (options.retainedWorkflows?.length) {
+    retained = new Map();
+    for (const wf of options.retainedWorkflows) {
+      const current = registry.get(wf.name);
+      const plan = planOf(wf);
+      const versions = retained.get(wf.name) ?? new Map<string, CompiledWorkflow>();
+      if (versions.has(plan) || current && planOf(current) === plan) throw new Error("Duplicate workflow build");
+      versions.set(plan, wf);
+      retained.set(wf.name, versions);
+    }
+  }
+  function resolve(name: string, plan?: string) {
+    const wf = (plan === undefined ? undefined : retained?.get(name)?.get(plan)) ?? registry.get(name);
     if (!wf) throw new Error("Workflow not registered");
     return wf;
   }
   function load(id: string, row: TransitionState | undefined) {
     if (!row?.state) throw new Error("Unknown transition execution");
     const h = unpack(row.state) as Head;
-    return bindExecution(checkExecution(options, resolve(h.name), id), row, h);
+    return bindExecution(checkExecution(options, resolve(h.name, h.plan), id), row, h);
   }
   async function alarm({ id, token }: TransitionAlarm) {
     return await load(id, await store.read(id)).alarm(token);

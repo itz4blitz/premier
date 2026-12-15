@@ -135,11 +135,53 @@ async function independentWakes(db: TransitionStore, reopen: () => Promise<Trans
   }
 }
 
+// Change the charge formula without changing the resume layout. A new
+// deployment must still route by the original bundle after a restart.
+async function retainedBuilds(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
+  const charges: number[] = [];
+  async function build(fee: number) {
+    const { Order } = await load(`
+      export const Order = premier.durable({ name: "order" }, async ctx => {
+        const amount = await ctx.waitEvent("gate", "approved");
+        const total: number = await ctx.step("charge", () => charge(amount + ${fee}));
+        return total;
+      });
+    `, {
+      charge(amount: number) {
+        charges.push(amount);
+        return amount;
+      },
+    });
+    return Order;
+  }
+
+  const original = await build(1);
+  const first = createTransitionWorker({ store: db, workflows: [original] });
+  assert.equal((await first.start("retained-v1", "order", {})).phase, "waiting");
+
+  const current = await build(2);
+  assert.ok(original.replayPlanHash);
+  assert.equal(original.replayPlanHash, current.replayPlanHash);
+  assert.notEqual(original.bundleHash, current.bundleHash);
+  const store = await reopen();
+  const worker = createTransitionWorker({ store, workflows: [current], retainedWorkflows: [original] });
+  assert.equal((await worker.start("retained-v2", "order", {})).phase, "waiting");
+  assert.deepEqual(charges, []);
+
+  assert.equal((await worker.deliverEvent("retained-v2", "e2", "approved", 100)).result, 102);
+  assert.equal((await worker.deliverEvent("retained-v1", "e1", "approved", 100)).result, 101);
+  const restored = createTransitionWorker({ store: await reopen(), workflows: [current], retainedWorkflows: [original] });
+  assert.equal((await restored.inspect("retained-v1")).result, 101);
+  assert.equal((await restored.inspect("retained-v2")).result, 102);
+  assert.deepEqual(charges, [102, 101]);
+}
+
 export async function conformance(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
   if (db.supportsAtomicStart) db = await atomicStart(db, reopen);
   await compiled(db, reopen);
   await recoverTimer(await reopen(), reopen);
   await independentWakes(await reopen(), reopen);
+  await retainedBuilds(await reopen(), reopen);
   db = await reopen();
   assert.equal(await db.read("job"), undefined);
   const [first, concurrent] = await Promise.all([db.initialize("job"), db.initialize("job")]);
