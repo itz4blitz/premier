@@ -162,17 +162,15 @@ async function compileAndLoadWorkflow<I = unknown, O = unknown>(
 // ---------------------------------------------------------------------------
 // Reference Event-Sourced Replay Engine (in-process node:sqlite baseline)
 //
-// Models the standard event-sourced replay execution algorithm used by Temporal
-// and Cloudflare Workflows:
+// Local control for measuring the cost of replaying step history.
+// Real SDK comparisons and their workload boundaries live under engines/.
 //   - Every completed step result and delivered event is appended to an ordered
 //     history log in SQLite (`_replay_history`).
 //   - On cold wake, the engine creates a fresh instance with empty memory, loads
 //     all N history rows from SQLite, and re-executes the exact same TypeScript
 //     workflow function from line 1, verifying determinism and deserializing each
 //     historical step result until it reaches the next unexecuted step.
-//   - Runs completely in-process on local `node:sqlite` with ZERO network/gRPC/
-//     cluster overhead, making this baseline intentionally optimistic compared to
-//     remote workflow orchestrators.
+//   - Uses local node:sqlite. No third-party engine, worker queue or network participates.
 // ---------------------------------------------------------------------------
 
 class ParkSignal extends Error {
@@ -1246,8 +1244,8 @@ async function main(): Promise<void> {
     }
     // Benchmark 1
     console.log("1. Cold-Eviction Resume Latency (Premier vs Local SQLite Event-Sourced Replay)");
-    console.log("   Note: Replay baseline is an in-process node:sqlite reference model with zero network/gRPC overhead");
-    console.log("         (intentionally optimistic compared to remote Temporal / Cloudflare Workflows orchestrators).");
+    console.log("   The replay control runs the uncompiled workflow on local node:sqlite.");
+    console.log("   For real SDK comparisons, see benchmarks/engines/README.md.");
     const b1 = await runBenchmark1(workDir, compilerBin);
     console.log("");
     console.log(
@@ -1304,9 +1302,9 @@ async function main(): Promise<void> {
       environment: envInfo,
       methodology: {
         replayBaselineNote:
-          "Event-sourced replay baseline executes the exact same uncompiled TypeScript workflow function on in-process node:sqlite with zero network, gRPC, or cluster overhead. This makes the baseline intentionally optimistic relative to remote Temporal or Cloudflare Workflows orchestrators.",
+          "The local replay control runs the same uncompiled TypeScript workflow on node:sqlite and reloads its history on wake. It measures history traversal without a third-party SDK, queue or network.",
         frameColumnNote:
-          "Premier persists the active checkpoint frame in `_premier_fibers.slots_cde` (CDE-encoded live slots) and loads only this row on resume. Per-step idempotency receipts are stored separately in `_premier_steps` on disk and are not read during checkpoint resume.",
+          "The frame column counts CDE-encoded live slots in _premier_fibers.slots_cde. The runtime also checks execution state and pending work. It stores step receipts in _premier_steps and can resume without traversing every earlier receipt.",
       },
       benchmarks: {
         coldEvictionResumeLatency: b1,

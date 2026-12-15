@@ -2,7 +2,47 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The reports record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
-## Two fixed rounds on the same host
+## Shared checkpoint encoder
+
+Revision `8a745cc` uses the preview worker's bounded encoder in the full runtime. It keeps the STORAGE_LOCAL representation. Explicit byte limits still use the general codec, as do tagged values, shared references, accessors and unsupported shapes. The SQL changes remove whitespace in 46 statements. The call budgets remain eight for a terminal wake and 14 for an ordinary wake.
+
+The [paired comparison](./shared-pair.json) alternated `28fe79a` and `8a745cc` on the same one-step module. Each in-memory row used 32 warmups and 256 pairs. File reopen used eight warmups and 64 pairs. The harness checked results and durable receipts after timing. The signed median difference is computed on paired times. It can differ from subtracting the two marginal medians.
+
+| Full runtime, µs | Before p50 / p95 | After p50 / p95 | Median time saved per pair |
+| --- | ---: | ---: | ---: |
+| Final, reused | 101.6 / 147.0 | 99.3 / 146.2 | 2.9 |
+| Final, cleared | 236.5 / 355.7 | 235.5 / 339.8 | 2.9 |
+| Ordinary, reused | 237.1 / 349.8 | 224.7 / 316.2 | 11.4 |
+| Ordinary, cleared | 499.7 / 737.9 | 483.5 / 719.3 | 12.4 |
+| Final, reopen | 2,873.0 / 3,609.9 | 2,856.1 / 3,249.1 | −28.9 |
+| Ordinary, reopen | 3,427.4 / 4,053.7 | 3,459.4 / 4,016.1 | −13.2 |
+
+The faster encoder helped in memory. The paired medians on file reopen regressed slightly. In the [instrumented full runtime](./resume-shared-profile.json), one ordinary wake with cleared statements spent 254 µs at the median on SQL preparation alone. Wait admission took 76.7 µs and the cell idle probe took 47.0 µs. Instrumented timings are diagnostic. These checks cover unrelated pending work, cancellation and recovery.
+
+### Replay results on the same revision
+
+Two independent rounds ran the preview worker, file reopen and full runtime in that order. Each in-memory case used five warmups and 35 measured pairs. File reopen used two warmups and 15 pairs, where p95 is the maximum. The strict score requires p50 and p95 to beat replay in the same case in **both** rounds. All reports are retained.
+
+| Test | Round 1 | Round 2 | Won in both |
+| --- | ---: | ---: | ---: |
+| Full runtime | [23/40](./resume-shared-1.json) | [23/40](./resume-shared-2.json) | **23/40** |
+| Preview worker | [39/40](./transition-shared-1.json) | [39/40](./transition-shared-2.json) | **39/40** |
+| Preview worker, file reopen | [1/6](./reopen-shared-1.json) | [2/6](./reopen-shared-2.json) | **1/6** |
+
+- The full runtime won nine terminal cases with reused statements, five terminal cases with cleared SQL, five ordinary cases with reused SQL and four ordinary cases with cleared SQL. With cleared SQL it first led at 100 prior steps on the terminal path and 250 on the ordinary path. The one-step ordinary medians were 573.9 and 460.2 µs against 145.6 and 110.1 µs for replay.
+- The preview worker lost the one-step ordinary case with cleared SQL in both rounds. Its p50 / p95 measured 113.9 / 172.3 µs against 110.9 / 155.5 µs, then 115.7 / 165.3 µs against 110.3 / 134.6 µs.
+- The only repeated file win was the terminal step after 500 prior steps. Ordinary file reopen with one prior step took 2.09 and 2.46 ms at p50 versus 1.60 and 1.68 ms for replay. The ordinary worker persists an intent before the callback.
+
+A scratch SQLite experiment combined the preview worker's intent insert and conditional receipt update into one guarded UPSERT. In 256 alternating pairs the cleared ordinary median rose from 110.9 to 134.3 µs. The change was discarded. A separate savepoint experiment showed mixed results. We kept the transaction boundaries and existing cache behavior.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-shared-1.json benchmarks/resume-shared-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-shared-1.json benchmarks/transition-shared-2.json
+```
+
+The commands fail when any case misses. The [real SDK comparisons](./engines/README.md) run a different workload on local PostgreSQL. Read those results separately.
+
+## Earlier fixed rounds on the same host
 
 At `a32e4bd` we ran two rounds, each in this order. We measured a new preview worker on an open SQLite store, the preview worker reopening a WAL file with FULL synchronization, then the full runtime after simulated eviction. No other benchmarks ran concurrently. Each matrix used the same ten history counts and the original replay implementation. A case passes only if p50 and p95 are both strictly lower. The last column requires the **same case** to pass in both rounds.
 

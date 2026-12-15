@@ -2,6 +2,14 @@
 
 Reproducible local benchmarks measuring Premier's shipped Rust compiler (`premier-compile`), `@premierdev/core`, `@premierdev/runtime`, `@premierdev/cde`, and `@premierdev/testing` (`node:sqlite` + real `simulateEviction` cold starts).
 
+## Which benchmark answers which question?
+
+- Use the [replay matrix](#performance-acceptance-test) to track fixed resume costs and the cost of reading longer histories. Replay is a local reference script. It cannot rank products.
+- Use the [real-engine comparisons](./engines/README.md) to compare caller-visible behavior. Keep the other SDK's compiler, storage, scheduler and normal recovery path. Reduce the application to a shared workload and verify actual effects.
+- Use [persistent host checks](./hosts.md) and [hosted drills](./hosted.md) to test deployment assumptions. A dedicated PostgreSQL container on a workstation does not establish cloud latency or pricing.
+
+Two [fixed rounds on `8a745cc`](./portable-worker.md#shared-checkpoint-encoder) passed both percentiles in the same **23/40** full runtime cases and **39/40** preview worker cases. Reopening a SQLite file passed **1/6** preview worker cases in both rounds. The strict gates remain open. See [DBOS and self-hosted Workflow](./engines/README.md) for the separate SDK results on PostgreSQL.
+
 ## Run it yourself
 
 Use Node.js 24.22+ (24.x) or 26.12+ (26.x), pnpm 12.18.0, and Rust 1.98+ to build the workspace compiler (`cargo build --locked -p premier_compiler_cli`).
@@ -16,7 +24,7 @@ This runs all three benchmarks end-to-end, verifies that Premier and the event-s
 
 1. **Cold-eviction resume latency (`10, 50, 100, 250, 500` steps):**
    - **Premier (shipped):** Compiles a real N-step `premier.durable` workflow (`for` loop of `ctx.step` + `ctx.waitEvent` + final `ctx.step`) into a `switch ($f.$pc)` state machine, runs through step N on `@premierdev/testing` (`node:sqlite`), invokes `simulateEviction()` to tear down the isolate and construct a fresh `PremierCellRuntime`, and measures wall-clock latency (`performance.now()`, p50/p95/p99 over 35 measured trials after 5 warmups) to deliver the event, load the single checkpoint from `_premier_fibers`, and execute step N+1.
-   - **Event-sourced replay baseline (in-process SQLite reference model):** Executes the **exact same uncompiled TypeScript workflow function** on an in-process `node:sqlite` database using the standard event-sourced replay algorithm (Temporal / Cloudflare Workflows model): cold-start a fresh engine instance, read all N historical step rows from SQLite, replay the workflow function from line 1 validating determinism and deserializing each cached result, then execute step N+1.
+   - **Event-sourced replay baseline (in-process SQLite reference model):** Executes the **exact same uncompiled TypeScript workflow function** on an in-process `node:sqlite` database using the local replay control. It constructs a fresh engine, reads all N historical step rows from SQLite, runs the workflow from line 1 while validating determinism and deserializing each cached result, then executes step N+1. It runs no third-party SDK.
    - **How to read the result.** The horizontal axis counts steps in one workflow. The timer includes runtime reconstruction, event delivery and one final step. The reference script does less setup and reads one result for each completed step. Both use local SQLite. This experiment measures neither throughput nor how response time changes with user traffic.
    - **What survives eviction.** Both engines keep their SQLite connection. Premier’s `SqliteStatements` can reuse parameterized statements prepared when the workflow parked. The replay script prepares SQL on demand. Run `node benchmarks/run.ts --resume-controls` to measure both drivers with prepared statements reused and cleared. Replay was quicker at 10 steps in the cleared-cache control for 0.1.4.
    - **When this optimization applies.** The final step here is a pure calculation on small records after an untimed event wait. The compiler emits a guarded evaluator for that shape. The runtime reads the checkpoint and checks for a prior receipt, then commits the consumed event, receipt, result and completed root together. Calls with side effects, timers, or pending recovery work follow the ordinary driver.
