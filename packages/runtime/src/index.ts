@@ -937,7 +937,6 @@ export class IsolateMemoryLeaseTable {
   readonly maxIsolateBytes: number;
   readonly ttlMs: number;
   readonly leases = new Map<symbol, MemoryLeaseEntry>();
-  readonly #byDoLegacy = new Map<string, symbol[]>();
   readonly #gc =
     typeof FinalizationRegistry === "function"
       ? new FinalizationRegistry<symbol>((token) => {
@@ -974,19 +973,34 @@ export class IsolateMemoryLeaseTable {
     return sum;
   }
 
+  // Evict and sum in one pass. Even a rejected request must retire every
+  // expired lease and any stale epoch for this cell. Other cells can hold
+  // live leases while waiting on providers.
+  #reserve(doId: string, epoch: number | symbol, bytes: number, nowMs: number) {
+    let cell = 0, total = 0;
+    for (const [token, l] of this.leases) {
+      const local = l.doId === doId;
+      if (l.expiresAt <= nowMs || (local && l.instanceEpoch !== epoch)) {
+        this.leases.delete(token);
+      } else {
+        if (local) cell += l.bytes;
+        total += l.bytes;
+      }
+    }
+    if (cell + bytes > this.maxPerDoBytes || total + bytes > this.maxIsolateBytes) return;
+    const token = Symbol(`lease:${doId}`);
+    this.leases.set(token, { doId, instanceEpoch: epoch, bytes, expiresAt: nowMs + this.ttlMs });
+    return token;
+  }
+
   /**
    * Acquire a lease for `bytes` decoded heap memory (pass `decompressedBytes * 2` per ADR-0015/0021).
    * Returns a one-shot idempotent `release()` callback on success, or `null` when DO or isolate budget is full.
    */
   acquireLease(doId: string, instanceEpoch: symbol | number, bytes: number, nowMs: number): (() => void) | null {
     const need = Math.max(0, Math.ceil(bytes));
-    this.evictExpired(nowMs);
-    this.evictStaleEpoch(doId, instanceEpoch);
-    const curDo = this.doBytes(doId);
-    if (curDo + need > this.maxPerDoBytes) return null;
-    if (this.totalBytes() + need > this.maxIsolateBytes) return null;
-    const token = Symbol(`lease:${doId}`);
-    this.leases.set(token, { doId, instanceEpoch, bytes: need, expiresAt: nowMs + this.ttlMs });
+    const token = this.#reserve(doId, instanceEpoch, need, nowMs);
+    if (!token) return null;
     let released = false;
     const handle = () => {
       if (released) return;
@@ -1000,17 +1014,7 @@ export class IsolateMemoryLeaseTable {
 
   /** Legacy boolean acquire API (kept for compatibility; stacks concurrent leases for the same epoch). */
   acquire(doId: string, epoch: number | symbol, bytes: number, nowMs: number): boolean {
-    this.evictExpired(nowMs);
-    this.evictStaleEpoch(doId, epoch);
-    const curDo = this.doBytes(doId);
-    if (curDo + bytes > this.maxPerDoBytes) return false;
-    if (this.totalBytes() + bytes > this.maxIsolateBytes) return false;
-    const token = Symbol(`lease:${doId}`);
-    this.leases.set(token, { doId, instanceEpoch: epoch, bytes, expiresAt: nowMs + this.ttlMs });
-    const list = this.#byDoLegacy.get(doId) ?? [];
-    list.push(token);
-    this.#byDoLegacy.set(doId, list);
-    return true;
+    return !!this.#reserve(doId, epoch, bytes, nowMs);
   }
 
   /** Legacy release API: releases all leases for `(doId, epoch)`. */
@@ -1018,7 +1022,6 @@ export class IsolateMemoryLeaseTable {
     for (const [token, l] of this.leases) {
       if (l.doId === doId && l.instanceEpoch === epoch) this.leases.delete(token);
     }
-    this.#byDoLegacy.delete(doId);
   }
 }
 
@@ -1246,10 +1249,12 @@ const TERMINAL_WAIT = isolatedRoot("pc, res_slot, loop_iter, rng_seq, slots_cde,
 const FIRST_STEP = isolatedRoot("e.status, last_step_label", `total_steps=1 AND last_step_label=? AND active_generation=1 AND replay_plan_hash=?
     AND f.status='READY' AND pc=0 AND wait_kind IS NULL`);
 const RESUME_ROOT = `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = ?, wait_label = ?, wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root' AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
-const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
-const CLAIM_STEP = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,generation) VALUES (?,?,?,?,'RUNNING',0,1,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
+// These positional writes use the physical schema order, verified on both
+// fresh and migrated databases. NULL allocates the next event sequence.
+const CONSUMED_EVENT = `INSERT INTO _premier_events VALUES(NULL,?,?,?,1,?,NULL)`;
+const CLAIM_STEP = `INSERT INTO _premier_steps VALUES(?,?,?,?,'RUNNING',0,NULL,NULL,1,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
 const CHARGE_WAKE = `UPDATE _premier_executions SET updated_at_ms=?, wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
-const TERMINAL_RECEIPT = `INSERT INTO _premier_steps (execution_id,fiber_id,step_key,idempotency_key,status,attempts,runs,result_cde,generation) VALUES (?,'root',?,?,'COMPLETED',1,1,?,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
+const TERMINAL_RECEIPT = `INSERT INTO _premier_steps VALUES(?,'root',?,?,'COMPLETED',1,?,NULL,1,?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
 const COMPLETE_EXECUTION = `UPDATE _premier_executions SET status='COMPLETED', result_cde=?, updated_at_ms=?, wake_count=wake_count+1, bill_turns_delta=bill_turns_delta+1, total_steps=total_steps+1, last_step_label=?, consecutive_same_label=1, bill_steps_delta=bill_steps_delta+1 WHERE execution_id=?`;
 const COMPLETE_ROOT = `UPDATE _premier_fibers SET status='COMPLETED', pc=?, res_slot=NULL, wait_kind=NULL, wait_label=NULL, wait_event=NULL, wake_at_ms=NULL, slots_cde=? WHERE execution_id=? AND fiber_id='root'`;
 // Stop at the first matching index entry. Workerd limits each compound SELECT to five terms.

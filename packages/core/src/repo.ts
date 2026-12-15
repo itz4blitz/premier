@@ -798,6 +798,10 @@ export function fromDrizzleMigrations(bundle: DrizzleMigrationBundle): readonly 
   return defineAppMigrations(items);
 }
 
+// Cells in one isolate often use the same app migrations. Keep one bounded
+// serialized input and digest. Always reread the caller's migration fields.
+let lastChain: [string, string] | undefined;
+
 /** Compute the cumulative chain checksum over migrations `1..count` for Tier-1 cold-boot watermark verification. */
 export function computeMigrationChainChecksum(migrations: readonly CompiledAppMigration[]): string {
   let acc = "";
@@ -805,5 +809,8 @@ export function computeMigrationChainChecksum(migrations: readonly CompiledAppMi
     const m = migrations[i];
     acc += (i > 0 ? "|" : "") + `${m.version}:${m.checksum}`;
   }
-  return sha256HexSync(acc);
+  if (lastChain?.[0] === acc) return lastChain[1];
+  const digest = sha256HexSync(acc);
+  if (acc.length <= 65_536) lastChain = [acc, digest];
+  return digest;
 }
