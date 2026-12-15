@@ -495,6 +495,20 @@ export function tokenizeSqlite(rawSql: string): SqlToken[] {
   return tokens;
 }
 
+// Return the first index after the matching close, or the end for an incomplete list.
+// Callers parsing a CTE require balanced parentheses and supply the precise diagnostic.
+function afterParen(tokens: readonly SqlToken[], start: number, error?: string, body?: SqlToken[]): number {
+  let depth = 1;
+  for (let i = start + 1; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === "punct" && t.value === "(") depth++;
+    else if (t.kind === "punct" && t.value === ")" && --depth === 0) return i + 1;
+    if (body) rtArrPush(body, t);
+  }
+  if (error) throw codedRepoError("PREMIER_E506", error);
+  return tokens.length;
+}
+
 function countStatements(tokens: readonly SqlToken[]): number {
   let count = 0;
   let hasContent = false;
@@ -514,12 +528,11 @@ function countStatements(tokens: readonly SqlToken[]): number {
 }
 
 /** Find the top-level statement verb after any leading `WITH [RECURSIVE] cte AS (...)` list using real paren depth. */
-function findMainVerb(tokens: readonly SqlToken[]): { mainVerb: string; mainIndex: number; cteNames: Set<string> } {
+function findMainVerb(tokens: readonly SqlToken[]): { mainVerb: string; cteNames: Set<string> } {
   const cteNames = new RtSet<string>();
-  if (tokens.length === 0) return { mainVerb: "", mainIndex: -1, cteNames };
-  if (tokens[0].kind !== "word" || tokens[0].value !== "with") {
-    return { mainVerb: tokens[0].kind === "word" ? tokens[0].value : "", mainIndex: 0, cteNames };
-  }
+  const first = tokAt(tokens, 0);
+  const verb = first?.kind === "word" ? first.value : "";
+  if (verb !== "with") return { mainVerb: verb, cteNames };
   let i = 1;
   if (tokAt(tokens, i)?.kind === "word" && tokAt(tokens, i)!.value === "recursive") i++;
 
@@ -533,14 +546,7 @@ function findMainVerb(tokens: readonly SqlToken[]): { mainVerb: string; mainInde
     i++;
     // Optional column list `(c1, c2)`
     if (tokAt(tokens, i)?.kind === "punct" && tokAt(tokens, i)!.value === "(") {
-      let d = 1;
-      i++;
-      while (i < tokens.length && d > 0) {
-        if (tokens[i].kind === "punct" && tokens[i].value === "(") d++;
-        else if (tokens[i].kind === "punct" && tokens[i].value === ")") d--;
-        i++;
-      }
-      if (d !== 0) throw codedRepoError("PREMIER_E506", "Unbalanced parentheses in CTE column list");
+      i = afterParen(tokens, i, "Unbalanced parentheses in CTE column list");
     }
     // Expect `AS`
     if (tokAt(tokens, i)?.kind !== "word" || tokAt(tokens, i)!.value !== "as") {
@@ -554,14 +560,7 @@ function findMainVerb(tokens: readonly SqlToken[]): { mainVerb: string; mainInde
     if (tokAt(tokens, i)?.kind !== "punct" || tokAt(tokens, i)!.value !== "(") {
       throw codedRepoError("PREMIER_E506", "Expected parenthesized CTE query body");
     }
-    let depth = 1;
-    i++;
-    while (i < tokens.length && depth > 0) {
-      if (tokens[i].kind === "punct" && tokens[i].value === "(") depth++;
-      else if (tokens[i].kind === "punct" && tokens[i].value === ")") depth--;
-      i++;
-    }
-    if (depth !== 0) throw codedRepoError("PREMIER_E506", "Unbalanced parentheses in CTE body");
+    i = afterParen(tokens, i, "Unbalanced parentheses in CTE body");
     // Comma -> another CTE; otherwise next token is the main verb!
     if (tokAt(tokens, i)?.kind === "punct" && tokAt(tokens, i)!.value === ",") {
       i++;
@@ -572,7 +571,6 @@ function findMainVerb(tokens: readonly SqlToken[]): { mainVerb: string; mainInde
   const verbTok = tokAt(tokens, i);
   return {
     mainVerb: verbTok?.kind === "word" ? verbTok.value : "",
-    mainIndex: i,
     cteNames,
   };
 }
@@ -748,13 +746,7 @@ function extractAccessedFromTokens(
             pDepth++;
             // Skip derived `(SELECT ...)` subquery bodies (their SELECT/WHERE/etc. clauses are audited directly)
             if (tokAt(tokens, scan + 1)?.kind === "word" && (tokAt(tokens, scan + 1)!.value === "select" || tokAt(tokens, scan + 1)!.value === "with")) {
-              let sd = 1;
-              scan += 2;
-              while (scan < tokens.length && sd > 0) {
-                if (tokens[scan].kind === "punct" && tokens[scan].value === "(") sd++;
-                else if (tokens[scan].kind === "punct" && tokens[scan].value === ")") sd--;
-                scan++;
-              }
+              scan = afterParen(tokens, scan);
               pDepth--;
               continue;
             }
@@ -795,23 +787,9 @@ function extractAccessedFromTokens(
             tokAt(tokens, scan + 1)?.kind === "punct" &&
             tokAt(tokens, scan + 1)!.value === "("
           ) {
-            let ad = 1;
-            let ak = scan + 2;
             const argSlice: SqlToken[] = [];
-            while (ak < tokens.length && ad > 0) {
-              if (tokens[ak].kind === "punct" && tokens[ak].value === "(") ad++;
-              else if (tokens[ak].kind === "punct" && tokens[ak].value === ")") {
-                ad--;
-                if (ad === 0) {
-                  ak++;
-                  break;
-                }
-              }
-              rtArrPush(argSlice, tokens[ak]);
-              ak++;
-            }
+            scan = afterParen(tokens, scan + 1, undefined, argSlice);
             if (argSlice.length > 0) rtArrPush(tvfArgSlices, argSlice);
-            scan = ak;
             continue;
           }
           scan++;
@@ -822,33 +800,13 @@ function extractAccessedFromTokens(
         if (tokAt(tokens, j)?.kind === "punct" && tokAt(tokens, j)!.value === "(") {
           // Derived table / parenthesized join: inner tokens are visited as the outer loop advances.
           // Skip past balanced parens ONLY to see if a comma-join follows at this FROM level.
-          let d = 1;
-          let k = j + 1;
-          while (k < tokens.length && d > 0) {
-            if (tokens[k].kind === "punct" && tokens[k].value === "(") d++;
-            else if (tokens[k].kind === "punct" && tokens[k].value === ")") d--;
-            k++;
-          }
-          j = skipTableSuffix(tokens, k);
+          j = skipTableSuffix(tokens, afterParen(tokens, j));
         } else {
           const res = readTableName(tokens, j);
           if (!res) break;
           let afterTableIdx = res.nextIdx;
           if (tokAt(tokens, afterTableIdx)?.kind === "punct" && tokAt(tokens, afterTableIdx)!.value === "(") {
-            let d = 1;
-            let k = afterTableIdx + 1;
-            while (k < tokens.length && d > 0) {
-              if (tokens[k].kind === "punct" && tokens[k].value === "(") d++;
-              else if (tokens[k].kind === "punct" && tokens[k].value === ")") {
-                d--;
-                if (d === 0) {
-                  k++;
-                  break;
-                }
-              }
-              k++;
-            }
-            afterTableIdx = k;
+            afterTableIdx = afterParen(tokens, afterTableIdx);
           }
           if (isDeleteFrom) {
             rtSetAdd(writeTables, res.table);
