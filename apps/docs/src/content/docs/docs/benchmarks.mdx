@@ -21,6 +21,8 @@ The full runtime results use revision `5d1c09e`. Each round won 23 cases. The sa
 
 ## What changes on a fresh start?
 
+At `1704177`, [starting directly with a plain step](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#first-intent-at-creation) took two durable commits for one call and nine for eight calls. The split API took four and eleven. In two rounds on open SQLite files with full synchronization, the one-call median fell 29–32%. Both p50 and p95 improved for one, three and eight calls in memory and on file. The local callbacks did no network I/O. This optimization affects the start, which is outside the eviction timer above.
+
 A separate [direct start comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#direct-starts-on-persistent-sqlite) timed one, three or eight dependent steps on an open, initialized SQLite database. At eight steps the full runtime reduced write commits from 19 to 11 on file storage. The median fell from 7.30 to 5.26 ms in one round and from 7.37 to 5.07 ms in the other. Both used WAL with full synchronization. In memory the one- and three-step medians rose. These measurements compare Premier revisions `6857870` and `05437c2`. They exclude starting the process, reopening the file and waiting for a provider over the network.
 
 ## How do applications compare?

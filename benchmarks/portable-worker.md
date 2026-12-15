@@ -2,9 +2,55 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## First intent at creation
+
+The compiler now identifies a workflow that starts immediately with a plain, statically named step. The full runtime's `startAndDrive` commits the root, first intent and key, wake and step charges, and recovery alarm together. Only after commit can the original callback run. The previous receipt and next intent can then share each following transaction. Execution of **N** dependent callbacks in the tested chains requires **N + 1** durable commits.
+
+On zeppelin at `1704177`, this reduced **both p50 and p95 in all six cases in both processes**. See the [first](./start-eager-1.json) and [reverse](./start-eager-2.json) measurements. Each row is split `startExecution` plus `driveTurn` → `startAndDrive` on the same build, in milliseconds. We measured 160 pairs per memory round and 64 per file round. Order alternated within a round and reversed between processes.
+
+| Storage | Calls | Commits | First p50 / p95 | Reverse p50 / p95 | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Memory | 1 | 4 → 2 | 0.589 / 0.871 → 0.535 / 0.804 | 0.810 / 1.185 → 0.719 / 1.049 | 221/320 |
+| Memory | 3 | 6 → 4 | 0.915 / 1.387 → 0.799 / 1.171 | 1.061 / 1.521 → 0.894 / 1.251 | 264/320 |
+| Memory | 8 | 11 → 9 | 1.169 / 1.634 → 1.035 / 1.456 | 1.369 / 1.851 → 1.247 / 1.728 | 253/320 |
+| File | 1 | 4 → 2 | 2.279 / 3.037 → 1.552 / 1.956 | 2.626 / 3.193 → 1.876 / 2.451 | 125/128 |
+| File | 3 | 6 → 4 | 3.293 / 3.836 → 2.603 / 3.543 | 7.472 / 10.669 → 5.893 / 10.298 | 107/128 |
+| File | 8 | 11 → 9 | 5.849 / 6.996 → 5.168 / 6.104 | 9.169 / 14.265 → 8.080 / 12.642 | 101/128 |
+
+Both paths use the same compiled functions, a local increment provider and an open, initialized cell. Files use WAL and FULL synchronization. A separate diagnostic pair measures commits. Every timed trial verifies the result, keys, attempts, charges, receipts and alarm, reopening the file for verification. File latencies varied substantially between rounds. The benchmark excludes HTTP, file open, host startup and provider I/O.
+
+Signed starts use the new API. The optimization needs nested savepoints, transactional alarms and an eligible first step. A split start still records no intent until driven. Older bundles, hooks, retries, intervening work and unsupported adapters retain conventional execution. The [fault tests](../tests/e2e/runtime/eager-start.test.ts) cover cancellation from the commit, a rejected claim, interrupted dispatch, lost provider responses and reuse of the persisted key. Provider deduplication remains necessary when a response is lost. A separate [RPC regression](../tests/e2e/cloudflare/terminal-event.test.ts) verifies that retrying a completed start after losing the reply charges one wake.
+
+```sh
+node benchmarks/start-comparison.ts --eager > target/start-eager-1.json
+node benchmarks/start-comparison.ts --eager --reverse > target/start-eager-2.json
+node benchmarks/check-start-comparison.ts target/start-eager-1.json target/start-eager-2.json
+```
+
+## Recording the absence of secondary work
+
+**Decision — leave this out of the runtime.** The [experiment](./sparse-cells.ts) puts a single marker in fresh SQLite cells with no timers, schedules, leases, archived generations or compensations. The first insert into any of these tables removes the marker in the same transaction. The marker never comes back. Admission still checks for queued events and sibling fibers. Alarm and wait queries consult the marker directly and fall back to the original query on an inconclusive result. Each mode verifies rollback of an insertion, committed invalidation, and preservation of an independent timer.
+
+The table shows resume p50 / p95 in microseconds, original → experiment. [First](./sparse-cells-1.json) and [reverse](./sparse-cells-2.json) ran the same one-prior-step host chain on Windows at `65aa4a9`. Each process alternated 160 pairs per memory case and 48 pairs per file case. The file case includes reopening through returned result.
+
+| Path | First | Reverse |
+| --- | ---: | ---: |
+| Pure, reused | 107 / 167 → 108 / 169 | 103 / 149 → 104 / 156 |
+| Ordinary, reused | 236 / 389 → 243 / 405 | 234 / 347 → 238 / 368 |
+| Pure, cleared | 227 / 328 → 225 / 335 | 230 / 340 → 221 / 335 |
+| Ordinary, cleared | 452 / 623 → 413 / 558 | 549 / 764 → 531 / 751 |
+| Pure, reopen | 2529 / 3379 → 2445 / 3153 | 2720 / 8180 → 2559 / 6369 |
+| Ordinary, reopen | 3083 / 3978 → 3021 / 3645 | 3693 / 10714 → 4004 / 11736 |
+
+The proof improved ordinary cleared delivery but the active median including parking went from 1.73 to 1.79 ms in round two. Setup alone cost another 158–219 µs in memory and 527–913 µs on file at p50, measured separately. The experimental adapter includes a SQL selection wrapper. The marker and triggers would also need a deployment and restore path. This experiment measures freshly created cells with one active root. It does not change the replay test or demonstrate a production migration.
+
+```sh
+node benchmarks/check-sparse-cells.ts benchmarks/sparse-cells-1.json benchmarks/sparse-cells-2.json
+```
+
 ## Full runtime resume at 5d1c09e
 
-On zeppelin, [round one](./resume-cells-1.json) and [round two](./resume-cells-2.json) each passed 23 of 40 comparisons against the unchanged local replay script. **22/40** won at p50 and p95 in both rounds, down from [23/40](#full-runtime-resume-at-253e447). The intersection includes 24 median wins and 23 p95 wins when counted separately. Each scenario used five warmups and 35 measured samples on Windows. Both runs used the compiler and emitted module recorded in the reports.
+On zeppelin, [round one](./resume-cells-1.json) and [round two](./resume-cells-2.json) each passed 23 of 40 comparisons against the unchanged local replay script. **22/40** won at p50 and p95 in both rounds, down from [23/40](#full-runtime-resume-at-253e447). Counting the metrics separately gives 24 repeatable median wins and 23 repeatable p95 wins. Each scenario used five warmups and 35 measured samples on Windows. Both runs used the compiler and emitted module recorded in the reports.
 
 | Full runtime | Prior steps winning both percentiles twice |
 | --- | --- |

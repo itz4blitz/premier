@@ -21,6 +21,8 @@ The service in `@premierdev/runtime/node-host` listens for signed RPC and delive
 
 For a new Node service run `npm run lock:node` once, review and commit `premier.node.deployment.lock.json`, and use `npm run check:node` on subsequent builds. This lock tracks server imports and compiled plans independently of the Worker lock. A Node-only project needs no Worker tooling or Durable Object migration file.
 
+When using a full cell directly, `await runtime.startAndDrive(id, workflow, input)` creates the execution and drives it to its first wait, yield or completion. Call it outside a transaction. Signed starts use it automatically. On adapters with nested savepoints and transactional alarms, the compiler can identify an immediate plain step and the runtime can commit its intent alongside creation. The callback always runs after commit. Use `startExecution` separately when execution should be deferred.
+
 ## Persistent Node service (preview)
 
 Use Node 24+ with one long-running process per group of cells, one file per cell and a persistent local filesystem with SQLite locking. No Cloudflare account or workerd process is required. The example opens an existing cell or creates an empty one.

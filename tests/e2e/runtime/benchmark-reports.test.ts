@@ -95,3 +95,17 @@ for (const peer of ["pg-active", "vercel/pg-active"]) {
     });
   });
 }
+
+test("combined starts still require a durable intent and a commit per effect", t => {
+  const gate = checker(t, "check-start-comparison.ts", "start-eager");
+  gate.reject(r => { r.rows[1].current.counts.writeCommits--; });
+  gate.reject(r => { r.rows[0].baseline.counts.separateMemoryAlarms++; });
+  gate.reject(r => { r.rows[5].verifiedCallsAndUniqueKeysPerTrial--; });
+});
+
+test("the sparse cell experiment includes setup, park and resume observations", t => {
+  const gate = checker(t, "check-sparse-cells.ts", "sparse-cells");
+  gate.reject(r => { r.rows[1].proof.active.samplesMs.reverse(); });
+  gate.reject(r => { r.rows[2].original.park.samplesMs.pop(); });
+  gate.reject(r => { r.rows[3].proof.setup.p50Ms++; });
+});
