@@ -115,6 +115,7 @@ function isolateView(storage: InMemoryDoStorage) {
     reportsChanges: storage.reportsChanges,
     transactionalAlarms: storage.transactionalAlarms,
     nestedSavepoints: storage.nestedSavepoints,
+    get inTransaction() { alive(); return storage.inTransaction; },
     kv: {
       get: (k) => (alive(), storage.kv.get(k)),
       put: (k, v) => (alive(), storage.kv.put(k, v)),

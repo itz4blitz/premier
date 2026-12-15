@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/start-comparison.ts [--reverse] [--smoke]
+// node benchmarks/start-comparison.ts [--eager] [--reverse] [--smoke]
 // Compare direct starts on fresh, initialized cells. No events or evictions.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { decode } from "../packages/cde/src/index.ts";
@@ -15,15 +16,26 @@ import { loadDispatchBaseline } from "./dispatch-baseline.ts";
 import { observe, summary } from "./dispatch-metrics.ts";
 
 const current = { PremierCellRuntime, createTestRuntime, openNodeSqliteStorage };
-const baseline = await loadDispatchBaseline("6857870");
-assert.notEqual(baseline.PremierCellRuntime, current.PremierCellRuntime);
-assert.notEqual(baseline.createTestRuntime, current.createTestRuntime);
-assert.notEqual(baseline.openNodeSqliteStorage, current.openNodeSqliteStorage);
-const builds = { current, baseline };
+const eager = process.argv.includes("--eager");
+// Test split and coalesced starts on the same build and exact generated module.
+// Keep the original historical revision comparison available separately.
+const baseline = eager ? undefined : await loadDispatchBaseline("6857870");
+if (baseline) {
+  assert.notEqual(baseline.PremierCellRuntime, current.PremierCellRuntime);
+  assert.notEqual(baseline.createTestRuntime, current.createTestRuntime);
+  assert.notEqual(baseline.openNodeSqliteStorage, current.openNodeSqliteStorage);
+}
+const builds = { current, baseline: baseline ?? current };
 const smoke = process.argv.includes("--smoke");
 const reverse = process.argv.includes("--reverse");
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const compilerSha256 = sha256(resolveCompilerBinary());
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
+if (eager && !smoke) assert.equal(git("diff", "--name-only", "HEAD", "--", "packages", "crates"), "");
+const provenance = baseline?.provenance ?? {
+  baseline: "split-start", current: git("rev-parse", "HEAD"),
+  runtimeSha256: sha256(join(import.meta.dirname, "../packages/runtime/src/index.ts")),
+};
 const clock = { now: () => 4_100_000_000_000 };
 const id = "start", input = { n: 40 };
 const modes = ["memory", "node-file"] as const;
@@ -48,6 +60,7 @@ async function compile(steps: number) {
   const workflow = mod.Chain;
   assert.equal(Object.keys(workflow.dispatchSteps ?? {}).length, steps - 1, "Expected a hint for each dependent step");
   assert.equal(workflow.terminalSteps, undefined);
+  if (eager) assert.deepEqual(workflow.firstStep, { label: "effect-0", pc: 1 });
   const calls = mod.calls as unknown;
   assert.ok(Array.isArray(calls));
   return { steps, workflow, calls: calls as string[], moduleSha256: sha256(outPath) };
@@ -93,7 +106,7 @@ function diagnostic(storage: CellStorageAdapter, memory?: TestRuntime) {
 type Counts = ReturnType<ReturnType<typeof diagnostic>>;
 
 let serial = 0;
-async function trial(fixture: Fixture, mode: Mode, build: typeof current, count: boolean) {
+async function trial(fixture: Fixture, mode: Mode, build: typeof current, count: boolean, fused: boolean) {
   const { workflow, calls, steps } = fixture;
   calls.length = 0;
   const file = join(dir, `${++serial}.sqlite`);
@@ -112,8 +125,8 @@ async function trial(fixture: Fixture, mode: Mode, build: typeof current, count:
     } else assert.equal(memory!.storage.alarmAtMs, null);
     const snapshot = count ? diagnostic(storage, memory) : undefined;
     const start = performance.now();
-    runtime.startExecution(id, workflow, input);
-    const completed = await runtime.driveTurn(id);
+    if (!fused) runtime.startExecution(id, workflow, input);
+    const completed = fused ? await runtime.startAndDrive(id, workflow, input) : await runtime.driveTurn(id);
     ms = performance.now() - start;
     counts = snapshot?.();
     assert.ok(completed && completed.status === "COMPLETED");
@@ -149,11 +162,12 @@ try {
         let keys: string[] | undefined;
         const order = Boolean(i % 2) !== reverse ? [...variants].reverse() : variants;
         for (const variant of order) {
-          const result = await trial(fixture, mode, builds[variant], i === first);
+          const result = await trial(fixture, mode, builds[variant], i === first, eager && variant === "current");
           if (keys) assert.deepEqual(fixture.calls, keys);
           else keys = [...fixture.calls];
           if (result.counts) {
-            assert.equal(result.counts.writeOperations, (variant === "baseline" ? 2 : 1) * steps + 3,
+            const expected = eager ? steps + (variant === "baseline" ? 3 : 1) : (variant === "baseline" ? 2 : 1) * steps + 3;
+            assert.equal(result.counts.writeOperations, expected,
               `${mode} ${variant}, ${steps} steps: ${JSON.stringify(result.counts)}`);
             counts[variant] = result.counts;
           }
@@ -167,9 +181,10 @@ try {
     }
   }
   console.log(JSON.stringify({
-    date: new Date().toISOString(), ...baseline.provenance, compilerSha256, smoke, reverse,
+    date: new Date().toISOString(), ...provenance, compilerSha256, smoke, reverse,
     node: process.version, sqlite: process.versions.sqlite, platform: process.platform, arch: process.arch,
-    timing: "Direct startExecution through driveTurn completion on fresh initialized cells. File setup, WAL FULL checks and reopen verification are outside timing.",
+    timing: eager ? "Split startExecution plus driveTurn versus startAndDrive through completion on initialized cells. File setup and reopen verification excluded."
+      : "Direct startExecution through driveTurn completion on fresh initialized cells. File setup, WAL FULL checks and reopen verification are outside timing.",
     firstMeasured: reverse ? "baseline" : "current",
     counts: "Separate diagnostic pair. Write operations include SQLite commits and independent memory alarm changes. Nested savepoints are excluded from commits.",
     rows,

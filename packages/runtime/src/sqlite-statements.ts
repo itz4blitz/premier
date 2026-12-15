@@ -9,6 +9,7 @@ const CAPACITY = 256;
 export class SqliteStatements {
   readonly reportsChanges = true as const;
   readonly db: DatabaseSync;
+  get inTransaction(): boolean { return this.db.isTransaction; }
   #statements = new Map<string, StatementSync>();
   #recent?: Map<string, StatementSync>;
   #aborted?: { error: unknown };

@@ -1534,29 +1534,24 @@ export function createPremierCellClass(opts: PremierCellClassOptions) {
           claim?.();
         });
       };
-      if (method === "premier.start") {
+      if (method === "premier.start" || method === "premier.deliverEvent") {
         const execId = str("executionId");
-        const name = str("workflow");
-        apply(() => {
-          const wf = this.runtime.workflows.get(name);
-          if (!wf) throw rpcError("PREMIER_E_UNKNOWN_WORKFLOW", `Unknown workflow: ${name}`);
-          this.runtime.startExecution(execId, wf, a.input, { traceparent });
-        });
-        return await this.runtime.driveTurn(execId);
-      }
-      if (method === "premier.deliverEvent") {
-        const execId = str("executionId");
-        const eventName = str("eventName");
-        // A crash can leave the claim pending after the event and terminal
-        // receipt committed together. A second turn would charge another wake.
+        const start = method === "premier.start";
+        const name = str(start ? "workflow" : "eventName");
+        // A crash can leave a pending claim after completion. Return the
+        // saved result without charging another wake unless detached work
+        // still requires recovery.
         if (resume) {
           const saved = await this.runtime.getExecutionStateAsync(execId);
-          // A different execution path may have finished with detached work to recover.
           if (saved?.status === "COMPLETED" && !this.runtime.storage.get(
             "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [execId],
           )) return saved;
         }
-        return (await this.runtime.dispatchAndDrive(execId, eventName, a.payload, apply)).state;
+        if (!start) return (await this.runtime.dispatchAndDrive(execId, name, a.payload, apply)).state;
+        if (resume) return await this.runtime.driveTurn(execId);
+        const wf = this.runtime.workflows.get(name);
+        if (!wf) throw rpcError("PREMIER_E_UNKNOWN_WORKFLOW", `Unknown workflow: ${name}`);
+        return await this.runtime.startAndDrive(execId, wf, a.input, { traceparent }, claim);
       }
       if (method === "premier.cancel") {
         const execId = str("executionId");

@@ -21,10 +21,10 @@ const INT_TO_DST: readonly ScheduleDstGapPolicy[] = ["shiftForward", "skip"];
 
 // A terminal commit can outlive the isolate that was about to start a coalesced run.
 // The partial active_run_id index keeps ordinary schedules out of this recovery scan.
-const BUFFERED_DUE = `SELECT s.active_run_id FROM _premier_schedules s
-  LEFT JOIN _premier_executions e ON e.execution_id = s.active_run_id
-  WHERE s.state = 1 AND s.buffered_fire_ms IS NOT NULL AND s.active_run_id IS NOT NULL
-    AND (e.execution_id IS NULL OR e.status IN ('COMPLETED', 'FAILED', 'CANCELLED'))`;
+const BUFFERED_DUE = `SELECT s.active_run_id FROM _premier_schedules s` +
+  ` LEFT JOIN _premier_executions e ON e.execution_id = s.active_run_id` +
+  ` WHERE s.state = 1 AND s.buffered_fire_ms IS NOT NULL AND s.active_run_id IS NOT NULL` +
+    ` AND (e.execution_id IS NULL OR e.status IN ('COMPLETED', 'FAILED', 'CANCELLED'))`;
 
 const LEASE_KIND = { ACTIVE: 0, WAITER: 1, GCRA: 2 } as const;
 const SCHEDULE_DEADLINE = "SELECT MIN(next_fire_ms) FROM _premier_schedules WHERE state = 1 AND next_fire_ms IS NOT NULL";
@@ -299,12 +299,12 @@ export class ScheduleEngine {
         // Reset last_wall_key whenever cron spec or timezone changes so a same-day tz change never skips a valid fire.
         const resetWall = String(existing.spec) !== spec || String(existing.tz) !== tz;
         this.#host.storage.run(
-          `UPDATE _premier_schedules
-              SET tenant_id = ?, name = ?, kind = ?, spec = ?, tz = ?, overlap_policy = ?, catchup_ms = ?,
-                  jitter_bps = ?, dst_gap_policy = ?, next_fire_ms = ?, nominal_fire_ms = ?,
-                  last_wall_key = CASE WHEN ? THEN NULL ELSE last_wall_key END,
-                  target_name = ?, payload = ?, version = version + 1, updated_ms = ?
-            WHERE schedule_id = ?`,
+          `UPDATE _premier_schedules` +
+              ` SET tenant_id = ?, name = ?, kind = ?, spec = ?, tz = ?, overlap_policy = ?, catchup_ms = ?,` +
+                  ` jitter_bps = ?, dst_gap_policy = ?, next_fire_ms = ?, nominal_fire_ms = ?,` +
+                  ` last_wall_key = CASE WHEN ? THEN NULL ELSE last_wall_key END,` +
+                  ` target_name = ?, payload = ?, version = version + 1, updated_ms = ?` +
+            ` WHERE schedule_id = ?`,
           [
             opts.tenantId,
             opts.name,
@@ -326,10 +326,10 @@ export class ScheduleEngine {
         );
       } else {
         this.#host.storage.run(
-          `INSERT INTO _premier_schedules
-            (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,
-             state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, NULL, ?, ?, 1, ?)`,
+          `INSERT INTO _premier_schedules` +
+            ` (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,` +
+             ` state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)` +
+           ` VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, NULL, NULL, ?, ?, 1, ?)`,
           [
             opts.scheduleId,
             opts.tenantId,
@@ -544,10 +544,10 @@ export class ScheduleEngine {
         }
       } else {
         this.#host.storage.run(
-          `INSERT INTO _premier_schedules
-            (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,
-             state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)
-           VALUES (?, ?, ?, ?, ?, 'UTC', 3, 0, 0, 0, 1, ?, ?, NULL, NULL, NULL, ?, ?, 1, ?)`,
+          `INSERT INTO _premier_schedules` +
+            ` (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,` +
+             ` state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)` +
+           ` VALUES (?, ?, ?, ?, ?, 'UTC', 3, 0, 0, 0, 1, ?, ?, NULL, NULL, NULL, ?, ?, 1, ?)`,
           [scheduleId, opts.tenantId, opts.key, SCHEDULE_KIND.DEBOUNCE, spec, nextFireMs, now, opts.targetName, encodeLocal(opts.payload), now],
         );
       }
@@ -636,10 +636,10 @@ export class ScheduleEngine {
           );
         } else {
           this.#host.storage.run(
-            `INSERT INTO _premier_schedules
-              (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,
-               state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)
-             VALUES (?, ?, ?, ?, ?, 'UTC', 3, 0, 0, 0, 1, ?, ?, NULL, NULL, NULL, ?, NULL, 0, ?)`,
+            `INSERT INTO _premier_schedules` +
+              ` (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,` +
+               ` state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)` +
+             ` VALUES (?, ?, ?, ?, ?, 'UTC', 3, 0, 0, 0, 1, ?, ?, NULL, NULL, NULL, ?, NULL, 0, ?)`,
             [scheduleId, opts.tenantId, opts.key, SCHEDULE_KIND.THROTTLE, spec, windowEndsAtMs, now, opts.targetName, now],
           );
         }
@@ -653,10 +653,10 @@ export class ScheduleEngine {
           );
         } else {
           this.#host.storage.run(
-            `INSERT INTO _premier_schedules
-              (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,
-               state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)
-             VALUES (?, ?, ?, ?, ?, 'UTC', 3, 0, 0, 0, 1, ?, ?, NULL, NULL, NULL, ?, ?, 1, ?)`,
+            `INSERT INTO _premier_schedules` +
+              ` (schedule_id, tenant_id, name, kind, spec, tz, overlap_policy, catchup_ms, jitter_bps, dst_gap_policy,` +
+               ` state, next_fire_ms, nominal_fire_ms, last_wall_key, active_run_id, buffered_fire_ms, target_name, payload, version, updated_ms)` +
+             ` VALUES (?, ?, ?, ?, ?, 'UTC', 3, 0, 0, 0, 1, ?, ?, NULL, NULL, NULL, ?, ?, 1, ?)`,
             [scheduleId, opts.tenantId, opts.key, SCHEDULE_KIND.THROTTLE, spec, windowEndsAtMs, now, opts.targetName, payloadBlob, now],
           );
         }
@@ -742,10 +742,10 @@ export class ScheduleEngine {
     }
     if (buffered.length >= limit) return firedTotal;
     const due = this.#host.storage.all(
-      `SELECT * FROM _premier_schedules
-        WHERE state = 1 AND next_fire_ms IS NOT NULL AND next_fire_ms <= ?
-        ORDER BY next_fire_ms ASC, schedule_id ASC
-        LIMIT ?`,
+      `SELECT * FROM _premier_schedules` +
+        ` WHERE state = 1 AND next_fire_ms IS NOT NULL AND next_fire_ms <= ?` +
+        ` ORDER BY next_fire_ms ASC, schedule_id ASC` +
+        ` LIMIT ?`,
       [now, limit - buffered.length],
     );
 
@@ -919,9 +919,9 @@ export class ScheduleEngine {
         }
 
         this.#host.storage.run(
-          `UPDATE _premier_schedules
-              SET nominal_fire_ms = ?, next_fire_ms = ?, last_wall_key = ?, active_run_id = ?, buffered_fire_ms = ?, updated_ms = ?
-            WHERE schedule_id = ?`,
+          `UPDATE _premier_schedules` +
+              ` SET nominal_fire_ms = ?, next_fire_ms = ?, last_wall_key = ?, active_run_id = ?, buffered_fire_ms = ?, updated_ms = ?` +
+            ` WHERE schedule_id = ?`,
           [nextNominal, nextFire, wallKey ?? prevWallKey, newActiveRunId, newBuffered, now, scheduleId],
         );
         moreDue = catchupMs > 0 && nextFire <= now && !errInfo;
@@ -1165,9 +1165,9 @@ export class LimiterEngine {
       };
       if (!dec.allowed) return; // 0 rowsWritten on reject!
       this.#host.storage.run(
-        `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)
-         VALUES (?, ?, ?, ?, 1, ?, NULL, NULL)
-         ON CONFLICT (limiter_key, lease_id) DO UPDATE SET expires_at_ms = excluded.expires_at_ms`,
+        `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)` +
+         ` VALUES (?, ?, ?, ?, 1, ?, NULL, NULL)` +
+         ` ON CONFLICT (limiter_key, lease_id) DO UPDATE SET expires_at_ms = excluded.expires_at_ms`,
         [opts.key, GCRA_LEASE_ID, opts.tenantId, LEASE_KIND.GCRA, dec.newTatMs],
       );
     });
@@ -1199,9 +1199,9 @@ export class LimiterEngine {
     this.#host.storage.transactionSync(() => {
       for (const [k, entry] of toFlush) {
         this.#host.storage.run(
-          `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)
-           VALUES (?, ?, ?, ?, 1, ?, NULL, NULL)
-           ON CONFLICT (limiter_key, lease_id) DO UPDATE SET expires_at_ms = MAX(_premier_leases.expires_at_ms, excluded.expires_at_ms)`,
+          `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)` +
+           ` VALUES (?, ?, ?, ?, 1, ?, NULL, NULL)` +
+           ` ON CONFLICT (limiter_key, lease_id) DO UPDATE SET expires_at_ms = MAX(_premier_leases.expires_at_ms, excluded.expires_at_ms)`,
           [k, GCRA_LEASE_ID, entry.tenantId, LEASE_KIND.GCRA, entry.tatUs],
         );
       }
@@ -1242,13 +1242,13 @@ export class LimiterEngine {
 
       // Count after reaping and promoting, in the same transaction as insertion.
       const pool = this.#host.storage.get(
-        `SELECT COUNT(CASE WHEN kind = 0 THEN 1 END) AS active,
-                COUNT(CASE WHEN kind = 1 THEN 1 END) AS queued,
-                COUNT(CASE WHEN kind = 1 AND tenant_id = ? THEN 1 END) AS tenant_queued,
-                MAX(CASE WHEN kind = 1 THEN lease_id END) AS last_waiter,
-                MAX(CASE WHEN kind IN (0, 1) AND tenant_id = ? THEN vtime END) AS tenant_clock,
-                MAX(CASE WHEN lease_id = ? THEN vtime END) AS pool_clock
-           FROM _premier_leases WHERE limiter_key = ?`,
+        `SELECT COUNT(CASE WHEN kind = 0 THEN 1 END) AS active,` +
+                ` COUNT(CASE WHEN kind = 1 THEN 1 END) AS queued,` +
+                ` COUNT(CASE WHEN kind = 1 AND tenant_id = ? THEN 1 END) AS tenant_queued,` +
+                ` MAX(CASE WHEN kind = 1 THEN lease_id END) AS last_waiter,` +
+                ` MAX(CASE WHEN kind IN (0, 1) AND tenant_id = ? THEN vtime END) AS tenant_clock,` +
+                ` MAX(CASE WHEN lease_id = ? THEN vtime END) AS pool_clock` +
+           ` FROM _premier_leases WHERE limiter_key = ?`,
         [opts.tenantId, opts.tenantId, FQ_POOL_LEASE_ID, opts.key],
       )!;
       const activeCount = Number(pool.active);
@@ -1258,8 +1258,8 @@ export class LimiterEngine {
         const leaseId = makeSafeId("lease", opts.key, now, ++this.#seq);
         const expiresAtMs = now + leaseTtlMs;
         this.#host.storage.run(
-          `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
+          `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)` +
+           ` VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
           [opts.key, leaseId, opts.tenantId, LEASE_KIND.ACTIVE, weight, expiresAtMs],
         );
         result = { granted: true, queued: false, leaseId, expiresAtMs };
@@ -1299,8 +1299,8 @@ export class LimiterEngine {
           : {}),
       });
       this.#host.storage.run(
-        `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)` +
+         ` VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [opts.key, leaseId, opts.tenantId, LEASE_KIND.WAITER, weight, expiresAtMs, vFinish, cbRef],
       );
       result = { granted: false, queued: true, leaseId, expiresAtMs, vtime: vFinish };
@@ -1316,8 +1316,8 @@ export class LimiterEngine {
     const ttlMs = parseFlowDurationMs(leaseTtl);
     const now = this.#host.clock.now();
     const renewed = !!this.#host.storage.get(
-      `UPDATE _premier_leases SET expires_at_ms = ?
-       WHERE limiter_key = ? AND lease_id = ? AND kind = ? AND expires_at_ms > ? RETURNING lease_id`,
+      `UPDATE _premier_leases SET expires_at_ms = ?` +
+       ` WHERE limiter_key = ? AND lease_id = ? AND kind = ? AND expires_at_ms > ? RETURNING lease_id`,
       [now + ttlMs, key, leaseId, LEASE_KIND.ACTIVE, now],
     );
     if (renewed) this.#host.syncAlarm();
@@ -1413,10 +1413,10 @@ export class LimiterEngine {
       `SELECT limiter_key, lease_id, kind, callback_ref FROM _premier_leases WHERE limiter_key = ? AND kind IN (0, 1) AND expires_at_ms <= ?`,
       [key, now],
     ) : this.#host.storage.all(
-      `SELECT limiter_key, lease_id, kind, callback_ref FROM _premier_leases
-        WHERE kind IN (0, 1) AND expires_at_ms <= ?
-        ORDER BY expires_at_ms ASC, limiter_key ASC, lease_id ASC
-        LIMIT ?`,
+      `SELECT limiter_key, lease_id, kind, callback_ref FROM _premier_leases` +
+        ` WHERE kind IN (0, 1) AND expires_at_ms <= ?` +
+        ` ORDER BY expires_at_ms ASC, limiter_key ASC, lease_id ASC` +
+        ` LIMIT ?`,
       [now, limit],
     );
     const keysToPromote: string[] = [];
@@ -1464,10 +1464,10 @@ export class LimiterEngine {
         removed++;
       }
       const poolRows = this.#host.storage.all(
-        `SELECT p.limiter_key FROM _premier_leases p
-          WHERE p.kind = ? AND p.lease_id = ? AND p.expires_at_ms < ?
-            AND NOT EXISTS (SELECT 1 FROM _premier_leases a WHERE a.limiter_key = p.limiter_key AND a.kind IN (0, 1))
-          LIMIT 500`,
+        `SELECT p.limiter_key FROM _premier_leases p` +
+          ` WHERE p.kind = ? AND p.lease_id = ? AND p.expires_at_ms < ?` +
+            ` AND NOT EXISTS (SELECT 1 FROM _premier_leases a WHERE a.limiter_key = p.limiter_key AND a.kind IN (0, 1))` +
+          ` LIMIT 500`,
         [LEASE_KIND.GCRA, FQ_POOL_LEASE_ID, cutoffMs],
       );
       for (const r of poolRows) {
@@ -1491,10 +1491,10 @@ export class LimiterEngine {
   #promoteNextWaiterInTx(key: string, now: number, timedOut: TimedOutWaiterCb[]): PromotedWaiter | null {
     while (true) {
       const waiter = this.#host.storage.get(
-        `SELECT lease_id, tenant_id, expires_at_ms, vtime, callback_ref FROM _premier_leases
-          WHERE limiter_key = ? AND kind = ?
-          ORDER BY vtime ASC, lease_id ASC
-          LIMIT 1`,
+        `SELECT lease_id, tenant_id, expires_at_ms, vtime, callback_ref FROM _premier_leases` +
+          ` WHERE limiter_key = ? AND kind = ?` +
+          ` ORDER BY vtime ASC, lease_id ASC` +
+          ` LIMIT 1`,
         [key, LEASE_KIND.WAITER],
       );
       if (!waiter) return null;
@@ -1523,9 +1523,9 @@ export class LimiterEngine {
       if (waiter.vtime != null) {
         const v = Number(waiter.vtime);
         this.#host.storage.run(
-          `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)
-           VALUES (?, ?, '', ?, 1, ?, ?, NULL)
-           ON CONFLICT (limiter_key, lease_id) DO UPDATE SET vtime = MAX(COALESCE(_premier_leases.vtime, 0), excluded.vtime), expires_at_ms = excluded.expires_at_ms`,
+          `INSERT INTO _premier_leases (limiter_key, lease_id, tenant_id, kind, weight, expires_at_ms, vtime, callback_ref)` +
+           ` VALUES (?, ?, '', ?, 1, ?, ?, NULL)` +
+           ` ON CONFLICT (limiter_key, lease_id) DO UPDATE SET vtime = MAX(COALESCE(_premier_leases.vtime, 0), excluded.vtime), expires_at_ms = excluded.expires_at_ms`,
           [key, FQ_POOL_LEASE_ID, LEASE_KIND.GCRA, now, v],
         );
       }
@@ -1617,9 +1617,9 @@ export class OutboxInboxEngine {
       ? this.#host.encodePayload(executionId, item.payload, `outbox("${item.targetKind}:${item.targetRef}")`)
       : encodeLocal(item.payload);
     this.#host.storage.run(
-      `INSERT OR IGNORE INTO _premier_outbox
-        (idempotency_key, execution_id, target_kind, target_ref, payload_cde, status, available_at_ms, attempts, max_attempts, last_error)
-       VALUES (?, ?, ?, ?, ?, 'PENDING', ?, 0, ?, NULL)`,
+      `INSERT OR IGNORE INTO _premier_outbox` +
+        ` (idempotency_key, execution_id, target_kind, target_ref, payload_cde, status, available_at_ms, attempts, max_attempts, last_error)` +
+       ` VALUES (?, ?, ?, ?, ?, 'PENDING', ?, 0, ?, NULL)`,
       [item.idempotencyKey, executionId, item.targetKind, item.targetRef, encoded, availableAtMs, maxAttempts],
     );
   }
@@ -1853,8 +1853,8 @@ export class OutboxInboxEngine {
         );
       } else {
         this.#host.storage.run(
-          `INSERT INTO _premier_inbox (idempotency_key, received_at_ms, expires_at_ms, response_cde)
-           VALUES (?, ?, ?, ?)`,
+          `INSERT INTO _premier_inbox (idempotency_key, received_at_ms, expires_at_ms, response_cde)` +
+           ` VALUES (?, ?, ?, ?)`,
           [opts.idempotencyKey, now, now + ttlMs, encoded],
         );
       }

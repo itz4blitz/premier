@@ -31,6 +31,13 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     {
         return;
     }
+    if let Some((label, pc)) = first_step(f) {
+        let _ = writeln!(
+            out,
+            "  firstStep: Object.freeze({{ label: {}, pc: {pc} }}),",
+            quote(label)
+        );
+    }
     let mut dispatch = String::new();
     let mut guarded = String::new();
     let mut any = false;
@@ -161,6 +168,37 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         out.push_str(&dispatch);
         out.push_str("  }),\n");
     }
+}
+
+// Starting a workflow can reserve this intent before running the switch.
+// The stored input must already be the exact frame the callback will see.
+fn first_step(f: &CfgFunction) -> Option<(&str, usize)> {
+    let entry = f.blocks.first()?;
+    let CfgTerminator::Suspend {
+        kind: SuspendKind::Step,
+        label,
+        op_expr_js,
+        used_slots,
+        resume_pc,
+        ..
+    } = &entry.term
+    else {
+        return None;
+    };
+    if entry.pc != 0
+        || !entry.instrs.is_empty()
+        || !entry.dead_in.is_empty()
+        || entry.dead_out.iter().any(|s| !used_slots.contains(s))
+        || label.is_empty()
+    {
+        return None;
+    }
+    let alloc = Allocator::default();
+    let op = Parser::new(&alloc, op_expr_js, SourceType::ts())
+        .parse_expression()
+        .ok()?;
+    step_callback(&op, &f.param_ctx, label)?;
+    Some((label, *resume_pc))
 }
 
 // Match exactly one update of a live accumulator from a static event

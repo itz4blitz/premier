@@ -33,7 +33,8 @@ function read(path: string, reverseOrder: boolean) {
   assert.equal(reverse, reverseOrder);
   assert.equal(firstMeasured, reverseOrder ? "baseline" : "current");
   assert.equal(environment.smoke, false);
-  assert.equal(environment.baseline, "68578706c5e9b2a3874dcb18500792a3294d4525");
+  const eager = environment.baseline === "split-start";
+  if (!eager) assert.equal(environment.baseline, "68578706c5e9b2a3874dcb18500792a3294d4525");
   assert.match(environment.current, /^[a-f0-9]{40}$/);
   assert.notEqual(environment.current, environment.baseline);
   assert.match(environment.compilerSha256, /^[a-f0-9]{64}$/);
@@ -51,6 +52,11 @@ function read(path: string, reverseOrder: boolean) {
     assert.match(row.bundleHash, /^sha256:[a-f0-9]{64}$/);
     assert.equal(row.moduleSha256, data[i - i % 2].moduleSha256);
     assert.equal(row.bundleHash, data[i - i % 2].bundleHash);
+    if (eager) {
+      verify(baseline, trials, steps + 3, 0);
+      verify(current, trials, steps + 1, 0);
+      return { ...row, oldCounts: baseline.counts, newCounts: current.counts };
+    }
     verify(baseline, trials, 2 * steps + (disk ? 3 : 2), disk ? 0 : 1);
     verify(current, trials, steps + 3, 0);
     // The initial experiment read the deadline only during start. The

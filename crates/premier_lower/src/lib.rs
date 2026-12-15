@@ -1124,6 +1124,7 @@ const d = import("../shared/" + x);
         let js = module.js_code;
         let cp = &module.functions[0].checkpoints;
         assert_eq!(cp.len(), 3);
+        assert!(!js.contains("firstStep:"), "{js}");
         assert!(js.contains("terminalSteps: Object.freeze("), "{js}");
         assert!(js.contains("dispatchSteps: Object.freeze("), "{js}");
         assert!(js.contains(&format!(
@@ -1136,6 +1137,67 @@ const d = import("../shared/" + x);
         )));
         assert!(js.contains("Object.getOwnPropertyDescriptor("));
         assert!(js.contains("switch ($f.$pc)"));
+    }
+
+    #[test]
+    fn first_step_describes_the_entry_intent_without_duplicating_the_callback() {
+        let module = lower(
+            r#"export const Chain = premier.durable({ name: "start" }, async (ctx, input) => {
+                const r0 = await ctx.step("effect-0", s => effect(input.n, s.idempotencyKey));
+                const r1 = await ctx.step("effect-1", s => effect(r0, s.idempotencyKey));
+                return r1;
+            });"#,
+        );
+        let js = module.js_code;
+        let cp = &module.functions[0].checkpoints;
+        assert_eq!(js.matches("effect(").count(), 2);
+        assert_eq!(js.matches("firstStep:").count(), 1, "{js}");
+        assert!(js.contains(&format!(
+            r#"firstStep: Object.freeze({{ label: "effect-0", pc: {} }}),"#,
+            cp[0].resume_pc
+        )));
+        assert!(js.contains(&format!(
+            r#"{}: Object.freeze({{ label: "effect-1", pc: {},"#,
+            cp[0].resume_pc, cp[1].resume_pc
+        )));
+
+        let bare = lower(
+            r#"export const W = premier.durable({ name: "w" }, async c => {
+                await c.step("send", async s => send(s.idempotencyKey));
+            });"#,
+        );
+        assert!(bare.js_code.contains("firstStep:"));
+        assert!(!bare.js_code.contains("dispatchSteps:"));
+    }
+
+    #[test]
+    fn first_step_requires_an_unconditional_call_without_preparatory_work() {
+        // An unused input is deleted by the switch before it constructs the operation.
+        let pruned = lower(
+            r#"export const W = premier.durable({ name: "w" }, async (c, input) => {
+                return await c.step("send", () => send());
+            });"#,
+        );
+        assert!(pruned.js_code.contains("delete $f.s.input;"));
+        assert!(!pruned.js_code.contains("firstStep:"));
+        for body in [
+            r#"const n = input.n; return await c.step("send", () => send(n));"#,
+            r#"inspect(input); return await c.step("send", () => send(input));"#,
+            r#"if (input.ok) return await c.step("send", () => send(input)); return false;"#,
+            r#"return await c.step("send", { run: () => send(input) });"#,
+            r#"return await c.step("send", makeCallback(input));"#,
+            r#"return await c.step(input.label, () => send(input));"#,
+            r#"try { return await c.step("send", () => send(input)); } finally { close(); }"#,
+            r#"await c.waitEvent("gate"); return await c.step("send", () => send(input));"#,
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, input) => {{
+                    {body}
+                }});"#
+            );
+            let compiled = lower_cfg_module(&premier_ir::build_cfg_module("w.ts", &src), None);
+            assert!(!compiled.js_code.contains("firstStep:"), "{body}");
+        }
     }
 
     #[test]
