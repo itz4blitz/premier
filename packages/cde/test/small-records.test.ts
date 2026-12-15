@@ -7,6 +7,36 @@ import { CdeError, decode, encode, MAGIC } from "../src/index.ts";
 const profile = "STORAGE_LOCAL";
 const raw = (...bytes: number[]) => Uint8Array.of(...MAGIC, 0, ...bytes);
 
+test("checkpoint identifiers use canonical UTF-8 byte lengths across header sizes", () => {
+  for (const n of [0, 1, 23, 24, 63, 64, 127, 128, 254, 255, 256]) {
+    for (const value of ["a".repeat(n), "a".repeat(n) + "é", "😀" + "a".repeat(n)]) {
+      const text = new TextEncoder().encode(value);
+      const size = text.length;
+      const header = size < 24 ? [0x60 + size] : size <= 255 ? [0x78, size] : [0x79, size >> 8, size & 255];
+      const expected = raw(...header, ...text);
+      for (const p of ["STORAGE_LOCAL", "WIRE_EXTERNAL", "WIRE_SANDBOX"] as const) {
+        assert.deepEqual(encode(value, p), expected);
+        assert.equal(decode(expected, p), value);
+      }
+      assert.deepEqual(encode(value, profile, { maxBytes: expected.length }), expected);
+      assert.throws(() => encode(value, profile, { maxBytes: expected.length - 1 }), { code: "PREMIER_E_CDE_MAX_BYTES_EXCEEDED" });
+    }
+  }
+  assert.throws(() => encode("a".repeat(254) + "\ud800", profile), { code: "PREMIER_E_CDE_INVALID_UTF8" });
+});
+
+test("wide checkpoints retain aliases and lazy numeric reads honor transport offsets", () => {
+  const shared = { scope: "a".repeat(255), label: "b".repeat(248) + "é" };
+  const value = { first: shared, second: shared, step: 65536, time: 2 ** 40, score: 1.125, ratio: Math.PI };
+  const bytes = encode(value, profile);
+  const packet = new Uint8Array(9 + bytes.length);
+  packet.set(bytes, 5);
+  const copy = decode(packet.subarray(5, 5 + bytes.length), profile) as typeof value;
+  assert.deepEqual(copy, value);
+  assert.equal(copy.first, copy.second);
+  assert.deepEqual(encode(copy, profile), bytes);
+});
+
 // A one-element array forces the general reader for the same CBOR payload.
 function outcome(bytes: Uint8Array, wrapped: boolean) {
   try {

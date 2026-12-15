@@ -33,6 +33,22 @@ test("SQLite compact transition conformance through file reopen", async t => {
   await conformance(f.db, f.reopen);
 });
 
+test("SQLite keeps alarm and ordinary version guards distinct on a reused connection", async t => {
+  const { db, reopen } = file(t);
+  const id = "order-🍐";
+  const start = await db.initialize(id);
+  const armed = await db.commit({ ...start, state: data(1), alarmAtMs: 10 });
+  const awake = await db.commit({ ...armed, state: data(2), alarmAtMs: null, alarmToken: armed.version });
+  const event = { ...awake, eventId: "signal", intent: "send", state: data(3), alarmAtMs: 20 };
+  // Version alone cannot authorize a wake when the previous commit disarmed it.
+  await assert.rejects(db.commit({ ...event, alarmToken: awake.version }), { code: "stale-alarm" });
+  assert.deepEqual(await db.read(id), awake);
+  assert.equal(await db.event(id, "signal"), undefined);
+  assert.equal(await db.step(id, "send"), undefined);
+  const next = await db.commit(event);
+  assert.deepEqual(await (await reopen()).read(id), next);
+});
+
 test("SQLite aborts every part of a failed transition and indexes pending alarms", async t => {
   const { db, storage, reopen } = file(t);
   const before = await db.claim("test");

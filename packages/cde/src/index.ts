@@ -316,19 +316,21 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     }
     if (typeof v === "string") {
       if (v.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", v.length);
-      // Short ASCII keys fit a one-byte CBOR header. Leave pos untouched on a
+      // ASCII keys and identifiers fit one or two CBOR header bytes. Leave pos untouched on a
       // non-ASCII code unit so the full UTF-8 writer overwrites the prefix.
-      if (v.length < 24) {
-        room(v.length + 1);
+      if (v.length < 256) {
+        const offset = v.length < 24 ? 1 : 2;
+        room(v.length + offset);
         let i = 0;
         for (; i < v.length; i++) {
           const c = charCodeAt(v, i);
           if (c > 127) break;
-          buf[pos + 1 + i] = c;
+          buf[pos + offset + i] = c;
         }
         if (i === v.length) {
-          buf[pos] = 0x60 | i;
-          pos += 1 + i;
+          if (offset === 1) buf[pos++] = 0x60 | i;
+          else { buf[pos++] = 0x78; buf[pos++] = i; }
+          pos += i;
           if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
           return;
         }
@@ -382,7 +384,9 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   }
 
   scan(value, 0);
-  buf = new Uint8Array(64);
+  // Wider checkpoint records usually carry a plan hash, scope and frame.
+  // Avoid repeated growth while keeping tiny event buffers on the small path.
+  buf = new Uint8Array(root?.k === "obj" && root.es.length > 4 ? 512 : 64);
   w(value, 0);
   if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
   buf.set(MAGIC);
@@ -453,15 +457,18 @@ export function decode(
     if (body.length > lim.maxDecompressedBytes) fail("DECOMPRESS_LIMIT_EXCEEDED", body.length);
   }
   let pos = 0;
-  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength), sh: unknown[] = [];
+  let view: DataView | undefined;
+  // Short strings and counters need no multibyte numeric reads.
+  const dv = () => view ??= new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const sh: unknown[] = [];
   const need = (n: number): void => { if (pos + n > body.length) fail("UNEXPECTED_EOF", n); };
 
   function rArg(ai: number): number {
     if (ai < 24) return ai;
     if (ai === 31 || ai > 27) fail(ai === 31 ? "INDEFINITE_LENGTH" : "INVALID_AI", ai);
     const sz = 1 << (ai - 24); need(sz);
-    let v = sz === 1 ? body[pos] : sz === 2 ? dv.getUint16(pos, false) : sz === 4 ? dv.getUint32(pos, false) : 0;
-    if (sz === 8) { const hi = dv.getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = hi * 4294967296 + dv.getUint32(pos + 4, false); }
+    let v = sz === 1 ? body[pos] : sz === 2 ? dv().getUint16(pos, false) : sz === 4 ? dv().getUint32(pos, false) : 0;
+    if (sz === 8) { const hi = dv().getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = hi * 4294967296 + dv().getUint32(pos + 4, false); }
     pos += sz;
     if (sz < 8 && v < [24, 256, 0, 65536][sz - 1]) fail("NON_CANONICAL_INT", ai);
     return v;
@@ -566,7 +573,7 @@ export function decode(
     if (ai >= 20 && ai <= 23) return PRIM[ai - 20];
     if (ai >= 25 && ai <= 27) {
       const sz = 2 << (ai - 25); need(sz);
-      const v = sz === 2 ? (() => { const bits = dv.getUint16(pos, false), s = bits & 0x8000 ? -1 : 1, e = (bits >> 10) & 31, f = bits & 1023; return e ? (e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024)) : s * 2 ** -14 * (f / 1024); })() : sz === 4 ? dv.getFloat32(pos, false) : dv.getFloat64(pos, false);
+      const v = sz === 2 ? (() => { const bits = dv().getUint16(pos, false), s = bits & 0x8000 ? -1 : 1, e = (bits >> 10) & 31, f = bits & 1023; return e ? (e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024)) : s * 2 ** -14 * (f / 1024); })() : sz === 4 ? dv().getFloat32(pos, false) : dv().getFloat64(pos, false);
       pos += sz;
       const c = flt(v);
       if (Number.isSafeInteger(v) || c.length !== sz + 1 || c.some((x, i) => x !== body[st + i])) fail("NON_CANONICAL_FLOAT", st);

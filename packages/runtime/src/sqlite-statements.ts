@@ -23,11 +23,11 @@ export class SqliteStatements {
     this.#statement(sql);
   }
 
-  // Savepoint control is internal to transactionSync. Use the same bounded
-  // statement cache (and the same invalidation on exec) as application SQL.
-  protected savepoint(op: "SAVEPOINT" | "RELEASE", depth: number): void {
-    if (this.#aborted) throw this.#aborted.error;
-    this.#statement(op + " premier_tx_" + depth).get();
+  // SQLite matches the innermost savepoint with this name. All depths can
+  // reuse two statements, subject to the usual cache limit and invalidation.
+  // https://www.sqlite.org/lang_savepoint.html
+  protected savepoint(op: "SAVEPOINT" | "RELEASE", _depth: number): void {
+    this.#statement(op === "SAVEPOINT" ? "SAVEPOINT premier_tx" : "RELEASE premier_tx").get();
   }
 
   protected rollback(depth: number, error: unknown): void {
@@ -37,7 +37,7 @@ export class SqliteStatements {
       this.#aborted = depth ? { error } : undefined;
       return;
     }
-    this.db.exec(`ROLLBACK TO premier_tx_${depth}; RELEASE premier_tx_${depth}`);
+    this.db.exec("ROLLBACK TO premier_tx; RELEASE premier_tx");
   }
 
   #statement(sql: string): StatementSync {

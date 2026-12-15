@@ -91,13 +91,19 @@ const upsert = `INSERT INTO _premier_transition_state(id,epoch,version) VALUES (
 const initialize = upsert + " RETURNING *";
 const claim = upsert + "+1 RETURNING *";
 const read = "SELECT * FROM _premier_transition_state WHERE id=?";
+const sqliteRead = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
+// All commits compare the caller's epoch and version. Only an alarm delivery
+// must additionally prove the deadline is still armed at that version.
+const sqliteAdvance = `UPDATE _premier_transition_state SET state=?,due=?,version=version+1
+  WHERE id=? AND epoch=? AND version=?`;
+const sqliteWake = sqliteAdvance + " AND due IS NOT NULL";
 const step = "SELECT result FROM _premier_transition_steps WHERE id=? AND step_key=?";
 const event = "SELECT payload FROM _premier_transition_events WHERE id=? AND event_id=?";
 const due = "SELECT id,due,version FROM _premier_transition_state WHERE due<=? ORDER BY due,id LIMIT ?";
 
-function snapshot(row: Row): TransitionState {
+function snapshot(row: Row, id = String(row.id)): TransitionState {
   return {
-    id: String(row.id), epoch: integer(Number(row.epoch), 1), version: integer(Number(row.version)),
+    id, epoch: integer(Number(row.epoch), 1), version: integer(Number(row.version)),
     state: row.state == null ? null : bytes(row.state), alarmAtMs: row.due == null ? null : integer(Number(row.due)),
   };
 }
@@ -123,8 +129,8 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
     async initialize(id) { return snapshot(storage.get(initialize, [key(id)])!); },
     async claim(id) { return snapshot(storage.get(claim, [key(id)])!); },
     async read(id) {
-      const row = storage.get(read, [key(id)]);
-      return row && snapshot(row);
+      const row = storage.get(sqliteRead, [key(id)]);
+      return row && snapshot(row, id);
     },
     async step(id, k) {
       const row = storage.get(step, [key(id), key(k)]);
@@ -138,12 +144,13 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
     async commit(c) {
       validate(c);
       return storage.transactionSync(() => {
-        const updated = changed(storage, `UPDATE _premier_transition_state SET state=?,due=?,version=version+1
-          WHERE id=? AND epoch=? AND version=? AND (? IS NULL OR due IS NOT NULL)`,
-          [c.state, c.alarmAtMs, c.id, c.epoch, c.version, c.alarmToken ?? null]);
-        if (!updated) classify(c, storage.get(read, [c.id]));
+        const updated = changed(storage, c.alarmToken === undefined ? sqliteAdvance : sqliteWake,
+          [c.state, c.alarmAtMs, c.id, c.epoch, c.version]);
+        if (!updated) classify(c, storage.get(sqliteRead, [c.id]));
+        // Each history table has exactly one unique constraint, its primary key.
+        // A zero change count below still rolls back the entire transition.
         if (c.eventId !== undefined && !changed(storage, `INSERT INTO _premier_transition_events(id,event_id,payload)
-          VALUES(?,?,?) ON CONFLICT(id,event_id) DO NOTHING`, [c.id, c.eventId, c.eventPayload ?? null])) {
+          VALUES(?,?,?) ON CONFLICT DO NOTHING`, [c.id, c.eventId, c.eventPayload ?? null])) {
           throw new TransitionConflict("duplicate-event");
         }
         if (c.receipt && c.receipt.key !== c.intent && !changed(storage, `UPDATE _premier_transition_steps
@@ -151,7 +158,7 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
           throw new TransitionConflict("duplicate-step");
         }
         if (c.intent !== undefined && !changed(storage, `INSERT INTO _premier_transition_steps(id,step_key,result)
-          VALUES(?,?,?) ON CONFLICT(id,step_key) DO NOTHING`,
+          VALUES(?,?,?) ON CONFLICT DO NOTHING`,
           [c.id, c.intent, c.receipt?.key === c.intent ? c.receipt.result : null])) {
           throw new TransitionConflict("duplicate-step");
         }

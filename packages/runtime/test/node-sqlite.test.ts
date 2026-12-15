@@ -73,6 +73,55 @@ test("statement pressure retains reused SQL, while exec and reopened connections
   assert.equal(count(), 4);
 });
 
+test("nested transactions reuse one pair of controls and roll back only the innermost level", t => {
+  const open = cellFile(t);
+  const storage = open();
+  assert.ok(storage instanceof SqliteStatements);
+  const prepare = t.mock.method(storage.db, "prepare");
+  const controls = () => prepare.mock.calls.filter(c => /^(SAVEPOINT|RELEASE) /.test(c.arguments[0])).length;
+  storage.transactionSync(() => {
+    storage.kv.put("key", "outer");
+    assert.throws(() => storage.transactionSync(() => {
+      storage.kv.put("key", "middle");
+      assert.throws(() => storage.transactionSync(() => {
+        storage.kv.put("key", "inner");
+        throw Error("inner rollback");
+      }), /inner rollback/);
+      assert.equal(storage.kv.get("key"), "middle");
+      storage.transactionSync(() => storage.setAlarm(1000));
+      throw Error("middle rollback");
+    }), /middle rollback/);
+    assert.equal(storage.kv.get("key"), "outer");
+    assert.equal(storage.getAlarm(), null);
+    storage.transactionSync(() => storage.setAlarm(2000));
+  });
+  assert.equal(controls(), 2);
+  storage.exec("SELECT 1");
+  storage.transactionSync(() => storage.transactionSync(() => storage.setAlarm(3000)));
+  assert.equal(controls(), 4, "exec invalidates even transaction statements");
+  storage.close();
+  const reopened = open();
+  assert.equal(reopened.kv.get("key"), "outer");
+  assert.equal(reopened.getAlarm(), 3000);
+});
+
+test("an SQLite transaction-wide rollback poisons its callers until all levels unwind", t => {
+  const storage = cellFile(t)();
+  storage.setAlarm(42);
+  storage.exec(`CREATE TABLE aborts (n INTEGER);
+    CREATE TRIGGER stop BEFORE INSERT ON aborts BEGIN SELECT RAISE(ROLLBACK, 'abort all'); END`);
+  assert.throws(() => storage.transactionSync(() => {
+    storage.setAlarm(43);
+    assert.throws(() => storage.transactionSync(() => {
+      storage.transactionSync(() => storage.run("INSERT INTO aborts VALUES (1)"));
+    }), /abort all/);
+    assert.throws(() => storage.setAlarm(44), /abort all/);
+  }), /abort all/);
+  assert.equal(storage.getAlarm(), 42);
+  storage.transactionSync(() => storage.setAlarm(45));
+  assert.equal(storage.getAlarm(), 45);
+});
+
 test("reconciling identical alarm and KV values on warm and cold SQLite avoids writes", t => {
   const open = cellFile(t);
   let storage = open();
