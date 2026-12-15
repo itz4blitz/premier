@@ -37,11 +37,6 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         if !matches!(prior.kind, SuspendKind::WaitEvent | SuspendKind::Step) {
             continue;
         }
-        // A bare wait still consumes the event but has no slot to populate.
-        // Chaining two steps still requires a named result from the first.
-        if prior.kind == SuspendKind::Step && prior.result_slot.is_none() {
-            continue;
-        }
         let Some(step) = f.blocks.get(prior.resume_pc) else {
             continue;
         };
@@ -50,7 +45,7 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
             label,
             op_expr_js,
             used_slots,
-            result_slot: Some(result),
+            result_slot,
             resume_pc,
         } = &step.term
         else {
@@ -76,16 +71,18 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let Some(callback) = step_callback(&op, &f.param_ctx, label) else {
             continue;
         };
+        // Awaiting a step for its effect only still requires an intent and
+        // receipt. Preserve null on either side instead of inventing a slot.
         let _ = writeln!(
             dispatch,
             "    {}: Object.freeze({{ label: {}, pc: {resume_pc}, eventSlot: {}, resultSlot: {} }}),",
             prior.resume_pc,
             quote(label),
             serde_json::to_string(&prior.result_slot).unwrap(),
-            quote(result),
+            serde_json::to_string(result_slot).unwrap(),
         );
-        // The terminal evaluator always binds an event payload.
-        let Some(input) = &prior.result_slot else {
+        // The terminal evaluator needs both the event and the returned value.
+        let (Some(input), Some(result)) = (&prior.result_slot, result_slot) else {
             continue;
         };
         // Match exactly what the switch would persist. The intermediate frame

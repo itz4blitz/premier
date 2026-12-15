@@ -277,8 +277,9 @@ export interface CompiledWorkflow {
   readonly dispatchSteps?: Readonly<Record<number, {
     readonly label: string;
     readonly pc: number;
-    readonly resultSlot: string;
-    /** Null only when the workflow explicitly discards the wait's result. */
+    /** Null when the workflow awaits this step for its effect only. */
+    readonly resultSlot: string | null;
+    /** Null when the workflow explicitly discards the prior wait or step result. */
     readonly eventSlot: string | null;
   }>>;
   /** Compiler-proven pure step followed immediately by a return, keyed by the parked PC. */
@@ -5636,7 +5637,7 @@ export class PremierCellRuntime {
               // The previous receipt survives a failed next intent. Check the
               // current fiber again because the provider may have cancelled.
               const step = wf.dispatchSteps?.[frame.$pc];
-              if (prepared && inline && !resultBlob && resultSlot && step?.eventSlot === resultSlot &&
+              if (prepared && inline && !resultBlob && step && step.eventSlot === resultSlot &&
                   step.label && "step:" + step.label !== prepared.row.last_step_label &&
                   stepsInTurn < this.maxStepsPerTurn && Number(prepared.row.total_steps) < this.maxExecutionSteps &&
                   slotsBlob.length <= 4096 && slotsBlob[3] === 0 && !signal.aborted && !this.hasStepHooks() &&

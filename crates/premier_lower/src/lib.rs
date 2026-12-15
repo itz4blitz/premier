@@ -1196,9 +1196,40 @@ const d = import("../shared/" + x);
     }
 
     #[test]
-    fn null_dispatch_slots_require_a_wait_and_an_immediate_static_step() {
+    fn discarded_effects_chain_without_changing_checkpoint_layout() {
+        let src = r#"export const W = premier.durable({ name: "w" }, async (c, req) => {
+            await c.waitEvent("gate", "go");
+            await c.step("store", s => persist(req.id, s.idempotencyKey));
+            await c.step("send", s => notify(req.id, s.idempotencyKey));
+            return await c.step("finish", () => req.id);
+        });"#;
+        let cfg = premier_ir::build_cfg_module("w.ts", src);
+        let module = lower_cfg_module(&cfg, None);
+        assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+        let meta = &module.functions[0];
+        assert_eq!(meta.replay_plan_hash, cfg.functions[0].replay_plan_hash);
+        assert_eq!(meta.slots, cfg.functions[0].slots);
+        let cp = &meta.checkpoints;
+        assert_eq!(cp.len(), 4);
+        assert!(!module.js_code.contains("terminalSteps:"));
+        for pair in cp.windows(2) {
+            assert_eq!(pair[0].result_slot, None);
+            assert!(module.js_code.contains(&format!(
+                r#"{}: Object.freeze({{ label: "{}", pc: {}, eventSlot: null, resultSlot: {} }})"#,
+                pair[0].resume_pc,
+                pair[1].label,
+                pair[1].resume_pc,
+                serde_json::to_string(&pair[1].result_slot).unwrap()
+            )));
+        }
+        assert_eq!(module.js_code.matches("persist(").count(), 1);
+        assert_eq!(module.js_code.matches("notify(").count(), 1);
+    }
+
+    #[test]
+    fn null_dispatch_slots_require_an_immediate_static_step() {
         for prefix in [
-            r#"await c.step("prior", () => 1);"#,
+            r#"await c.step("prior", () => 1); inspect(req);"#,
             r#"await c.waitEvent("gate", "go"); inspect(req);"#,
             r#"await c.waitEvent("gate", "go"); if (!req.ok) return false;"#,
         ] {
