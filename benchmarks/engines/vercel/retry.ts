@@ -84,9 +84,7 @@ const { Approval } = await load(`
 `, { increment });
 
 process.env.WORKFLOW_TARGET_WORLD = "@workflow/world-postgres";
-// The generated handler runs in process. Disable dev-server autodetection.
-process.env.PORT = "1";
-process.env.WORKFLOW_LOCAL_BASE_URL = "http://127.0.0.1:1";
+
 const report = await withPostgres(async (url, image) => {
   execFileSync(process.execPath, [join(import.meta.dirname, "node_modules/@workflow/world-postgres/bin/setup.js")], {
     cwd: import.meta.dirname, env: { ...process.env, WORKFLOW_POSTGRES_URL: url }, windowsHide: true,
@@ -166,11 +164,18 @@ const report = await withPostgres(async (url, image) => {
       const timeout = Promise.withResolvers<never>();
       const timer = setTimeout(() => timeout.reject(Error(engine + " trial timed out")), 30_000);
       try { return await Promise.race([run(engine), timeout.promise]); }
+      catch (error) {
+        console.error("Aborted", engine, "after HTTP statuses", trial.requests.map(r => r.status));
+        const history = await pool.query("SELECT type, created_at FROM workflow.workflow_events ORDER BY created_at DESC LIMIT 12");
+        console.error(history.rows);
+        throw error;
+      }
       finally { clearTimeout(timer); }
     }
     try {
       const pairs = [];
       for (let i = -warmups; i < trials; i++) {
+        if (i % 10 === 0) console.log("Starting pair", i);
         const first = i % 2 ? "premier" : "workflow";
         const a = await bounded(first), b = await bounded(i % 2 ? "workflow" : "premier");
         if (i >= 0) pairs.push({ first, workflow: i % 2 ? b : a, premier: i % 2 ? a : b });

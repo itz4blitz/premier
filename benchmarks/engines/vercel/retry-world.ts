@@ -6,9 +6,9 @@ import { getHookByToken, getRun, resumeHook, start, type Run } from "workflow/ap
 import { setWorld } from "workflow/runtime";
 import { build } from "./build.ts";
 
-async function bounded<T>(work: Promise<T>, ms: number) {
+async function bounded<T>(work: Promise<T>, ms: number, stage: string) {
   const timeout = Promise.withResolvers<never>();
-  const timer = setTimeout(() => timeout.reject(Error("Timed out waiting for Workflow")), ms);
+  const timer = setTimeout(() => timeout.reject(Error("Timed out waiting for Workflow " + stage)), ms);
   try { return await Promise.race([work, timeout.promise]); }
   finally { clearTimeout(timer); }
 }
@@ -49,6 +49,7 @@ export async function openWorkflowRetry(pool: pg.Pool,
     const { POST } = await import(flow);
     world.registerHandler("__wkf_workflow_", async request => {
       const response: Response = await POST(request);
+      if (!response.ok) console.error("Unexpected Workflow handler response", response.status);
       assert.ok(response.ok, "Workflow handler " + response.status);
       return response;
     });
@@ -65,7 +66,7 @@ export async function openWorkflowRetry(pool: pg.Pool,
     try {
       const [run] = await bounded(Promise.all([
         start<[string, number], number>({ workflowId }, [id, backoffMs]), ready.promise,
-      ]), 20_000);
+      ]), 20_000, "registration");
       assert.equal((await getHookByToken(id)).runId, run.runId);
       runs.set(id, { run });
     } finally { registrations.delete(id); }
@@ -76,7 +77,7 @@ export async function openWorkflowRetry(pool: pg.Pool,
     assert.ok(entry && entry.expected === undefined);
     entry.expected = input.amount + 1;
     await resumeHook(id, input);
-    return await bounded(entry.run.returnValue, 20_000 + backoffMs);
+    return await bounded(entry.run.returnValue, 20_000 + backoffMs, "completion");
   }
 
   async function verify(id: string, key: string) {
