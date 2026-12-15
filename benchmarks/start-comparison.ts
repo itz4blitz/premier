@@ -67,7 +67,11 @@ async function compile(steps: number) {
   assert.equal(Object.keys(workflow.dispatchSteps ?? {}).length, steps - 1, "Expected a hint for each dependent step");
   assert.equal(workflow.terminalSteps, undefined);
   if (retry) assert.equal(workflow.ordinaryTailV1, undefined);
-  if (sameBuild) assert.deepEqual(workflow.firstStep, { label: "effect-0", pc: 1 });
+  if (sameBuild) {
+    assert.equal(workflow.firstStep?.label, "effect-0");
+    assert.equal(workflow.firstStep.pc, 1);
+    assert.ok(workflow.firstStep.isOriginalStep?.(workflow.step));
+  }
   const calls = mod.calls as unknown;
   assert.ok(Array.isArray(calls));
   return { steps, workflow, calls: calls as string[], moduleSha256: sha256(outPath) };

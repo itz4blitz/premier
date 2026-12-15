@@ -274,7 +274,7 @@ export interface CompiledFrame {
 
 export interface CompiledWorkflow {
   /** Entry at PC 0 immediately constructs this plain step, without executing its body. */
-  readonly firstStep?: Readonly<{ label: string; pc: number }>;
+  readonly firstStep?: Readonly<{ label: string; pc: number; isOriginalStep?: (step: unknown) => boolean }>;
   /** The original switch at this wait PC only builds a direct step, without editing the admitted captures. */
   readonly ordinaryTailV1?: (step: unknown, pc: number) => boolean;
   /** A static step directly following a wait or step. Never runs the callback during admission. */

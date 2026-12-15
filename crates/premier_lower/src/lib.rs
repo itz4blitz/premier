@@ -1212,7 +1212,7 @@ const d = import("../shared/" + x);
         assert_eq!(js.matches("effect(").count(), 2);
         assert_eq!(js.matches("firstStep:").count(), 1, "{js}");
         assert!(js.contains(&format!(
-            r#"firstStep: Object.freeze({{ label: "effect-0", pc: {} }}),"#,
+            r#"firstStep: Object.freeze({{ label: "effect-0", pc: {}, isOriginalStep(step: unknown): boolean {{ return step === Chain.step; }} }}),"#,
             cp[0].resume_pc
         )));
         assert!(js.contains(&format!(
@@ -1227,6 +1227,13 @@ const d = import("../shared/" + x);
         );
         assert!(bare.js_code.contains("firstStep:"));
         assert!(!bare.js_code.contains("dispatchSteps:"));
+
+        let shadow = lower(
+            r#"export const step = premier.durable({ name: "step" }, async c => {
+                return await c.step("send", () => send());
+            });"#,
+        );
+        assert!(shadow.js_code.contains("return $step === step.step;"));
     }
 
     #[test]
@@ -1278,7 +1285,7 @@ const d = import("../shared/" + x);
         let js = module.js_code;
         let cp = &module.functions[0].checkpoints;
         assert!(js.contains(&format!(
-            r#"firstStep: Object.freeze({{ label: "reserve", pc: {} }}),"#,
+            r#"firstStep: Object.freeze({{ label: "reserve", pc: {}, isOriginalStep(step: unknown): boolean {{ return step === Job.step; }} }}),"#,
             cp[0].resume_pc
         )));
         for (i, label) in [(1, "notify"), (3, "finish")] {

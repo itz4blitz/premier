@@ -83,7 +83,7 @@ function stepOptions(opts: { run: Provider; retry?: Partial<Retry> }) {
 
 // Constructing the operation must never start a provider. Reject dropped
 // operations and options instead of silently changing the requested contract.
-function advance(wf: CompiledWorkflow, frame: CompiledFrame, capture: boolean): Dispatch {
+function advance(wf: CompiledWorkflow, step: CompiledWorkflow["step"], frame: CompiledFrame, reuse: boolean): Dispatch {
   let op: DurableOp | undefined;
   let retry: Retry | undefined;
   const create = (kind: string, value: unknown) => {
@@ -106,12 +106,7 @@ function advance(wf: CompiledWorkflow, frame: CompiledFrame, capture: boolean): 
       return create("sleep", Math.ceil(parseDurationMs(delay)));
     },
   };
-  // Bind the certificate to the exact function called, including for hosts
-  // wrapping a workflow or exposing its switch via an accessor.
-  const step = capture && wf.step;
-  const reuse = step && wf.ordinaryTailV1?.(step, frame.$pc);
-  const result = step ? Reflect.apply(step, wf, [frame, ctx, undefined, false])
-    : wf.step(frame, ctx, undefined, false);
+  const result = Reflect.apply(step, wf, [frame, ctx, undefined, false]);
   if (result.kind === "RETURN" && !op) return { kind: "return", result: result.value };
   if (result.kind !== "SUSPEND" || !op || op !== result.op) unsupported();
   if (op.kind === "wait") return { kind: "wait", event: op.payload as string };
@@ -271,13 +266,18 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         // Static dispatch blocks only clear dead slots and construct the
         // closure. Copy those two containers, preserving all value aliases.
         // Other blocks can execute arbitrary reducers and need a deep copy.
-        const dispatch = wf.dispatchSteps?.[frame.$pc];
+        // Read step once. A host can replace the switch or expose it via an
+        // accessor while retaining descriptors from the original build.
+        const step = wf.step;
+        const first = !row.state && wf.firstStep?.isOriginalStep?.(step);
+        const dispatch = first || wf.dispatchSteps?.[frame.$pc];
         saved = dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
-        // Keep small records on the single-pass writer. Only a generated
-        // no-edit tail can use the parked slots for the mutation guard.
-        // An exhausted step still validates its slots before consuming the event.
-        op = advance(wf, frame, !!(dispatch && count < maxSteps && writes.eventPayload &&
-          (writes.eventPayload.length > 512 || row.state!.length > 512)));
+        // The entry input was just detached by start(). A certified switch
+        // leaves the slots untouched until the intent has committed, so the
+        // checkpoint writer can take the independent mutation snapshot too.
+        // Exhausted steps must validate slots before consuming an event.
+        op = advance(wf, step, frame, !!(first || dispatch && count < maxSteps && writes.eventPayload &&
+          (writes.eventPayload.length > 512 || row.state!.length > 512) && wf.ordinaryTailV1?.(step, frame.$pc)));
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
         // A failed timer continuation must consume that wake or every poll

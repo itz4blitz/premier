@@ -34,9 +34,13 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         return;
     }
     if let Some((label, pc)) = first_step(f) {
+        // A host can copy the descriptor and wrap the switch. Only the
+        // original function constructs the step without first editing input.
+        let name = &f.export_name;
+        let param = if name == "step" { "$step" } else { "step" };
         let _ = writeln!(
             out,
-            "  firstStep: Object.freeze({{ label: {}, pc: {pc} }}),",
+            "  firstStep: Object.freeze({{ label: {}, pc: {pc}, isOriginalStep({param}: unknown): boolean {{ return {param} === {name}.step; }} }}),",
             quote(label)
         );
     }
