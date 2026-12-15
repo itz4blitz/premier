@@ -201,12 +201,33 @@ For each 1,023-byte approval a loopback HTTP provider returned 503 before any ef
 
 In pair 15 of each round, the wall-clock interval from consuming the rejection through receiving the retry exceeded the monotonic gap between HTTP arrivals by 2.536 ms and 1.901 ms respectively. The limit was 1 ms. Wall and monotonic samples are separate reads. These data cannot distinguish scheduling pauses from clock drift. The checker prints both discrepancies and preserves the failure. An earlier process at `d120e1e` timed out waiting for Workflow before producing a report. We added stage diagnostics and restored normal SDK port discovery for these two rounds. The cause of the timeout is unknown. The SDK warned about the fallback URL, and both completed runs used the registered in-process handler.
 
-Future reports record a monotonic timestamp immediately before and after each wall-clock read at both HTTP arrivals, rejection and completion. The checker reconstructs the request gap and elapsed time from the first timestamp at each boundary. When a comparison fails, it also reports whether the time spent reading the clocks plus the original 1 ms tolerance could explain the discrepancy. This diagnostic never converts a failed comparison into a win. The original reports lack those extra timestamps.
+The [follow-up runs](#retry-clock-diagnostics) recorded a monotonic timestamp immediately before and after each wall-clock read at both HTTP arrivals, rejection and completion. The checker reconstructs the request gap and elapsed time from the first timestamp at each boundary. When a comparison fails, it also reports whether the time spent reading the clocks plus the original 1 ms tolerance could explain the discrepancy. This diagnostic never converts a failed comparison into a win. The original reports lack those extra timestamps.
 
 Run `node benchmarks/engines/vercel/retry.ts` twice and save each `target/benchmarks/vercel-retry.json`. Check the files together. The stored pair fails the clock check described above.
 
 ```sh
 node benchmarks/engines/vercel/check-retry.ts benchmarks/engines/vercel/pg-retry-1.json benchmarks/engines/vercel/pg-retry-2.json
+```
+
+### Retry clock diagnostics
+
+We repeated the native retry workload at `ddf3130` with both engines on the same local PostgreSQL 17.12 server. Neither run passed the strict timing audit. All 200 approval pairs passed the stored deadline, key reuse, receipt and one-effect checks. The SDK again reported its port discovery fallback. The benchmark used the in-process handler.
+
+| Report | Engine | Approval p50 / p95, ms | HTTP gap p50 / p95, ms | Returned first |
+| --- | --- | ---: | ---: | ---: |
+| [First](./vercel/pg-retry-clock-1.json) | Premier | 1018.88 / 1025.35 | 1013.12 / 1020.08 | 100/100 |
+| First | Workflow | 1113.90 / 1625.35 | 1044.87 / 1552.02 | 0/100 |
+| [Repeat](./vercel/pg-retry-clock-2.json) | Premier | 1018.96 / 1025.37 | 1013.47 / 1019.14 | 100/100 |
+| Repeat | Workflow | 1115.24 / 1620.86 | 1044.22 / 1549.49 | 0/100 |
+
+In the 14th measured pair of each run, the wall interval between consuming a rejection and receiving the retry exceeded the whole monotonic HTTP request gap. Premier exceeded it by 1.242 ms in the first run and Workflow by 6.018 ms in the repeat. Even allowing the full time spent sampling the clocks, the measured wall interval exceeded the longest possible monotonic interval between those same readings by 1.415 and 6.315 ms. Both exceed the 1 ms tolerance.
+
+The [checker](./vercel/check-retry.ts) also estimates when a single constant offset stops explaining the readings. For each integer wall time it allows the entire millisecond and the entire interval between monotonic reads. It intersects those offset ranges in observation order and begins a new segment when they have no overlap. The first incompatible readings were 61.791, 122.706, 185.869 and 245.733 seconds into the first process, then 61.590, 123.224, 182.429 and 243.873 seconds into the repeat.
+
+That pattern is consistent with [V8's Windows wall-clock resampling in Node 24.22.2](https://github.com/nodejs/node/blob/v24.22.2/deps/v8/src/base/platform/time.cc#L291-L346). The [Node platform](https://github.com/nodejs/node/blob/v24.22.2/src/node_platform.cc#L696-L698) uses the V8 system clock, which [reads the OS time](https://github.com/nodejs/node/blob/v24.22.2/deps/v8/src/init/v8.cc#L277-L279) through [the Windows implementation](https://github.com/nodejs/node/blob/v24.22.2/deps/v8/src/base/platform/platform-win32.cc#L462-L464). We did not trace the actual resampling calls. The observations cannot establish the cause of each discrepancy. No time was subtracted from either engine, and the checker still exits nonzero.
+
+```sh
+node benchmarks/engines/vercel/check-retry.ts benchmarks/engines/vercel/pg-retry-clock-1.json benchmarks/engines/vercel/pg-retry-clock-2.json
 ```
 
 ## Does a longer history change approval time?
@@ -499,7 +520,7 @@ At `199b659`, we compared the default scheduler with `concurrency: 2`. Times are
 | PostgreSQL | 1 | 72.39 / 83.97 → 10.46 / 22.31 | 72.66 / 74.61 → 10.43 / 22.68 | 72.39 / 83.97 → 53.22 / 64.29 | 72.66 / 74.61 → 53.48 / 64.71 |
 | PostgreSQL | 2 | 54.53 / 55.52 → 10.94 / 11.91 | 54.34 / 55.40 → 10.88 / 11.73 | 54.53 / 55.52 → 54.65 / 55.66 | 54.34 / 55.40 → 54.38 / 55.79 |
 
-With one row per page, concurrency let the second provider start sooner. With two rows per page, both modes started the fast provider promptly. Its result became visible sooner with concurrency, while the median time to report both results rose slightly in each run. The median number of page reads through shutdown rose from two to three with page size one and from one to two with page size two. The scheduler can follow the cursor while the slow provider is still running. Consider this extra read when pricing remote stores.
+With one row per page, concurrency let the second provider start sooner. With two rows per page, both modes started the fast provider promptly. Its result became visible sooner with concurrency, while the median time to report both results rose slightly in each run. The median number of page reads through shutdown rose from two to three with page size one and from one to two with page size two. The concurrent scheduler can follow the cursor while the slow provider is still running. We stopped at the second result, which cancels the default scheduler's pending check for an empty page. A long-lived scheduler would continue. These counts cannot establish a difference in steady-state read costs.
 
 ### Starting the first sweep
 

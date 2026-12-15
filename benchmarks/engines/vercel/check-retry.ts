@@ -51,6 +51,35 @@ function diagnose(from: Stamp, to: Stamp) {
     diagnosis: outsideMs > 1 ? "skew beyond read bounds" : "consistent with read uncertainty" };
 }
 
+// For each reading there is a range of possible offsets between clocks.
+// A wall timestamp rounded down to a millisecond was sampled between the
+// two monotonic timestamps. Intersect these ranges in observation order.
+// An empty intersection rules out a single offset for the current segment.
+// This diagnostic does not change either the raw samples or the strict test.
+function reportClockOffsets(pairs: Pair[]) {
+  const origin = pairs[0].premier.clocks!.first.wallMs;
+  let low = -Infinity, high = Infinity;
+  const changes: string[] = [];
+  for (const [i, pair] of pairs.entries()) {
+    for (const engine of [pair.first, pair.first === "workflow" ? "premier" : "workflow"] as const) {
+      const clocks = pair[engine].clocks!;
+      for (const event of ["first", "rejected", "second", "completed"] as const) {
+        const stamp = clocks[event];
+        const wall = stamp.wallMs - origin;
+        const min = wall - stamp.afterMs, max = wall + 1 - stamp.beforeMs;
+        if (min >= high || max <= low) {
+          changes.push((stamp.beforeMs / 1000).toFixed(3) + "s at pair " + (i + 1) + " " + engine + " " + event);
+          low = -Infinity;
+          high = Infinity;
+        }
+        low = Math.max(low, min);
+        high = Math.min(high, max);
+      }
+    }
+  }
+  console.log("First readings incompatible with the preceding clock offset", changes);
+}
+
 // Collect every cross-clock mismatch before exiting nonzero so a failed
 // check cannot hide the other engine, the second run or any outliers.
 const mismatches: { id: string; engine: Engine; gapDiffMs: number; completionDiffMs: number;
@@ -109,6 +138,7 @@ function read(file: string) {
     const second = first === "premier" ? "workflow" : "premier";
     previous = verify(second, pair[second], previous, bracketed);
   }
+  if (bracketed) reportClockOffsets(measured);
   for (const name of engines) unique(series, JSON.stringify(measured.map(p => p[name].elapsedMs).sort()), "latency series");
   return { date, env, pairs: measured };
 }

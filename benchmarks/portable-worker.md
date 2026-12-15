@@ -45,7 +45,7 @@ All three short multibyte cases improved at both percentiles in both rounds. The
 
 ## SQLite page size
 
-[SQLite WAL frames](https://sqlite.org/fileformat2.html#walformat) contain one database page and a 24-byte header. The [file experiment](./worker-pages.ts) at `dd6274d` compared new 4 KiB and 2 KiB databases on zeppelin. Both had exclusive ownership and full synchronization. The timer covers clean reopen through reading the response. Setup and verification on another reopen were outside the timer. Each run checked every receipt, event, result, scope and deadline. Sizes are **WAL file lengths before close**, which cannot tell us actual SSD writes or cloud charges.
+[SQLite WAL frames](https://sqlite.org/fileformat2.html#walformat) contain one database page and a 24-byte header. The [file experiment](./worker-pages.ts) compared new 4 KiB and 2 KiB databases on zeppelin. We ran it in the working tree before committing the runner as `dd6274d`. The reports include compiler and workflow hashes but lack a runtime source hash. Both had exclusive ownership and full synchronization. The timer covers clean reopen through reading the response. Setup and verification on another reopen were outside the timer. Each run checked every receipt, event, result, scope and deadline. Sizes are **WAL file lengths before close**, which cannot tell us actual SSD writes or cloud charges.
 
 Each process alternated the page order and reversed the initial order in round two. Each case had three warmup pairs, then 96 pairs at one prior step or 12 pairs at 500. With 12 samples, p95 is the maximum. Times are **p50 / p95 in milliseconds**, 4 KiB → 2 KiB. Large events add a 64 KiB byte array.
 

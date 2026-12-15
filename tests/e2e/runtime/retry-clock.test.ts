@@ -58,6 +58,8 @@ test("bracketed retry clocks diagnose uncertainty without discounting any strict
   a.clocks.second.widthMs = 3;
   const mismatch = run();
   assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stdout, /at pair 1 premier second/);
+  assert.doesNotMatch(mismatch.stdout, /at pair 1 workflow second/);
   assert.equal(mismatch.stderr.match(/gapDiffMs/g)?.length, 2);
   assert.match(mismatch.stderr, /consistent with read uncertainty/);
   assert.match(mismatch.stderr, /skew beyond read bounds/);

@@ -159,6 +159,23 @@ test("short UTF-8 checkpoint keys and values match the general reader", () => {
   }
 });
 
+test("UTF-8 validation agrees across the 512-byte record boundary", () => {
+  const padded = (n: number) => ({ a: "a".repeat(160), b: "b".repeat(160), c: "c".repeat(n), "受": "\ufeffé" });
+  const base = encode(padded(128), profile).length;
+  for (const size of [511, 512, 513]) {
+    const value = padded(128 + size - base);
+    const wire = encode(value, profile);
+    assert.equal(wire.length, size);
+    const bytes = Buffer.alloc(size + 11).subarray(7, 7 + size);
+    bytes.set(wire);
+    for (const wrapped of [false, true]) assert.deepEqual(outcome(bytes, wrapped), { value });
+    bytes[size - 1] = 0xff;
+    for (const wrapped of [false, true]) {
+      assert.deepEqual(outcome(bytes, wrapped), { error: "PREMIER_E_CDE_INVALID_UTF8" });
+    }
+  }
+});
+
 test("checkpoint headers match the general reader for UTF-8, truncation and malformed lengths", () => {
   for (const n of [0, 23, 24, 254, 255, 256]) {
     const value = { format: 1, phase: "waiting", scope: "x".repeat(n), plan: "\ufeff" + "é".repeat(34),
