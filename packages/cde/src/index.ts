@@ -414,6 +414,16 @@ function ascii(bytes: Uint8Array, pos: number, n: number): string | null {
   return s;
 }
 
+// A multibyte character only needs the UTF-8 decoder for its own string.
+// Keep the same fatal decoder and BOM handling on both read paths.
+function utf8(bytes: Uint8Array, pos: number, n: number): string | null {
+  if (n < 24) {
+    const s = ascii(bytes, pos, n);
+    if (s !== null) return s;
+  }
+  try { return TD.decode(bytes.subarray(pos, pos + n)); } catch { return null; }
+}
+
 // Small unflagged checkpoints often contain only records, strings, simple
 // values and uint32 counters. Bound depth explicitly and nodes by the 512-byte frame. Leave
 // other shapes and all diagnostics to the general decoder.
@@ -422,11 +432,8 @@ function smallRecord(bytes: Uint8Array): unknown {
   function text(b: number): string | null {
     const n = b === 0x78 ? bytes[pos++] : b - 0x60;
     if (!(b >= 0x60 && b <= 0x78 && pos + n <= bytes.length)) return null;
-    if (b === 0x78) {
-      if (n < 24) return null;
-      try { return TD.decode(bytes.subarray(pos, pos += n)); } catch { return null; }
-    }
-    const s = ascii(bytes, pos, n);
+    if (b === 0x78 && n < 24) return null;
+    const s = utf8(bytes, pos, n);
     pos += n;
     return s;
   }
@@ -529,14 +536,11 @@ export function decode(
     if (mt < 2) { const n = rArg(ai), v = mt ? -1 - n : n; return Number.isSafeInteger(v) ? v : fail("UNSAFE_INTEGER", st); }
     if (mt < 4) {
       const n = rArg(ai); need(n);
-      if (mt === 3 && n < 24) {
-        const text = ascii(body, pos, n);
-        if (text !== null) { pos += n; return text; }
-      }
-      const s = body.subarray(pos, pos += n);
       // Buffer.slice() aliases the transport's memory. Always copy byte strings.
-      if (mt === 2) return new Uint8Array(s);
-      try { return TD.decode(s); } catch { return fail("INVALID_UTF8", st); }
+      if (mt === 2) return new Uint8Array(body.subarray(pos, pos += n));
+      const text = utf8(body, pos, n);
+      pos += n;
+      return text ?? fail("INVALID_UTF8", st);
     }
     if (mt === 4) { const n = rArg(ai); if (n > body.length - pos) fail("UNEXPECTED_EOF", n); const a = reg<unknown[]>([]); for (let i = 0; i < n; i++) a.push(it(d + 1)); return a; }
     if (mt === 5) {

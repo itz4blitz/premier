@@ -141,6 +141,24 @@ test("small counter records match a general decode for integer boundaries, trunc
   }
 });
 
+test("short UTF-8 checkpoint keys and values match the general reader", () => {
+  const value = { café: { "\ufeff鍵": "\ufeff📦", "鍵": "x".repeat(21) + "é" }, count: 3 };
+  const bytes = encode(value, profile);
+  assert.deepEqual(outcome(bytes, false), { value });
+  assert.deepEqual(outcome(bytes, true), { value });
+  for (let i = 4; i < bytes.length; i++) {
+    const truncated = bytes.subarray(0, i);
+    assert.deepEqual(outcome(truncated, false), outcome(truncated, true));
+  }
+  for (const bad of [[0x80], [0xc0, 0xaf], [0xed, 0xa0, 0x80], [0xf0, 0x9f, 0x93]]) {
+    const text = [0x60 + bad.length, ...bad];
+    for (const packet of [raw(0xa1, ...text, 0), raw(0xa1, 0x60, ...text)]) {
+      assert.deepEqual(outcome(packet, false), { error: "PREMIER_E_CDE_INVALID_UTF8" });
+      assert.deepEqual(outcome(packet, false), outcome(packet, true));
+    }
+  }
+});
+
 test("checkpoint headers match the general reader for UTF-8, truncation and malformed lengths", () => {
   for (const n of [0, 23, 24, 254, 255, 256]) {
     const value = { format: 1, phase: "waiting", scope: "x".repeat(n), plan: "\ufeff" + "é".repeat(34),
