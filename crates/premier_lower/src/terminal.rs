@@ -3,7 +3,7 @@
 //! The normal state machine remains authoritative for ordinary callbacks.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKey};
+use oxc_ast::ast::{BinaryOperator, Expression, ObjectPropertyKind, PropertyKey, Statement};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use premier_ir::{CfgFunction, CfgInstr, CfgTerminator, SuspendKind};
@@ -169,7 +169,19 @@ fn evaluator(callback: &Expression<'_>) -> Option<String> {
     if arrow.r#async || !arrow.params.items.is_empty() || arrow.params.rest.is_some() {
         return None;
     }
-    value(arrow.get_expression()?, 16, true)
+    let expr = if let Some(expr) = arrow.get_expression() {
+        expr
+    } else {
+        let body = arrow.get_function_body()?;
+        let [Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
+            return None;
+        };
+        if !body.directives.is_empty() {
+            return None;
+        }
+        ret.argument.as_ref()?
+    };
+    value(expr, 16, true)
 }
 
 fn key(name: &str) -> Option<String> {
@@ -193,20 +205,52 @@ fn path(expr: &Expression<'_>, depth: u8, leaf: bool) -> Option<String> {
     Some(format!("read({base}, {name}{flag})"))
 }
 
-fn value(expr: &Expression<'_>, depth: u8, allow_object: bool) -> Option<String> {
+// Only compare a checked primitive from the frame with another primitive.
+// In particular, neither side can invoke a user-defined coercion.
+fn condition(expr: &Expression<'_>, depth: u8) -> Option<String> {
+    let Expression::BinaryExpression(b) = expr.get_inner_expression() else {
+        return path(expr, depth, true);
+    };
+    let equality = matches!(
+        b.operator,
+        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+    );
+    if !equality && !b.operator.is_compare() {
+        return None;
+    }
+    let next = depth.checked_sub(1)?;
+    let left = path(&b.left, next, true)?;
+    let right = match b.right.get_inner_expression() {
+        Expression::NumericLiteral(n) if n.value.is_finite() => n.value.to_string(),
+        Expression::StringLiteral(s) => quote(s.value.as_str()?),
+        Expression::BooleanLiteral(b) if equality => b.value.to_string(),
+        Expression::NullLiteral(_) if equality => "null".into(),
+        other => path(other, next, true)?,
+    };
+    Some(format!("({left} {} {right})", b.operator.as_str()))
+}
+
+fn value(expr: &Expression<'_>, depth: u8, projection: bool) -> Option<String> {
     let next = depth.checked_sub(1)?;
     match expr.get_inner_expression() {
         Expression::NumericLiteral(n) if n.value.is_finite() => Some(n.value.to_string()),
-        Expression::BooleanLiteral(b) if allow_object => Some(b.value.to_string()),
-        Expression::NullLiteral(_) if allow_object => Some("null".into()),
-        Expression::StringLiteral(s) if allow_object => Some(quote(s.value.as_str()?)),
+        Expression::BooleanLiteral(b) if projection => Some(b.value.to_string()),
+        Expression::NullLiteral(_) if projection => Some("null".into()),
+        Expression::StringLiteral(s) if projection => Some(quote(s.value.as_str()?)),
         Expression::StaticMemberExpression(_) => path(expr, next, true),
         Expression::BinaryExpression(b) if b.operator.is_numeric_or_string_binary_operator() => {
             let left = value(&b.left, next, false)?;
             let right = value(&b.right, next, false)?;
             Some(format!("({left} {} {right})", b.operator.as_str()))
         }
-        Expression::ObjectExpression(o) if allow_object => {
+        Expression::BinaryExpression(_) if projection => condition(expr, depth),
+        Expression::ConditionalExpression(c) if projection => {
+            let test = condition(&c.test, next)?;
+            let yes = value(&c.consequent, next, true)?;
+            let no = value(&c.alternate, next, true)?;
+            Some(format!("({test} ? {yes} : {no})"))
+        }
+        Expression::ObjectExpression(o) if projection => {
             let mut fields = Vec::new();
             for prop in &o.properties {
                 let ObjectPropertyKind::ObjectProperty(p) = prop else {

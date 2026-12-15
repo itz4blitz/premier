@@ -1186,10 +1186,56 @@ const d = import("../shared/" + x);
     }
 
     #[test]
+    fn terminal_step_accepts_guarded_approval_decisions_and_single_returns() {
+        let compile = |callback: &str| {
+            lower(&format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (ctx, req) => {{
+                    const event = await ctx.waitEvent("gate", "go");
+                    return await ctx.step("approve", {callback});
+                }});"#
+            ))
+        };
+        let concise = compile(
+            r#"() => ({ approved: event.decision === "yes", route: event.amount >= 100 ? "review" : "auto" })"#,
+        );
+        let block = compile(
+            r#"() => { return { approved: event.decision === "yes", route: event.amount >= 100 ? "review" : "auto" }; }"#,
+        );
+        let evaluator = |js: &str| {
+            js.split_once("terminalSteps: Object.freeze(")
+                .expect(js)
+                .1
+                .split_once("dispatchSteps:")
+                .unwrap()
+                .0
+                .to_owned()
+        };
+        let generated = evaluator(&block.js_code);
+        assert_eq!(generated, evaluator(&concise.js_code));
+        assert_eq!(
+            block.functions[0].replay_plan_hash,
+            concise.functions[0].replay_plan_hash
+        );
+        assert_eq!(block.functions[0].slots, concise.functions[0].slots);
+        assert_eq!(block.functions[0].checkpoints[1].label, "approve");
+        assert!(generated.contains(r#"read(read(s, "event", false), "decision") === "yes""#));
+        assert!(generated.contains(r#"read(read(s, "event", false), "amount") >= 100"#));
+        assert!(generated.contains(r#"? "review" : "auto""#));
+        assert!(block.js_code.contains("switch ($f.$pc)"));
+    }
+
+    #[test]
     fn terminal_step_rejects_effects_and_nontrivial_control_flow() {
         for tail in [
             r#"return await ctx.step("x", () => notify(event.id));"#,
             r#"return await ctx.step("x", () => { notify(); return event.id; });"#,
+            r#"return await ctx.step("x", () => { return notify(event.id); });"#,
+            r#"return await ctx.step("x", () => { return event.ok ? notify() : 0; });"#,
+            r#"return await ctx.step("x", () => event.ok ? event.id : notify());"#,
+            r#"return await ctx.step("x", () => event.id === lookup());"#,
+            r#"return await ctx.step("x", () => event.id == 0);"#,
+            r#"return await ctx.step("x", () => event.id >= { valueOf: notify });"#,
+            r#"return await ctx.step("x", () => event.id in event);"#,
             r#"return await ctx.step("x", () => ({ [notify()]: event.id }));"#,
             r#"return await ctx.step("x", () => event.send());"#,
             r#"return await ctx.step("x", () => globalValue + event.id);"#,
