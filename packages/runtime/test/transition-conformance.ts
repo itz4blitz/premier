@@ -11,17 +11,23 @@ const rejected = (code: TransitionConflict["code"]) =>
 async function atomicStart(db: TransitionStore, reopen: () => Promise<TransitionStore>) {
   assert.equal(db.supportsAtomicStart, true);
   const id = "atomic-start";
-  const create = { create: true, id, epoch: 1, version: 0, state: data(1), alarmAtMs: 10, intent: "first" } as const;
+  const create = { create: true, id, epoch: 1, version: 0, state: data(1), alarmAtMs: 10, intent: "first",
+    ...(db.supportsAtomicEnqueue && { eventId: "early", eventPayload: data(2) }) } as const;
   await assert.rejects(db.commit({ ...create, version: 1 }), TypeError);
   assert.equal(await db.read(id), undefined);
   assert.equal(await db.step(id, "first"), undefined);
 
   const started = await db.commit(create);
   assert.deepEqual(started, { id, epoch: 1, version: 1, state: data(1), alarmAtMs: 10 });
-  const late = { ...create, state: data(2), alarmAtMs: 20, intent: "late" };
+  const late = { ...create, state: data(2), alarmAtMs: 20, intent: "late",
+    ...(db.supportsAtomicEnqueue && { eventId: "late" }) };
   await assert.rejects(db.commit(late), rejected("stale"));
   db = await reopen();
   assert.deepEqual(await db.read(id), started);
+  if (db.supportsAtomicEnqueue) {
+    assert.deepEqual(await db.event(id, "early"), data(2));
+    assert.equal(await db.event(id, "late"), undefined);
+  }
   assert.deepEqual(await db.due(20), [{ id, token: 1, atMs: 10 }]);
   assert.deepEqual(await db.step(id, "first"), { key: "first", result: null });
   assert.equal(await db.step(id, "late"), undefined);

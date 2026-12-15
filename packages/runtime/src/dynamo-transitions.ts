@@ -60,6 +60,7 @@ async function child(prefix: string, k: string): Promise<string> {
 
 export class DynamoTransitionStore implements TransitionStore {
   readonly supportsAtomicStart = true as const;
+  readonly supportsAtomicEnqueue = true as const;
   readonly #c: DynamoDocumentClient;
   readonly #table: string;
   readonly #index: string;

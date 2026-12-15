@@ -52,6 +52,8 @@ export interface TransitionAlarm {
 export interface TransitionStore {
   /** commit({ create: true, ... }) can persist the first state and intent together. */
   readonly supportsAtomicStart?: true;
+  /** A conditional create may include a unique event and its payload. */
+  readonly supportsAtomicEnqueue?: true;
   /** Create v0 if absent. Concurrent starters see the same owner and compete
    * on their first versioned write, without fencing an in-flight provider. */
   initialize(id: string): Promise<TransitionState>;
@@ -185,6 +187,7 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
   if (!ready) storage.transactionSync(() => storage.exec(schema("BLOB").join(";\n")));
   return {
     supportsAtomicStart: true,
+    supportsAtomicEnqueue: true,
     async initialize(id) { return snapshot(storage.get(initialize, [key(id)])!); },
     async claim(id) { return snapshot(storage.get(claim, [key(id)])!); },
     async read(id) {
@@ -244,10 +247,14 @@ function pg(sql: string): string {
   return sql.replaceAll("?", () => "$" + ++i);
 }
 
-const pgStart = `WITH advanced AS (${pg(insertState)} RETURNING id), started AS (
+const pgInsert = `WITH advanced AS (${pg(insertState)} RETURNING id), started AS (
   INSERT INTO _premier_transition_steps(id,step_key)
     SELECT id,$4 FROM advanced WHERE $4::text IS NOT NULL
-) SELECT true AS advanced FROM advanced`;
+) `;
+const pgStart = pgInsert + "SELECT true AS advanced FROM advanced";
+// Keep the existing workflow start plan free of any event table access.
+const pgEnqueue = pgInsert + `INSERT INTO _premier_transition_events(id,event_id,payload)
+  SELECT id,$5,$6 FROM advanced RETURNING true AS advanced`;
 
 // The versioned row serializes writers. All history writes depend on its
 // RETURNING row. A duplicate primary key aborts the entire statement. The
@@ -281,6 +288,7 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient)
   const one = async (sql: string, values: unknown[]) => (await client.query(pg(sql), values)).rows[0];
   return {
     supportsAtomicStart: true,
+    supportsAtomicEnqueue: true,
     async initialize(id) { return snapshot(await one(initialize, [key(id)])); },
     async claim(id) { return snapshot(await one(claim, [key(id)])); },
     async read(id) {
@@ -308,7 +316,9 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient)
       let row: Row | undefined;
       try {
         row = (c.create
-          ? await client.query(pgStart, [c.id, c.state, c.alarmAtMs, c.intent ?? null])
+          ? c.eventId === undefined
+            ? await client.query(pgStart, [c.id, c.state, c.alarmAtMs, c.intent ?? null])
+            : await client.query(pgEnqueue, [c.id, c.state, c.alarmAtMs, c.intent ?? null, c.eventId, c.eventPayload ?? null])
           : await client.query(pgCommit, [
             c.id, c.epoch, c.version, c.state, c.alarmAtMs, c.alarmToken ?? null,
             c.eventId ?? null, c.eventPayload ?? null,

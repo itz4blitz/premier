@@ -40,14 +40,57 @@ The full command writes `target/benchmarks/pg-approval.json`. Each index in the 
 
 The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. [Separate observations](./vercel/README.md#approval-and-completion-milestones) cover queue acknowledgment, durable completion and the caller-visible result. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
 
+## Provider time and queueing
+
+The earlier workload performs the effect immediately. These experiments use the same PostgreSQL settings and compiler and exercise two additional cases. Each row has 12 warmup pairs and 100 measured pairs in alternating order. Each pair compares Premier with a single engine in a fresh local database for that run. Times below are p50 / p95 in milliseconds.
+
+### HTTP provider with a 20 ms delay
+
+The [same loopback HTTP service](./http-effect.ts) handled every SDK's POST, waited 20 ms and deduplicated by the caller's stable provider key. The benchmark checks the request count, distinct keys, durable step outputs and workflow result. Each request includes the real HTTP stack and timer scheduling on Windows. The requested delay is a minimum. A single process holds the deduplication records for each trial. This fixture cannot measure recovery from provider loss.
+
+| Peer and report | Calls | Premier preview | Peer |
+| --- | ---: | ---: | ---: |
+| [DBOS 5.7.0](./pg-approval-http-effect.json) | 1 | 35.24 / 38.31 | 50.18 / 53.18 |
+| DBOS | 3 | 99.09 / 103.11 | 109.30 / 113.65 |
+| [Workflow 5.10.1](./vercel/pg-approval-direct-http-effect.json) | 1 | 34.07 / 41.71 | 87.20 / 113.30 |
+| Workflow | 3 | 101.57 / 104.16 | 175.09 / 203.09 |
+
+Premier returned first in all 400 measured pairs. Workflow used two queue slots and in-process delivery to the generated handler. Both engines still made real HTTP provider requests. The median advantage over DBOS fell to 1.10× for three calls. The zero-delay SDK comparison above gave 3.22× on the repeat. This is why the measurements include provider time.
+
+### Approvals before the receiver is ready
+
+The new workload waits for a release, then for an approval. Both senders submit the same approval twice with one ID **before release**, then send the release event. Both workflows perform one or three local effects. The timer starts before the first approval send. A separate timer reading records that first acknowledgment. The primary measurement ends when the caller has the result. The harness checks both distinct events, no pending duplicate, step results, provider calls and completed status.
+
+DBOS handles messages with its native queue. The [Premier inbox example](../../examples/portable-inbox/README.md) uses a separate one-connection pool and schema in the same PostgreSQL database. The harness drives two deliveries immediately and reads the completed workflow. This includes inbox persistence and acknowledgement. A scheduled poller would add wake delay. Neither engine is tested here with a message sent before workflow creation.
+
+| Method | Calls | Premier first ack | DBOS first ack | Premier result | DBOS result |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Separate initialization](./pg-approval-queued.json) | 1 | 5.36 / 5.95 | 3.35 / 3.64 | 33.87 / 35.88 | 37.16 / 39.39 |
+| Separate initialization | 3 | 5.39 / 6.08 | 3.32 / 4.06 | 37.46 / 42.44 | 47.90 / 54.61 |
+| [Atomic enqueue, first](./pg-approval-atomic-1.json) | 1 | 2.48 / 2.79 | 3.51 / 4.01 | 31.77 / 33.58 | 39.00 / 41.17 |
+| Atomic enqueue, first | 3 | 2.43 / 2.98 | 3.47 / 4.18 | 35.72 / 39.30 | 50.30 / 55.96 |
+| [Atomic enqueue, repeat](./pg-approval-atomic-2.json) | 1 | 2.48 / 3.86 | 3.47 / 4.42 | 31.57 / **51.26** | 38.37 / **45.00** |
+| Atomic enqueue, repeat | 3 | 2.42 / 2.92 | 3.40 / 4.03 | 35.13 / 41.69 | 48.91 / 58.82 |
+
+The initial implementation at `caa7ad8` waited for two commits to acknowledge the first message. DBOS acknowledged first in all 200 pairs. The next revision overlaps the first two reads and creates the queue, deadline and event in one commit. Both rounds led on first acknowledgement at both percentiles. These before and after measurements come from separate processes. They do not isolate the contribution of each change.
+
+The preview worker returned the completed result first in 390 of 400 pairs with atomic enqueue. **One-call p95 lost on the repeat.** Eight Premier samples in that case exceeded 40 ms, including one at 156.80 ms. Its first acknowledgement took 2.64 ms. The harness cannot identify which later operation stalled. Both rounds are included without trimming or replacement.
+
+```sh
+node benchmarks/engines/approval.ts --http-effect
+node benchmarks/engines/vercel/approval.ts --in-process --http-effect
+node benchmarks/engines/approval.ts --queued
+```
+
+Run each command separately. Each writes a different file under `target/benchmarks`. Save the queued file before starting a repeat. The `--http-effect` flag changes the provider for both engines. The `--in-process` flag controls Workflow queue delivery. Detailed queue timing and the HTTP provider are separate experiments.
+
 ## Comparisons still required
 
 | Workload | Implementation boundary | Check before publishing |
 | --- | --- | --- |
-| Early or duplicate approval | Enqueue before a receiver exists, then resend the same identity | Require durable deduplication and a single provider effect. Record an unsupported case if the engine cannot buffer it. |
 | Temporal | Use [regular Activities](https://docs.temporal.io/encyclopedia/retry-policies) and a persistent server. Measure Local Activities separately. | Match attempt limits. Separate worker restart from server restart and record task queue delay. |
 | Restate | Use a [persistent server](https://docs.restate.dev/server/deploy/docker), a workflow promise for approval and its native journal. | Keep its storage topology explicit. Verify duplicate resolution and attach to a completed workflow after restart. |
-| Provider faults and latency | Shared HTTP fixture with independent deduplication. Include 0 and 20 ms delay, 1% transient errors and termination just after acceptance. | Count requests, distinct effects and key changes. Separate ambiguous crashes from known failures. |
+| Provider faults | Add a no-delay HTTP control, 1% transient errors and termination just after provider acceptance. Use independent durable deduplication. | Count requests, distinct effects and key changes. Separate ambiguous crashes from known failures. |
 | Throughput and tails | Fixed offered load at 1, 32 and 256 active workflows, same resource caps | Report achieved requests per second, errors, p50, p95, p99, CPU and durable writes separately. Include queued time and unfinished work. |
 
 Do not combine different persistence guarantees or count a missing capability as a speed win. Use a separate observer with the same transport when measuring remote clients. Keep the original replay suite as a regression test alongside these runs.

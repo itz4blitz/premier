@@ -67,22 +67,31 @@ export function createInbox(options: {
     const message = { eventId, name, payload: encode(payload, "WIRE_EXTERNAL", { isProxy: types.isProxy }) };
     const eventPayload = encode(message, "STORAGE_LOCAL", { maxBytes: maxEventBytes });
     return retry<"accepted" | "duplicate">(async () => {
-      // Read the queue version before inspection, then check for a concurrent
-      // duplicate before rejecting a terminal execution or a full inbox.
-      const before = await queue.read(id);
-      const snapshot = await worker.inspect(id);
+      const [before, snapshot] = await Promise.all([queue.read(id), worker.inspect(id)]);
+      const terminal = snapshot.phase === "completed" || snapshot.phase === "failed";
+      // No history exists without its queue row. A racing creation fails the
+      // conditional write, so retry reads the winner and checks its identity.
+      if (!before && !terminal && queue.supportsAtomicEnqueue) {
+        const initial: Inbox = { format: "inbox-1", pending: [message], sending: false };
+        await queue.commit({ id, create: true, version: 0, epoch: 1, eventId, eventPayload,
+          state: encode(initial, "STORAGE_LOCAL", { maxBytes }), alarmAtMs: now() });
+        return "accepted";
+      }
       const prior = await queue.event(id, eventId);
       if (prior !== undefined) {
         if (!same(prior, eventPayload)) throw new Error("Conflicting inbox event ID");
         return "duplicate";
       }
-      if (snapshot.phase === "completed" || snapshot.phase === "failed") throw new Error("Execution is terminal");
+      if (terminal) throw new Error("Execution is terminal");
       const row = before ?? await queue.initialize(id);
       if (!before && row.state !== null) throw new TransitionConflict("stale");
       const inbox = read(row);
       // Reserve one slot and an entire envelope so early approvals cannot
       // prevent the event that opens their gate from entering the queue.
-      const matching = snapshot.phase === "waiting" && snapshot.event === name && !inbox.pending.some(m => m.name === name);
+      // The two reads above can finish out of order. Confirm that this is
+      // still the matching wait after reading the version we are editing.
+      const matching = snapshot.phase === "waiting" && snapshot.event === name &&
+        !inbox.pending.some(m => m.name === name) && (await worker.inspect(id)).event === name;
       if (inbox.pending.length >= (matching ? capacity : capacity - 1)) throw new RangeError("Inbox is full");
       inbox.pending.push(message);
       await save(row, inbox, now(), { eventId, eventPayload, matching });

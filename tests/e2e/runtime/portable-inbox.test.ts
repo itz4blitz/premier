@@ -40,6 +40,35 @@ const receive = `
   });
 `;
 
+test("first send atomically records its identity, deadline and pending entry under contention", async t => {
+  const f = await fixture(t, receive);
+  assert.equal(f.queue.supportsAtomicEnqueue, true);
+  const commit = f.queue.commit.bind(f.queue);
+  let writes = 0;
+  f.queue.commit = async c => {
+    const row = await commit(c);
+    writes++;
+    return row;
+  };
+  f.queue.initialize = async () => assert.fail("unexpected empty inbox commit");
+  const outcomes = await Promise.all([1, 2].map(() => f.inbox.send("o", "a", "go", { amount: 4 })));
+  assert.deepEqual(outcomes.sort(), ["accepted", "duplicate"]);
+  assert.equal(writes, 1);
+  const cold = f.reopen();
+  assert.ok(await cold.queue.event("o", "a"));
+  assert.deepEqual(await cold.queue.due(100), [{ id: "o", token: 1, atMs: 100 }]);
+  assert.equal(await cold.inbox.pump("o"), "delivered");
+  assert.equal(await cold.inbox.pump("o"), "empty");
+});
+
+test("an adapter without atomic enqueue retains the original two-commit fallback", async t => {
+  const f = await fixture(t, receive);
+  const inbox = createInbox({ ...f, queue: { ...f.queue, supportsAtomicEnqueue: undefined } });
+  assert.equal(await inbox.send("o", "a", "go", 1), "accepted");
+  assert.equal(await inbox.send("o", "a", "go", 1), "duplicate");
+  assert.ok(await f.queue.event("o", "a"));
+});
+
 test("a crash after event consumption but before inbox ack cannot steal the next same-name wait", async t => {
   const f = await fixture(t, receive);
   await f.inbox.send("o", "a", "go", { amount: 4 });
