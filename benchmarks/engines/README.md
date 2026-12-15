@@ -250,6 +250,28 @@ That pattern is consistent with [V8's Windows wall-clock resampling in Node 24.2
 node benchmarks/engines/vercel/check-retry.ts benchmarks/engines/vercel/pg-retry-clock-1.json benchmarks/engines/vercel/pg-retry-clock-2.json
 ```
 
+## Start through completion on PostgreSQL
+
+At `5acba16` Premier's preview worker finished sooner in **800/800 pairs** when we included the work before approval. All four comparisons had lower p50 and p95 in both rounds. Each engine ran its actual SDK on local PostgreSQL 17.12 with fsync and synchronous commit enabled. This tests one warm workflow at a time on zeppelin under Node 24.22.2.
+
+The timer covers two intervals. First we start the workflow, run zero or sixteen sequential increments and observe the receiver. Premier returns a waiting snapshot. We observe DBOS registering a listener and finding no queued message. For self-hosted Workflow the generated handler persists a hook. Then we submit a 1,023-byte approval, execute one more increment and wait for the caller-visible result. We exclude test assertions and time spent waiting for the human decision. We sum each trial's two intervals **before** calculating percentiles.
+
+| Comparison and reports | Steps before approval | Premier p50 / p95, ms | Peer p50 / p95, ms | Premier repeat | Peer repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DBOS 5.7.0 [first](./pg-active-1.json) · [repeat](./pg-active-2.json) | 0 | 5.73 / 6.88 | 29.71 / 32.87 | 5.85 / 7.91 | 29.84 / 37.69 |
+| DBOS | 16 | 37.53 / 42.96 | 119.55 / 128.46 | 38.37 / 46.73 | 121.13 / 145.53 |
+| Workflow 5.10.1 [first](./vercel/pg-active-1.json) · [repeat](./vercel/pg-active-2.json) | 0 | 6.11 / 9.85 | 93.91 / 105.59 | 6.22 / 12.21 | 97.07 / 115.95 |
+| Workflow | 16 | 39.98 / 49.78 | 423.04 / 472.94 | 39.83 / 49.59 | 415.37 / 483.67 |
+
+**Where the time went.** At 16 steps, the median time just to reach the wait was 33–35 ms for Premier, 101–103 ms for DBOS and 349–354 ms for Workflow. Premier commits each receipt alongside the next intent and dispatches inline. DBOS keeps its listener live. Workflow uses Postgres World 5.6.3 with two queue slots and in-process delivery. Its Windows file-detection warning occurred in both rounds. Its handlers were registered in process. The [fixture](./vercel/workflow.ts) sets `maxRetries = 0`, which opts out of [speculative step execution](https://vercel.com/changelog/workflows-speculative-execution). These results cover single-attempt steps with a local provider. They leave retryable speculation, remote I/O, hosted latency and production concurrency open.
+
+We used the [history workload and commands](#does-a-longer-history-change-approval-time), with 12 warmups and 100 measured pairs per depth and process. Both engines verify prior calls, completed effects and durable results. The reports preserve the original approval-to-result interval as well as the two new series.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-active-1.json benchmarks/engines/pg-active-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/vercel/pg-active-1.json benchmarks/engines/vercel/pg-active-2.json
+```
+
 ## Approval after the PostgreSQL admission change
 
 At `436333a` the preview worker returned the completed result first in 400/400 pairs against DBOS and 400/400 pairs against Workflow. These reruns use the [same history workload and commands](#does-a-longer-history-change-approval-time) as the earlier reports below. For each engine and history depth we ran two fresh processes, each with 12 warmup and 100 measured pairs. Each report records Premier's revision, runtime source hash, compiler, workflow bundle and PostgreSQL image.

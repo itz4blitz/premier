@@ -17,7 +17,7 @@ Each cell counts four comparisons. Premier earns one point for a lower median (p
 
 The full runtime simulates eviction. The [preview worker](/docs/where-it-runs/#one-worker-across-stores-preview) starts a new worker on the existing store. The file comparison reopens the preview worker's database with full synchronization. It includes the time through reading the response. Each uses the same workflow as its replay control. The pure path allows a compiler-proven calculation. The ordinary path disables that optimization and commits an intent before the callback. Neither makes a network call. The file replay script saves the event and receipt together after its callback.
 
-The full runtime results use revision `253e447`. Both preview views use `031ae09`. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+The full runtime results use revision `5d1c09e`. Each round won 23 cases. The same 22 cases won twice. Both preview views use `031ae09`. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
 
 ## What changes on a fresh start?
 
@@ -26,6 +26,8 @@ A separate [direct start comparison](https://github.com/itz4blitz/premier/blob/m
 ## How do applications compare?
 
 Replay isolates the cost of reading history. To compare products, run the same application through each engine's SDK, persistence and scheduling. The [engine comparisons](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md) include DBOS, self-hosted Vercel Workflow and local Cloudflare Workflows emulation.
+
+We also [timed the work before and after approval](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#start-through-completion-on-postgresql) on local PostgreSQL 17.12. With 16 sequential calls before the wait and one after it, median active time was 38–40 ms for the preview worker, 120–121 ms for DBOS and 415–423 ms for self-hosted Workflow. All calls used a local provider with retries disabled. That configuration excludes speculative retries and time waiting for a human. Each comparison used two rounds of 100 pairs per depth, with one warm workflow at a time.
 
 A [local SQLite comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#full-runtime-and-workflow-local-world) ran a 1 KB approval through the full runtime, the preview worker and Workflow Local World. All three used their own persistence and one in-process callback. Timing starts when the approvals are released. Values are p50 / p95 in milliseconds.
 

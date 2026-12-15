@@ -4,6 +4,8 @@ Reproducible local benchmarks measuring Premier's shipped Rust compiler (`premie
 
 ## Current local evidence
 
+The [Windows full-runtime comparison](./portable-worker.md#full-runtime-resume-at-5d1c09e) at `5d1c09e` won **22/40** cases at both p50 and p95 in two rounds. [Loaded cells](./portable-worker.md#loaded-full-cells-on-windows) improved on ordinary delivery with cleared SQL. The [start-through-completion comparison](./engines/README.md#start-through-completion-on-postgresql) includes all earlier steps. The preview worker finished sooner in 800/800 local PostgreSQL pairs against DBOS and self-hosted Workflow with single-attempt steps.
+
 The [Linux replay matrices](./portable-worker.md#linux-container-on-zeppelin) on zeppelin produced 17/40 repeated wins for the full runtime, 37/40 for the preview worker and 1/6 for the worker on file reopen. The worker won all 40 in-memory medians. Three p95s kept it below the target. A win requires both percentiles to be lower in every round.
 
 A separate [PostgreSQL comparison](./engines/README.md#approval-after-the-postgresql-admission-change) at `436333a` used the real DBOS and Workflow SDKs. The preview worker returned warm approvals sooner in all 800 pairs at zero and 16 prior steps. These tests cover one active workflow on a local database.

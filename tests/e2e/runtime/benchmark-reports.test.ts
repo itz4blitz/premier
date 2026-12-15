@@ -71,3 +71,27 @@ test("checkpoint comparisons reject changes in durability and source identity", 
   gate.reject(r => { r.afterSha256 = r.beforeSha256; });
   gate.reject(r => { r.rows[0].size = 1024; });
 });
+
+test("cell reports require opposite starting orders, all loads and valid paired differences", t => {
+  const gate = checker(t, "check-cells.ts", "cells");
+  gate.reject(r => { r.reverse = false; });
+  gate.reject(r => { r.rows[0].medianSavings += 1; });
+  gate.reject(r => { r.rows[2].load = "empty"; });
+  gate.reject(r => { r.rows[4].samples[1].pop(); });
+  gate.reject(r => { r.rows[5].after.p95 += 1; });
+});
+
+for (const peer of ["pg-active", "vercel/pg-active"]) {
+  test(peer + " pairs align steps before the wait with approval and completion times", t => {
+    const gate = checker(t, "engines/check-pairs.ts", "engines/" + peer);
+    gate.reject(r => { delete r.rows[0].toWait; });
+    gate.reject(r => { r.rows[0].active.premier.samplesMs.reverse(); });
+    gate.reject(r => { r.rows[1].toWait.premier.p95Ms++; });
+    gate.reject(r => {
+      for (const row of r.rows) {
+        delete row.active;
+        delete row.toWait;
+      }
+    });
+  });
+}

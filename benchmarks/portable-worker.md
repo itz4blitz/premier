@@ -2,6 +2,47 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Full runtime resume at 5d1c09e
+
+On zeppelin, [round one](./resume-cells-1.json) and [round two](./resume-cells-2.json) each passed 23 of 40 comparisons against the unchanged local replay script. **22/40** won at p50 and p95 in both rounds, down from [23/40](#full-runtime-resume-at-253e447). The intersection includes 24 median wins and 23 p95 wins when counted separately. Each scenario used five warmups and 35 measured samples on Windows. Both runs used the compiler and emitted module recorded in the reports.
+
+| Full runtime | Prior steps winning both percentiles twice |
+| --- | --- |
+| Pure final step, reused SQL | 5 and all measured counts from 25 |
+| Pure final step, cleared SQL | All measured counts from 100 |
+| Ordinary, reused SQL | All measured counts from 100 |
+| Ordinary, cleared SQL | All measured counts from 250 |
+
+The two rounds disagreed on the 10-step pure p95 and the 50-step ordinary median, both with reused statements. With one prior step and cleared SQL, ordinary delivery took 675 and 425 µs at p50 versus 192 and 113 µs for replay. The previous [direct start work](#direct-starts-on-persistent-sqlite) and the new loaded-cell gains measure different costs. This gate includes eviction through delivery, excluding the initial workflow start.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-cells-1.json benchmarks/resume-cells-2.json
+```
+
+## Loaded full cells on Windows
+
+Comparing `8c83d27` with `5d1c09e`, ordinary delivery with cleared SQL improved at p50 and p95 in all four loads in both processes. **No other case improved at both percentiles twice.** Each pair ran the same compiler output and inputs, alternating which revision ran first. The [first process](./cells-1.json) and [reverse process](./cells-2.json) kept all 3,200 measured pairs. Times below are p50 / p95 in microseconds.
+
+| One prior step, cleared SQL | First, before → after | Reverse, before → after | New build faster |
+| --- | ---: | ---: | ---: |
+| Ordinary, no background work | 443 / 485 → 438 / 478 | 473 / 725 → 457 / 710 | 163/256 |
+| Ordinary, 512 live leases | 456 / 498 → 440 / 480 | 467 / 684 → 443 / 661 | 209/256 |
+| Ordinary, same 64 migrations | 492 / 552 → 446 / 494 | 627 / 926 → 539 / 892 | 220/256 |
+| Ordinary, different previous chain | 495 / 560 → 490 / 543 | 797 / 980 → 759 / 963 | 158/256 |
+| Pure final step, no background work | 227 / 276 → 225 / 286 | 249 / 379 → 254 / 380 | 149/256 |
+
+The runtime checks lease expiry, instance ownership and both byte limits in one pass. The migration verifier remembers one bounded chain digest while rereading the migration fields and database watermark. Three inserts rely on the physical column order tested on fresh and migrated databases. The experiment changes all three together. Differences between rows cannot isolate any one change.
+
+The memory runs used 16 warmups and 128 pairs per configuration, measuring simulated eviction through delivery. The background leases belong to other cells in the same isolate and each reserves 1 KiB. These runs simulate memory pressure without executing other workflows. Every migration runs the same idempotent table creation to hold schema size constant. The miss case primes the digest with a different chain before each timed resume. All migrated cases verify an existing watermark. Fresh migration application is outside timing.
+
+Reusing statements helped the lease and repeated-history medians in both rounds but their p95s rose in the reverse run. File cases used eight warmups and 64 pairs, closing the WAL FULL file and timing a new connection and runtime through the returned result in the same process. They exclude HTTP and process startup. Reopening again checks completion, event consumption, alarm removal and synchronization. With no background work, ordinary file p95 rose from 3.85 to 4.02 ms and 4.33 to 4.44 ms. The paired median also favored the old build by 51 and 16 µs. Pure file p95 rose twice. File variability was large, with one cache-miss p95 reaching 19.27 ms.
+
+```sh
+node benchmarks/wake-comparison.ts --cells > target/cells-first.json
+node benchmarks/wake-comparison.ts --cells --reverse > target/cells-reverse.json
+node benchmarks/check-cells.ts target/cells-first.json target/cells-reverse.json
+```
+
 ## Linux container on zeppelin
 
 The [container runner](./README.md#run-the-same-builds-on-another-host) ran on Docker Desktop with WSL2, Node 24.24.0 x64, SQLite 3.54.1 and a writable overlay filesystem. The local image digest was `sha256:e0c60f90190aba3b9b2e7223750bf95e34cf8f4a6ad786494496f126f0fc24c6`. The Windows compiler produced both modules once. Both rounds used that manifest and the worker with retained-build routing enabled in code and no old versions registered. The Linux and Windows runs share a physical CPU. These results cannot isolate OS effects or predict hosted latency.
