@@ -1,10 +1,61 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { decode } from "../../../packages/cde/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { premier } from "../../../packages/core/src/index.ts";
 import { PremierCellRuntime } from "../../../packages/runtime/src/index.ts";
 import { crash, isCrash, load } from "./helpers.ts";
+
+test("a bare wait consumes its payload without putting it in the recovered frame", async t => {
+  const calls: Array<{ key: string; order: string }> = [];
+  const { Send } = await load(`
+    export const Send = premier.durable({ name: "notify" }, async (ctx, order) => {
+      await ctx.waitEvent("gate", "go");
+      return await ctx.step("send", async s => notify(s.idempotencyKey, order.id));
+    });
+  `, {
+    notify(key: string, order: string) { calls.push({ key, order }); return order; },
+  });
+  assert.equal(Send.terminalSteps, undefined);
+  assert.deepEqual(Object.values(Send.dispatchSteps ?? {}).map(step => step.eventSlot), [null]);
+  for (const optimized of [false, true]) {
+    const rt = await createTestRuntime();
+    t.after(() => rt.close());
+    const job = optimized ? Send : { ...Send, dispatchSteps: undefined };
+    const h = await rt.start(job, { id: "order-id" }, { executionId: "notify" });
+    const root = () => rt.storage.get("SELECT slots_cde, res_slot FROM _premier_fibers")!;
+    const charges = () => rt.storage.get("SELECT total_steps, bill_steps_delta FROM _premier_executions")!;
+    const initial = root();
+    const before = charges();
+    assert.equal(initial.res_slot, null);
+    const event = { id: "ack-id", ignored: true };
+    await assert.rejects(rt.runtime.dispatchAndDrive(h.executionId, "go", event, admit => {
+      rt.storage.transactionSync(admit);
+      throw new Error("interrupted before provider");
+    }), /interrupted before provider/);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(root(), initial);
+    const saved = rt.storage.get("SELECT consumed, payload_cde FROM _premier_events")!;
+    // Without the descriptor, admission buffers the event for the driver.
+    assert.equal(saved.consumed, Number(optimized));
+    assert.deepEqual(decode(saved.payload_cde as Uint8Array, "STORAGE_LOCAL"), event);
+    const intent = rt.storage.get("SELECT status, idempotency_key FROM _premier_steps");
+    assert.equal(intent?.status, optimized ? "RUNNING" : undefined);
+    assert.notEqual(rt.storage.alarmAtMs, null);
+    await rt.simulateEviction(h);
+    await rt.clock.advance("1m");
+    assert.equal(await h.result(), "order-id");
+    assert.deepEqual(rt.storage.all("SELECT consumed FROM _premier_events").map(r => r.consumed), [1]);
+    const receipt = rt.storage.get("SELECT status, idempotency_key FROM _premier_steps")!;
+    assert.equal(receipt.status, "COMPLETED");
+    if (intent) assert.equal(receipt.idempotency_key, intent.idempotency_key);
+    assert.deepEqual(calls.splice(0), [{ key: receipt.idempotency_key, order: "order-id" }]);
+    assert.equal(charges().total_steps, Number(before.total_steps) + 1);
+    assert.equal(charges().bill_steps_delta, Number(before.bill_steps_delta) + 1);
+    assert.equal(rt.storage.alarmAtMs, null);
+  }
+});
 
 async function parked(t: TestContext, first?: () => Promise<void>) {
   const rt = await createTestRuntime();
@@ -46,6 +97,30 @@ async function parked(t: TestContext, first?: () => Promise<void>) {
   }
   return { rt, h, calls, steps, checkCharges, recover, Job };
 }
+
+test("cancellation between bare wait admission and dispatch suppresses the provider", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  let calls = 0;
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "cancel-send" }, async ctx => {
+      await ctx.waitEvent("gate", "go");
+      return await ctx.step("send", () => send());
+    });
+  `, { send() { return ++calls; } });
+  const h = await rt.start(Job, {});
+  const { state } = await rt.runtime.dispatchAndDrive(h.executionId, "go", {}, admit => {
+    rt.storage.transactionSync(admit);
+    assert.equal(rt.storage.get("SELECT status FROM _premier_steps")?.status, "RUNNING");
+    rt.runtime.requestCancel(h.executionId);
+  });
+  assert.equal(state?.status, "CANCELLED");
+  assert.equal(calls, 0);
+  await rt.simulateEviction(h);
+  await rt.clock.advance("1m");
+  assert.equal(h.status()?.status, "CANCELLED");
+  assert.equal(calls, 0);
+});
 
 test("a crash after event and intent commit recovers the same provider key and charge", async t => {
   const { rt, h, calls, steps, checkCharges, recover } = await parked(t);

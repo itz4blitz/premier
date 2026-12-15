@@ -278,7 +278,8 @@ export interface CompiledWorkflow {
     readonly label: string;
     readonly pc: number;
     readonly resultSlot: string;
-    readonly eventSlot: string;
+    /** Null only when the workflow explicitly discards the wait's result. */
+    readonly eventSlot: string | null;
   }>>;
   /** Compiler-proven pure step followed immediately by a return, keyed by the parked PC. */
   readonly terminalSteps?: Readonly<Record<number, {
@@ -3675,11 +3676,15 @@ export class PremierCellRuntime {
     const wf = this.#workflowFor(row);
     if (!wf || row.replay_plan_hash !== replayHashOf(wf)) return;
     const tail = wf.terminalSteps?.[Number(row.pc)];
+    const step = wf.dispatchSteps?.[Number(row.pc)];
     const generation = Number(row.active_generation);
     const raw = row.slots_cde instanceof Uint8Array ? row.slots_cde : new Uint8Array(row.slots_cde as ArrayBuffer);
     const slot = row.res_slot;
-    if (raw[3] !== 0 || payload[3] !== 0 || raw.length + payload.length > 4096 ||
-        typeof slot !== "string" || slot.length > 128 || !slot || slot in Object.prototype) return;
+    if (raw[3] !== 0 || payload[3] !== 0 || raw.length + payload.length > 4096) return;
+    // A SQL NULL alone cannot prove that this build discards the event.
+    if (slot === null) {
+      if (!next || step?.eventSlot !== null || tail) return;
+    } else if (typeof slot !== "string" || slot.length > 128 || !slot || slot in Object.prototype) return;
     if (tail && (!tail.label || tail.eventSlot !== slot || tail.resultSlot.length > 128 || tail.resultSlot in Object.prototype)) return;
     if (!tail && (wf.functions?.length || Number.isFinite(this.maxExecutionDurationMs))) return;
     let encoded: Uint8Array;
@@ -3693,7 +3698,7 @@ export class PremierCellRuntime {
       const release = this.#acquireMemoryLease(id, 10 * 1024);
       try {
         slots = cdeDecode(raw, "STORAGE_LOCAL") as Record<string, unknown>;
-        slots[slot] = cdeDecode(payload, "STORAGE_LOCAL");
+        if (slot !== null) slots[slot] = cdeDecode(payload, "STORAGE_LOCAL");
         if (!smallRecord(slots)) return;
         if (tail) {
           if (Object.keys(slots).some(k => k !== tail.resultSlot && !tail.cleared.includes(k))) return;
@@ -3714,7 +3719,6 @@ export class PremierCellRuntime {
       return;
     }
     if (!tail) {
-      const step = wf.dispatchSteps?.[Number(row.pc)];
       if (next && step?.eventSlot === slot && step.label && !wf.exTable.length &&
           this.storage.nestedSavepoints && this.storage.transactionalAlarms && !this.storage.flushAlarms &&
           this.#alarmCooldownUntilMs <= this.clock.now()) {

@@ -1164,6 +1164,55 @@ const d = import("../shared/" + x);
     }
 
     #[test]
+    fn bare_wait_can_dispatch_without_adding_a_payload_slot() {
+        for callback in [
+            r#"async s => send(req.id, s.idempotencyKey)"#,
+            "() => req.id",
+        ] {
+            let src = format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, req) => {{
+                    await c.waitEvent("gate", "go");
+                    return await c.step("send", {callback});
+                }});"#
+            );
+            let cfg = premier_ir::build_cfg_module("w.ts", &src);
+            let module = lower_cfg_module(&cfg, None);
+            assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+            let meta = &module.functions[0];
+            let cp = &meta.checkpoints;
+            assert_eq!(meta.replay_plan_hash, cfg.functions[0].replay_plan_hash);
+            assert_eq!(meta.slots, cfg.functions[0].slots);
+            assert_eq!(cp[0].result_slot, None);
+            assert_eq!(cp[0].label, "gate");
+            assert_eq!(cp[1].label, "send");
+            assert!(module.js_code.contains(&format!(
+                r#"{}: Object.freeze({{ label: "send", pc: {}, eventSlot: null, resultSlot: "{}" }})"#,
+                cp[0].resume_pc,
+                cp[1].resume_pc,
+                cp[1].result_slot.as_deref().unwrap()
+            )));
+            assert!(!module.js_code.contains("terminalSteps:"));
+        }
+    }
+
+    #[test]
+    fn null_dispatch_slots_require_a_wait_and_an_immediate_static_step() {
+        for prefix in [
+            r#"await c.step("prior", () => 1);"#,
+            r#"await c.waitEvent("gate", "go"); inspect(req);"#,
+            r#"await c.waitEvent("gate", "go"); if (!req.ok) return false;"#,
+        ] {
+            let module = lower(&format!(
+                r#"export const W = premier.durable({{ name: "w" }}, async (c, req) => {{
+                    {prefix}
+                    return await c.step("send", () => req.id);
+                }});"#
+            ));
+            assert!(!module.js_code.contains("dispatchSteps:"), "{prefix}");
+        }
+    }
+
+    #[test]
     fn dispatch_does_not_speculate_across_user_code_or_custom_step_options() {
         for tail in [
             r#"const n = event.id; return await c.step("x", () => n);"#,

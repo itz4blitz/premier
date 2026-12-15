@@ -37,9 +37,11 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         if !matches!(prior.kind, SuspendKind::WaitEvent | SuspendKind::Step) {
             continue;
         }
-        let Some(input) = &prior.result_slot else {
+        // A bare wait still consumes the event but has no slot to populate.
+        // Chaining two steps still requires a named result from the first.
+        if prior.kind == SuspendKind::Step && prior.result_slot.is_none() {
             continue;
-        };
+        }
         let Some(step) = f.blocks.get(prior.resume_pc) else {
             continue;
         };
@@ -79,9 +81,13 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
             "    {}: Object.freeze({{ label: {}, pc: {resume_pc}, eventSlot: {}, resultSlot: {} }}),",
             prior.resume_pc,
             quote(label),
-            quote(input),
+            serde_json::to_string(&prior.result_slot).unwrap(),
             quote(result),
         );
+        // The terminal evaluator always binds an event payload.
+        let Some(input) = &prior.result_slot else {
+            continue;
+        };
         // Match exactly what the switch would persist. The intermediate frame
         // has no deletions, and the return block leaves an empty frame.
         if prior.kind != SuspendKind::WaitEvent
