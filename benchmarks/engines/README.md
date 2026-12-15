@@ -38,14 +38,13 @@ The full command writes `target/benchmarks/pg-approval.json`. Each index in the 
 
 ## Self-hosted Vercel Workflow
 
-The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
+The [Workflow SDK comparison](./vercel/README.md) uses the generated route, a real hook, Graphile Worker and Postgres World. It measures approval through the caller receiving the result in both SDKs. We tested a two-slot in-process handler with live subscriptions enabled and a one-slot loopback HTTP setup. The preview worker completed sooner at p50 and p95 for one and three calls in both runs of each configuration. The result includes Workflow's queue, while Premier resumes inline. [Separate observations](./vercel/README.md#approval-and-completion-milestones) cover queue acknowledgment, durable completion and the caller-visible result. Each comparison has its own paired Premier samples. Avoid ranking the other engines against one another across separate runs.
 
 ## Comparisons still required
 
 | Workload | Implementation boundary | Check before publishing |
 | --- | --- | --- |
 | Early or duplicate approval | Enqueue before a receiver exists, then resend the same identity | Require durable deduplication and a single provider effect. Record an unsupported case if the engine cannot buffer it. |
-| Self-hosted Vercel Workflow breakdown | Keep the same [Postgres World](https://workflow-sdk.dev/worlds/postgres) and [hook](https://workflow-sdk.dev/docs/foundations/hooks) | Separate enqueue and durable completion from the client-visible time already measured. |
 | Temporal | Use [regular Activities](https://docs.temporal.io/encyclopedia/retry-policies) and a persistent server. Measure Local Activities separately. | Match attempt limits. Separate worker restart from server restart and record task queue delay. |
 | Restate | Use a [persistent server](https://docs.restate.dev/server/deploy/docker), a workflow promise for approval and its native journal. | Keep its storage topology explicit. Verify duplicate resolution and attach to a completed workflow after restart. |
 | Provider faults and latency | Shared HTTP fixture with independent deduplication. Include 0 and 20 ms delay, 1% transient errors and termination just after acceptance. | Count requests, distinct effects and key changes. Separate ambiguous crashes from known failures. |

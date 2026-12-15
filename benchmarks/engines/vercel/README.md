@@ -28,6 +28,21 @@ The [first run](./pg-approval-first.json) and [repeat](./pg-approval.json) use o
 
 Premier's preview worker resumes inline in both comparisons. Workflow uses its durable queue in both. Changing queue slots and transport together prevents attributing any difference to HTTP alone. These measurements cannot isolate compiler speed, predict hosted performance, or establish feature parity.
 
+## Approval and completion milestones
+
+The `--phases` runs used Premier at `a32e4bd`. The observer records when the SDK or store promise resolves on the same Node clock. Each value below is cumulative from approval submission in milliseconds, p50 / p95. These are client observations, which include the database reply and scheduling delays. The probe issues no extra queries during the timed call.
+
+| Workflow delivery | Calls | Workflow wake enqueued | Workflow completion | Workflow result | Premier event + intent | Premier completion | Premier result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [In process](./pg-phases-direct.json) | 1 | 12.39 / 13.99 | 60.25 / 67.88 | 62.34 / 70.26 | 2.84 / 3.29 | 4.85 / 5.63 | 4.87 / 5.64 |
+| In process | 3 | 12.37 / 14.90 | 95.82 / 109.64 | 97.68 / 111.66 | 2.77 / 3.19 | 8.93 / 9.75 | 8.94 / 9.76 |
+| [Local HTTP](./pg-phases-http.json) | 1 | 12.24 / 13.81 | 58.60 / 67.29 | 60.56 / 69.51 | 2.76 / 3.05 | 4.76 / 5.11 | 4.77 / 5.12 |
+| Local HTTP | 3 | 12.04 / 13.37 | 99.90 / 111.09 | 101.85 / 113.36 | 2.77 / 3.19 | 8.85 / 9.84 | 8.86 / 9.85 |
+
+Workflow records the approval, queues the wake, then later writes `run_completed`. Premier commits the event and first provider intent together and resumes inline. The final receipt and completed state share a transaction. Both engines performed the same number of local provider calls. Each file also records the hook write and the return from `resumeHook`.
+
+Premier reached both observed completion and the client-visible result first in all 400 measured pairs. Within each Workflow sample, subtracting observed completion from the returned result gave median gaps of 1.92–2.10 ms across the four cases. Most of the difference occurred earlier. This test cannot attribute that time to queueing alone. It covers a warm receiver and a single active workflow.
+
 ## Reproduce
 
 From the repository root, use Node 24, the built Premier compiler and installed workspace dependencies. Docker must already have the `postgres:17-alpine` image. Use a local environment without custom `WORKFLOW_*` settings. The benchmark creates a disposable database on a random loopback port. It needs no Vercel account or deployment.
@@ -38,6 +53,8 @@ node benchmarks/engines/vercel/approval.ts --smoke
 node benchmarks/engines/vercel/approval.ts
 node benchmarks/engines/vercel/approval.ts --in-process --smoke
 node benchmarks/engines/vercel/approval.ts --in-process
+node benchmarks/engines/vercel/approval.ts --phases --in-process
+node benchmarks/engines/vercel/approval.ts --phases
 ```
 
 The pinned [standalone compiler](https://github.com/vercel/workflow/blob/workflow%405.10.1/packages/builders/src/standalone.ts) builds the real workflow and combined route under this directory's ignored `target/`. The harness starts the generated workflow by its manifest ID. It uses [Postgres World](https://workflow-sdk.dev/worlds/postgres), its official bootstrap migrations and Graphile Worker. Both engines share one ten-connection pool. The harness requires `fsync` and synchronous commits.

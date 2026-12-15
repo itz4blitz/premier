@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process].
+// Run from the checkout root with node benchmarks/engines/vercel/approval.ts [--smoke] [--in-process] [--phases].
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -20,6 +20,7 @@ import { build } from "./build.ts";
 
 const smoke = process.argv.includes("--smoke");
 const direct = process.argv.includes("--in-process");
+const phases = process.argv.includes("--phases");
 // A second slot lets Postgres World offer live subscriptions while another
 // delivery holds the first slot. Each engine still runs one workflow at a time.
 const queueConcurrency = direct ? 2 : 1;
@@ -54,7 +55,15 @@ function stats(samplesMs: number[]) {
   return { p50Ms: at(0.5), p95Ms: at(0.95), samplesMs };
 }
 const version = (pkg: string): string => JSON.parse(readFileSync(new URL("./node_modules/" + pkg + "/package.json", import.meta.url), "utf8")).version;
-const elapsed = (since: number) => Number((performance.now() - since).toFixed(6));
+const elapsed = (since: number, until = performance.now()) => Number((until - since).toFixed(6));
+function observeRun(id: string) {
+  return { id, first: Promise.withResolvers<number>(), completed: Promise.withResolvers<number>() };
+}
+// Keep the original promise in the SDK's path. A failed write cannot serve
+// as the observation, even if a retry eventually succeeds.
+function observeSuccess(write: Promise<unknown>, mark: PromiseWithResolvers<number>) {
+  void write.then(() => mark.resolve(performance.now()), () => {});
+}
 async function bounded<T>(promise: Promise<T>) {
   const timeout = Promise.withResolvers<never>();
   const timer = setTimeout(() => timeout.reject(new Error("Timed out waiting for Workflow")), 20_000);
@@ -72,7 +81,9 @@ const report = await withPostgres(async (url, image) => {
   const world = createWorld({ pool, queueConcurrency, applicationManagedShutdown: true });
   let latch: PromiseWithResolvers<void> | undefined;
   let token: string | undefined;
-  if (direct) {
+  let workflowRun: (ReturnType<typeof observeRun> & { enqueue: PromiseWithResolvers<number> }) | undefined;
+  let premierRun: ReturnType<typeof observeRun> | undefined;
+  if (direct || phases) {
     // A live handler can keep its slot for five seconds AFTER registration.
     // Observe the committed hook write and confirm it via getHookByToken
     // without forcing that live subscription to expire before the approval.
@@ -80,9 +91,26 @@ const report = await withPostgres(async (url, image) => {
       apply(target, receiver, args) {
         const result = Reflect.apply(target, receiver, args);
         const event = args[1];
-        if (latch && event?.eventType === "hook_created" && event.eventData.token === token) {
+        if (direct && latch && event?.eventType === "hook_created" && event.eventData.token === token) {
           const ready = latch;
           result.then(() => ready.resolve(), ready.reject);
+        }
+        if (workflowRun && args[0] === workflowRun.id) {
+          if (event?.eventType === "hook_received") observeSuccess(result, workflowRun.first);
+          if (event?.eventType === "run_completed") observeSuccess(result, workflowRun.completed);
+        }
+        return result;
+      },
+    });
+  }
+  if (phases) {
+    // Match the hook wake, excluding startup and any later orchestrator jobs.
+    world.queue = new Proxy(world.queue, {
+      apply(target, receiver, args) {
+        const result = Reflect.apply(target, receiver, args);
+        const message = args[1];
+        if (workflowRun && message?.runId === workflowRun.id && message.hookResumeTiming) {
+          observeSuccess(result, workflowRun.enqueue);
         }
         return result;
       },
@@ -132,6 +160,17 @@ const report = await withPostgres(async (url, image) => {
     assert.equal(db.synchronous_commit, "on");
     assert.equal(db.fsync, "on");
     const store = await createPostgresTransitionStore(pool);
+    if (phases) {
+      const commit = store.commit.bind(store);
+      store.commit = change => {
+        const result = commit(change);
+        if (premierRun && change.id === premierRun.id) {
+          if (change.eventId === premierRun.id && change.intent) observeSuccess(result, premierRun.first);
+          if (change.receipt && !change.intent && change.alarmAtMs === null) observeSuccess(result, premierRun.completed);
+        }
+        return result;
+      };
+    }
     const worker = createTransitionWorker({ store, workflows: [Approval] });
     await world.start();
     const engine = {
@@ -142,8 +181,10 @@ const report = await withPostgres(async (url, image) => {
         latch = undefined;
         token = undefined;
         assert.equal((await getHookByToken(id)).runId, run.runId);
+        if (phases) workflowRun = { ...observeRun(run.runId), enqueue: Promise.withResolvers<number>() };
         const since = performance.now();
         await resumeHook(id, input);
+        const acknowledged = phases ? performance.now() : undefined;
         const result = await bounded(run.returnValue);
         const dt = elapsed(since);
         assert.equal(result, input.amount + count);
@@ -157,10 +198,11 @@ const report = await withPostgres(async (url, image) => {
           assert.equal(row.attempt, 1);
           assert.ok(effects.has(row.step_id));
         }
-        return dt;
+        return { dt, since, acknowledged };
       },
       async premier(id: string, count: number) {
         assert.equal((await worker.start(id, Approval.name, count)).phase, "waiting");
+        if (phases) premierRun = observeRun(id);
         const since = performance.now();
         const done = await worker.deliverEvent(id, id, "approval", input);
         const dt = elapsed(since);
@@ -169,23 +211,53 @@ const report = await withPostgres(async (url, image) => {
         assert.deepEqual(await worker.inspect(id), done);
         assert.ok(await store.event(id, id));
         for (const key of effects.keys()) assert.ok((await store.step(id, key))?.result);
-        return dt;
+        return { dt, since, acknowledged: undefined };
       },
     };
     const rows = [];
     for (const count of [1, 3]) {
       const samples: Record<keyof typeof engine, number[]> = { vercel: [], premier: [] };
+      const observed = { hookReceived: [] as number[], enqueue: [] as number[], resumeHook: [] as number[],
+        runCompleted: [] as number[], eventAndIntent: [] as number[], finalReceipt: [] as number[] };
       for (let i = -warmups; i < pairs; i++) {
         for (const name of i % 2 ? ["premier", "vercel"] as const : ["vercel", "premier"] as const) {
           effects.clear();
           calls = 0;
-          const dt = await engine[name](randomUUID(), count);
+          const { dt, since, acknowledged } = await engine[name](randomUUID(), count);
           assert.equal(calls, count);
           assert.equal(effects.size, count);
           if (i >= 0) samples[name].push(dt);
+          // Await observers only after the caller has its result. Notifications
+          // and write acknowledgments can arrive on different connections.
+          if (phases && name === "vercel") {
+            assert.ok(workflowRun && acknowledged !== undefined);
+            const { first, enqueue, completed } = workflowRun;
+            const [event, queued, terminal] = await bounded(Promise.all([first.promise, enqueue.promise, completed.promise]));
+            if (i >= 0) {
+              observed.hookReceived.push(elapsed(since, event));
+              observed.enqueue.push(elapsed(since, queued));
+              observed.resumeHook.push(elapsed(since, acknowledged));
+              observed.runCompleted.push(elapsed(since, terminal));
+            }
+            workflowRun = undefined;
+          } else if (phases) {
+            assert.ok(premierRun);
+            const { first, completed } = premierRun;
+            const [event, terminal] = await bounded(Promise.all([first.promise, completed.promise]));
+            if (i >= 0) {
+              observed.eventAndIntent.push(elapsed(since, event));
+              observed.finalReceipt.push(elapsed(since, terminal));
+            }
+            premierRun = undefined;
+          }
         }
       }
-      rows.push({ count, vercel: stats(samples.vercel), premier: stats(samples.premier) });
+      rows.push({ count, vercel: stats(samples.vercel), premier: stats(samples.premier),
+        ...(phases && { phases: {
+          vercel: { hookReceivedCommit: stats(observed.hookReceived), hookWakeEnqueued: stats(observed.enqueue),
+            resumeHookReturned: stats(observed.resumeHook), completionCommit: stats(observed.runCompleted) },
+          premier: { eventAndIntentCommit: stats(observed.eventAndIntent), completionCommit: stats(observed.finalReceipt) },
+        } }) });
     }
     if (direct) assert.equal(httpRequests, 0, "in-process queue delivery fell back to HTTP");
     else assert.ok(httpRequests > 0);
@@ -196,6 +268,12 @@ const report = await withPostgres(async (url, image) => {
       compilerSha256: createHash("sha256").update(readFileSync(resolveCompilerBinary())).digest("hex"),
       workload: "Warm SDK approval to returned result, shared pool. Workflow uses Graphile Worker and " +
         (direct ? "an in-process handler" : "loopback HTTP") + ". Premier runs inline.",
+      ...(phases && {
+        phaseTiming: "Cumulative ms from approval submission. The same samplesMs index identifies a pair across all " +
+          "series within a row. Top-level vercel and premier times end at the caller-visible result. Commit and queue " +
+          "times mark successful storage or queue promise resolution in Node. Premier resumes inline without a queue. " +
+          "Completion is the run_completed write or the final receipt and completed state in the same commit.",
+      }),
       queueConcurrency, payloadJsonBytes: Buffer.byteLength(JSON.stringify(input)), warmups, pairs, rows };
   } finally {
     await world.close?.();
@@ -204,5 +282,6 @@ const report = await withPostgres(async (url, image) => {
   }
 });
 mkdirSync("target/benchmarks", { recursive: true });
-writeFileSync("target/benchmarks/vercel-approval" + (direct ? "-direct" : "") + (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
+writeFileSync("target/benchmarks/vercel-approval" + (direct ? "-direct" : "") + (phases ? "-phases" : "") +
+  (smoke ? "-smoke" : "") + ".json", JSON.stringify(report, null, 2) + "\n");
 for (const r of report.rows) console.log(r.count, "steps, p50/p95 ms", { vercel: [r.vercel.p50Ms, r.vercel.p95Ms], premier: [r.premier.p50Ms, r.premier.p95Ms] });
