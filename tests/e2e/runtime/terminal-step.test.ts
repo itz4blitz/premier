@@ -73,6 +73,26 @@ test("ordinary admission rolls back with the event and survives eviction before 
   assert.equal(persisted(rt).events.length, 1);
 });
 
+test("transactional wake failure rolls back both READY and the consumed event", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const h = await rt.start({ ...Add, terminalSteps: undefined }, { amount: 40 });
+  await rt.simulateEviction(h);
+  const before = persisted(rt);
+  const alarm = rt.storage.alarmAtMs;
+  const write = rt.storage.setAlarm.bind(rt.storage);
+  const fail = t.mock.method(rt.storage, "setAlarm", (time: number) => {
+    write(time);
+    throw new Error("alarm write failed");
+  });
+  assert.throws(() => rt.runtime.dispatchEvent(h.executionId, "go", { amount: 9 }), /alarm write failed/);
+  fail.mock.restore();
+  assert.equal(rt.storage.alarmAtMs, alarm);
+  assert.deepEqual(persisted(rt), before);
+  await rt.deliverEvent(h, "go", { amount: 2 });
+  assert.deepEqual(await h.result(), { value: 42 });
+});
+
 test("direct return folds only the final checkpoint and reuses a receipt after an interrupted commit", async t => {
   const calls: number[] = [];
   const { Bill } = await load(`
@@ -109,20 +129,23 @@ test("atomic delivery returns the persisted snapshot and schedules retention", a
   assert.equal(rt.storage.alarmAtMs, rt.clock.now() + 5001);
 });
 
-test("an existing receipt wins even if fresh input would yield another value", async (t) => {
-  const original = await parked(t);
-  await original.rt.deliverEvent(original.h, "go", { amount: 2 });
-  const [receipt] = persisted(original.rt).steps;
-  const { rt, h } = await parked(t);
-  rt.storage.run(
-    `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, runs, generation)
-     VALUES (?, 'root', ?, ?, 'COMPLETED', 1, ?, 1, ?)`,
-    [h.executionId, receipt.step_key, receipt.idempotency_key, receipt.result_cde, receipt.generation],
-  );
-  assert.equal(await rt.deliverEvent(h, "go", { amount: 99 }), true);
-  assert.deepEqual(await h.result(), { value: 42 });
-  assert.deepEqual(persisted(rt).steps, [receipt]);
-});
+for (const receiptCheck of ["changes", "RETURNING"]) {
+  test(`an existing receipt wins even if fresh input would yield another value (${receiptCheck})`, async (t) => {
+    const original = await parked(t);
+    await original.rt.deliverEvent(original.h, "go", { amount: 2 });
+    const [receipt] = persisted(original.rt).steps;
+    const { rt, h } = await parked(t);
+    if (receiptCheck === "RETURNING") Object.defineProperty(rt.runtime.storage, "reportsChanges", { value: undefined });
+    rt.storage.run(
+      `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, result_cde, runs, generation)
+       VALUES (?, 'root', ?, ?, 'COMPLETED', 1, ?, 1, ?)`,
+      [h.executionId, receipt.step_key, receipt.idempotency_key, receipt.result_cde, receipt.generation],
+    );
+    assert.equal(await rt.deliverEvent(h, "go", { amount: 99 }), true);
+    assert.deepEqual(await h.result(), { value: 42 });
+    assert.deepEqual(persisted(rt).steps, [receipt]);
+  });
+}
 
 // Fail *inside* the optimized transaction, without arming any checkpoint hooks
 // that would route the workflow through the ordinary step implementation.

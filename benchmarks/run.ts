@@ -384,6 +384,72 @@ interface ResumeBenchmarkRow {
 
 type ResumeControl = { driver: "terminal" | "ordinary"; cache: "reused" | "cleared" };
 
+// Diagnostic only. Keep instrumentation out of runBenchmark1 and the strict gate.
+// Measure actual SQLite prepares, including transaction control inside the adapter.
+async function profileResume(workDir: string) {
+  const { compiled } = await compileAndLoadWorkflow<{ steps: number }, { steps: number; total: number }>(
+    workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain",
+  );
+  assert.ok(compiled.terminalSteps);
+  const warmups = 20;
+  const trials = 100;
+  const runs = [];
+  for (const driver of ["terminal", "ordinary"] as const) {
+    const workflow = driver === "ordinary" ? { ...compiled, terminalSteps: undefined } : compiled;
+    for (const cache of ["reused", "cleared"] as const) {
+      const phases = { eviction: [] as number[], admission: [] as number[], drive: [] as number[], prepare: [] as number[], total: [] as number[] };
+      const bySql = new Map<string, number[]>();
+      for (let i = -warmups; i < trials; i++) {
+        const rt = await createTestRuntime({ maxStepsPerTurn: 20_010 });
+        try {
+          const h = await rt.start(workflow, { steps: 1 });
+          assert.equal(h.status()?.waitKind, "WaitEvent");
+          if (cache === "cleared") rt.storage.exec("SELECT 1");
+          const db = rt.storage.db;
+          const prepare = db.prepare.bind(db);
+          const timings: [string, number][] = [];
+          db.prepare = (sql: string) => {
+            const start = performance.now();
+            const stmt = prepare(sql);
+            timings.push([sql, performance.now() - start]);
+            return stmt;
+          };
+          const start = performance.now();
+          await rt.simulateEviction(h);
+          const evicted = performance.now();
+          const { completed, woke } = rt.runtime.dispatchEvent(h.executionId, "go", { bonus: 42 });
+          const admitted = performance.now();
+          if (woke && !completed) await rt.runtime.driveTurn(h.executionId);
+          const end = performance.now();
+          db.prepare = prepare;
+          assert.equal(woke, true);
+          assert.equal(Boolean(completed), driver === "terminal");
+          assert.equal(h.status()?.status, "COMPLETED");
+          assert.deepEqual(await h.result(), { steps: 1, total: 42 });
+          assert.equal(rt.storage.get("SELECT count(*) AS n FROM _premier_steps WHERE runs=1 AND attempts=1")?.n, 2);
+          assert.equal(rt.storage.get("SELECT count(*) AS n FROM _premier_events WHERE consumed=1")?.n, 1);
+          if (i < 0) continue;
+          phases.eviction.push(evicted - start);
+          phases.admission.push(admitted - evicted);
+          phases.drive.push(end - admitted);
+          phases.total.push(end - start);
+          phases.prepare.push(timings.reduce((n, [, ms]) => n + ms, 0));
+          for (const [sql, ms] of timings) {
+            if (!bySql.has(sql)) bySql.set(sql, []);
+            bySql.get(sql)!.push(ms);
+          }
+        } finally { rt.close(); }
+      }
+      const summary = Object.fromEntries(Object.entries(phases).map(([key, values]) => [key, summarize(values)]));
+      const statements = [...bySql].map(([sql, times]) => ({ sql, ...summarize(times) })).sort((a, b) => b.p50Ms - a.p50Ms);
+      console.log(driver, cache, "one prior step, median µs (prepare overlaps all phases)");
+      console.table(Object.fromEntries(Object.entries(summary).map(([key, value]) => [key, Math.round(value.p50Ms * 1000)])));
+      runs.push({ driver, cache, summary, statements });
+    }
+  }
+  return { warmups, trials, steps: 1, runs };
+}
+
 async function runBenchmark1(workDir: string, control?: ResumeControl): Promise<{
   warmupTrials: number;
   measuredTrials: number;
@@ -891,6 +957,16 @@ async function main(): Promise<void> {
   try {
     const matrix = process.argv.includes("--resume-matrix");
     const sqlCheck = process.argv.includes("--check-resume-sql");
+    if (process.argv.includes("--profile-resume")) {
+      if (matrix || sqlCheck || process.argv.includes("--require-wins") || process.argv.includes("--resume-controls")) {
+        throw new Error("Run --profile-resume separately from latency and SQL checks");
+      }
+      const report = await profileResume(workDir);
+      const out = path.join(ROOT, "target", "benchmarks", "resume-profile.json");
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, JSON.stringify({ environment: envInfo, ...report }, null, 2) + "\n");
+      return;
+    }
     if (sqlCheck && (matrix || process.argv.includes("--require-wins"))) {
       throw new Error("Run the SQL budget check separately from latency measurements");
     }
@@ -900,7 +976,7 @@ async function main(): Promise<void> {
         for (const cache of ["reused", "cleared"] as const) {
           const run = await runBenchmark1(workDir, { driver, cache });
           if (sqlCheck) {
-            const budget = driver === "terminal" ? 8 : 23;
+            const budget = driver === "terminal" ? 8 : 17;
             for (const { steps, premier } of run.rows) {
               assert.ok(premier.sqlQueriesOnResume <= budget,
                 `${driver}/${cache}/${steps} used ${premier.sqlQueriesOnResume} SQL calls on resume, budget ${budget}`);

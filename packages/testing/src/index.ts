@@ -19,6 +19,7 @@ export type { CrashPhase, CrashPoint, CrashSchedule } from "./faults.ts";
 export { runScenario, type ScenarioDriver, type ScenarioEvent, type ScenarioExpectation, type ScenarioOptions, type ScenarioReport, type WorkflowWait } from "./scenario.ts";
 
 class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
+  readonly transactionalAlarms = true as const;
   #kvMap = new Map<string, unknown>();
   #kvBaseline?: Map<string, unknown>;
   #kvExposed = false;
@@ -71,20 +72,19 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
 
   // A savepoint per level, as on a Durable Object: a nested transaction that throws loses only its own writes.
   transactionSync<T>(fn: () => T): T {
-    const savepoint = `premier_tx_${this.txDepth}`;
+    const depth = this.txDepth;
     const outer = this.#kvBaseline;
     const kvBackup = this.#kvExposed ? new Map(this.#kvMap) : this.#kvMap;
     const alarm = this.alarmAtMs;
-    this.db.exec(`SAVEPOINT ${savepoint}`);
+    this.savepoint("SAVEPOINT", depth);
     this.txDepth++;
     this.#kvBaseline = kvBackup;
     try {
       const res = fn();
-      this.db.exec(`RELEASE ${savepoint}`);
+      this.savepoint("RELEASE", depth);
       return res;
     } catch (err) {
-      this.db.exec(`ROLLBACK TO ${savepoint}`);
-      this.db.exec(`RELEASE ${savepoint}`);
+      this.db.exec(`ROLLBACK TO premier_tx_${depth}; RELEASE premier_tx_${depth}`);
       this.#kvMap = kvBackup;
       this.alarmAtMs = alarm;
       throw err;
@@ -108,6 +108,8 @@ function isolateView(storage: InMemoryDoStorage) {
   };
   // Each call goes to `storage` by name at call time, so a test that replaces a method on it still sees every call.
   const view: DoStorageAdapter & { deleteAlarm(): void } = {
+    reportsChanges: storage.reportsChanges,
+    transactionalAlarms: storage.transactionalAlarms,
     kv: {
       get: (k) => (alive(), storage.kv.get(k)),
       put: (k, v) => (alive(), storage.kv.put(k, v)),

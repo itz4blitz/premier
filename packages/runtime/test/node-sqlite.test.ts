@@ -148,6 +148,46 @@ test("Node SQLite keeps exclusive ownership between writes and rolls back SQL, K
   assert.equal(last.kv.get("value"), undefined);
 });
 
+test("a new host distinguishes an idle untimed wait from timers, leases and retention", async t => {
+  const { Gate } = await load(`
+    export const Gate = premier.durable({ name: "cold-gate" }, async ctx => {
+      await ctx.waitEvent("hold", "go");
+      return 42;
+    });
+  `);
+  const open = cellFile(t);
+  const boot = (retentionMs = 0) => {
+    const storage = open();
+    const runtime = new PremierCellRuntime({ storage, clock: { now: () => 1000 }, retentionMs });
+    runtime.register(Gate);
+    runtime.syncAlarm();
+    return { runtime, storage };
+  };
+  const first = boot();
+  first.runtime.startExecution("one", Gate, null);
+  assert.equal((await first.runtime.driveTurn("one"))?.waitKind, "WaitEvent");
+  first.storage.setAlarm(2000);
+  first.storage.close();
+  const parked = boot();
+  assert.equal(parked.storage.getAlarm(), null);
+  parked.storage.run("INSERT INTO _premier_timers(timer_id,execution_id,kind,due_at_ms) VALUES ('a','one','external',3000)");
+  parked.storage.run("INSERT INTO _premier_leases(limiter_key,lease_id,tenant_id,kind,expires_at_ms) VALUES ('pool','b','tenant',0,4000)");
+  parked.storage.close();
+  const timed = boot();
+  assert.equal(timed.storage.getAlarm(), 3000);
+  timed.storage.run("UPDATE _premier_timers SET fired=1");
+  timed.storage.close();
+  const leased = boot();
+  assert.equal(leased.storage.getAlarm(), 4000);
+  leased.runtime.deliverEvent("one", "go", null);
+  assert.equal((await leased.runtime.driveTurn("one"))?.status, "COMPLETED");
+  assert.equal(leased.storage.getAlarm(), 4000, "completion must preserve the lease");
+  leased.storage.run("DELETE FROM _premier_leases");
+  leased.storage.close();
+  const retained = boot(60_000);
+  assert.equal(retained.storage.getAlarm(), 61_001);
+});
+
 test("a compiled timed workflow resumes on a fresh Node SQLite connection exactly at its persisted deadline", async t => {
   const { Remind } = await load(`
     export const Remind = premier.durable({ name: "remind" }, async (ctx, name) => {

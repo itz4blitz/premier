@@ -7,6 +7,7 @@ const CAPACITY = 256;
 /** SQL portion of a Node DoStorageAdapter. Bind it to one connection and use
  * that same connection for transactionSync. Only SQL text is cached, never rows. */
 export class SqliteStatements {
+  readonly reportsChanges = true as const;
   readonly db: DatabaseSync;
   #statements = new Map<string, StatementSync>();
   #recent?: Map<string, StatementSync>;
@@ -19,6 +20,12 @@ export class SqliteStatements {
 
   prepare(sql: string): void {
     this.#statement(sql);
+  }
+
+  // Savepoint control is internal to transactionSync. Use the same bounded
+  // statement cache (and the same invalidation on exec) as application SQL.
+  protected savepoint(op: "SAVEPOINT" | "RELEASE", depth: number): void {
+    this.#statement(op + " premier_tx_" + depth).get();
   }
 
   #statement(sql: string): StatementSync {

@@ -15,6 +15,10 @@ export type CellStorageAdapter = DoStorageAdapter;
 
 /** Original public name retained for existing adapters and declaration merging. */
 export interface DoStorageAdapter {
+  /** run() returns SQLite's direct row count as { changes: number | bigint }. */
+  readonly reportsChanges?: true;
+  /** Alarm writes inside transactionSync commit and roll back with the SQL rows. */
+  readonly transactionalAlarms?: true;
   /** False on managed hosts that prohibit changing SQLite foreign key enforcement. */
   readonly canToggleForeignKeys?: boolean;
   /** Compile parameterized SQL for a known continuation, if the connection caches statements.

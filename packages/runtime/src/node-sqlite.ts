@@ -13,6 +13,7 @@ export interface NodeSqliteStorage extends DoStorageAdapter {
 }
 
 class FileStorage extends SqliteStatements implements NodeSqliteStorage {
+  readonly transactionalAlarms = true as const;
   #depth = 0;
   #closed = false;
 
@@ -49,19 +50,18 @@ class FileStorage extends SqliteStatements implements NodeSqliteStorage {
   }
 
   transactionSync<T>(fn: () => T): T {
-    const name = "premier_tx_" + this.#depth;
-    // get() executes to completion for rowless statements. It reuses the
-    // prepared savepoint and release without allocating a run() result.
-    this.get("SAVEPOINT " + name);
+    const depth = this.#depth;
+    this.savepoint("SAVEPOINT", depth);
     this.#depth++;
     try {
       const result = fn();
       if (typeof (result as { then?: unknown } | null)?.then === "function") {
         throw new TypeError("transactionSync requires a synchronous callback");
       }
-      this.get("RELEASE " + name);
+      this.savepoint("RELEASE", depth);
       return result;
     } catch (error) {
+      const name = "premier_tx_" + depth;
       this.db.exec("ROLLBACK TO " + name + "; RELEASE " + name);
       throw error;
     } finally {

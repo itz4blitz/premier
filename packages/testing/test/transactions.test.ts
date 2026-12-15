@@ -2,7 +2,26 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createMockCloudflareDoState } from "../src/index.ts";
+import { createMockCloudflareDoState, createTestRuntime } from "../src/index.ts";
+
+test("affected row counts survive eviction and exec clears transaction statements", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  rt.storage.exec("CREATE TABLE counts (n INTEGER PRIMARY KEY)");
+  const prepare = t.mock.method(rt.storage.db, "prepare");
+  const savepoints = () => prepare.mock.calls.filter(call => call.arguments[0] === "SAVEPOINT premier_tx_0").length;
+  const insert = () => rt.runtime.storage.transactionSync(() =>
+    rt.runtime.storage.run("INSERT OR IGNORE INTO counts VALUES (?)", [1]) as { changes: number });
+  assert.equal(rt.runtime.storage.reportsChanges, true);
+  assert.equal(insert().changes, 1);
+  assert.equal(insert().changes, 0);
+  assert.equal(savepoints(), 1);
+  rt.storage.exec("SELECT 1");
+  await rt.simulateEviction();
+  assert.equal(rt.runtime.storage.reportsChanges, true);
+  assert.equal(insert().changes, 0);
+  assert.equal(savepoints(), 2);
+});
 
 test("nested savepoints restore the corresponding KV, alarm and SQL state", t => {
   const { storage, close } = createMockCloudflareDoState();

@@ -53,11 +53,41 @@ The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in
 | Ordinary | Reused | 250, 500, 1,000, 10,000 |
 | Ordinary | Cleared | 500, 1,000, 10,000 |
 
-CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 23 calls respectively, including simulated eviction. The ordinary driver runs the actual step, records its receipt and folds an empty return continuation when safe. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+CI uses `node benchmarks/run.ts --check-resume-sql` to enforce deterministic query budgets of eight and 17 calls respectively, including simulated eviction. The ordinary driver runs the actual step, records its receipt and folds an empty return continuation when safe. This one-trial check validates results and receipts. Only the full matrix tests the latency objective.
+
+### Profiling the fixed cost
+
+Run `node benchmarks/run.ts --profile-resume` separately to measure one prior step in all four configurations. The profiler uses 20 warmups and 100 samples. It records eviction, event admission, ordinary turn execution and total time. The SQLite preparation timer overlaps these phases and includes savepoint statements. The per-statement details in `target/benchmarks/resume-profile.json` include only statements compiled during the measured wake. Reused connections can pay for preparation when parking. The cleared configuration discards those statements before eviction.
+
+The profiler calls admission and turn execution separately to time them. It verifies the result and durable rows. Instrumentation changes the timings, so use the uninstrumented matrix for comparisons with replay.
 
 The [persistent host tests](./hosts.md) also close and reopen real SQLite files and restart local workerd. They use a separate replay control and include host overhead. Compare engines within one host and test methodology.
 
-### Portable host development run
+### Development runs after 0.1.8
+
+The [latest run](./resume-intent.json) passed 22 of 40 cases at both percentiles. The median alone passed 23. The strict gate failed. The [intermediate scheduler run](./resume-scheduler.json) passed 20. These are separate samples on zeppelin, a shared Windows workstation, and absolute latency varied substantially between runs. Small changes in pass count can be noise.
+
+| Driver | Statements | Cases passing both thresholds | Shortest passing history | Premier / replay at one prior step, p50 (µs) |
+| --- | --- | ---: | ---: | ---: |
+| Pure final step | Reused | 9/10 | 5 | 269 / 237 |
+| Pure final step | Cleared | 5/10 | 100 | 392 / 199 |
+| Ordinary | Reused | 5/10 | 100 | 401 / 194 |
+| Ordinary | Cleared | 3/10 | 500 | 980 / 220 |
+
+The [one-step diagnostic](./resume-profile.json) recorded zero statement preparations on both reused paths. With a cleared cache, preparation alone took a median of 251 µs for the pure final step and 474 µs for the ordinary driver. The largest single cost was the admission query checking the wait, queued events, child fibers, detached compensations and buffered schedules. The ordinary driver also prepares the alarm check and the wake counter update. Any replacement must still recover between event admission, provider dispatch, receipt storage and workflow completion.
+
+An [alternating local comparison](./resume-paired.json) loaded the runtime, statement cache, codec and test harness from `58ecfbc` (base) and this change (new) in the same process. It used the same compiled workflow, one prior step, 25 warmup pairs and 160 measured pairs per configuration, reversing order on each pair. Times are milliseconds. The harness checked the result and SQL count on each run. This comparison isolates changes within Premier and has no replay competitor.
+
+| Driver | Statements | Median resume, base → new | Median park + resume, base → new |
+| --- | --- | ---: | ---: |
+| Pure final step | Reused | 0.169 → 0.144 | 1.875 → 1.754 |
+| Pure final step | Cleared | 0.452 → 0.411 | 2.144 → 2.029 |
+| Ordinary | Reused | 0.758 → 0.439 | 2.427 → 2.144 |
+| Ordinary | Cleared | 1.444 → 1.041 | 3.103 → 2.743 |
+
+Ordinary parking cost an additional 38–49 µs at the median. The combined measurements include that cost. In the separate persistent [final-step](./intent-host-terminal.json) and [ordinary](./intent-host-ordinary.json) runs, Premier won both percentiles in one of eight comparisons, the Node final step at 500 prior steps. All eight passed the restart and receipt checks. No hosted cloud was timed.
+
+### Earlier portable host development run
 
 The [development matrix](./portable-resume.json) passed both latency thresholds in 20 of 40 cases. The strict command exited unsuccessfully. The first measured win at both percentiles was 5 prior steps for a pure final step with reused statements, 250 with cleared statements, 250 for the ordinary driver with reused statements and 500 with cleared statements. At one prior step replay won in all four cases. SQL budgets passed at eight and 23 calls. Lower query counts alone do not establish lower latency.
 

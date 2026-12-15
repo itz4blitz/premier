@@ -183,15 +183,21 @@ export interface DecodeOptions {
 
 export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeOptions = {}): Uint8Array {
   const lim = prof(profile, opts.maxBytes), tick = mkTick(lim), tick1 = mkTick(lim);
-  const cnt = new Map<object, number>();
   // Small checkpoints often contain neither tags nor shared references.
   let tags: Map<object, [number, unknown]> | undefined;
   let ids: Map<object, number> | undefined;
   let inTag: Set<object> | undefined;
   // What pass 1 found each object to be, and its entries or bytes as read then: pass 2 dispatches on this kind and
   // writes these, and never runs a getter, iterator or instanceof check on the live value again.
-  const snap = new Map<object, { k: "arr" | "set" | "map" | "obj"; es: unknown[] } | { k: "u8"; b: Uint8Array }>();
-  let buf = new Uint8Array(64), pos = 4;
+  type Snapshot = { k: "arr" | "set" | "map" | "obj"; es: unknown[]; refs: number } | { k: "u8"; b: Uint8Array };
+  // Keep the common single-record case free of lookup tables. Reference
+  // counts live with the descriptor snapshot, including on a back-edge.
+  let root: Snapshot | undefined, snap: Map<object, Snapshot> | undefined;
+  function remember(v: object, entry: Snapshot) {
+    if (v === value) root = entry;
+    else (snap ??= new Map()).set(v, entry);
+  }
+  let buf: Uint8Array, pos = 4;
 
   function entries(v: Record<string, unknown>): unknown[] {
     if (!isPlain(v) || Object.getOwnPropertySymbols(v).length) fail("UNSUPPORTED_TYPE", Object.prototype.toString.call(v));
@@ -209,11 +215,11 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     if (!isObj(v)) return;
     if (opts.isProxy?.(v)) fail("PROXY_FORBIDDEN");
     if (WIRE_SYM in v) fail("SECRET_FORBIDDEN");
-    let s = snap.get(v), lt = tags?.get(v);
+    let s = v === value ? root : snap?.get(v), lt = tags?.get(v);
     if (s?.k === "u8") return;
     // A value reached twice (a DAG) runs its tag getter or extractor once.
     if (!s && !lt) {
-      if (v instanceof Uint8Array) { snap.set(v, { k: "u8", b: Uint8Array.prototype.slice.call(v) }); return; }
+      if (v instanceof Uint8Array) { remember(v, { k: "u8", b: Uint8Array.prototype.slice.call(v) }); return; }
       let bt: [number, unknown] | null = null;
       try { bt = tagOf(v); } catch (e) { if (e instanceof CdeError) throw e; fail("BAD_TAG_PAYLOAD", 0); }
       if (bt) chkTag(bt[0], bt[1], lim, !d);
@@ -228,17 +234,18 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       try { scan(lt[1], d + 1); } finally { inTag.delete(v); }
       return;
     }
-    const p = cnt.get(v) ?? 0;
-    if (p && lim.sorted) fail("CYCLES_FORBIDDEN");
-    cnt.set(v, p + 1);
-    if (p) return;
     if (s) {
+      if (s.refs++) {
+        if (lim.sorted) fail("CYCLES_FORBIDDEN");
+        return;
+      }
       // wire DAG: seen on another path, so walk what was read then
       for (const x of s.es) if (s.k === "arr" || s.k === "set") scan(x, d + 1); else { scan((x as unknown[])[0], d + 1); scan((x as unknown[])[1], d + 1); }
     } else {
       const k = Array.isArray(v) ? "arr" : v instanceof Set ? "set" : v instanceof Map ? "map" : "obj";
       const es: unknown[] = k === "obj" ? entries(v) : [];
-      snap.set(v, { k, es });
+      s = { k, es, refs: 1 };
+      remember(v, s);
       // Arrays, Sets and Maps are read one item at a time as each is checked, so a huge sparse length or an endless
       // iterator hits the node limit, not memory.
       if (k === "arr") for (let i = 0; i < (v as unknown as unknown[]).length; i++) {
@@ -247,7 +254,12 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
         es.push(pd?.value); // a hole reads as undefined
         scan(pd?.value, d + 1);
       }
-      else if (k === "obj") for (const [kk, x] of es as unknown[][]) { scan(kk, d + 1); scan(x, d + 1); }
+      else if (k === "obj") for (let i = 0; i < es.length; i++) {
+        tick1(d + 1); // Object.keys only returns strings.
+        const field = (es[i] as unknown[])[1];
+        if (isObj(field)) scan(field, d + 1);
+        else tick1(d + 1);
+      }
       else try {
         for (const e of v as unknown as Iterable<unknown>) {
           if (k === "set") { es.push(e); scan(e, d + 1); continue; }
@@ -261,8 +273,8 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
         fail("UNSUPPORTED_TYPE", k === "set" ? "Set" : "Map");
       }
     }
-    // wire: cnt holds only the current path, so a value reached twice is written twice and only a true cycle fails
-    if (lim.sorted) cnt.delete(v);
+    // Wire counts only the current path. A shared value is written twice.
+    if (lim.sorted) s.refs = 0;
   }
 
   const room = (n: number): void => {
@@ -286,8 +298,6 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   // Pass 2: emission.
   function w(v: unknown, d: number): void {
     tick(d);
-    const pi = PRIM.indexOf(v);
-    if (pi >= 0) { room(1); buf[pos++] = 0xf4 + pi; return; }
     if (typeof v === "number") {
       if (Number.isSafeInteger(v)) head(v < 0 ? 1 : 0, v < 0 ? -1 - v : v);
       else put(flt(v));
@@ -327,12 +337,16 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       const b = TE.encode(v);
       head(3, b.length); put(b); return;
     }
-    if (!isObj(v)) fail("UNSUPPORTED_TYPE", typeof v);
-    const lt = tags?.get(v), sn = snap.get(v);
+    if (!isObj(v)) {
+      const pi = PRIM.indexOf(v);
+      if (pi < 0) fail("UNSUPPORTED_TYPE", typeof v);
+      room(1); buf[pos++] = 0xf4 + pi; return;
+    }
+    const lt = tags?.get(v), sn = v === value ? root : snap?.get(v);
     if (lt) { head(6, lt[0]); return w(lt[1], d + 1); }
     if (!sn) return fail("UNSUPPORTED_TYPE", "unscanned");
     if (sn.k === "u8") { head(2, sn.b.length); put(sn.b); return; }
-    if ((cnt.get(v) ?? 0) > 1) {
+    if (sn.refs > 1) {
       ids ??= new Map();
       const id = ids.get(v);
       if (id !== undefined) { head(6, 29); return w(id, d + 1); }
@@ -368,6 +382,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   }
 
   scan(value, 0);
+  buf = new Uint8Array(64);
   w(value, 0);
   if (pos > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", pos);
   buf.set(MAGIC);
@@ -375,16 +390,57 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   return buf.slice(0, pos);
 }
 
+// Tiny unflagged storage frames often contain only nested records and uint32
+// counters. Any other shape or malformed input goes through the full decoder,
+// including canonicality diagnostics. The 128-byte cap bounds nodes and depth.
+function counterRecord(bytes: Uint8Array): unknown {
+  let pos = 4;
+  function read(depth: number): unknown {
+    const b = bytes[pos++];
+    if (b < 24) return b;
+    if (b <= 26) {
+      const width = 1 << (b - 24);
+      let n = 0;
+      for (let end = pos + width; pos < end; pos++) n = n * 256 + bytes[pos];
+      return n >= (width === 1 ? 24 : width === 2 ? 256 : 65536) ? n : null;
+    }
+    if (!(b >= 0xa0 && b < 0xb8) || depth > 4) return null;
+    const out: Record<string, unknown> = {};
+    for (let i = 0; i < b - 0xa0; i++) {
+      const len = bytes[pos++] - 0x60;
+      if (!(len >= 0 && len < 24 && pos + len <= bytes.length)) return null;
+      let key = "";
+      for (let end = pos + len; pos < end; pos++) {
+        const c = bytes[pos];
+        if (c > 127) return null;
+        key += fromCharCode(c);
+      }
+      if (BAD_KEYS.has(key) || key in out) return null;
+      const value = read(depth + 1);
+      if (value === null) return null;
+      out[key] = value;
+    }
+    return out;
+  }
+  const value = read(0);
+  return pos === bytes.length ? value : null;
+}
+
 export function decode(
   raw: Uint8Array,
   profile: DecodeProfileName,
   opts: DecodeOptions = {},
 ): unknown {
-  const lim = prof(profile, opts.maxBytes, opts.maxDecompressedBytes), tick = mkTick(lim);
+  const lim = prof(profile, opts.maxBytes, opts.maxDecompressedBytes);
   if (raw.length > lim.maxBytes) fail("MAX_BYTES_EXCEEDED", raw.length);
   if (raw.length < 4) fail("UNEXPECTED_EOF", 4);
-  if (MAGIC.some((m, i) => raw[i] !== m)) fail("BAD_MAGIC");
+  if (raw[0] !== MAGIC[0] || raw[1] !== MAGIC[1] || raw[2] !== MAGIC[2]) fail("BAD_MAGIC");
   const fl = raw[3];
+  if (!fl && !lim.sorted && raw.length <= 128 && raw[4] >= 0xa0 && raw[4] <= 0xa3 && !(CDE_TAG in Object.prototype)) {
+    const record = counterRecord(raw);
+    if (record !== null) return record;
+  }
+  const tick = mkTick(lim);
   if (fl & 0xf8 || (fl & 3) === 3) fail("BAD_FLAGS", fl);
   if ((fl & 1) && !lim.allowDeflate) fail("DEFLATE_FORBIDDEN");
   if ((fl & 4) && !lim.allowCycles) fail("CYCLES_FORBIDDEN");
