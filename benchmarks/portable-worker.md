@@ -4,16 +4,50 @@ All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2
 
 ## Latest results
 
-The [full runtime](./resume-startup-matrix.json) won **21 of 40** and the [preview worker](./transition-startup-matrix.json) won **37 of 40** against local SQLite replay. Both totals are unchanged. These measurements cover the compiler and SQL changes through `0bfdae0`. The preview measurement preceded a final fix to retry policy validation, duplicate start errors and zero-delay poll fairness. Its benchmark used plain steps and event delivery. All three [profile](./resume-fused-profile.json) and matrix runs used the same compiler binary and generated module.
+At `23dbf24` the [full runtime](./resume-evictions.json) won **21 of 40** and the [preview worker](./transition-bindings.json) won **39 of 40** against local SQLite replay. Both the median and p95 must be strictly lower. The [previous full run](./resume-startup-matrix.json) won 21 and the [previous worker run](./transition-startup-matrix.json) won 37. These are individual observations, not evidence that the two extra wins are repeatable. Each case has five warmups and 35 measured pairs. The compiler and emitted module hashes match across all four reports.
 
 | Driver | Final, reused | Final, cleared | Ordinary, reused | Ordinary, cleared |
 | --- | ---: | ---: | ---: | ---: |
 | Full runtime | 9/10 | 5/10 | 4/10 | 3/10 |
-| Preview worker | 10/10 | 10/10 | 9/10 | 8/10 |
+| Preview worker | 10/10 | 10/10 | 10/10 | 9/10 |
 
-The worker lost at one prior step with reused SQL by 0.6 µs at p95. With cleared SQL it lost by 10.9 µs at the median with one prior step and 0.2 µs with five. The latter difference is too small to interpret as a reliable ranking. Every miss still counts. On the full path with one prior step and cleared SQL, ordinary dispatch measured 460.1 µs versus 110.9 µs for replay.
+The worker's remaining miss was ordinary dispatch at one prior step with cleared statements. Its p50 / p95 was 121.6 / 206.3 µs versus 111.8 / 200.4 µs for replay. The full runtime took 462.0 / 714.7 µs in that case versus 113.1 / 204.9 µs for its own replay sample. At 100 prior steps with reused statements the full runtime led at the median but missed at p95. At 250 with cleared statements it missed at the median but led at p95.
 
-The profiler now measures the actual combined dispatch. With one prior step, the warm ordinary path compiled no statements during delivery. Preparation happens when parking and must be accounted for in end-to-end comparisons. With cleared SQL, preparation cost 259.8 µs at p50, including 74.1 µs for wait admission and 48.9 µs for the post-completion idle check. Instrumented time overlaps execution. The full path still makes 14 calls, versus six for the preview. The full check covers cancellation, buffered schedules, other fibers and pending work. Removing those checks without an equivalent durable invariant would change the contract.
+The [combined dispatch profile](./resume-evictions-profile.json) measured 256.7 µs of preparation at the median for ordinary dispatch with cleared SQL. The wait admission and idle checks accounted for 73.9 and 48.4 µs respectively. With reused SQL, preparation happens when parking. The full runtime uses 14 calls and checks cancellation, buffered schedules, other fibers and pending work. The preview worker uses six calls and supports a narrower workflow model. Instrumented times overlap. The [previous profile](./resume-fused-profile.json) used the same combined dispatch path.
+
+### Repeated evictions on Node
+
+Node 24.22.2 [copies the async context map](https://github.com/nodejs/node/blob/v24.22.2/lib/internal/async_context_frame.js) when [entering and leaving a scope](https://github.com/nodejs/node/blob/v24.22.2/lib/internal/async_local_storage/async_context_frame.js). A per-cell key can survive with an undefined value in the caller's context. In a diagnostic loop with 400 one-step cells, each started, evicted, resumed and closed in sequence, the old context grew from 83 keys after 80 cells to 403 after 400. Sharing one key across cells held it at four, including a diagnostic key. Each scope is still associated with the cell's instance epoch. The [regression tests](../tests/e2e/runtime/hydration-admission.test.ts) check key reuse and memory accounting when two cells share an execution ID. This fixes context growth in a long-lived process. The full replay win count stayed flat.
+
+### Effect after a wait that discards its payload
+
+The compiler can now give the full runtime a dispatch hint for `await ctx.waitEvent("gate", "go")` immediately followed by a static step. It emits a null event slot only when the workflow ignores the result. The runtime still persists the consumed event, a recovery alarm and the intent before calling the provider. A missing slot without that compiler hint takes the general path.
+
+Run `node benchmarks/bare-wait.ts` for the [paired experiment](./bare-wait.json). It alternates the same compiled module with the hint enabled and disabled, using 24 warmups and 120 measured pairs per cache mode. Each sample includes simulated eviction through event delivery and one asynchronous provider call. The checks cover the returned value, provider key, receipt, consumed event and alarm. The [recovery tests](../tests/e2e/runtime/dispatch-recovery.test.ts) also interrupt the turn after admission and cancel before dispatch.
+
+| SQL cache | Generic p50 / p95, ms | Compiled p50 / p95, ms | SQL calls |
+| --- | ---: | ---: | ---: |
+| Reused | 0.595 / 0.898 | 0.284 / 0.463 | 25 → 14 |
+| Cleared | 0.883 / 1.319 | 0.502 / 0.757 | 25 → 14 |
+
+This experiment used a newer compiler than the matrices above. The matrix workflow reads the event payload and already qualified for dispatch. This expansion does not add any matrix wins.
+
+### Preview worker on persistent SQLite
+
+`node benchmarks/worker-reopen.ts` opens a new file connection for each phase and verifies WAL, FULL synchronization and exclusive locking. Both sides use the same [workflow](./host-workflow.ts) and the Node host's [existing replay handler](./hosts-cell.ts). The timer starts before opening the parked database and ends after reading the response body. Close and verification are outside timing. Another reopen verifies the persisted result. A separate diagnostic pair counts callbacks. The two engines alternate order over two warmups and 15 measured pairs per case.
+
+The worker won **2 of 6** in the [first run](./worker-reopen-first.json) and **1 of 6** in the [repeat](./worker-reopen.json). No case won at both percentiles in both runs. The repeat had much higher tail latency. With 15 samples nearest-rank p95 is the largest sample, so these tails are sensitive to individual stalls.
+
+| Driver | Prior steps | Worker first | Replay first | Worker repeat | Replay repeat |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pure final | 1 | 1.677 / 1.913 | 1.517 / 1.844 | 1.936 / 5.623 | 2.227 / 9.422 |
+| Pure final | 5 | 1.787 / 2.286 | 1.600 / 2.174 | 2.156 / 5.232 | 1.905 / 7.400 |
+| Pure final | 500 | 1.782 / 2.149 | 2.258 / 2.880 | 2.503 / 7.237 | 2.471 / 7.459 |
+| Ordinary | 1 | 2.147 / 3.018 | 1.584 / 3.087 | 2.485 / 6.778 | 1.960 / 12.819 |
+| Ordinary | 5 | 2.125 / 2.579 | 1.560 / 1.802 | 3.247 / 8.951 | 1.957 / 6.496 |
+| Ordinary | 500 | 2.196 / 2.664 | 2.278 / 3.120 | 2.921 / 5.924 | 2.404 / 5.340 |
+
+Each pair is p50 / p95 in milliseconds. The ordinary path persists intent before dispatch, then commits the provider receipt with the result. Replay executes the callback before committing the event and result together. The pure final path needs one commit. No hosted provider was measured.
 
 ### Starting a new workflow
 
@@ -26,7 +60,7 @@ Run `node benchmarks/transition-start.ts` for a [paired startup comparison](./tr
 
 The counts are outer committed operations. A single commit can write several rows. The built-in stores insert version one with its first checkpoint, optional deadline and first intent. Existing rows reject conditional creation. The provider still runs outside the transaction after its intent commits. PostgreSQL 17 and DynamoDB Local passed the same creation and collision checks. Only SQLite was timed for startup.
 
-The [DBOS comparison](./engines/README.md) measures a separate warm PostgreSQL approval-to-result workload. It also describes which delivery contracts differ and what the next cross-framework tests need to establish.
+The [DBOS and self-hosted Workflow comparisons](./engines/README.md) measure a separate warm PostgreSQL approval workload. They describe the different delivery contracts and include each pair of raw samples.
 
 ## Previous revision
 

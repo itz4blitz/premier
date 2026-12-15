@@ -8,7 +8,8 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { resolveCompilerBinary } from "../packages/cli/src/index.ts";
-import { compileSource, harnessImport } from "../tests/e2e/compiler/harness.ts";
+import { compileSource } from "../tests/e2e/compiler/harness.ts";
+import { source } from "./host-workflow.ts";
 import { openNodeSqliteStorage } from "../packages/runtime/src/node-sqlite.ts";
 import { handle, type Engine, type Phase } from "./hosts-cell.ts";
 
@@ -20,18 +21,6 @@ assert.ok(!(matrix && smoke), "choose either --smoke or --matrix");
 const counts = smoke ? [1, 20] : matrix ? [1, 5, 10, 25, 50, 100, 250, 500, 1000, 10000] : [1, 500];
 const trials = smoke ? 1 : 15;
 const warmups = smoke ? 0 : 2;
-const source = `
-import { premier } from "${harnessImport("packages/core/src/index.ts")}";
-export const Chain = premier.durable({ name: "host-chain" }, async (ctx, input: { steps: number }) => {
-  let total = 0;
-  for (let i = 0; i < input.steps; i++) {
-    const item = await ctx.step("work", () => ({ index: i, tag: "step-" + i, checksum: (i * 2654435761) >>> 0 }));
-    total = (total + item.checksum) >>> 0;
-  }
-  const gate = await ctx.waitEvent<{ bonus: number }>("resume", "go");
-  return await ctx.step("final", () => ({ steps: input.steps, total: (total + gate.bonus) >>> 0 }));
-});
-`;
 const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
 const compilerBin = resolveCompilerBinary();
 const normalizedCompilerBin = resolve(compilerBin);

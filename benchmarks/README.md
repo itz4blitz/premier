@@ -65,7 +65,7 @@ The [persistent host tests](./hosts.md) also close and reopen real SQLite files 
 
 ### Development runs after 0.1.8
 
-See [portable worker measurements](./portable-worker.md) for atomic startup, the full replay gate, the separate worker experiment and the persistent host results. The [comparison with DBOS](./engines/README.md) uses actual SDKs and one shared PostgreSQL instance. The [architecture study](./resume-research.md) predates these implementations.
+See [portable worker measurements](./portable-worker.md) for atomic startup, the full replay gate, the separate worker experiment and the persistent host results. The [DBOS and self-hosted Vercel Workflow comparisons](./engines/README.md) use real SDKs and a fresh local PostgreSQL instance shared by each pair. The [architecture study](./resume-research.md) predates these implementations.
 
 #### Checkpoint savepoints and scheduler indexes
 
