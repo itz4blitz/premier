@@ -327,9 +327,28 @@ node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-restart-1.json benc
 
 ## Full runtime and Workflow Local World
 
-The [full runtime comparison](./vercel/burst-cell.ts) adds a direct Premier cell to the existing [SQLite approval runner](./vercel/burst.ts). The `--full` report has three independent databases on zeppelin. Each receives the same 1,024-byte event for an already waiting workflow and calls the same in-process asynchronous increment. The full cell uses `dispatchAndDrive`. The preview uses `deliverEvent` on its default store. Workflow uses `resumeHook` and the live run's `returnValue` with its generated handler. The [shared Premier program](./history.ts) adds the amount to a local variable after the wait. Its compiler output has zero static dispatch hints. There is no signed RPC, provider network request or artificial clock.
+The [full runtime comparison](./vercel/burst-cell.ts) adds a direct Premier cell to the existing [SQLite approval runner](./vercel/burst.ts). The `--full` report has three independent databases on zeppelin. Each receives the same 1,024-byte event for an already waiting workflow and calls the same in-process asynchronous increment. The full cell uses `dispatchAndDrive`. The preview uses `deliverEvent` on its default store. Workflow uses `resumeHook` and the live run's `returnValue` with its generated handler. The [shared Premier program](./history.ts) adds the amount to a local variable after the wait. There is no signed RPC, provider network request or artificial clock.
 
-**Time from the common release through each result** includes time spent issuing earlier requests. Otherwise, a synchronous call can delay the start of later timers and hide part of the burst. Times are p50 / p95 in milliseconds. Burst time ends when the last request completes. The [first report](./vercel/local-burst-full-1.json) and [repeat](./vercel/local-burst-full-2.json) include the individual offsets and durations.
+**Time from the common release through each result** includes time spent issuing earlier requests. Otherwise, a synchronous call can delay the start of later timers and hide part of the burst. Times are p50 / p95 in milliseconds. Burst time ends when the last request completes. Both Premier stores use WAL FULL. Workflow's installed Local World driver selects WAL NORMAL. [SQLite distinguishes the two power-loss guarantees](https://www.sqlite.org/pragma.html#pragma_synchronous). [Local World](https://workflow-sdk.dev/worlds/local) runs on the developer's machine. These figures describe the local SDKs at their native settings and do not measure Vercel hosting or equal durability.
+
+### With checked arithmetic at `5f5bd1e`
+
+The [first report](./vercel/local-burst-guarded-1.json) and [repeat](./vercel/local-burst-guarded-2.json) record one guarded update and no unconditional dispatch hints. The compiler can prove that the update uses numeric operands before reserving the intent. The [paired experiment](../portable-worker.md#checked-arithmetic-before-an-effect) isolates this change using identical compiled code with the hint enabled and disabled.
+
+| Approvals released together | Engine | First release to result | Repeat release to result | First whole burst | Repeat whole burst |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Premier full cell | 1.54 / 2.43 | 1.20 / 1.47 | 1.54 / 2.43 | 1.20 / 1.47 |
+| 1 | Premier preview | 1.15 / 1.43 | 0.91 / 1.16 | 1.15 / 1.43 | 0.91 / 1.16 |
+| 1 | Workflow Local World | 17.70 / 18.62 | 17.40 / 18.44 | 17.70 / 18.62 | 17.40 / 18.44 |
+| 32 | Premier full cell | 65.19 / 99.86 | 51.29 / 58.88 | 65.19 / 99.86 | 51.29 / 58.88 |
+| 32 | Premier preview | 43.45 / 68.30 | 31.44 / 38.92 | 43.45 / 68.31 | 31.44 / 38.92 |
+| 32 | Workflow Local World | 163.20 / 217.94 | 161.92 / 196.32 | 174.30 / 236.21 | 179.35 / 203.60 |
+
+The full cell and the preview each finished sooner than Workflow in 96/96 matched bursts across both widths and rounds. The preview finished sooner than the full cell in 94/96. The full cell's p95 at width 32 still varied by 41 ms between rounds. Each round contains 24 measured bursts per width. Results inside a burst share a queue.
+
+### Before checked arithmetic at `96b98ec`
+
+The [original report](./vercel/local-burst-full-1.json) and [repeat](./vercel/local-burst-full-2.json) include the same offsets and durations for the earlier build. It could not prepare an intent across the assignment.
 
 | Approvals released together | Engine | First release to result | Repeat release to result | First whole burst | Repeat whole burst |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -342,15 +361,15 @@ The [full runtime comparison](./vercel/burst-cell.ts) adds a direct Premier cell
 
 The full cell finished all requests sooner than Workflow in 48/48 single approvals and 47/48 bursts of 32. **Workflow had the lower p95 at width 32 in round two**, on both time from release and whole-burst time. The full cell needed 242.23 ms in burst 22 against Workflow's 192.77 ms. Its last request in burst 24 started 53.20 ms after release. The preview finished first against Workflow in all 96 bursts. The slowest three full-cell bursts at width 32 were the last three in each process. These timings do not identify the cause. Requests within a burst share a queue, so the 768 measured results at width 32 per round represent only 24 bursts.
 
-Both processes ran revision `96b98ec`, Node 24.22.2, SQLite 3.53.4, Workflow 5.10.1 and Local World 5.6.6 on Windows x64. Six warmups per width precede 24 measured bursts. We rotate through all six engine orders four times during measurement. Each process checked 990 runs per engine including warmups, with one unique provider call per approval. We reopened all three stores to verify events, receipts, keys and results. The cell also checks its persisted alarm before boot reconciliation, root state, attempt counts, step counts and turn charges.
+### Method for both comparisons
 
-Both Premier stores use WAL FULL. Workflow's installed Local World driver selects WAL NORMAL. [SQLite distinguishes the two power-loss guarantees](https://www.sqlite.org/pragma.html#pragma_synchronous). [Local World](https://workflow-sdk.dev/worlds/local) runs on the developer's machine. These figures describe the local SDKs at their native settings and do not measure Vercel hosting or equal durability.
+All four processes ran Node 24.22.2, SQLite 3.53.4, Workflow 5.10.1 and Local World 5.6.6 on Windows x64. Six warmups per width precede 24 measured bursts. We rotate through all six engine orders four times during measurement. Each process checked 990 runs per engine including warmups, with one unique provider call per approval. We reopened all three stores to verify events, receipts, keys and results. The cell also checks its persisted alarm before boot reconciliation, root state, attempt counts, step counts and turn charges.
 
-Run the first command in two fresh processes with the existing optional dependencies, keeping each `target/benchmarks/local-burst-full.json` before the next run. The checker validates the engine set, versions, source hashes, sample counts and recomputed timings. The original comparison with grouping still uses the default command.
+Rebuild the compiler, then run the first command in two fresh processes with the existing optional dependencies, keeping each `target/benchmarks/local-burst-full.json` before the next run. The checker validates the engine set, versions, source hashes, sample counts and recomputed timings. The original comparison with grouping still uses the default command.
 
 ```sh
 node benchmarks/engines/vercel/burst.ts --full
-node benchmarks/engines/vercel/check-burst.ts benchmarks/engines/vercel/local-burst-full-1.json benchmarks/engines/vercel/local-burst-full-2.json
+node benchmarks/engines/vercel/check-burst.ts benchmarks/engines/vercel/local-burst-guarded-1.json benchmarks/engines/vercel/local-burst-guarded-2.json
 ```
 
 ## Warm SQLite approvals

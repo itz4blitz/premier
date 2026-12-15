@@ -147,6 +147,8 @@ To rotate an existing secret, run `npx cf workers secrets update PREMIER_RPC_KEY
 
 ## 5. Changing a workflow while executions wait
 
+Keep the original compiled plan available until all prepared steps finish. The runtime can commit the provider key while accepting an event, including when the next step follows a checked addition like `total = total + event.amount`. If a worker stops at that point, the original plan resumes with the same key. An upgrade that cannot identify a unique matching step or would change the key stops before the provider runs. Give steps distinct labels to avoid ambiguity.
+
 When upgrading to 0.1.2, back up the database before migrating to schema 16. Keep a schema-compatible runtime ready for rollback. Retain the original compiled workflow for any execution parked in an expression involving a spread or a computed method call. The newer compiler can persist different intermediate values for these expressions.
 
 When upgrading from 0.1.0, check your execution IDs. New IDs must be nonempty and cannot contain `/`, `\`, `..` or NUL. Existing IDs containing path separators or `..` can finish on inline SQLite storage. Drain them before enabling a blob store, which uses IDs as object key prefixes. Finish any empty or NUL-containing IDs on 0.1.0 first.

@@ -50,7 +50,7 @@ function verify(row: Row, engine: Engine, file: string) {
     aggregateRequestsPerSecond: requests.length * 1000 / elapsed,
   };
   assert.deepEqual(reported, summary, label + " summary mismatch");
-  return { width: row.width, engine, ...summary };
+  return { width: row.width, engine, ...summary, bursts };
 }
 
 function read(file: string) {
@@ -102,5 +102,8 @@ const fmt = (s: { p50: number; p95: number }) => s.p50.toFixed(2) + "/" + s.p95.
 console.log("Premier uses WAL FULL. Workflow uses WAL NORMAL. Times are p50/p95 in ms.");
 console.table(rounds.flatMap(({ results }, i) => results.map(r => ({
   round: i + 1, width: r.width, engine: r.engine, completed: r.completed,
+  fasterThanWorkflow: r.engine === "workflow" ? "—" : r.bursts.filter((burst, index) =>
+    burst.makespanMs < results.find(other => other.engine === "workflow" && other.width === r.width)!.bursts[index].makespanMs
+  ).length + "/" + pairs,
   requestMs: fmt(r.latencyMs), fromReleaseMs: fmt(r.fromReleaseMs), burstMs: fmt(r.makespanMs), perSecond: r.aggregateRequestsPerSecond.toFixed(1),
 }))));

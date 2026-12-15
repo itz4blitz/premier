@@ -12,6 +12,7 @@ function asMarkdown(source: string) {
     }
     if (fenced) return line;
     if (/^import .* from /.test(line)) return "";
+    if (/^<div class="approval-results">$|^<\/div>$/.test(line)) return "";
     if (/^\s*<\/?(?:Steps|FileTree|CardGrid|Aside|CompilerPipeline|ThreePhaseTurn|StackBeforeAfter|ReplayVsBookmark|DocsIntro|ResumeChart)\b/.test(line)) {
       const title = line.match(/ title="([^"]+)"/);
       return title ? "**" + title[1] + "**" : "";

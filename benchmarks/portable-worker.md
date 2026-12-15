@@ -2,6 +2,28 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Checked arithmetic before an effect
+
+At `5f5bd1e`, the full runtime completed a 1,024-byte approval faster at both p50 and p95 in all three configurations in two independent processes on zeppelin. The same [compiled workflow](./engines/history.ts) and storage ran in each pair. The control removes only `guardedDispatchSteps`. Each process alternates which variant starts first. The second process reverses that order. Raw samples are in the [first](./dispatch-guarded-1.json) and [reverse](./dispatch-guarded-2.json) reports.
+
+| Approval after eviction | First, off → on | Reverse order, off → on | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Reused SQL | 0.3523 / 0.5401 → 0.3261 / 0.4984 | 0.3866 / 0.6582 → 0.3565 / 0.6187 | 248/320 |
+| Cleared SQL | 0.6106 / 0.9284 → 0.5073 / 0.7868 | 0.6040 / 0.9330 → 0.4997 / 0.7267 | 283/320 |
+| WAL FULL file reopen | 3.7713 / 4.8378 → 3.1401 / 3.9572 | 3.5714 / 4.0592 → 2.8347 / 3.4798 | 93/96 |
+
+Times are p50 / p95 in milliseconds, from eviction or file open through the return of `dispatchAndDrive`. Each process measured 160 pairs after 16 warmups for each memory case, and 48 after eight warmups for file reopen. Every pair checked the provider key, consumed event, result, receipt, attempts, charges and cleared alarm. Files were closed and reopened again for verification. An untimed pass counted **four write commits without the hint and two with it**. SQL calls dropped from 17 to 14 in memory and from 23 to 20 on reopen.
+
+The [compiler](../crates/premier_lower/src/terminal.rs) recognizes one update such as `total = total + event.amount` between an event wait and a step whose result the workflow returns directly. It emits a check for own data properties, a writable accumulator, numeric operands and a finite sum. The ordinary switch still performs the assignment. When the check passes, event admission can save the original operands, recovery alarm, charges and provider intent together. A separate transaction records the provider result and completion. The [recovery tests](../tests/e2e/runtime/guarded-dispatch.test.ts) cover lost acknowledgments, nonnumeric input and upgrades. Keep the original plan available for interrupted intents, especially when labels repeat. An ambiguous label cannot transfer a provider key to another plan.
+
+This uses an isolated root, small uncompressed records, transactional alarms, nested savepoints and the existing dispatch eligibility checks. Finite generation deadlines, extra workflow functions and hooks can disqualify the path. Hosts that split admission and driving and the preview worker do not use this hint. The [local SDK comparison](./engines/README.md#full-runtime-and-workflow-local-world) uses the same program. The 40-case replay control has no intervening accumulator assignment and its score is separate.
+
+```sh
+node benchmarks/dispatch-comparison.ts --guarded > target/guard-first.json
+node benchmarks/dispatch-comparison.ts --guarded --reverse > target/guard-reverse.json
+node benchmarks/check-guarded-comparison.ts target/guard-first.json target/guard-reverse.json
+```
+
 ## Full runtime resume at 253e447
 
 The unchanged full-runtime matrix produced [23/40](./resume-start-1.json) and [24/40](./resume-start-2.json) wins. **23/40 won at both p50 and p95 in both rounds.** Repeated wins began at five prior steps for pure delivery with reused SQL, 100 for pure with cleared SQL and ordinary with reused SQL, and 250 for ordinary with cleared SQL. The strict gate still fails.
