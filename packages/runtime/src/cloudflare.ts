@@ -319,10 +319,7 @@ export class SingleAlarmMultiplexer {
     const blob = payload !== null ? cdeEncode(payload, "STORAGE_LOCAL") : null;
     this.storage.transactionSync(() => {
       this.storage.run(
-        `INSERT INTO _premier_timers (timer_id, execution_id, kind, due_at_ms, payload_cde, fired)
-         VALUES (?, ?, ?, ?, ?, 0)
-         ON CONFLICT(timer_id) DO UPDATE SET execution_id = excluded.execution_id, kind = excluded.kind,
-           due_at_ms = excluded.due_at_ms, fired = 0, payload_cde = excluded.payload_cde, generation = generation + 1`,
+        `INSERT INTO _premier_timers (timer_id, execution_id, kind, due_at_ms, payload_cde, fired) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(timer_id) DO UPDATE SET execution_id = excluded.execution_id, kind = excluded.kind, due_at_ms = excluded.due_at_ms, fired = 0, payload_cde = excluded.payload_cde, generation = generation + 1`,
         [timerId, executionId, kind, dueAtMs, blob],
       );
     });
@@ -331,8 +328,7 @@ export class SingleAlarmMultiplexer {
 
   *#due(nowMs: number): Generator<Record<string, unknown>> {
     const due = this.storage.all(
-      `SELECT timer_id, generation FROM _premier_timers
-       WHERE fired = 0 AND due_at_ms <= ? ORDER BY due_at_ms ASC, timer_id ASC`,
+      `SELECT timer_id, generation FROM _premier_timers WHERE fired = 0 AND due_at_ms <= ? ORDER BY due_at_ms ASC, timer_id ASC`,
       [nowMs],
     );
     // Earlier handlers may have replaced another timer in the same batch, even at the same deadline.

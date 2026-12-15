@@ -24,6 +24,8 @@ export const MCP_MAX_CODE_BYTES = 128 * 1024; // 128 KiB
 
 const TE = /* @__PURE__ */ new TextEncoder();
 const TD = /* @__PURE__ */ new TextDecoder("utf-8", { fatal: true });
+const coded = (code: string, msg: string, extra?: Record<string, unknown>) =>
+  Object.assign(new Error(`${code}: ${msg}`), { code, ...extra });
 
 export interface McpCompiledTool {
   readonly name: string;
@@ -224,9 +226,7 @@ export function compileMcpCatalog(def: McpServerDefinition): McpCompiledCatalog 
   for (let i = 0; i < toolNames.length; i++) {
     const name = toolNames[i];
     if (!/^[A-Za-z_$][A-Za-z0-9_$-]*$/.test(name)) {
-      throw Object.assign(new Error(`PREMIER_E_MCP_TOOL_NAME: Invalid MCP tool name "${name}"`), {
-        code: "PREMIER_E_MCP_TOOL_NAME",
-      });
+      throw coded("PREMIER_E_MCP_TOOL_NAME", `Invalid MCP tool name "${name}"`);
     }
     const spec = cfg.tools[name];
     const jsonSchemaGen = spec.inputSchema?.["~standard"]?.jsonSchema?.input;
@@ -490,25 +490,19 @@ function formatWwwAuthenticateScopes(scopes: readonly string[]): string {
 
 function assertJsonCompatibleValue(value: unknown, depth = 0, seen = new Set<unknown>()): void {
   if (depth > 64) {
-    throw Object.assign(new Error("PREMIER_E_MCP_NON_JSON_RETURN: Tool return exceeds max nesting depth (64)"), {
-      code: "PREMIER_E_MCP_NON_JSON_RETURN",
-    });
+    throw coded("PREMIER_E_MCP_NON_JSON_RETURN", "Tool return exceeds max nesting depth (64)");
   }
   if (value === null || value === undefined) return;
   const t = typeof value;
   if (t === "boolean" || t === "string") return;
   if (t === "number") {
     if (!Number.isFinite(value)) {
-      throw Object.assign(new Error("PREMIER_E_MCP_NON_JSON_RETURN: Tool return contains non-finite number"), {
-        code: "PREMIER_E_MCP_NON_JSON_RETURN",
-      });
+      throw coded("PREMIER_E_MCP_NON_JSON_RETURN", "Tool return contains non-finite number");
     }
     return;
   }
   if (t !== "object") {
-    throw Object.assign(new Error(`PREMIER_E_MCP_NON_JSON_RETURN: Tool return contains non-JSON type "${t}"`), {
-      code: "PREMIER_E_MCP_NON_JSON_RETURN",
-    });
+    throw coded("PREMIER_E_MCP_NON_JSON_RETURN", `Tool return contains non-JSON type "${t}"`);
   }
   if (
     value instanceof ArrayBuffer ||
@@ -522,17 +516,15 @@ function assertJsonCompatibleValue(value: unknown, depth = 0, seen = new Set<unk
   ) {
     // Allow Date (standard ISO JSON), reject ArrayBuffer/TypedArray/Map/Set/Promise/custom toJSON smuggling!
     if (!(value instanceof Date)) {
-      throw Object.assign(
-        new Error(`PREMIER_E_MCP_NON_JSON_RETURN: Tool return contains unsupported non-JSON object (${Object.prototype.toString.call(value)})`),
-        { code: "PREMIER_E_MCP_NON_JSON_RETURN" },
+      throw coded(
+        "PREMIER_E_MCP_NON_JSON_RETURN",
+        `Tool return contains unsupported non-JSON object (${Object.prototype.toString.call(value)})`,
       );
     }
     return;
   }
   if (seen.has(value)) {
-    throw Object.assign(new Error("PREMIER_E_MCP_NON_JSON_RETURN: Tool return contains circular reference"), {
-      code: "PREMIER_E_MCP_NON_JSON_RETURN",
-    });
+    throw coded("PREMIER_E_MCP_NON_JSON_RETURN", "Tool return contains circular reference");
   }
   seen.add(value);
   try {
@@ -587,17 +579,12 @@ function makeScopedHostStub(opts: {
         nowMs: opts.now(),
       });
       if (cap.server !== opts.serverName || cap.tenantId !== opts.tenantId || cap.principalId !== opts.principalId) {
-        throw Object.assign(new Error("PREMIER_E_MCP_CAP_MISMATCH: Attenuated SealedRef does not match host context"), {
-          code: "PREMIER_E_MCP_CAP_MISMATCH",
-        });
+        throw coded("PREMIER_E_MCP_CAP_MISMATCH", "Attenuated SealedRef does not match host context");
       }
       const capMax = Number.isFinite(cap.maxInvocations) ? Math.max(1, Math.floor(cap.maxInvocations)) : 1;
       const effectiveCap = Math.min(opts.maxInvocations, capMax);
       if (invocationsUsed >= effectiveCap) {
-        throw Object.assign(
-          new Error(`PREMIER_E_MCP_MAX_TOOL_CALLS: Exceeded maxToolCalls limit (${effectiveCap})`),
-          { code: "PREMIER_E_MCP_MAX_TOOL_CALLS" },
-        );
+        throw coded("PREMIER_E_MCP_MAX_TOOL_CALLS", `Exceeded maxToolCalls limit (${effectiveCap})`);
       }
       invocationsUsed++;
 
@@ -608,9 +595,7 @@ function makeScopedHostStub(opts: {
         !opts.allowedTools.has(toolName) ||
         !Object.hasOwn(opts.tools, toolName)
       ) {
-        throw Object.assign(new Error(`PREMIER_E_MCP_FORBIDDEN: Tool "${String(toolName)}" is not permitted`), {
-          code: "PREMIER_E_MCP_FORBIDDEN",
-        });
+        throw coded("PREMIER_E_MCP_FORBIDDEN", `Tool "${String(toolName)}" is not permitted`);
       }
 
       const tool = opts.tools[toolName];
@@ -618,10 +603,9 @@ function makeScopedHostStub(opts: {
       if (tool.inputSchema) {
         const res = await tool.inputSchema["~standard"].validate(args);
         if (res.issues && res.issues.length > 0) {
-          throw Object.assign(
-            new Error(`PREMIER_E_VALIDATION: ${res.issues.map((i: { message: string }) => i.message).join("; ")}`),
-            { code: "PREMIER_E_VALIDATION", issues: res.issues },
-          );
+          throw coded("PREMIER_E_VALIDATION", res.issues.map((i: { message: string }) => i.message).join("; "), {
+            issues: res.issues,
+          });
         }
         validatedArgs = (res as { value: unknown }).value;
       }
@@ -661,15 +645,10 @@ function makeScopedHostStub(opts: {
       assertJsonCompatibleValue(result);
       const serialized = JSON.stringify(result === undefined ? null : result);
       if (serialized === undefined) {
-        throw Object.assign(new Error(`PREMIER_E_MCP_NON_JSON_RETURN: Tool "${toolName}" returned a non-JSON value`), {
-          code: "PREMIER_E_MCP_NON_JSON_RETURN",
-        });
+        throw coded("PREMIER_E_MCP_NON_JSON_RETURN", `Tool "${toolName}" returned a non-JSON value`);
       }
       if (TE.encode(serialized).byteLength > opts.maxReturnBytes) {
-        throw Object.assign(
-          new Error(`PREMIER_E_MCP_RETURN_TOO_LARGE: Tool "${toolName}" return exceeds ${opts.maxReturnBytes} byte limit`),
-          { code: "PREMIER_E_MCP_RETURN_TOO_LARGE" },
-        );
+        throw coded("PREMIER_E_MCP_RETURN_TOO_LARGE", `Tool "${toolName}" return exceeds ${opts.maxReturnBytes} byte limit`);
       }
       return serialized === "null" ? null : JSON.parse(serialized);
     },
@@ -1335,9 +1314,7 @@ export function validateCodeModeSnippet(code: string): void {
           }
         }
         if (cp < 0 || cp > 0x10ffff || !(j === i ? isIdentStartCp(cp) : isIdentPartCp(cp))) {
-          throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Invalid Unicode escape in identifier"), {
-            code: "PREMIER_E_CODEMODE_SYNTAX",
-          });
+          throw coded("PREMIER_E_CODEMODE_SYNTAX", "Invalid Unicode escape in identifier");
         }
         out += String.fromCodePoint(cp);
         j = nextJ;
@@ -1378,9 +1355,7 @@ export function validateCodeModeSnippet(code: string): void {
       i++;
     }
     if (!closed) {
-      throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unterminated template literal"), {
-        code: "PREMIER_E_CODEMODE_SYNTAX",
-      });
+      throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unterminated template literal");
     }
   };
 
@@ -1396,9 +1371,7 @@ export function validateCodeModeSnippet(code: string): void {
       (ch === "<" && code[i + 1] === "!" && code[i + 2] === "-" && code[i + 3] === "-") ||
       (ch === "-" && code[i + 1] === "-" && code[i + 2] === ">")
     ) {
-      throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: HTML comments are forbidden inside Code Mode snippets"), {
-        code: "PREMIER_E_CODEMODE_SYNTAX",
-      });
+      throw coded("PREMIER_E_CODEMODE_SYNTAX", "HTML comments are forbidden inside Code Mode snippets");
     }
     // Line comment (terminated by ANY ECMA-262 LineTerminator: \n, \r, \u2028, \u2029)
     if (ch === "/" && code[i + 1] === "/") {
@@ -1421,9 +1394,7 @@ export function validateCodeModeSnippet(code: string): void {
         i++;
       }
       if (!closed) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unterminated block comment"), {
-          code: "PREMIER_E_CODEMODE_SYNTAX",
-        });
+        throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unterminated block comment");
       }
       continue;
     }
@@ -1444,11 +1415,9 @@ export function validateCodeModeSnippet(code: string): void {
         (prevTok === ")" && prevParenWasStmtHeader) ||
         (sawLineTerminator && !canRegex)
       ) {
-        throw Object.assign(
-          new Error(
-            "PREMIER_E_CODEMODE_SYNTAX: Ambiguous '/' after '}', '++'/'--', statement header, contextual keyword, or line terminator is forbidden (use ';', '{ ... }', or parentheses)",
-          ),
-          { code: "PREMIER_E_CODEMODE_SYNTAX" },
+        throw coded(
+          "PREMIER_E_CODEMODE_SYNTAX",
+          "Ambiguous '/' after '}', '++'/'--', statement header, contextual keyword, or line terminator is forbidden (use ';', '{ ... }', or parentheses)",
         );
       }
     }
@@ -1484,9 +1453,7 @@ export function validateCodeModeSnippet(code: string): void {
         i++;
       }
       if (!closed) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unterminated RegExp literal"), {
-          code: "PREMIER_E_CODEMODE_SYNTAX",
-        });
+        throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unterminated RegExp literal");
       }
       setPrev("/re/", "regex");
       continue;
@@ -1512,9 +1479,7 @@ export function validateCodeModeSnippet(code: string): void {
         i++;
       }
       if (!closed) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unterminated string literal"), {
-          code: "PREMIER_E_CODEMODE_SYNTAX",
-        });
+        throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unterminated string literal");
       }
       setPrev(q, "string");
       continue;
@@ -1575,9 +1540,7 @@ export function validateCodeModeSnippet(code: string): void {
     if (ch === "}") {
       braceDepth--;
       if (braceDepth < 0) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unbalanced closing brace '}' in Code Mode snippet"), {
-          code: "PREMIER_E_CODEMODE_SYNTAX",
-        });
+        throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unbalanced closing brace '}' in Code Mode snippet");
       }
       if (tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === braceDepth) {
         tplBraceStack.pop();
@@ -1600,9 +1563,7 @@ export function validateCodeModeSnippet(code: string): void {
     if (ch === ")") {
       parenDepth--;
       if (parenDepth < 0) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unbalanced closing parenthesis ')'"), {
-          code: "PREMIER_E_CODEMODE_SYNTAX",
-        });
+        throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unbalanced closing parenthesis ')'");
       }
       setPrev(")", "punct", parenKindStack.pop() === "stmt-header");
       i++;
@@ -1617,9 +1578,7 @@ export function validateCodeModeSnippet(code: string): void {
     if (ch === "]") {
       bracketDepth--;
       if (bracketDepth < 0) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unbalanced closing bracket ']'"), {
-          code: "PREMIER_E_CODEMODE_SYNTAX",
-        });
+        throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unbalanced closing bracket ']'");
       }
       setPrev("]", "punct");
       i++;
@@ -1632,17 +1591,11 @@ export function validateCodeModeSnippet(code: string): void {
       const { name, end } = readIdentWithEscapes();
       // `eval` and `require` are forbidden UNCONDITIONALLY (including member access, ternary, indirect, optional call).
       if (name === "eval" || name === "require") {
-        throw Object.assign(
-          new Error(`PREMIER_E_CODEMODE_IMPORT_FORBIDDEN: "${name}" is forbidden inside Code Mode snippets`),
-          { code: "PREMIER_E_CODEMODE_IMPORT_FORBIDDEN" },
-        );
+        throw coded("PREMIER_E_CODEMODE_IMPORT_FORBIDDEN", `"${name}" is forbidden inside Code Mode snippets`);
       }
       // `import` and `export` are forbidden everywhere outside property access (`.import` / `?.import`).
       if (!isMemberProp && (name === "import" || name === "export")) {
-        throw Object.assign(
-          new Error(`PREMIER_E_CODEMODE_IMPORT_FORBIDDEN: "${name}" is forbidden inside Code Mode snippets`),
-          { code: "PREMIER_E_CODEMODE_IMPORT_FORBIDDEN" },
-        );
+        throw coded("PREMIER_E_CODEMODE_IMPORT_FORBIDDEN", `"${name}" is forbidden inside Code Mode snippets`);
       }
       // Property names after `.`/`?.`/`#` MUST NOT act as regex-preceding or statement-header keywords (e.g. `o.return / 1`, `o.if(1) / 1`).
       // Preserve `for` across `for await (...)` so the `(` still tags as `"stmt-header"`.
@@ -1653,17 +1606,13 @@ export function validateCodeModeSnippet(code: string): void {
     }
     // Reject unexpected characters outside whitespace/identifiers/literals/comments/JS punctuators (fail closed).
     if (!VALID_JS_PUNCT_RE.test(ch)) {
-      throw Object.assign(new Error(`PREMIER_E_CODEMODE_SYNTAX: Unexpected character "${ch}" in Code Mode snippet`), {
-        code: "PREMIER_E_CODEMODE_SYNTAX",
-      });
+      throw coded("PREMIER_E_CODEMODE_SYNTAX", `Unexpected character "${ch}" in Code Mode snippet`);
     }
     setPrev(ch, "punct");
     i++;
   }
   if (braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0 || tplBraceStack.length !== 0) {
-    throw Object.assign(new Error("PREMIER_E_CODEMODE_SYNTAX: Unbalanced delimiters in Code Mode snippet"), {
-      code: "PREMIER_E_CODEMODE_SYNTAX",
-    });
+    throw coded("PREMIER_E_CODEMODE_SYNTAX", "Unbalanced delimiters in Code Mode snippet");
   }
 }
 
@@ -1675,18 +1624,12 @@ async function readResponseTextCapped(res: Response, maxBytes: number, signal?: 
     try {
       await res.body?.cancel();
     } catch {}
-    throw Object.assign(
-      new Error(`PREMIER_E_MCP_RESULT_TOO_LARGE: Code Mode worker response exceeds ${maxBytes} bytes`),
-      { code: "PREMIER_E_MCP_RESULT_TOO_LARGE" },
-    );
+    throw coded("PREMIER_E_MCP_RESULT_TOO_LARGE", `Code Mode worker response exceeds ${maxBytes} bytes`);
   }
   if (!res.body) {
     const buf = new Uint8Array(await res.arrayBuffer());
     if (buf.byteLength > maxBytes) {
-      throw Object.assign(
-        new Error(`PREMIER_E_MCP_RESULT_TOO_LARGE: Code Mode worker response exceeds ${maxBytes} bytes`),
-        { code: "PREMIER_E_MCP_RESULT_TOO_LARGE" },
-      );
+      throw coded("PREMIER_E_MCP_RESULT_TOO_LARGE", `Code Mode worker response exceeds ${maxBytes} bytes`);
     }
     return new TextDecoder("utf-8", { fatal: false }).decode(buf);
   }
@@ -1697,9 +1640,7 @@ async function readResponseTextCapped(res: Response, maxBytes: number, signal?: 
   if (signal) {
     if (signal.aborted) {
       onAbort();
-      throw Object.assign(new Error("PREMIER_E_CODEMODE_TIMEOUT: Response stream aborted on timeout"), {
-        code: "PREMIER_E_CODEMODE_TIMEOUT",
-      });
+      throw coded("PREMIER_E_CODEMODE_TIMEOUT", "Response stream aborted on timeout");
     }
     signal.addEventListener("abort", onAbort, { once: true });
   }
@@ -1709,9 +1650,7 @@ async function readResponseTextCapped(res: Response, maxBytes: number, signal?: 
     while (true) {
       const { done, value } = await reader.read();
       if (signal?.aborted) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_TIMEOUT: Response stream aborted on timeout"), {
-          code: "PREMIER_E_CODEMODE_TIMEOUT",
-        });
+        throw coded("PREMIER_E_CODEMODE_TIMEOUT", "Response stream aborted on timeout");
       }
       if (done) break;
       if (value) {
@@ -1720,10 +1659,7 @@ async function readResponseTextCapped(res: Response, maxBytes: number, signal?: 
           try {
             await reader.cancel();
           } catch {}
-          throw Object.assign(
-            new Error(`PREMIER_E_MCP_RESULT_TOO_LARGE: Code Mode worker response exceeds ${maxBytes} bytes`),
-            { code: "PREMIER_E_MCP_RESULT_TOO_LARGE" },
-          );
+          throw coded("PREMIER_E_MCP_RESULT_TOO_LARGE", `Code Mode worker response exceeds ${maxBytes} bytes`);
         }
         chunks.push(value);
       }
@@ -1757,9 +1693,7 @@ export function createCloudflareCodeModeLoader(
   return {
     async load(spec): Promise<CodeModeRunResult> {
       if (spec.globalOutbound !== null) {
-        throw Object.assign(new Error("PREMIER_E_CODEMODE_OUTBOUND: globalOutbound MUST be null"), {
-          code: "PREMIER_E_CODEMODE_OUTBOUND",
-        });
+        throw coded("PREMIER_E_CODEMODE_OUTBOUND", "globalOutbound MUST be null");
       }
       validateCodeModeSnippet(spec.code);
 
@@ -1921,11 +1855,7 @@ export default {
       const hostBridge = {
         invoke(toolName: string, args: unknown): Promise<unknown> {
           if (timedOut) {
-            return Promise.reject(
-              Object.assign(new Error("PREMIER_E_CODEMODE_TIMEOUT: Execution was cancelled after timeout"), {
-                code: "PREMIER_E_CODEMODE_TIMEOUT",
-              }),
-            );
+            return Promise.reject(coded("PREMIER_E_CODEMODE_TIMEOUT", "Execution was cancelled after timeout"));
           }
           return spec.env.HOST.invoke(spec.sealedRef, toolName, args);
         },
@@ -1962,11 +1892,7 @@ export default {
             timer = setTimeout(() => {
               timedOut = true;
               ac.abort();
-              reject(
-                Object.assign(new Error(`PREMIER_E_CODEMODE_TIMEOUT: Execution exceeded ${timeoutMs}ms`), {
-                  code: "PREMIER_E_CODEMODE_TIMEOUT",
-                }),
-              );
+              reject(coded("PREMIER_E_CODEMODE_TIMEOUT", `Execution exceeded ${timeoutMs}ms`));
             }, timeoutMs);
           }),
         ]);

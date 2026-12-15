@@ -10,7 +10,7 @@ import type { DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
 import { key as checkId, integer } from "./transition-validation.ts";
 import type { CompiledFrame, CompiledWorkflow } from "./index.ts";
-import { TransitionConflict, type TransitionAlarm, type TransitionCommit, type TransitionState, type TransitionStore } from "./transition.ts";
+import { syncSqlite, TransitionConflict, type TransitionAlarm, type TransitionCommit, type TransitionState, type TransitionStore } from "./transition.ts";
 export * from "./transition.ts";
 export * from "./dynamo-transitions.ts";
 
@@ -83,7 +83,7 @@ function stepOptions(opts: { run: Provider; retry?: Partial<Retry> }) {
 
 // Constructing the operation must never start a provider. Reject dropped
 // operations and options instead of silently changing the requested contract.
-function advance(wf: CompiledWorkflow, step: CompiledWorkflow["step"], frame: CompiledFrame, reuse: boolean): Dispatch {
+function advance(wf: CompiledWorkflow, step: CompiledWorkflow["step"], frame: CompiledFrame, mode: number): Dispatch {
   let op: DurableOp | undefined;
   let retry: Retry | undefined;
   const create = (kind: string, value: unknown) => {
@@ -113,7 +113,8 @@ function advance(wf: CompiledWorkflow, step: CompiledWorkflow["step"], frame: Co
   if (op.kind === "sleep") return { kind: "sleep", ms: op.payload as number };
   // A tiny snapshot keeps both the slots and head on the single-pass
   // writer. On a miss, a certified switch can defer to the head encoder.
-  return { kind: "step", run: op.payload as Provider, retry, frame, before: reuse ? smallBytes(frame.s) : pack(frame.s),
+  return { kind: "step", run: op.payload as Provider, retry, frame,
+    before: mode > 1 ? undefined : mode ? smallBytes(frame.s) : pack(frame.s),
     directReturn: result.returnClears !== undefined && !!frame.$resSlot };
 }
 
@@ -137,7 +138,7 @@ export async function openTransitionExecution(options: TransitionExecutionOption
   // Only this API hands out a reusable handle. Worker requests own a fresh
   // binding apiece and already compete on the store's versioned commit.
   let busy = false;
-  async function exclusive(fn: () => Promise<TransitionSnapshot>) {
+  async function exclusive(fn: () => Promise<TransitionSnapshot> | TransitionSnapshot) {
     if (busy) throw new Error("Execution already active");
     busy = true;
     try { return await fn(); } finally { busy = false; }
@@ -174,13 +175,11 @@ function planOf(wf: TransitionBuild) {
 
 function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string, store = options.store) {
   const { now = Date.now, recoveryMs = 30_000, maxSteps = 100_000 } = options;
-  const meta = wf.meta as { checkpoints?: Array<{ kind: string }> };
+  const cps = (wf.meta as { checkpoints?: Array<{ kind: string }> })?.checkpoints;
   if (wf.$kind !== "premier.compiled" || wf.exTable.length || wf.functions?.length ||
       wf.compensations && Object.keys(wf.compensations).length ||
-      wf.config && Object.keys(wf.config).some(k => k !== "name") || !meta?.checkpoints) unsupported();
-  for (const { kind } of meta.checkpoints) {
-    if (kind !== "Step" && kind !== "WaitEvent" && kind !== "Sleep") unsupported();
-  }
+      wf.config && Object.keys(wf.config).some(k => k !== "name") ||
+      !cps?.every(c => c.kind === "Step" || c.kind === "WaitEvent" || c.kind === "Sleep")) unsupported();
   integer(maxSteps, 1, "Invalid execution bounds");
   integer(recoveryMs, 1, "Invalid execution bounds");
   return { wf, id, store, now, recoveryMs, maxSteps, plan: planOf(wf) };
@@ -189,6 +188,7 @@ function checkExecution(options: WorkerOptions, wf: CompiledWorkflow, id: string
 function bindExecution(settings: ReturnType<typeof checkExecution>, row: TransitionState, decoded?: Head, create = false,
   onWait?: (row: TransitionState) => void) {
   const { wf, id, store, now, recoveryMs, maxSteps, plan } = settings;
+  const sync = syncSqlite.get(store);
   // Consume the freshly read head once. The reducer mutates its frame, so
   // subsequent calls (including retries after a rollback) must decode anew.
   let first = decoded ?? (row.state === null ? undefined : unpack(row.state) as Head);
@@ -209,13 +209,13 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
   const snapshot = () => view(head());
   // End-of-turn commits can return their snapshot directly. A continuing
   // turn only needs one if checkpointing failed and the turn must stop.
-  function save(h: Head, alarmAtMs: number | null, writes: Writes): Promise<TransitionSnapshot>;
-  function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing: true, capture?: Capture): Promise<TransitionSnapshot | undefined>;
-  async function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing = false, capture?: Capture) {
+  function save(h: Head, alarmAtMs: number | null, writes: Writes): TransitionSnapshot | Promise<TransitionSnapshot>;
+  function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing?: boolean, capture?: Capture, trusted?: boolean): TransitionSnapshot | undefined | Promise<TransitionSnapshot | undefined>;
+  function save(h: Head, alarmAtMs: number | null, writes: Writes, continuing = false, capture?: Capture, trusted?: boolean): TransitionSnapshot | undefined | Promise<TransitionSnapshot | undefined> {
     let state: Uint8Array;
     try {
       if (alarmAtMs !== null) integer(alarmAtMs, 0, "Invalid deadline");
-      state = capture ? encode(h, "STORAGE_LOCAL", { isProxy: types.isProxy, capture }) : pack(h);
+      state = capture ? encode(h, "STORAGE_LOCAL", { isProxy: types.isProxy, capture }) : pack(h, undefined, trusted);
       // Shared-reference tags can depend on the enclosing graph. Fall back
       // before commit, so the provider never runs without an isolated copy.
       if (capture) capture.bytes ??= pack(capture.target);
@@ -223,48 +223,49 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       // Reject deterministic checkpoint errors before sending a transaction.
       // Preserve the preceding effect, without starting or charging another.
       const previous = head();
-      const expiredSleep = writes.alarmToken !== undefined && previous?.phase === "sleeping";
-      if (!expiredSleep && (!writes.receipt || writes.intent === writes.receipt.key)) throw error;
-      const failed: Head = { format: 1, scope: h.scope, name: h.name, plan,
-        count: previous!.count, phase: "failed", failure: "continuation" };
-      row = await store.commit({ id, version: row.version, epoch: row.epoch, alarmAtMs: null,
-        state: pack(failed), receipt: writes.receipt, alarmToken: writes.alarmToken });
-      return view(failed)!;
+      if (!(writes.alarmToken !== undefined && previous?.phase === "sleeping") && (!writes.receipt || writes.intent === writes.receipt.key)) throw error;
+      return save({ format: 1, scope: h.scope, name: h.name, plan,
+        count: previous!.count, phase: "failed", failure: "continuation" }, null,
+        { receipt: writes.receipt, alarmToken: writes.alarmToken });
     }
-    const change: TransitionCommit = { id, version: row.version, epoch: row.epoch, alarmAtMs, state, ...writes };
-    if (create && !row.version) {
-      try {
-        row = await store.commit({ ...change, create: true });
-        return continuing ? undefined : view(h)!;
-      } catch (error) {
-        if (!(error instanceof TransitionConflict) || error.code !== "stale") throw error;
-        // A prior two-phase start may have stopped after allocating v0.
-        // Only that empty row can be completed with a fresh fenced commit.
-        const existing = await store.read(id);
-        if (!existing || existing.version || existing.state !== null) throw new Error("Execution already exists");
-        change.epoch = existing.epoch;
+    const change: TransitionCommit = { id, epoch: row.epoch, version: row.version, alarmAtMs, state, eventId: writes.eventId, eventPayload: writes.eventPayload, intent: writes.intent, receipt: writes.receipt, alarmToken: writes.alarmToken };
+    if (sync && store.commit === sync[1] && (!create || row.version)) return row = sync[2]("", change)!, continuing ? undefined : view(h)!;
+    return (async () => {
+      if (create && !row.version) {
+        try {
+          row = await store.commit({ ...change, create: true });
+          return continuing ? undefined : view(h)!;
+        } catch (error) {
+          if (!(error instanceof TransitionConflict) || error.code !== "stale") throw error;
+          // A prior two-phase start may have stopped after allocating v0.
+          // Only that empty row can be completed with a fresh fenced commit.
+          const existing = await store.read(id);
+          if (!existing || existing.version || existing.state !== null) throw new Error("Execution already exists");
+          change.epoch = existing.epoch;
+        }
       }
-    }
-    row = await store.commit(change);
-    return continuing ? undefined : view(h)!;
+      row = await store.commit(change);
+      return continuing ? undefined : view(h)!;
+    })();
   }
   // A direct return has already round-tripped through the receipt codec.
   // Share that canonical value with the caller after the final commit.
   function finish(h: Head, count: number, result: Uint8Array, writes: Writes) {
     const done: Head = { format: 1, name: wf.name, plan, scope: h.scope, count,
       phase: "completed", result: unpack(result) };
-    return save(done, null, writes);
+    return save(done, null, writes, false, undefined, !result[3]) as TransitionSnapshot | Promise<TransitionSnapshot>;
   }
   // Keep the original pre-step frame until the callback returns. A crash
   // reconstructs its closure by reducing only that block with the same key.
   async function drive(h: Head, initial: CompiledFrame, writes: Writes, retry = false,
     initialStep?: CompiledWorkflow["step"]): Promise<TransitionSnapshot> {
     let frame = initial;
-    let count = h.count;
+    let count = h.count, tree = !!row.state && !row.state[3] && !writes.eventPayload?.[3];
     const base = { format: 1 as const, name: wf.name, plan, scope: h.scope };
     for (;;) {
       let saved: CompiledFrame | Uint8Array;
       let op: Dispatch;
+      let pure = 0;
       try {
         // Static dispatch blocks only clear dead slots and construct the
         // closure. Copy those two containers, preserving all value aliases.
@@ -274,12 +275,13 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         const step = initialStep ?? wf.step;
         initialStep = undefined;
         const dispatch = (row.state ? wf.dispatchSteps?.[frame.$pc] : wf.firstStep) && wf.isOriginalStep?.(step);
-        saved = dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
         // A certified entry or no-edit tail can take the mutation snapshot
         // from the checkpoint on initial dispatch and retry alike. A step
         // that might hit the limit still validates slots before consuming an event.
-        const reuse = dispatch && count < maxSteps && (!row.state || wf.ordinaryTailV1?.(step, frame.$pc));
-        op = advance(wf, step, frame, !!reuse);
+        const reuse = !!(dispatch && count < maxSteps && (!row.state || wf.ordinaryTailV1?.(step, frame.$pc)));
+        pure = reuse && !retry && row.state ? wf.pureTailCapturesV1?.(step, frame.$pc) ?? 0 : 0;
+        saved = (pure & 2) ? frame : dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
+        op = advance(wf, step, frame, (pure & 2) ? 2 : +reuse);
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
         // A failed timer continuation must consume that wake or every poll
@@ -314,18 +316,21 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
       if (!op.before) parked.s = op.frame.s;
       const running: Head = { ...base, count, phase: "running", frame: parked, key, attempt };
       if (retry && h.failures) running.failures = h.failures;
-      const capture: Capture | undefined = op.before ? undefined : { target: parked.s };
-      const stopped = await save(running, now() + recoveryMs, writes, true, capture);
+      const capture: Capture | undefined = op.before || (pure & 2) ? undefined : { target: parked.s };
+      const pending = save(running, now() + recoveryMs, writes, true, capture, !!(pure & 2) && tree);
+      const stopped = pending ? await pending : undefined;
       if (stopped) return stopped;
-      const before = op.before ?? capture!.bytes!;
+      const before = op.before ?? capture?.bytes;
       let result: Uint8Array | undefined;
       let rejected = true;
       try {
-        const value = await op.run({ idempotencyKey: key, attempt, signal: new AbortController().signal, secret: unsupported });
+        let sig: AbortSignal | undefined;
+        const raw = (pure & 1) ? (op.run as () => unknown)() : op.run({ idempotencyKey: key, attempt, get signal() { return sig ??= new AbortController().signal; }, secret: unsupported });
+        const value = (pure & 2) ? raw : await raw;
         rejected = false;
         // A mutation follows the same permanent failure path as an
         // unencodable result, even when the step has a retry policy.
-        if (!compareCaptures(before, pack(op.frame.s))) result = pack(value);
+        if ((pure & 2) || !compareCaptures(before!, pack(op.frame.s))) result = pack(value);
       } catch {
         // A backoff keeps the original intent and pre-provider frame. Never
         // retry a mutated capture or an unencodable successful result.
@@ -333,7 +338,7 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         if (rejected && op.retry && failures < op.retry.maxAttempts) {
           const deadline = now() + op.retry.backoffMs;
           let unchanged = false;
-          try { unchanged = !compareCaptures(before, pack(op.frame.s)); } catch { /* invalid captures */ }
+          try { unchanged = !!(pure & 2) || !compareCaptures(before!, pack(op.frame.s)); } catch { /* invalid captures */ }
           if (unchanged && Number.isSafeInteger(deadline) && deadline >= 0) {
             const pending = head()!;
             pending.failures = failures;
@@ -355,7 +360,8 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
           { receipt: { key, result: pack(new Error("Step failed")) } });
       }
       writes = { receipt: { key, result } };
-      if (op.directReturn) return await finish(h, count, result, writes);
+      if (op.directReturn) return finish(h, count, result, writes) as Promise<TransitionSnapshot>;
+      tree &&= !result[3];
       frame = assign(op.frame, unpack(result));
       retry = false;
     }
@@ -460,10 +466,7 @@ export function buildWorker(options: Parameters<typeof createTransitionWorker>[0
     return { alarms: page.alarms, next: page.cursor ? { throughMs, cursor: page.cursor } : undefined };
   }
   async function deliver(alarms: TransitionAlarm[], busy?: Set<string>) {
-    const settled = await Promise.allSettled(alarms.map(async wake => {
-      try { return await alarm(wake); }
-      finally { busy?.delete(wakeKey(wake)); }
-    }));
+    const settled = await Promise.allSettled(alarms.map(w => alarm(w).finally(() => busy?.delete(wakeKey(w)))));
     return alarms.map((wake, i) => ({ wake, outcome: settled[i] }));
   }
   const worker = {
@@ -475,7 +478,8 @@ export function buildWorker(options: Parameters<typeof createTransitionWorker>[0
       return await bindExecution(checkExecution(options, workflow, id, store), row, undefined, create, onWait).start(input);
     },
     async deliverEvent(id: string, eventId: string, name: string, payload: unknown) {
-      return await load(id, await store.read(id)).deliverEvent(eventId, name, payload);
+      const s = syncSqlite.get(store);
+      return load(id, s && store.read === s[0] ? s[2](id) : await store.read(id)).deliverEvent(eventId, name, payload);
     },
     async inspect(id: string) { return load(id, await store.read(id)).snapshot()!; },
     alarm,
@@ -491,11 +495,7 @@ export function buildWorker(options: Parameters<typeof createTransitionWorker>[0
     // The durable index is authoritative. A notification can be delivered
     // early, more than once or never. Poll after a restart to repair misses.
     async poll(limit = 16) {
-      // Serialize selection only. A slow provider must not hold up the next
-      // page. Keep the cursor even on success so earlier arrivals can't starve
-      // the tail. An empty final page may wrap immediately to a new sweep.
-      const prior = selecting;
-      const gate = Promise.withResolvers<void>();
+      const prior = selecting, gate = Promise.withResolvers<void>();
       selecting = gate.promise;
       try {
         await prior;
@@ -503,13 +503,7 @@ export function buildWorker(options: Parameters<typeof createTransitionWorker>[0
         if (pending && !page.alarms.length && !page.next) page = await select(limit);
         pending = page.next;
         const busy = active ??= new Set();
-        // A new version may represent a legitimate recovery after a timeout.
-        return deliver(page.alarms.filter(wake => {
-          const key = wakeKey(wake);
-          if (busy.has(key)) return false;
-          busy.add(key);
-          return true;
-        }), busy);
+        return deliver(page.alarms.filter(w => { const k = wakeKey(w); return !busy.has(k) && !!busy.add(k); }), busy);
       } finally { gate.resolve(); }
     },
   };

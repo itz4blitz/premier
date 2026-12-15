@@ -1821,20 +1821,7 @@ export class OutboxInboxEngine {
 
   /**
    * Receiver-cell exactly-once inbox gate (ADR-0010 §2.3): runs synchronous `handler()` inside the same `transactionSync`
-   * as the `_premier_inbox` insert so domain mutations and deduplication commit or roll back atomically.
-   */
-  receiveInbox<T>(opts: { idempotencyKey: string; ttlMs?: number; handler: () => T }): { duplicate: boolean; response: T } {
-    this.#host.assertOperational?.();
-    if (!opts.idempotencyKey || typeof opts.idempotencyKey !== "string") {
-      throw coded("PREMIER_E_INBOX_INVALID", "receiveInbox requires a non-empty string idempotencyKey");
-    }
-    const ttlMs = Math.max(1_000, Math.trunc(opts.ttlMs ?? DEFAULT_INBOX_TTL_MS));
-    const now = this.#host.clock.now();
-    let result!: { duplicate: boolean; response: T };
-
-    this.#host.storage.transactionSync(() => {
-      const existing = this.#host.storage.get(
-        `SELECT expires_at_ms, response_cde FROM _premier_inbox WHERE idempotency_key = ?`,
+   * as the `_premier_inbox` insert so domain mutations and deduplication commit or roll back atomically. */ receiveInbox<T>(opts: { idempotencyKey: string; ttlMs?: number; handler: () => T }): { duplicate: boolean; response: T } { this.#host.assertOperational?.(); if (!opts.idempotencyKey || typeof opts.idempotencyKey !== "string") { throw coded("PREMIER_E_INBOX_INVALID", "receiveInbox requires a non-empty string idempotencyKey"); } const ttlMs = Math.max(1_000, Math.trunc(opts.ttlMs ?? DEFAULT_INBOX_TTL_MS)); const now = this.#host.clock.now(); let result!: { duplicate: boolean; response: T }; this.#host.storage.transactionSync(() => { const existing = this.#host.storage.get( `SELECT expires_at_ms, response_cde FROM _premier_inbox WHERE idempotency_key = ?`,
         [opts.idempotencyKey],
       );
       if (existing && Number(existing.expires_at_ms) > now) {

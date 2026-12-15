@@ -90,22 +90,22 @@ export class DynamoTransitionStore implements TransitionStore {
   }
 
   async read(id: string): Promise<TransitionState | undefined> {
-    const Item = await this.#get(cellPk(id), CELL);
+    const Item = await this.#get(id);
     return Item && toState(id, Item);
   }
 
   async step(id: string, k: string): Promise<TransitionStep | undefined> {
-    const Item = await this.#get(cellPk(id), child("s#", k));
+    const Item = await this.#get(id, child("s#", k));
     return Item && { key: k, result: Item.result == null ? null : copyBytes(Item.result) };
   }
 
   async event(id: string, eventId: string): Promise<Uint8Array | null | undefined> {
-    const Item = await this.#get(cellPk(id), child("e#", eventId));
+    const Item = await this.#get(id, child("e#", eventId));
     return Item && (Item.payload == null ? null : copyBytes(Item.payload));
   }
 
-  async #get(pk: string, sk: string): Promise<Item | undefined> {
-    return (await this.#c.get({ TableName: this.#table, Key: { pk, sk }, ConsistentRead: true })).Item;
+  async #get(id: string, sk = CELL): Promise<Item | undefined> {
+    return (await this.#c.get({ TableName: this.#table, Key: { pk: cellPk(id), sk }, ConsistentRead: true })).Item;
   }
 
   async commit(change: TransitionCommit): Promise<TransitionState> {
@@ -160,7 +160,7 @@ export class DynamoTransitionStore implements TransitionStore {
         // Only a wake has an extra predicate to distinguish from a stale
         // owner/version. Other cell failures need no consistent reread.
         if (c.alarmToken !== undefined) {
-          const row = await this.#get(pk, CELL);
+          const row = await this.#get(c.id);
           if (row && Number(row.epoch) === c.epoch &&
               (Number(row.version) !== c.alarmToken || row.alarmAtMs == null)) {
             throw new TransitionConflict("stale-alarm");

@@ -53,7 +53,7 @@ export function parseAlarmCursor(cursor: string, scope?: string[]) {
 }
 
 export function bytes(value: unknown): Uint8Array {
-  if (types.isUint8Array(value)) return value;
+  if (value instanceof Uint8Array || types.isUint8Array(value)) return value;
   if (types.isArrayBuffer(value)) return new Uint8Array(value);
   throw new TypeError("Expected binary transition data");
 }

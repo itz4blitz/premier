@@ -7,6 +7,8 @@ import { decode as cdeDecode, encode as cdeEncode } from "@premierdev/cde";
 import { sha256Hex } from "./crypto.ts";
 import type { DoStorageAdapter } from "./schema.ts";
 
+const coded = (code: string, msg: string) => Object.assign(new Error(`${code}: ${msg}`), { code });
+
 export const WS_CLOSE = Object.freeze({
   NORMAL: 1000,
   PROTOCOL_ERROR: 4000,
@@ -279,16 +281,12 @@ export class PremierChannelHub {
     const effectiveTtl = Math.max(1_000, Math.min(CHANNEL_LIMITS.ticketTtlMs, ttlMs));
     const expiresAtMs = Math.min(authExpMs, now + effectiveTtl);
     if (expiresAtMs <= now) {
-      throw Object.assign(new Error("PREMIER_E_AUTH_EXPIRED: cannot mint ticket for expired auth"), {
-        code: "PREMIER_E_AUTH_EXPIRED",
-      });
+      throw coded("PREMIER_E_AUTH_EXPIRED", "cannot mint ticket for expired auth");
     }
     this.#opts.storage.transactionSync(() => {
       this.#opts.storage.run(`DELETE FROM _premier_channel_tickets WHERE expires_at_ms <= ?`, [now]);
       this.#opts.storage.run(
-        `INSERT INTO _premier_channel_tickets
-           (ticket_hash, actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms, auth_scope)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO _premier_channel_tickets (ticket_hash, actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms, auth_scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [hash, actorKind, actorId, principalId, sessionId, authEpoch, authExpMs, expiresAtMs, scope],
       );
     });
@@ -303,8 +301,7 @@ export class PremierChannelHub {
     let auth: ChannelAuthContext | null = null;
     this.#opts.storage.transactionSync(() => {
       const row = this.#opts.storage.get(
-        `SELECT actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms, auth_scope
-           FROM _premier_channel_tickets WHERE ticket_hash = ?`,
+        `SELECT actor_kind, actor_id, principal_id, session_id, auth_epoch, auth_exp_ms, expires_at_ms, auth_scope FROM _premier_channel_tickets WHERE ticket_hash = ?`,
         [hash],
       );
       if (!row) return;
@@ -415,16 +412,12 @@ export class PremierChannelHub {
     const now = this.#clock.now();
     if (this.isSessionRevoked(auth.sessionId, now) || auth.authEpoch < this.getMinAuthEpoch(auth.principalId)) {
       ws.close?.(WS_CLOSE.SESSION_REVOKED, "SessionRevoked");
-      throw Object.assign(new Error("PREMIER_E_SESSION_REVOKED: session has been revoked"), {
-        code: "PREMIER_E_SESSION_REVOKED",
-      });
+      throw coded("PREMIER_E_SESSION_REVOKED", "session has been revoked");
     }
     const exp = Math.min(auth.authExpMs, opts.leaseExpMs ?? now + CHANNEL_LIMITS.defaultLeaseTtlMs);
     if (exp <= now) {
       ws.close?.(WS_CLOSE.AUTH_EXPIRED, "AuthExpired");
-      throw Object.assign(new Error("PREMIER_E_AUTH_EXPIRED: credentials already expired"), {
-        code: "PREMIER_E_AUTH_EXPIRED",
-      });
+      throw coded("PREMIER_E_AUTH_EXPIRED", "credentials already expired");
     }
     const connId = opts.connId ?? `c_${randomBase36(10)}`;
     const att: WsChannelAttachment = {
@@ -637,8 +630,7 @@ export class PremierChannelHub {
     storage.transactionSync(() => {
       // 1. Insert event row
       storage.run(
-        `INSERT INTO _premier_channel_log (channel_name, scope_hash, payload_cde, byte_size, authz_tag, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO _premier_channel_log (channel_name, scope_hash, payload_cde, byte_size, authz_tag, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
         [channelName, scopeHash, blob, entryBytes, opts.authzTag ?? null, now],
       );
       const inserted = storage.get(`SELECT last_insert_rowid() AS seq`);
@@ -655,13 +647,7 @@ export class PremierChannelHub {
       const newCount = prevCount + 1;
       const newBytes = prevBytes + entryBytes;
       storage.run(
-        `INSERT INTO _premier_channel_watermarks (channel_name, scope_hash, min_seq, max_seq, event_count, total_bytes)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (channel_name, scope_hash) DO UPDATE SET
-           min_seq = excluded.min_seq,
-           max_seq = excluded.max_seq,
-           event_count = excluded.event_count,
-           total_bytes = excluded.total_bytes`,
+        `INSERT INTO _premier_channel_watermarks (channel_name, scope_hash, min_seq, max_seq, event_count, total_bytes) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (channel_name, scope_hash) DO UPDATE SET min_seq = excluded.min_seq, max_seq = excluded.max_seq, event_count = excluded.event_count, total_bytes = excluded.total_bytes`,
         [channelName, scopeHash, minSeq, seq, newCount, newBytes],
       );
 
@@ -688,9 +674,7 @@ export class PremierChannelHub {
         if (curCnt > maxEvents) {
           const drop = curCnt - maxEvents;
           storage.run(
-            `DELETE FROM _premier_channel_log WHERE seq IN (
-               SELECT seq FROM _premier_channel_log WHERE channel_name = ? AND scope_hash = ? ORDER BY seq ASC LIMIT ?
-             )`,
+            `DELETE FROM _premier_channel_log WHERE seq IN ( SELECT seq FROM _premier_channel_log WHERE channel_name = ? AND scope_hash = ? ORDER BY seq ASC LIMIT ? )`,
             [channelName, scopeHash, drop],
           );
           scopeDirty = true;
@@ -873,9 +857,7 @@ export class PremierChannelHub {
         needsGapResync = "evicted_from_ring";
       } else if (latestSeq > parsed.seq) {
         const missedRows = this.#opts.storage.all(
-          `SELECT seq, created_at_ms, payload_cde, authz_tag FROM _premier_channel_log
-            WHERE channel_name = ? AND scope_hash = ? AND seq > ?
-            ORDER BY seq ASC LIMIT ?`,
+          `SELECT seq, created_at_ms, payload_cde, authz_tag FROM _premier_channel_log WHERE channel_name = ? AND scope_hash = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
           [channel, scopeHash, parsed.seq, CHANNEL_LIMITS.maxReplayEvents + 1],
         );
         if (missedRows.length > CHANNEL_LIMITS.maxReplayEvents) {
@@ -990,8 +972,7 @@ export class PremierChannelHub {
 
   #refreshWatermarkInTx(channelName: string, scopeHash: string): void {
     const agg = this.#opts.storage.get(
-      `SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq, COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes
-         FROM _premier_channel_log WHERE channel_name = ? AND scope_hash = ?`,
+      `SELECT MIN(seq) AS min_seq, MAX(seq) AS max_seq, COUNT(*) AS cnt, COALESCE(SUM(byte_size), 0) AS total_bytes FROM _premier_channel_log WHERE channel_name = ? AND scope_hash = ?`,
       [channelName, scopeHash],
     );
     const cnt = Number(agg?.cnt ?? 0);
@@ -1003,13 +984,7 @@ export class PremierChannelHub {
       return;
     }
     this.#opts.storage.run(
-      `INSERT INTO _premier_channel_watermarks (channel_name, scope_hash, min_seq, max_seq, event_count, total_bytes)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (channel_name, scope_hash) DO UPDATE SET
-         min_seq = excluded.min_seq,
-         max_seq = excluded.max_seq,
-         event_count = excluded.event_count,
-         total_bytes = excluded.total_bytes`,
+      `INSERT INTO _premier_channel_watermarks (channel_name, scope_hash, min_seq, max_seq, event_count, total_bytes) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (channel_name, scope_hash) DO UPDATE SET min_seq = excluded.min_seq, max_seq = excluded.max_seq, event_count = excluded.event_count, total_bytes = excluded.total_bytes`,
       [channelName, scopeHash, Number(agg!.min_seq), Number(agg!.max_seq), cnt, Number(agg!.total_bytes)],
     );
   }
@@ -1029,12 +1004,7 @@ export class PremierChannelHub {
   #assertAttachmentFits(att: WsChannelAttachment): void {
     const len = byteLen(JSON.stringify(att));
     if (len > CHANNEL_LIMITS.maxAttachmentBytes) {
-      throw Object.assign(
-        new Error(
-          `PREMIER_E_WS_ATTACHMENT_LIMIT: WebSocket attachment ${len} B exceeds the ${CHANNEL_LIMITS.maxAttachmentBytes} B limit`,
-        ),
-        { code: "PREMIER_E_WS_ATTACHMENT_LIMIT" },
-      );
+      throw coded("PREMIER_E_WS_ATTACHMENT_LIMIT", `WebSocket attachment ${len} B exceeds the ${CHANNEL_LIMITS.maxAttachmentBytes} B limit`);
     }
   }
 

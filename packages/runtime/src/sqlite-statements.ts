@@ -28,7 +28,7 @@ export class SqliteStatements {
   // reuse two statements, subject to the usual cache limit and invalidation.
   // https://www.sqlite.org/lang_savepoint.html
   protected savepoint(op: "SAVEPOINT" | "RELEASE", _depth: number): void {
-    this.#statement(op + " premier_tx").get();
+    this.#statement(op === "SAVEPOINT" ? "SAVEPOINT premier_tx" : "RELEASE premier_tx").run();
   }
 
   protected rollback(depth: number, error: unknown): void {
@@ -79,16 +79,16 @@ export class SqliteStatements {
     this.db.exec(sql);
   }
 
-  run(sql: string, params?: unknown[]): unknown {
+  run(sql: string, p?: unknown[]): unknown {
     this.#onQuery?.(sql);
-    const stmt = this.#statement(sql);
-    return params ? apply(stmt.run, stmt, params as SQLInputValue[]) : stmt.run();
+    const s = this.#statement(sql), a = p as SQLInputValue[] | undefined;
+    return !a ? s.run() : a.length === 3 ? s.run(a[0], a[1], a[2]) : a.length === 6 ? s.run(a[0], a[1], a[2], a[3], a[4], a[5]) : apply(s.run, s, a);
   }
 
-  get(sql: string, params?: unknown[]): Record<string, unknown> | undefined {
+  get(sql: string, p?: unknown[]): Record<string, unknown> | undefined {
     this.#onQuery?.(sql);
-    const stmt = this.#statement(sql);
-    return params ? apply(stmt.get, stmt, params as SQLInputValue[]) : stmt.get();
+    const s = this.#statement(sql), a = p as SQLInputValue[] | undefined;
+    return !a ? s.get() : a.length === 1 ? s.get(a[0]) : apply(s.get, s, a);
   }
 
   all(sql: string, params?: unknown[]): Record<string, unknown>[] {

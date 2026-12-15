@@ -28,18 +28,19 @@ export const PROFILES = F({
 });
 
 const BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const INT_TAGS = new Set([40963, 40965, 40966, 40967]);
-// Registry tags carried as opaque Tagged values; every other tag is built in or rejected.
-const OPAQUE = new Set([40962, 40963, 40964, 40965, 40966, 40967]);
 const PRIM: readonly unknown[] = [false, true, null, undefined];
 const WIRE_SYM = Symbol.for("premier.wire");
 // ignoreBOM: a leading U+FEFF is data and must survive the round trip
 const TE = new TextEncoder(), TD = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const charCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt) as (s: string, i: number) => number;
 const fromCharCode = String.fromCharCode;
-const F9 = new Uint8Array(9), DV9 = new DataView(F9.buffer);
+type Dv16 = DataView & { getFloat16(o: number, le?: boolean): number; setFloat16(o: number, v: number, le?: boolean): void };
+const F9 = new Uint8Array(9), DV9 = new DataView(F9.buffer) as Dv16;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
-const isPlain = (v: unknown): v is Record<string, unknown> => isObj(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+const isPlain = (v: unknown): v is Record<string, unknown> => {
+  if (!isObj(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+};
 const str = (x: unknown, d: string): string => (typeof x === "string" ? x : typeof x === "number" ? `${x}` : d);
 
 export class CdeError extends Error {
@@ -69,7 +70,7 @@ F(Tagged.prototype);
 
 /** `[tag, payload]` of a branded value (a `Tagged`, or any class with a `CDE_TAG` method), else null. */
 export function tagOf(v: unknown): [number, unknown] | null {
-  const f = isObj(v) ? (v as { [CDE_TAG]?: unknown })[CDE_TAG] : 0;
+  const f = isObj(v) && (v as { [CDE_TAG]?: unknown })[CDE_TAG];
   return typeof f === "function" ? f.call(v) : null;
 }
 
@@ -84,12 +85,13 @@ const kCmp = (a: Uint8Array[], b: Uint8Array[]) => compareCdeKeyBytes(a[0], b[0]
  * offset or -1 for insufficient space, non-ASCII or a length above 255.
  * On failure discard any partial bytes starting at the supplied offset. */
 export function writeCdeAscii(buf: Uint8Array, pos: number, text: string): number {
+  if (typeof text !== "string") throw new TypeError();
   const n = text.length;
   if (n >= 256 || !Number.isSafeInteger(pos) || pos < 0 || pos + n + (n < 24 ? 1 : 2) > buf.length) return -1;
   if (n < 24) buf[pos++] = 0x60 + n;
   else { buf[pos++] = 0x78; buf[pos++] = n; }
   for (let i = 0; i < n; i++) {
-    const c = charCodeAt(text, i);
+    const c = text.charCodeAt(i);
     if (c > 127) return -1;
     buf[pos++] = c;
   }
@@ -102,12 +104,9 @@ function byteLimit(n: number, min = 4): number {
 
 function prof(p: DecodeProfileName, mb?: number, mdec?: number): Lim {
   const l = Object.hasOwn(PROFILES, p) ? PROFILES[p] : fail("MISSING_PROFILE", `${p}`);
-  // Only STORAGE_LOCAL can be raised (spilled checkpoints); the wire profiles never relax their caps.
-  if (p !== "STORAGE_LOCAL" || (mb === undefined && mdec === undefined)) return l;
+  if (p !== "STORAGE_LOCAL" || mb === undefined && mdec === undefined) return l;
   const maxBytes = mb === undefined ? l.maxBytes : byteLimit(mb);
-  const maxDecompressedBytes = mdec === undefined ? maxBytes : byteLimit(mdec);
-  if (maxBytes === l.maxBytes && maxDecompressedBytes === l.maxDecompressedBytes) return l;
-  return { ...l, maxBytes, maxDecompressedBytes };
+  return { ...l, maxBytes, maxDecompressedBytes: mdec === undefined ? maxBytes : byteLimit(mdec) };
 }
 
 // Called once per CBOR item at the same points by encode and decode, so both sides count depth and nodes identically.
@@ -121,26 +120,18 @@ const mkTick = (lim: Lim) => {
 
 // Shared by encode and decode so the encoder cannot write an opaque tag its own decoder refuses.
 function chkTag(tag: number, p: unknown, lim: Lim, root: boolean): void {
-  if (!OPAQUE.has(tag)) fail("UNSUPPORTED_TAG", `${tag}`);
-  if (INT_TAGS.has(tag) && !lim.allowInternalTags) fail("FORBIDDEN_TAG", tag);
+  if (!Number.isInteger(tag) || tag < 40962 || tag > 40967) fail("UNSUPPORTED_TAG", `${tag}`);
+  if (tag !== 40962 && tag !== 40964 && !lim.allowInternalTags) fail("FORBIDDEN_TAG", tag);
   if (tag === 40966 && !root) fail("FORBIDDEN_NESTED_SPILLOVER");
-  // SecretRef is { keyName }; a bare key name is what earlier builds stored and must stay readable.
-  const ref = typeof p === "string" || (isPlain(p) && typeof p.keyName === "string" && Object.keys(p).length === 1);
-  if (tag === 40962 ? !isPlain(p) : tag === 40965 && !ref) fail("BAD_TAG_PAYLOAD", tag);
+  if (tag === 40962 ? !isPlain(p) : tag === 40965 && typeof p !== "string" && !(isPlain(p) && typeof p.keyName === "string" && Object.keys(p).length === 1)) fail("BAD_TAG_PAYLOAD", tag);
 }
 
 // Shortest exact IEEE-754 form of a number that is not a safe integer. Decode re-runs it to reject non-canonical floats.
 function flt(v: number): Uint8Array {
-  let n = 3;
   F9[0] = 0xf9; F9[1] = 0x7e; F9[2] = 0;
-  if (Number.isNaN(v)) return F9.subarray(0, n);
-  if (Math.fround(v) !== v) { F9[0] = 0xfb; DV9.setFloat64(1, v); return F9; }
-  DV9.setFloat32(1, v);
-  const x = DV9.getUint32(1), e = ((x >>> 23) & 255) - 127, sub = e < -14, m = (x & 0x7fffff) | (sub ? 0x800000 : 0), sh = sub ? -1 - e : 13;
-  // binary16 holds exponents -14..15 as normals and -24..-15 as subnormals, if no mantissa bit is lost
-  const h = e === 128 ? (x >>> 16) & 0xfc00 : e >= -24 && e <= 15 && !(m & ((1 << sh) - 1)) ? ((x >>> 16) & 0x8000) | (sub ? 0 : (e + 15) << 10) | (m >>> sh) : -1;
-  if (h < 0) { F9[0] = 0xfa; n = 5; } else { F9[1] = h >>> 8; F9[2] = h; }
-  return F9.subarray(0, n);
+  if (v !== v || (DV9.setFloat16(1, v), Object.is(DV9.getFloat16(1), v))) return F9.subarray(0, 3);
+  if (Math.fround(v) === v) return F9[0] = 0xfa, DV9.setFloat32(1, v), F9.subarray(0, 5);
+  return F9[0] = 0xfb, DV9.setFloat64(1, v), F9;
 }
 
 const MAX_BIGNUM = 1n << 32768n;
@@ -153,23 +144,13 @@ function leafTag(v: Record<string, unknown>): [number, unknown] | null {
     if (v instanceof Error) {
       const e = v.cause;
       const rawErrs = (v as { errors?: unknown }).errors;
-      const errs = Array.isArray(rawErrs)
-        ? rawErrs.slice(0, 64).map((sub) =>
-            isObj(sub)
-              ? {
-                  name: str(sub.name, "Error"),
-                  message: str(sub.message, ""),
-                  ...(typeof sub.code === "string" ? { code: sub.code } : {}),
-                }
-              : { name: "Error", message: str(sub, "") },
-          )
-        : undefined;
+      const mkE = (o: unknown, c?: boolean) => isObj(o)
+        ? { name: str(o.name, "Error"), message: str(o.message, ""), ...(c && typeof o.code === "string" ? { code: o.code } : {}) }
+        : { name: "Error", message: str(o, "") };
       return [40962, {
-        code: (v as { code?: unknown }).code ?? v.name,
-        name: v.name,
-        message: v.message,
-        ...(isObj(e) ? { cause: { name: str(e.name, "Error"), message: str(e.message, "") } } : {}),
-        ...(errs ? { errors: errs } : {}),
+        code: (v as { code?: unknown }).code ?? v.name, name: v.name, message: v.message,
+        ...(isObj(e) ? { cause: mkE(e) } : {}),
+        ...(Array.isArray(rawErrs) ? { errors: rawErrs.slice(0, 64).map(s => mkE(s, true)) } : {}),
       }];
     }
   } catch (e) {
@@ -225,8 +206,7 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     return Object.keys(v).map((k) => {
       if (BAD_KEYS.has(k)) fail("FORBIDDEN_KEY", k);
       const pd = Object.getOwnPropertyDescriptor(v, k);
-      if (!pd || !("value" in pd)) fail("ACCESSOR_FORBIDDEN", k);
-      return [k, pd.value];
+      return pd && "value" in pd ? [k, pd.value] : fail("ACCESSOR_FORBIDDEN", k);
     });
   }
 
@@ -315,8 +295,8 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
     if (n < 24) buf[pos++] = p | n;
     else if (n < 256) { buf[pos++] = p | 24; buf[pos++] = n; }
     else if (n < 65536) { buf[pos++] = p | 25; buf[pos++] = n >>> 8; buf[pos++] = n; }
-    else if (n < 4294967296) { buf[pos++] = p | 26; u32(n); }
-    else { buf[pos++] = p | 27; u32(Math.floor(n / 4294967296)); u32(n); }
+    else if (n < 2 ** 32) { buf[pos++] = p | 26; u32(n); }
+    else { buf[pos++] = p | 27; u32(Math.floor(n / 2 ** 32)); u32(n); }
   }
 
   // STORAGE_LOCAL preserves entry order. Without reference tags an embedded
@@ -332,11 +312,10 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       return;
     }
     if (typeof v === "bigint") {
-      const mag = v < 0n ? -1n - v : v;
-      const limit = lim.maxBignumBytes === 4096 ? MAX_BIGNUM : 1n << BigInt(lim.maxBignumBytes * 8);
-      if (mag >= limit) fail("MAX_BIGNUM_EXCEEDED", lim.maxBignumBytes + 1);
-      let h = mag.toString(16);
-      h = h === "0" ? "" : h.length & 1 ? "0" + h : h;
+      const mag = v < 0n ? ~v : v;
+      if (mag >= (lim.maxBignumBytes === 4096 ? MAX_BIGNUM : 1n << BigInt(lim.maxBignumBytes * 8))) fail("MAX_BIGNUM_EXCEEDED", lim.maxBignumBytes + 1);
+      let h = mag ? mag.toString(16) : "";
+      if (h.length & 1) h = "0" + h;
       const b = new Uint8Array(h.length / 2);
       for (let i = 0; i < b.length; i++) b[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
       head(6, v < 0n ? 3 : 2);
@@ -388,18 +367,14 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
       if (v === target && sn.k === "obj") { from = at; to = pos; }
       return;
     }
-    const start = pos, offs: number[][] = [];
+    const start = pos, ps: Uint8Array[][] = [];
     for (const e of es) {
-      const s = pos;
-      w(e[0], d + 1);
-      const ke = pos;
+      const s = pos; w(e[0], d + 1); const ke = pos;
       if (!set) w(e[1], d + 1);
-      offs.push([s - start, ke - start, pos - start]);
+      ps.push([buf.slice(s, ke), buf.slice(s, pos)]);
     }
-    // Wire: each entry was encoded once above; put the entries in canonical key order.
-    const seg = buf.slice(start, pos), ps = offs.map(([s, ke, e]) => [seg.subarray(s, ke), seg.subarray(s, e)]).sort(kCmp);
     pos = start;
-    ps.forEach((p, i) => {
+    ps.sort(kCmp).forEach((p, i) => {
       if (i && !kCmp(ps[i - 1], p)) fail("DUPLICATE_KEY");
       buf.set(p[1], pos); pos += p[1].length;
     });
@@ -414,9 +389,9 @@ export function encode(value: unknown, profile: DecodeProfileName, opts: EncodeO
   buf.set(MAGIC);
   buf[3] = (tags?.get(value as object)?.[0] === 40966 ? FLAG_SPILLOVER : 0) | (ids?.size ? FLAG_CYCLES : 0);
   if (capture) {
-    const bytes = to && !buf[3] ? buf.slice(from - 4, to) : undefined;
-    if (bytes) bytes.set(buf.subarray(0, 4));
-    capture.bytes = bytes;
+    const b = to && !buf[3] ? buf.slice(from - 4, to) : undefined;
+    b?.set(buf.subarray(0, 4));
+    capture.bytes = b;
   }
   return buf.slice(0, pos);
 }
@@ -434,7 +409,7 @@ function ascii(bytes: Uint8Array, pos: number, n: number): string | null {
 // A multibyte character only needs the UTF-8 decoder for its own string.
 // Keep the same fatal decoder and BOM handling on both read paths.
 function utf8(bytes: Uint8Array, pos: number, n: number): string | null {
-  if (n < 24) {
+  if (n < 32) {
     const s = ascii(bytes, pos, n);
     if (s !== null) return s;
   }
@@ -514,9 +489,9 @@ export function decode(
     if (body.length > lim.maxDecompressedBytes) fail("DECOMPRESS_LIMIT_EXCEEDED", body.length);
   }
   let pos = 0;
-  let view: DataView | undefined;
+  let view: Dv16 | undefined;
   // Short strings and counters need no multibyte numeric reads.
-  const dv = () => view ??= new DataView(body.buffer, body.byteOffset, body.byteLength);
+  const dv = (): Dv16 => view ??= new DataView(body.buffer, body.byteOffset, body.byteLength) as Dv16;
   const sh: unknown[] = [];
   const need = (n: number): void => { if (pos + n > body.length) fail("UNEXPECTED_EOF", n); };
 
@@ -525,7 +500,7 @@ export function decode(
     if (ai === 31 || ai > 27) fail(ai === 31 ? "INDEFINITE_LENGTH" : "INVALID_AI", ai);
     const sz = 1 << (ai - 24); need(sz);
     let v = sz === 1 ? body[pos] : sz === 2 ? dv().getUint16(pos, false) : sz === 4 ? dv().getUint32(pos, false) : 0;
-    if (sz === 8) { const hi = dv().getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = hi * 4294967296 + dv().getUint32(pos + 4, false); }
+    if (sz === 8) { const hi = dv().getUint32(pos, false); if (!hi) fail("NON_CANONICAL_INT", ai); v = hi * 2 ** 32 + dv().getUint32(pos + 4, false); }
     pos += sz;
     if (sz < 8 && v < [24, 256, 0, 65536][sz - 1]) fail("NON_CANONICAL_INT", ai);
     return v;
@@ -597,10 +572,9 @@ export function decode(
       if (tag === 2 || tag === 3) {
         if (!(p instanceof Uint8Array) || p[0] === 0) fail("BAD_TAG_PAYLOAD", tag);
         if (p.length > lim.maxBignumBytes) fail("MAX_BIGNUM_EXCEEDED", p.length);
-        let h = "0x0";
-        for (const x of p) h += (x < 16 ? "0" : "") + x.toString(16);
-        const n = BigInt(h);
-        return tag === 2 ? n : -1n - n;
+        let n = 0n;
+        for (const x of p) n = (n << 8n) | BigInt(x);
+        return tag === 2 ? n : ~n;
       }
       if (tag === 35 || tag === 40968) {
         // Accepted only if the value re-encodes to the same payload (canonical href; escaped source, sorted flags).
@@ -622,7 +596,7 @@ export function decode(
     if (ai >= 20 && ai <= 23) return PRIM[ai - 20];
     if (ai >= 25 && ai <= 27) {
       const sz = 2 << (ai - 25); need(sz);
-      const v = sz === 2 ? (() => { const bits = dv().getUint16(pos, false), s = bits & 0x8000 ? -1 : 1, e = (bits >> 10) & 31, f = bits & 1023; return e ? (e === 31 ? (f ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + f / 1024)) : s * 2 ** -14 * (f / 1024); })() : sz === 4 ? dv().getFloat32(pos, false) : dv().getFloat64(pos, false);
+      const v = sz === 2 ? dv().getFloat16(pos, false) : sz === 4 ? dv().getFloat32(pos, false) : dv().getFloat64(pos, false);
       pos += sz;
       const c = flt(v);
       if (Number.isSafeInteger(v) || c.length !== sz + 1 || c.some((x, i) => x !== body[st + i])) fail("NON_CANONICAL_FLOAT", st);

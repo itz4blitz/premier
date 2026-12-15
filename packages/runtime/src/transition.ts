@@ -74,30 +74,19 @@ export interface TransitionStore {
   duePage?(nowMs: number, limit: number, cursor?: string): Promise<{ alarms: TransitionAlarm[]; cursor?: string }>;
 }
 
+export const syncSqlite = new WeakMap<TransitionStore, readonly [
+  TransitionStore["read"], TransitionStore["commit"], (id: string, c?: TransitionCommit) => TransitionState | undefined,
+]>();
 type Row = Record<string, unknown>;
-const schema = (bytes: "BLOB" | "BYTEA") => [
-  `CREATE TABLE IF NOT EXISTS _premier_transition_state (
-     id TEXT PRIMARY KEY NOT NULL,
-     epoch BIGINT NOT NULL CHECK(epoch BETWEEN 1 AND 9007199254740991),
-     version BIGINT NOT NULL CHECK(version BETWEEN 0 AND 9007199254740991),
-     state ${bytes},
-     due BIGINT
-   )`,
-  `CREATE INDEX IF NOT EXISTS _premier_transition_due ON _premier_transition_state (due, id)
-     WHERE due IS NOT NULL`,
-  `CREATE TABLE IF NOT EXISTS _premier_transition_events (
-     id TEXT NOT NULL, event_id TEXT NOT NULL, payload ${bytes},
-     CONSTRAINT premier_transition_event_key PRIMARY KEY(id, event_id)
-   )`,
-  `CREATE TABLE IF NOT EXISTS _premier_transition_steps (
-     id TEXT NOT NULL, step_key TEXT NOT NULL, result ${bytes},
-     CONSTRAINT premier_transition_step_key PRIMARY KEY(id, step_key)
-   )`,
+const schema = (bytes: "BLOB" | "BYTEA", wr = bytes === "BLOB" ? " WITHOUT ROWID" : "") => [
+  `CREATE TABLE IF NOT EXISTS _premier_transition_state ( id TEXT PRIMARY KEY NOT NULL, epoch BIGINT NOT NULL, version BIGINT NOT NULL, state ${bytes}, due BIGINT${wr ? "" : ", CHECK(epoch BETWEEN 1 AND 9007199254740991 AND version BETWEEN 0 AND 9007199254740991)"} )${wr}`,
+  `CREATE INDEX IF NOT EXISTS _premier_transition_due ON _premier_transition_state (due, id) WHERE due IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS _premier_transition_events ( id TEXT NOT NULL, event_id TEXT NOT NULL, payload ${bytes}, CONSTRAINT premier_transition_event_key PRIMARY KEY(id, event_id) )${wr}`,
+  `CREATE TABLE IF NOT EXISTS _premier_transition_steps ( id TEXT NOT NULL, step_key TEXT NOT NULL, result ${bytes}, CONSTRAINT premier_transition_step_key PRIMARY KEY(id, step_key) )`,
 ];
 // RETURNING from the conflict branch observes the winner even when another
 // writer created the row after this statement acquired its snapshot.
-const upsert = `INSERT INTO _premier_transition_state(id,epoch,version) VALUES (?,1,0)
-  ON CONFLICT(id) DO UPDATE SET epoch=_premier_transition_state.epoch`;
+const upsert = `INSERT INTO _premier_transition_state(id,epoch,version) VALUES (?,1,0) ON CONFLICT(id) DO UPDATE SET epoch=_premier_transition_state.epoch`;
 const initialize = upsert + " RETURNING *";
 const claim = upsert + "+1 RETURNING *";
 const step = "SELECT result FROM _premier_transition_steps WHERE id=? AND step_key=?";
@@ -114,23 +103,24 @@ function snapshot(row: Row, id = String(row.id)): TransitionState {
   };
 }
 
+const stepOut = (row: Row | undefined, k: string) => row && { key: k, result: row.result == null ? null : bytes(row.result) };
+const eventOut = (row: Row | undefined) => row && (row.payload == null ? null : bytes(row.payload));
+
 function alarm(row: Row): TransitionAlarm {
   return { id: String(row.id), atMs: integer(Number(row.due)), token: integer(Number(row.version), 1) };
 }
 
 // Seek to the last key even if its execution was disarmed between requests.
 function alarmQuery(nowMs: number, limit: number, cursor?: string): [string, unknown[]] {
-  const params = bounds(nowMs, limit ?? NaN);
-  if (cursor === undefined) return [due, params];
+  const p = bounds(nowMs, limit ?? NaN);
+  if (cursor === undefined) return [due, p];
   const { at, id } = parseAlarmCursor(cursor);
   return [dueAfter, [nowMs, at, id, limit]];
 }
 
 function alarmPage(rows: Row[], limit: number) {
   const alarms = rows.map(alarm);
-  if (alarms.length < limit) return { alarms };
-  const last = alarms[alarms.length - 1];
-  return { alarms, cursor: alarmCursor(last.atMs, last.id) };
+  return alarms.length < limit ? { alarms } : { alarms, cursor: alarmCursor(alarms.at(-1)!.atMs, alarms.at(-1)!.id) };
 }
 
 /** Dedicated compact tables. The host schedules alarms from due(), so a
@@ -140,40 +130,35 @@ export function createSqliteTransitionStore(storage: DoStorageAdapter): Transiti
   let ready = false;
   if (storage.canProbeSchema) {
     try {
-      storage.get(`SELECT 1 FROM _premier_transition_state INDEXED BY _premier_transition_due,
-        _premier_transition_events, _premier_transition_steps WHERE due IS NOT NULL LIMIT 0`);
+      storage.get(`SELECT 1 FROM _premier_transition_state INDEXED BY _premier_transition_due, _premier_transition_events, _premier_transition_steps WHERE due IS NOT NULL LIMIT 0`);
       ready = true;
     } catch (error) {
       if (!(error instanceof Error) || !/^no such (table|index): _premier_transition_/.test(error.message)) throw error;
     }
   }
   if (!ready) storage.transactionSync(() => storage.exec(schema("BLOB").join(";\n")));
-  return {
+  const io = (id: string, c?: TransitionCommit) => {
+    if (c) return validate(c), commitSqlite(storage, c);
+    const row = storage.get(readState, [key(id)]);
+    return row && snapshot(row, id);
+  };
+  const read: TransitionStore["read"] = async (id) => io(id);
+  const commit: TransitionStore["commit"] = async (c) => io("", c)!;
+  const store: TransitionStore = {
     supportsAtomicStart: true,
     supportsAtomicEnqueue: true,
     async initialize(id) { return snapshot(storage.get(initialize, [key(id)])!); },
-    async claim(id) { return snapshot(storage.get(claim, [key(id)])!); },
-    async read(id) {
-      const row = storage.get(readState, [key(id)]);
-      return row && snapshot(row, id);
-    },
-    async step(id, k) {
-      const row = storage.get(step, [key(id), key(k)]);
-      return row && { key: k, result: row.result == null ? null : bytes(row.result) };
-    },
-    async event(id, eventId) {
-      const row = storage.get(event, [key(id), key(eventId)]);
-      return row && (row.payload == null ? null : bytes(row.payload));
-    },
+    async claim(id) { return storage.transactionSync(() => snapshot(storage.get(claim, [key(id)])!)); },
+    read,
+    async step(id, k) { return stepOut(storage.get(step, [key(id), key(k)]), k); },
+    async event(id, eventId) { return eventOut(storage.get(event, [key(id), key(eventId)])); },
     async due(nowMs, limit) { return storage.all(due, bounds(nowMs, limit)).map(alarm); },
     async duePage(nowMs, limit, cursor) {
       return alarmPage(storage.all(...alarmQuery(nowMs, limit, cursor)), limit);
     },
-    async commit(c) {
-      validate(c);
-      return commitSqlite(storage, c);
-    },
+    commit,
   };
+  return syncSqlite.set(store, [read, commit, io]), store;
 }
 
 /** Compatible with a node-postgres Pool. Use autocommit on a primary, a stable
@@ -191,48 +176,22 @@ function pg(sql: string): string {
 // one possible conflict. PostgreSQL rechecks the epoch and version after
 // acquiring the row lock, and a stale writer gets no RETURNING row.
 const pgCheckpoint = pg(advance) + " RETURNING true AS advanced";
-const pgInsert = `WITH advanced AS (${pg(insertState)} RETURNING id), started AS (
-  INSERT INTO _premier_transition_steps(id,step_key)
-    SELECT id,$4 FROM advanced WHERE $4::text IS NOT NULL
-) `;
+const pgWith = (s: string) => `WITH advanced AS (${pg(s)} RETURNING id), `;
+const pgInsert = pgWith(insertState) + "started AS ( INSERT INTO _premier_transition_steps(id,step_key) SELECT id,$4 FROM advanced WHERE $4::text IS NOT NULL ) ";
 const pgStart = pgInsert + "SELECT true AS advanced FROM advanced";
 // Keep the existing workflow start plan free of any event table access.
-const pgEnqueue = pgInsert + `INSERT INTO _premier_transition_events(id,event_id,payload)
-  SELECT id,$5,$6 FROM advanced RETURNING true AS advanced`;
+const pgEnqueue = pgInsert + "INSERT INTO _premier_transition_events(id,event_id,payload) SELECT id,$5,$6 FROM advanced RETURNING true AS advanced";
 
 // Waking a wait can create an intent or record a pure result in that
 // new intent. No earlier receipt needs to be found or completed. Feed
 // RETURNING rows forward so a stale owner inserts nothing and a conflict
 // in either history table rolls back the entire statement.
-const pgAdmit = `WITH advanced AS (${pg(advance)} RETURNING id), admitted AS (
-  INSERT INTO _premier_transition_events(id,event_id,payload)
-    SELECT id,$7,$8 FROM advanced RETURNING id
-)
-INSERT INTO _premier_transition_steps(id,step_key,result)
-  SELECT id,$9,$10 FROM admitted RETURNING true AS advanced`;
+const pgAdmit = pgWith(advance) + "admitted AS ( INSERT INTO _premier_transition_events(id,event_id,payload) SELECT id,$7,$8 FROM advanced RETURNING id ) INSERT INTO _premier_transition_steps(id,step_key,result) SELECT id,$9,$10 FROM admitted RETURNING true AS advanced";
 
 // The versioned row serializes writers. All history writes depend on its
 // RETURNING row. A duplicate primary key aborts the entire statement. The
 // receipt and intent CTEs always target distinct keys in the same snapshot.
-const pgCommit = `WITH owner AS MATERIALIZED (
-  SELECT id,epoch,version,due FROM _premier_transition_state WHERE id=$1 FOR UPDATE
-), advanced AS (
-  UPDATE _premier_transition_state SET state=$4,due=$5,version=version+1
-   WHERE id IN (SELECT id FROM owner WHERE epoch=$2 AND version=$3 AND ($6::bigint IS NULL OR due IS NOT NULL))
-     AND ($10::text IS NULL OR $10=$9::text OR EXISTS (
-       SELECT 1 FROM _premier_transition_steps WHERE id=$1 AND step_key=$10 AND result IS NULL))
-   RETURNING id
-), admitted AS (
-  INSERT INTO _premier_transition_events(id,event_id,payload)
-    SELECT id,$7,$8 FROM advanced WHERE $7::text IS NOT NULL
-), completed AS (
-  UPDATE _premier_transition_steps SET result=$11
-    WHERE id IN (SELECT id FROM advanced) AND step_key=$10 AND $10 IS DISTINCT FROM $9 AND result IS NULL
-), started AS (
-  INSERT INTO _premier_transition_steps(id,step_key,result)
-    SELECT id,$9,CASE WHEN $10=$9 THEN $11::bytea END FROM advanced WHERE $9 IS NOT NULL
-)
-SELECT epoch,version,due,EXISTS (SELECT 1 FROM advanced) AS advanced FROM owner`;
+const pgCommit = `WITH owner AS MATERIALIZED ( SELECT id,epoch,version,due FROM _premier_transition_state WHERE id=$1 FOR UPDATE ), advanced AS ( UPDATE _premier_transition_state SET state=$4,due=$5,version=version+1 WHERE id IN (SELECT id FROM owner WHERE epoch=$2 AND version=$3 AND ($6::bigint IS NULL OR due IS NOT NULL)) AND ($10::text IS NULL OR $10=$9::text OR EXISTS ( SELECT 1 FROM _premier_transition_steps WHERE id=$1 AND step_key=$10 AND result IS NULL)) RETURNING id ), admitted AS ( INSERT INTO _premier_transition_events(id,event_id,payload) SELECT id,$7,$8 FROM advanced WHERE $7::text IS NOT NULL ), completed AS ( UPDATE _premier_transition_steps SET result=$11 WHERE id IN (SELECT id FROM advanced) AND step_key=$10 AND $10 IS DISTINCT FROM $9 AND result IS NULL ), started AS ( INSERT INTO _premier_transition_steps(id,step_key,result) SELECT id,$9,CASE WHEN $10=$9 THEN $11::bytea END FROM advanced WHERE $9 IS NOT NULL ) SELECT epoch,version,due,EXISTS (SELECT 1 FROM advanced) AS advanced FROM owner`;
 
 /** Set up the schema once before starting concurrent workers. On an existing
  * schema, pass { initializeSchema: false } to skip setup on every cold start.
@@ -252,14 +211,8 @@ export async function createPostgresTransitionStore(client: TransitionSqlClient,
       const row = await one(readState, [key(id)]);
       return row && snapshot(row, id);
     },
-    async event(id, eventId) {
-      const row = await one(event, [key(id), key(eventId)]);
-      return row && (row.payload == null ? null : bytes(row.payload));
-    },
-    async step(id, k) {
-      const row = await one(step, [key(id), key(k)]);
-      return row && { key: k, result: row.result == null ? null : bytes(row.result) };
-    },
+    async event(id, eventId) { return eventOut(await one(event, [key(id), key(eventId)])); },
+    async step(id, k) { return stepOut(await one(step, [key(id), key(k)]), k); },
     async due(nowMs, limit) {
       return (await client.query(pg(due), bounds(nowMs, limit))).rows.map(alarm);
     },

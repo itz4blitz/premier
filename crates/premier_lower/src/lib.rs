@@ -1169,6 +1169,36 @@ const d = import("../shared/" + x);
     }
 
     #[test]
+    fn pure_tail_captures_distinguishes_zero_arg_and_pure_callbacks() {
+        let pure = lower(
+            r#"export const P = premier.durable({ name: "p" }, async c => {
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("add", () => ({ total: event.n + 1 }));
+            });"#,
+        )
+        .js_code;
+        assert!(pure.contains("pureTailCapturesV1(fn: unknown, pc: number): number { return fn === P.step ? (pc === 1 ? 3 : 0) : 0; }"), "{pure}");
+
+        let call_zero = lower(
+            r#"export const C = premier.durable({ name: "c" }, async c => {
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("send", () => notify(event.id));
+            });"#,
+        )
+        .js_code;
+        assert!(call_zero.contains("pureTailCapturesV1(fn: unknown, pc: number): number { return fn === C.step ? (pc === 1 ? 1 : 0) : 0; }"), "{call_zero}");
+
+        let with_ctx = lower(
+            r#"export const S = premier.durable({ name: "s" }, async c => {
+                const event = await c.waitEvent("gate", "go");
+                return await c.step("send", s => notify(event.id, s.idempotencyKey));
+            });"#,
+        )
+        .js_code;
+        assert!(!with_ctx.contains("pureTailCapturesV1("), "{with_ctx}");
+    }
+
+    #[test]
     fn ordinary_tail_rejects_context_references_including_nested_callbacks_and_defaults() {
         // E203 rejects context escapes before lowering. Exercise the emitter
         // independently with a rewritten operation in an otherwise valid CFG.

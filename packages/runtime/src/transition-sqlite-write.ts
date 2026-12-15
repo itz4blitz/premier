@@ -4,13 +4,11 @@ import { changed } from "./sql-changes.ts";
 import type { TransitionCommit } from "./transition.ts";
 import { TransitionConflict, next } from "./transition-validation.ts";
 
-export const insertState = `INSERT INTO _premier_transition_state(id,epoch,version,state,due)
-  VALUES (?,1,1,?,?) ON CONFLICT(id) DO NOTHING`;
+export const insertState = `INSERT INTO _premier_transition_state(id,epoch,version,state,due) VALUES (?,1,1,?,?) ON CONFLICT(id) DO NOTHING`;
 export const readState = "SELECT epoch,version,state,due FROM _premier_transition_state WHERE id=?";
 // All commits compare the caller's epoch and version. Only an alarm delivery
 // must additionally prove the deadline is still armed at that version.
-export const advance = `UPDATE _premier_transition_state SET state=?,due=?,version=?
-  WHERE id=? AND epoch=? AND version=?`;
+export const advance = `UPDATE _premier_transition_state SET state=?,due=?,version=? WHERE id=? AND epoch=? AND version=?`;
 const sqliteWake = advance + " AND due IS NOT NULL";
 // These fixed three-column history records follow schema() in declaration
 // order. Keep the insert shapes in sync if the format changes. Omit column
@@ -44,8 +42,7 @@ export function commitSqlite(storage: DoStorageAdapter, c: TransitionCommit) {
     if (c.eventId !== undefined && !changed(storage, sqliteEvent, [c.id, c.eventId, c.eventPayload ?? null])) {
       throw new TransitionConflict("duplicate-event");
     }
-    if (c.receipt && c.receipt.key !== c.intent && !changed(storage, `UPDATE _premier_transition_steps
-      SET result=? WHERE id=? AND step_key=? AND result IS NULL`, [c.receipt.result, c.id, c.receipt.key])) {
+    if (c.receipt && c.receipt.key !== c.intent && !changed(storage, `UPDATE _premier_transition_steps SET result=? WHERE id=? AND step_key=? AND result IS NULL`, [c.receipt.result, c.id, c.receipt.key])) {
       throw new TransitionConflict("duplicate-step");
     }
     if (c.intent !== undefined && !changed(storage, sqliteIntent,

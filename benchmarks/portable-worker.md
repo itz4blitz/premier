@@ -2,6 +2,42 @@
 
 Unless labeled otherwise, measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Pure ordinary tails, trusted CDE records and compact SQLite state
+
+Measured on `zeppelin` (Windows x64, Node 24.20.0, SQLite 3.53.4) on the working tree after `b6c4bcd`. Key changes across compiler, runtime, CDE and storage:
+
+- `pureTailCapturesV1` in `crates/premier_lower` plus synchronous `(tailFlags & 3) === 3` `#tailDispatch` execution in `PremierCellRuntime` (returning a hydrated `.result` via `decodeSafe(resultBlob)`) and positional `SqliteStatements` calls.
+- Compiler-verified unflagged CDE `trusted` fast path in `packages/runtime/src/transition-record.ts`, `TextDecoder.decode` at 32+ UTF-8 bytes and direct `charCodeAt` in `packages/cde/src/index.ts`.
+- Lazy `AbortSignal` getter and monomorphic 10-field `TransitionCommit` writes in `packages/runtime/src/transition-driver.ts`, eliminating 400k eager `AbortController` finalizers across 10k-step trials that previously spiked trailing 1-step latencies.
+- Compact `WITHOUT ROWID` tables for `_premier_transition_state` and `_premier_transition_events` in `packages/runtime/src/transition.ts` while retaining `rowid` on `_premier_transition_steps` for deterministic `ORDER BY rowid` history inspection.
+
+| Path on zeppelin | First | Repeat | p50 twice | p95 twice | Both twice |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full cell | [24/40](./resume-tail-1.json) | [26/40](./resume-tail-2.json) | 26/40 | 24/40 | **23/40** |
+| Portable worker (open SQLite) | [40/40](./transition-tail-1.json) | [40/40](./transition-tail-2.json) | 40/40 | 40/40 | **40/40** |
+| Worker reopening WAL FULL | [2/6](./reopen-tail-1.json) | [1/6](./reopen-tail-2.json) | 2/6 | 1/6 | **1/6** |
+
+On open SQLite stores, the portable worker won all 40 cases at both percentiles in both rounds (`repeat-resume.ts --require-wins` exits `0`), including one-step ordinary wakes:
+- `ordinary / reused / 1`: `0.1379 / 0.1726 ms` vs `0.1962 / 0.2326 ms` (Round 1), `0.1499 / 0.1909 ms` vs `0.2108 / 0.2303 ms` (Round 2).
+- `ordinary / cleared / 1`: `0.1601 / 0.2026 ms` vs `0.1910 / 0.2237 ms` (Round 1), `0.1133 / 0.2116 ms` vs `0.1223 / 0.2612 ms` (Round 2).
+
+For full cells (`PremierCellRuntime`), shortest histories winning both percentiles in both rounds were `5` (`terminal/reused`), `100` (`terminal/cleared`), `100` (`ordinary/reused`), and `250` (`ordinary/cleared`). Short cleared-SQLite histories pay C-level `sqlite3_prepare_v2` compilation across the 25-table/34-index schema (`ordinary/cleared/1`: `0.8019 / 1.2645 ms` vs `0.2538 / 0.6890 ms` and `0.7041 / 1.0841 ms` vs `0.2024 / 0.3348 ms`).
+
+On WAL FULL file reopen (`reopen-tail-{1,2}.json`), `terminal/500` won both rounds (`2.492 / 3.767 ms` vs `3.386 / 4.626 ms` and `3.344 / 5.438 ms` vs `4.736 / 6.906 ms`) and `ordinary/500` won Round 1 (`3.050 / 4.663 ms` vs `3.328 / 5.120 ms`) plus Round 2 p50 (`3.833 ms` vs `4.977 ms`, missing p95 at `8.345 ms` vs `6.340 ms`). The `intent-cost.ts` WAL FULL breakdown at 1 step explains the fixed cost: one-commit `replay` took `2.219 / 5.524 ms` (5 SQL, 1 commit), two-commit `intent` replay took `2.679 / 7.033 ms` (6 SQL, 2 commits), and `worker` took `3.320 / 7.479 ms` (7 SQL, 2 commits); at 500 steps `worker` median dropped to `2.806 ms` vs `replay` `3.432 ms` and `intent` `3.862 ms`.
+
+For concurrent wakes on a transactional cell (`cell-batch.ts`), opt-in `dispatchWaitingBatch` reduced WAL FULL write commits and wake latency across batches (`n=4` and `n=16`):
+- `WAL FULL terminal 4`: `4 -> 1` commits, p50 `6.552 -> 1.041 ms`, p95 `12.754 -> 3.308 ms` (`30/32` pairs won).
+- `WAL FULL terminal 16`: `16 -> 1` commits, p50 `9.887 -> 1.661 ms`, p95 `12.492 -> 2.264 ms` (`32/32` pairs won).
+- `WAL FULL ordinary 4`: `8 -> 5` commits, p50 `5.500 -> 4.302 ms`, p95 `8.478 -> 5.386 ms` (`31/32` pairs won).
+- `WAL FULL ordinary 16`: `32 -> 17` commits, p50 `22.691 -> 14.438 ms`, p95 `27.359 -> 31.817 ms` (`29/32` pairs won).
+In-memory ordinary batches remained slower than individual wakes (`0.569 -> 1.014 ms` at `4`, `2.020 -> 3.090 ms` at `16`), so batching remains opt-in.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-tail-1.json benchmarks/transition-tail-2.json
+node benchmarks/repeat-resume.ts benchmarks/resume-tail-1.json benchmarks/resume-tail-2.json
+node benchmarks/repeat-resume.ts benchmarks/reopen-tail-1.json benchmarks/reopen-tail-2.json
+```
+
 ## Recovery with wrapped workflows
 
 At `9743e14` the portable worker verifies the exact compiled function before shallow copying a static frame or running a pure evaluator. A wrapper can edit a nested field before returning a step. The previous copy shared that field with the checkpoint, so a crash after intent could apply the edit again. Both event and previous-step reproductions returned 42 instead of 41. [Regression tests](../tests/e2e/runtime/portable-first-capture.test.ts) verify the original pre-reducer state survives with and without the new metadata. Older builds use the general path and can require a separate intent even for a pure step. Recompile to restore eligibility.

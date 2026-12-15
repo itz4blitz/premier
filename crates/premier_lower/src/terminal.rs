@@ -44,6 +44,7 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
     let mut dispatch = String::new();
     let mut guarded = String::new();
     let mut ordinary = Vec::new();
+    let mut pure_captures = Vec::new();
     let mut any = false;
     for prior in &f.checkpoints {
         if !matches!(prior.kind, SuspendKind::WaitEvent | SuspendKind::Step) {
@@ -150,10 +151,20 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         }
         // The ordinary driver still invokes the original switch and callback.
         // It can supply a step-only context if the callback cannot observe it.
-        if independent_of_context(callback, &f.param_ctx) {
+        let expr = if independent_of_context(callback, &f.param_ctx) {
             ordinary.push(prior.resume_pc);
-        }
-        let Some(expr) = evaluator(callback) else {
+            let zero_arg = matches!(callback, Expression::ArrowFunctionExpression(a)
+                if !a.r#async && a.params.items.is_empty() && a.params.rest.is_none());
+            let expr = evaluator(callback);
+            let flags = (zero_arg as u8) | ((expr.is_some() as u8) << 1);
+            if flags != 0 {
+                pure_captures.push((prior.resume_pc, flags));
+            }
+            expr
+        } else {
+            evaluator(callback)
+        };
+        let Some(expr) = expr else {
             continue;
         };
         if !any {
@@ -211,6 +222,21 @@ pub(super) fn emit(f: &CfgFunction, out: &mut String) {
         let _ = writeln!(
             out,
             "  ordinaryTailV1({func}: unknown, {pc}: number): boolean {{ return {func} === {name}.step && ({sites}); }},"
+        );
+    }
+    if !pure_captures.is_empty() {
+        let name = &f.export_name;
+        let func = if name == "fn" { "$fn" } else { "fn" };
+        let pc = if name == "pc" { "$pc" } else { "pc" };
+        let arms = pure_captures
+            .iter()
+            .rev()
+            .fold(String::from("0"), |acc, (site, flags)| {
+                format!("{pc} === {site} ? {flags} : {acc}")
+            });
+        let _ = writeln!(
+            out,
+            "  pureTailCapturesV1({func}: unknown, {pc}: number): number {{ return {func} === {name}.step ? ({arms}) : 0; }},"
         );
     }
 }

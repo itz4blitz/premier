@@ -221,9 +221,9 @@ class TestCellRuntime extends PremierCellRuntime {
 }
 
 export async function createTestRuntime({
-  secrets = {},
-  mockAi = {},
-  handlers = {},
+  secrets,
+  mockAi,
+  handlers,
   clockStartMs,
   startTime,
   onCheckpoint,
@@ -278,7 +278,7 @@ export async function createTestRuntime({
 
   let isolate = isolateView(storage);
   function boot(): PremierCellRuntime {
-    return new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: { ...handlers }, mockAi, maxBudgetNanos }, injections, onCheckpoint);
+    return new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: handlers ? { ...handlers } : undefined, mockAi, maxBudgetNanos }, injections, onCheckpoint);
   }
   let cellRuntime: PremierCellRuntime;
   try {
@@ -334,19 +334,21 @@ export async function createTestRuntime({
     async simulateEviction(_handle?: Pick<WorkflowHandle, "executionId">): Promise<void> {
       // A cold start has the compiled modules and what was passed at construction, nothing the old runtime held in memory.
       const savedWorkflows = cellRuntime.registeredVersions();
-      const savedLenses = [...cellRuntime.upgradeLenses];
+      const savedLenses = cellRuntime.upgradeLenses.length ? [...cellRuntime.upgradeLenses] : undefined;
       const armed = cellRuntime.crashHooks;
       isolate.kill();
       isolate = isolateView(storage);
       cellRuntime = boot();
       for (const wf of savedWorkflows) cellRuntime.registerVersion(wf);
       // Restore lenses that were registered imperatively (skip those already supplied via passThrough.upgradeLenses).
-      const initialCount = passThrough.upgradeLenses?.length ?? 0;
-      for (let i = initialCount; i < savedLenses.length; i++) {
-        cellRuntime.registerUpgradeLens(savedLenses[i]);
+      if (savedLenses) {
+        const initialCount = passThrough.upgradeLenses?.length ?? 0;
+        for (let i = initialCount; i < savedLenses.length; i++) {
+          cellRuntime.registerUpgradeLens(savedLenses[i]);
+        }
       }
       // A crash point the test armed and that has not fired yet belongs to the test, so the next process can die there too.
-      for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
+      if (armed.size) for (const [point, fn] of armed) cellRuntime.setCrashHook(point, fn);
 
       if (!cellRuntime.hasRunnableFibers()) return;
       const runnable = storage.all(

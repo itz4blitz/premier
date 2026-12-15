@@ -9,6 +9,8 @@ import type { DoStorageAdapter } from "./schema.ts";
 import { normalizeJurisdiction, type Jurisdiction } from "./spillover.ts";
 import { sanitizeMetricAttributes, type OtelMeterLike } from "./otel.ts";
 
+const coded = (code: string, msg: string) => Object.assign(new Error(`${code}: ${msg}`), { code });
+
 export const PRICING_TABLE_VERSION = "2026-12-01.v1";
 export const DEFAULT_RETENTION_DAYS = 31n; // 31d PITR floor (ADR-0025 / ADR-0026)
 export const DEFAULT_DO_MEMORY_MB = 128n;
@@ -63,9 +65,7 @@ export interface MeteringSink {
 
 function assertNonNegBigInt(v: bigint, label: string): bigint {
   if (typeof v !== "bigint" || v < 0n) {
-    throw Object.assign(new Error(`PREMIER_E_METERING_INVALID: ${label} must be a non-negative bigint`), {
-      code: "PREMIER_E_METERING_INVALID",
-    });
+    throw coded("PREMIER_E_METERING_INVALID", `${label} must be a non-negative bigint`);
   }
   return v;
 }
@@ -74,9 +74,7 @@ function assertNonNegBigInt(v: bigint, label: string): bigint {
 export function ceilDiv(a: bigint, b: bigint): bigint {
   assertNonNegBigInt(a, "numerator");
   if (typeof b !== "bigint" || b <= 0n) {
-    throw Object.assign(new Error("PREMIER_E_METERING_INVALID: denominator must be a positive bigint"), {
-      code: "PREMIER_E_METERING_INVALID",
-    });
+    throw coded("PREMIER_E_METERING_INVALID", "denominator must be a positive bigint");
   }
   return a === 0n ? 0n : (a + b - 1n) / b;
 }
@@ -135,9 +133,7 @@ export function computeTenantCogsNanos(input: TenantUsageCounters): TenantCogsBr
 /** Exact integer gross margin in basis points (`10_000 bps = 100.00%`). Returns `0` when `revenueUsdNanos <= 0n`. */
 export function computeGrossMarginBps(revenueUsdNanos: bigint, totalCogsUsdNanos: bigint): number {
   if (totalCogsUsdNanos < 0n) {
-    throw Object.assign(new Error("PREMIER_E_METERING_INVALID: totalCogsUsdNanos must be non-negative"), {
-      code: "PREMIER_E_METERING_INVALID",
-    });
+    throw coded("PREMIER_E_METERING_INVALID", "totalCogsUsdNanos must be non-negative");
   }
   if (revenueUsdNanos <= 0n) return 0;
   const margin = ((revenueUsdNanos - totalCogsUsdNanos) * 10_000n) / revenueUsdNanos;
@@ -152,10 +148,7 @@ export function resolveJurisdictionalMeteringEndpoint(
   const jur = normalizeJurisdiction(jurisdiction);
   const url = Object.hasOwn(endpoints, jur) ? endpoints[jur] : undefined;
   if (!url || typeof url !== "string" || url.trim().length === 0) {
-    throw Object.assign(
-      new Error(`PREMIER_E_METERING_JURISDICTION: No metering export endpoint configured for jurisdiction "${jur}"`),
-      { code: "PREMIER_E_METERING_JURISDICTION" },
-    );
+    throw coded("PREMIER_E_METERING_JURISDICTION", `No metering export endpoint configured for jurisdiction "${jur}"`);
   }
   return url.trim();
 }
@@ -320,9 +313,7 @@ export class TenantMeteringEngine {
     const checkBig = (v: bigint | undefined, name: string): bigint => {
       if (v === undefined) return 0n;
       if (typeof v !== "bigint" || v < 0n) {
-        throw Object.assign(new Error(`PREMIER_E_METERING_INVALID: ${name} must be a non-negative bigint`), {
-          code: "PREMIER_E_METERING_INVALID",
-        });
+        throw coded("PREMIER_E_METERING_INVALID", `${name} must be a non-negative bigint`);
       }
       return v;
     };
@@ -334,9 +325,7 @@ export class TenantMeteringEngine {
     const cv = checkBig(sample.containerVcpuMs, "containerVcpuMs");
     const dw = checkBig(sample.dwUniqueBundles, "dwUniqueBundles");
     if (sample.bytes !== undefined && (typeof sample.bytes !== "number" || !Number.isFinite(sample.bytes) || sample.bytes < 0)) {
-      throw Object.assign(new Error("PREMIER_E_METERING_INVALID: bytes must be a non-negative finite number"), {
-        code: "PREMIER_E_METERING_INVALID",
-      });
+      throw coded("PREMIER_E_METERING_INVALID", "bytes must be a non-negative finite number");
     }
 
     if (this.#firstMemWriteMs === null) this.#firstMemWriteMs = this.#now();
@@ -372,8 +361,7 @@ export class TenantMeteringEngine {
   #writeAcc(acc: PersistedBillingAcc): void {
     acc.binding = { tenantId: this.#tenantId, cellId: this.#cellId, jurisdiction: this.#jurisdiction };
     this.#storage.run(
-      `INSERT INTO _premier_meta (key, value) VALUES ('billing_acc', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      `INSERT INTO _premier_meta (key, value) VALUES ('billing_acc', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       [JSON.stringify(acc)],
     );
   }
@@ -511,15 +499,11 @@ export class TenantMeteringEngine {
     this.#storage.transactionSync(() => {
       const execRows = opts.executionId
         ? this.#storage.all(
-            `SELECT execution_id, bill_turns_delta, bill_steps_delta, bill_bytes_delta
-             FROM _premier_executions
-             WHERE execution_id = ? AND (bill_turns_delta > 0 OR bill_steps_delta > 0 OR bill_bytes_delta > 0)`,
+            `SELECT execution_id, bill_turns_delta, bill_steps_delta, bill_bytes_delta FROM _premier_executions WHERE execution_id = ? AND (bill_turns_delta > 0 OR bill_steps_delta > 0 OR bill_bytes_delta > 0)`,
             [opts.executionId],
           )
         : this.#storage.all(
-            `SELECT execution_id, bill_turns_delta, bill_steps_delta, bill_bytes_delta
-             FROM _premier_executions
-             WHERE bill_turns_delta > 0 OR bill_steps_delta > 0 OR bill_bytes_delta > 0`,
+            `SELECT execution_id, bill_turns_delta, bill_steps_delta, bill_bytes_delta FROM _premier_executions WHERE bill_turns_delta > 0 OR bill_steps_delta > 0 OR bill_bytes_delta > 0`,
           );
 
       let execTurns = 0;
@@ -671,9 +655,7 @@ export function createStripeMetersSink(opts: {
         body: form.toString(),
       });
       if (!res.ok) {
-        throw Object.assign(new Error(`PREMIER_E_METERING_SINK: Stripe meters returned HTTP ${res.status}`), {
-          code: "PREMIER_E_METERING_SINK",
-        });
+        throw coded("PREMIER_E_METERING_SINK", `Stripe meters returned HTTP ${res.status}`);
       }
     },
   };
@@ -698,9 +680,7 @@ export function createLagoSink(opts: {
           ? (opts.jurisdictionEndpoints?.global ?? defaultBaseUrl ?? "").replace(/\/+$/, "")
           : resolveJurisdictionalMeteringEndpoint(jur, opts.jurisdictionEndpoints ?? {}).replace(/\/+$/, "");
       if (!baseUrl) {
-        throw Object.assign(new Error("PREMIER_E_METERING_JURISDICTION: No Lago endpoint configured"), {
-          code: "PREMIER_E_METERING_JURISDICTION",
-        });
+        throw coded("PREMIER_E_METERING_JURISDICTION", "No Lago endpoint configured");
       }
       const res = await fetchFn(`${baseUrl}/api/v1/events`, {
         method: "POST",
@@ -725,9 +705,7 @@ export function createLagoSink(opts: {
         }),
       });
       if (!res.ok) {
-        throw Object.assign(new Error(`PREMIER_E_METERING_SINK: Lago sink returned HTTP ${res.status}`), {
-          code: "PREMIER_E_METERING_SINK",
-        });
+        throw coded("PREMIER_E_METERING_SINK", `Lago sink returned HTTP ${res.status}`);
       }
     },
   };
