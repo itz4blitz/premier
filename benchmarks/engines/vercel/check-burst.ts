@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const engines = ["premier", "grouped", "workflow"] as const;
+const defaults = ["premier", "grouped", "workflow"] as const;
+const cells = ["premier", "full", "workflow"] as const;
 const widths = [1, 32], pairs = 24, warmups = 6;
-type Engine = typeof engines[number];
+type Engine = typeof defaults[number] | typeof cells[number];
 type Burst = { makespanMs: number; requests: { offsetMs: number; latencyMs: number }[] };
 type Row = { width: number } & Record<Engine, { warmupBursts: Burst[]; bursts: Burst[] }>;
 const seen = new Set<string>();
@@ -55,10 +56,23 @@ function verify(row: Row, engine: Engine, file: string) {
 function read(file: string) {
   const { date, rows, ...env } = JSON.parse(readFileSync(file, "utf8"));
   assert.ok(typeof date === "string" && Number.isFinite(Date.parse(date)) && new Date(date).toISOString() === date);
-  assert.deepEqual([env.verified, env.smoke, env.pairs, env.warmups, env.groupSize, env.payloadJsonBytes],
-    [true, false, pairs, warmups, 32, 1024]);
+  assert.deepEqual([env.verified, env.smoke, env.pairs, env.warmups, env.payloadJsonBytes],
+    [true, false, pairs, warmups, 1024]);
   assert.deepEqual(env.widths, widths);
-  assert.deepEqual(env.settings, { premier: "WAL FULL", workflow: "WAL NORMAL" });
+  const full = env.comparison === "full";
+  const engines = full ? cells : defaults;
+  if (full) {
+    assert.equal(env.groupSize, undefined);
+    assert.match(env.premierRevision, /^[a-f0-9]{40}$/);
+    assert.match(env.premierSourceSha256, /^[a-f0-9]{64}$/);
+    assert.match(env.benchmarkSha256, /^[a-f0-9]{64}$/);
+    assert.match(env.cellSha256, /^[a-f0-9]{64}$/);
+    assert.equal(env.dispatchHintCount, 0, "The full comparison uses ordinary dispatch");
+  } else {
+    assert.equal(env.comparison, undefined);
+    assert.equal(env.groupSize, 32);
+  }
+  assert.deepEqual(env.settings, { premier: "WAL FULL", ...(full && { full: "WAL FULL" }), workflow: "WAL NORMAL" });
   assert.deepEqual([env.workflow, env.world, env.builder], ["5.10.1", "5.6.6", "5.2.2"]);
   assert.match(env.node, /^v\d+\.\d+\.\d+$/);
   assert.match(env.sqlite, /^\d+\.\d+\.\d+$/);
@@ -72,6 +86,7 @@ function read(file: string) {
   assert.ok(Array.isArray(rows));
   const matrix: Row[] = rows;
   assert.deepEqual(matrix.map(row => row.width), widths);
+  for (const row of matrix) assert.deepEqual(Object.keys(row).sort(), ["width", ...engines].sort());
   return { date, env, results: matrix.flatMap(row => engines.map(engine => verify(row, engine, file))) };
 }
 
@@ -81,8 +96,8 @@ const rounds = files.map(read);
 assert.notEqual(rounds[0].date, rounds[1].date, "Repeated report timestamp");
 assert.deepEqual(rounds[0].env, rounds[1].env, "Environment, compiler or workload changed");
 const fmt = (s: { p50: number; p95: number }) => s.p50.toFixed(2) + "/" + s.p95.toFixed(2);
-console.log("Premier and grouped use WAL FULL. Workflow uses WAL NORMAL. Times are p50/p95 in ms.");
+console.log("Premier uses WAL FULL. Workflow uses WAL NORMAL. Times are p50/p95 in ms.");
 console.table(rounds.flatMap(({ results }, i) => results.map(r => ({
   round: i + 1, width: r.width, engine: r.engine, completed: r.completed,
-  requestMs: fmt(r.latencyMs), burstMs: fmt(r.makespanMs), perSecond: r.aggregateRequestsPerSecond.toFixed(1),
+  requestMs: fmt(r.latencyMs), fromReleaseMs: fmt(r.fromReleaseMs), burstMs: fmt(r.makespanMs), perSecond: r.aggregateRequestsPerSecond.toFixed(1),
 }))));

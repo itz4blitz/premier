@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/engines/vercel/burst.ts [--smoke]
+// node benchmarks/engines/vercel/burst.ts [--smoke] [--full]
 // Warm, already waiting executions. All three engines use their own live
 // connection and distinct database. Compare the SDKs at their native settings.
 import assert from "node:assert/strict";
@@ -15,10 +15,15 @@ import { createSqliteTransitionStore, createTransitionWorker } from "../../../pa
 import { compileSource } from "../../../tests/e2e/compiler/harness.ts";
 import { bindings, bindProvider } from "../process-provider.ts";
 import { historyApprovalSource } from "../history.ts";
+import { premierProvenance } from "../premier-provenance.ts";
 import { build } from "./build.ts";
 import { openWorkflowBurst, verifyWorkflowBurst } from "./burst-world.ts";
 
 const smoke = process.argv.includes("--smoke");
+const full = process.argv.includes("--full");
+const cell = full ? await import("./burst-cell.ts") : undefined;
+const provenance = full ? premierProvenance() : undefined;
+const peer = full ? "full" : "grouped";
 const widths = [1, 32], pairs = smoke ? 1 : 24, warmups = smoke ? 0 : 6;
 const groupSize = 32, payloadJsonBytes = 1024;
 const target = resolve(import.meta.dirname, "../../../target");
@@ -150,24 +155,24 @@ function summarize(timings: Burst[], width: number) {
 
 
 const orders = [
-  ["premier", "grouped", "workflow"], ["workflow", "grouped", "premier"],
-  ["grouped", "workflow", "premier"], ["premier", "workflow", "grouped"],
-  ["workflow", "premier", "grouped"], ["grouped", "premier", "workflow"],
+  ["premier", "peer", "workflow"], ["workflow", "peer", "premier"],
+  ["peer", "workflow", "premier"], ["premier", "workflow", "peer"],
+  ["workflow", "premier", "peer"], ["peer", "premier", "workflow"],
 ] as const;
 type Engine = typeof orders[number][number];
 
 async function run(dir: string) {
-  const premier = join(dir, "premier.db"), grouped = join(dir, "grouped.db"), workflow = join(dir, "world");
-  const jobs: Record<Engine, Job[]> = { premier: [], grouped: [], workflow: [] };
+  const premier = join(dir, "premier.db"), peerFile = join(dir, peer + ".db"), workflow = join(dir, "world");
+  const jobs: Record<Engine, Job[]> = { premier: [], peer: [], workflow: [] };
   const rows = [];
   const engines = {
     workflow: await openWorkflowBurst(workflow, flow, workflowId, provider),
-    premier: openPremier(premier, false), grouped: openPremier(grouped, true),
+    premier: openPremier(premier, false), peer: cell ? cell.openCellBurst(peerFile, Approval) : openPremier(peerFile, true),
   };
   try {
     let amount = 1000;
     for (const width of widths) {
-      const samples: Record<Engine, Burst[]> = { premier: [], grouped: [], workflow: [] };
+      const samples: Record<Engine, Burst[]> = { premier: [], peer: [], workflow: [] };
       for (let n = 0; n < pairs + warmups; n++) {
         const inputs = Array.from({ length: width }, () => amount++);
         for (const engine of orders[n % orders.length]) {
@@ -178,7 +183,7 @@ async function run(dir: string) {
           } finally { clearTimeout(timer); }
         }
       }
-      rows.push({ width, premier: summarize(samples.premier, width), grouped: summarize(samples.grouped, width),
+      rows.push({ width, premier: summarize(samples.premier, width), [peer]: summarize(samples.peer, width),
         workflow: summarize(samples.workflow, width) });
       console.log("Completed width", width, "with", pairs, "measured bursts per engine");
     }
@@ -187,7 +192,8 @@ async function run(dir: string) {
   for (const batch of Object.values(jobs)) assert.equal(batch.length, expected);
   assert.equal(keys.size, expected * 3);
   await verifyPremier(premier, jobs.premier);
-  await verifyPremier(grouped, jobs.grouped);
+  if (cell) await cell.verifyCellBurst(peerFile, Approval, jobs.peer, input);
+  else await verifyPremier(peerFile, jobs.peer);
   await verifyWorkflowBurst(workflow, jobs.workflow);
   assert.equal(calls.size, 0, "Unexpected provider work during verification");
   const db = new DatabaseSync(join(workflow, "world.db"), { readOnly: true });
@@ -200,19 +206,24 @@ const dir = mkdtempSync(join(target, "burst-world-"));
 try {
   const rows = await run(dir);
   const report = {
-    date: new Date().toISOString(), smoke, verified: true, widths, pairs, warmups, groupSize, payloadJsonBytes,
+    date: new Date().toISOString(), smoke, verified: true, widths, pairs, warmups, payloadJsonBytes,
+    ...(full ? { comparison: "full", ...provenance, benchmarkSha256: sha(new URL(import.meta.url)),
+      cellSha256: sha(new URL("./burst-cell.ts", import.meta.url)),
+      dispatchHintCount: Object.keys(Approval.dispatchSteps ?? {}).length } : { groupSize }),
     node: process.version, sqlite: process.versions.sqlite, platform: process.platform, arch: process.arch,
     workflow: version("workflow"), world: version("@workflow/world-local"), builder: version("@workflow/builders"),
     compilerSha256: sha(resolveCompilerBinary()), moduleSha256: sha(outPath), bundleHash: Approval.bundleHash,
     workflowId, workflowSha256: sha(new URL("./workflow.ts", import.meta.url)), worldDriverSha256: sha(driver),
-    settings: { premier: "WAL FULL", workflow: "WAL NORMAL" },
-    workload: "Warm waiting workflows. One in-process increment. Six permutations of ordinary Premier preview, grouped preview and Workflow Local World. One file per engine.",
-    timing: "Invocation to completed result, including queue delays. Workflow resumeHook plus live returnValue. Premier deliverEvent. Common release through the final response for burst time.",
+    settings: { premier: "WAL FULL", ...(full && { full: "WAL FULL" }), workflow: "WAL NORMAL" },
+    workload: full ? "Warm waiting workflows. One in-process increment. Six permutations of Premier preview, full runtime and Workflow Local World. One file per engine."
+      : "Warm waiting workflows. One in-process increment. Six permutations of ordinary Premier preview, grouped preview and Workflow Local World. One file per engine.",
+    timing: full ? "Approval to completed result. Premier dispatchAndDrive or preview deliverEvent. Workflow resumeHook plus live returnValue. Record issue offsets and completion from common release."
+      : "Invocation to completed result, including queue delays. Workflow resumeHook plus live returnValue. Premier deliverEvent. Common release through the final response for burst time.",
     verification: "Verify each provider call and unique key, then reopen all stores to check completed runs, results, events and step receipts.",
     rows,
   };
   mkdirSync(join(target, "benchmarks"), { recursive: true });
-  const output = join(target, "benchmarks", "local-burst" + (smoke ? "-smoke" : "") + ".json");
+  const output = join(target, "benchmarks", "local-burst" + (full ? "-full" : "") + (smoke ? "-smoke" : "") + ".json");
   writeFileSync(output, JSON.stringify(report, null, 2).replace(
     /"requests": (\[[^\]]*\])/g, (_, data) => '"requests": ' + JSON.stringify(JSON.parse(data)),
   ) + "\n");
