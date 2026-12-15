@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/dispatch-comparison.ts [--smoke] [--discarded]
+// node benchmarks/dispatch-comparison.ts [--smoke] [--discarded] [--revisions]
 // Compare identical compiled code with and without the static dispatch hints.
+// --revisions uses the same hints on the baseline and current implementation.
 // SQL and commit counts come from a separate untimed diagnostic pass.
+import { loadDispatchBaseline } from "./dispatch-baseline.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -13,6 +15,12 @@ import { openNodeSqliteStorage, type NodeSqliteStorage } from "../packages/runti
 import { createTestRuntime } from "../packages/testing/src/index.ts";
 import { compileSource, harnessImport } from "../tests/e2e/compiler/harness.ts";
 
+const current = { PremierCellRuntime, createTestRuntime };
+const prior = process.argv.includes("--revisions") ? await loadDispatchBaseline() : undefined;
+if (prior) {
+  assert.notEqual(prior.createTestRuntime, createTestRuntime);
+  assert.notEqual(prior.PremierCellRuntime, PremierCellRuntime);
+}
 const smoke = process.argv.includes("--smoke");
 const discarded = process.argv.includes("--discarded");
 const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -108,18 +116,18 @@ function verify(storage: CellStorageAdapter, { calls, steps }: Fixture) {
   assert.equal(storage.get("SELECT status FROM _premier_executions")?.status, "COMPLETED");
 }
 
-function boot(storage: NodeSqliteStorage, workflow: CompiledWorkflow) {
-  const runtime = new PremierCellRuntime({ storage, clock });
+function boot(storage: NodeSqliteStorage, workflow: CompiledWorkflow, build: typeof current) {
+  const runtime = new build.PremierCellRuntime({ storage, clock });
   runtime.register(workflow);
   runtime.syncAlarm();
   return runtime;
 }
 
 let serial = 0;
-async function trial(dir: string, fixture: Fixture, workflow: CompiledWorkflow, mode: Mode, diagnostic: boolean) {
+async function trial(dir: string, fixture: Fixture, workflow: CompiledWorkflow, mode: Mode, diagnostic: boolean, build: typeof current) {
   fixture.calls.length = 0;
   if (mode !== "node-reopen") {
-    const rt = await createTestRuntime();
+    const rt = await build.createTestRuntime();
     try {
       const h = await rt.start(workflow, {}, { executionId: id });
       assert.equal(h.status()?.waitKind, "WaitEvent");
@@ -142,7 +150,7 @@ async function trial(dir: string, fixture: Fixture, workflow: CompiledWorkflow, 
   const file = join(dir, `${++serial}.sqlite`);
   let storage = openNodeSqliteStorage(file);
   try {
-    const rt = boot(storage, workflow);
+    const rt = boot(storage, workflow, build);
     rt.startExecution(id, workflow, {});
     assert.equal((await rt.driveTurn(id))?.waitKind, "WaitEvent");
     assert.equal(fixture.calls.length, 0);
@@ -157,7 +165,7 @@ async function trial(dir: string, fixture: Fixture, workflow: CompiledWorkflow, 
       assert.equal(storage.get("PRAGMA synchronous")?.synchronous, 2);
       counts = observe(storage);
     }
-    const rt = boot(storage, workflow);
+    const rt = boot(storage, workflow, build);
     const { woke, state } = await rt.dispatchAndDrive(id, "go", payload);
     ms = performance.now() - start;
     assert.ok(woke && state?.status === "COMPLETED");
@@ -167,7 +175,7 @@ async function trial(dir: string, fixture: Fixture, workflow: CompiledWorkflow, 
   try {
     verify(storage, fixture);
     assert.equal(storage.getAlarm(), null);
-    assert.equal(boot(storage, workflow).getExecutionState(id)?.result, payload.n + fixture.steps);
+    assert.equal(boot(storage, workflow, build).getExecutionState(id)?.result, payload.n + fixture.steps);
   } finally { storage.close(); }
   return { ms, counts };
 }
@@ -181,19 +189,22 @@ function summary(samplesMs: number[]) {
 const dir = mkdtempSync(join(import.meta.dirname, "..", "target", "dispatch-"));
 const rows = [];
 try {
-  for (const steps of discarded ? [3, 8] : [1, 3]) {
+  for (const steps of discarded ? [3, 8] : prior ? [1, 3, 8] : [1, 3]) {
     const fixture = await compile(steps);
     for (const mode of modes) {
       const warmups = smoke ? 0 : mode === "node-reopen" ? 8 : 16;
       const trials = smoke ? 2 : mode === "node-reopen" ? 48 : 160;
       const samples = { enabled: [] as number[], disabled: [] as number[] };
+      // In revision mode these two slots become current and baseline below.
       const variants = ["enabled", "disabled"] as const;
       const counts: Partial<Record<typeof variants[number], ReturnType<typeof observe>>> = {};
       const first = -warmups - 1;
       for (let i = first; i < trials; i++) {
         let keys: string[] | undefined;
         for (const variant of i % 2 ? [...variants].reverse() : variants) {
-          const { ms, counts: stats } = await trial(dir, fixture, fixture[variant], mode, i === first);
+          const build = prior && variant === "disabled" ? prior : current;
+          const workflow = prior ? fixture.enabled : fixture[variant];
+          const { ms, counts: stats } = await trial(dir, fixture, workflow, mode, i === first, build);
           if (keys) assert.deepEqual(fixture.calls, keys);
           else keys = [...fixture.calls];
           if (stats) counts[variant] = stats;
@@ -201,17 +212,23 @@ try {
         }
       }
       if (discarded) assert.equal(counts.enabled?.writeCommits, steps + 1);
-      rows.push({
-        mode, steps, moduleSha256: fixture.moduleSha256, warmups, trials, verifiedCallsAndUniqueKeysPerTrial: steps,
-        enabled: { ...summary(samples.enabled), counts: counts.enabled },
-        disabled: { ...summary(samples.disabled), counts: counts.disabled },
-      });
+      const row = { mode, steps, moduleSha256: fixture.moduleSha256, warmups, trials, verifiedCallsAndUniqueKeysPerTrial: steps };
+      const enabled = { ...summary(samples.enabled), counts: counts.enabled };
+      const disabled = { ...summary(samples.disabled), counts: counts.disabled };
+      if (prior) {
+        assert.equal(enabled.counts!.writeCommits, steps + 1);
+        assert.equal(disabled.counts!.writeCommits, steps + 1);
+        assert.equal(disabled.counts!.sql - enabled.counts!.sql, steps - 1);
+        rows.push({ ...row, current: enabled, baseline: disabled });
+      } else rows.push({ ...row, enabled, disabled });
     }
   }
   console.log(JSON.stringify({
     ...(discarded && { date: new Date().toISOString(), workload: "Keep the event live, discard all but the final provider result." }),
+    ...(prior && { date: new Date().toISOString(), ...prior.provenance }),
     smoke, compilerSha256, node: process.version, sqlite: process.versions.sqlite, platform: process.platform, arch: process.arch,
-    timing: "Eviction or file reopen through dispatchAndDrive. Even pairs enabled first. No observers in timed samples.",
+    timing: prior ? "Eviction or file reopen through dispatchAndDrive. Even pairs current first. Both use dispatch hints."
+      : "Eviction or file reopen through dispatchAndDrive. Even pairs enabled first. No observers in timed samples.",
     counts: "Separate pass from adapter attachment through dispatch, excluding adapter open and internal savepoint SQL. Write commits include autocommitted row changes.",
     rows,
   }, null, 2));
