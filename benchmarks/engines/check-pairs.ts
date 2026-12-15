@@ -20,6 +20,7 @@ assert.ok(files.length >= 2, "Supply at least two measurements of one workload a
 const dates = new Set<string>();
 const seen = new Set<string>();
 const retryKeys = new Set<string>(), retryRuns = new Set<string>();
+const lossIds = new Set<string>(), receipts = new Set<string>();
 const polledIds = new Set<string>();
 type Poll = {
   id: string; version: number; attempts: number; deadlineMs: number;
@@ -27,9 +28,39 @@ type Poll = {
 };
 type RejectedTrial = {
   elapsedMs: number; requestGapMs: number; key: string; attempts: number[];
-  statuses: number[]; effects: number; wakeLatenessMs?: number;
+  statuses: (number | null)[]; effects: number; wakeLatenessMs?: number;
   receipt?: [string, number]; effect?: number; retryKey?: string; poll?: Poll;
+  loss?: {
+    id: string; code: string; retryKey: string; firstReceipt: string; retryReceipt: string;
+    receipt: { value: number; receipt: string };
+    provider: { key: string; amount: number; value: number; receipt: string; requests: number };
+    startMs: number; firstReceivedMs: number; committedMs: number; droppedMs: number;
+    failedMs: number; retryReceivedMs: number; replayedMs: number;
+  };
 };
+
+function verifyLoss(t: RejectedTrial, engine: "dbos" | "premier") {
+  const loss = t.loss;
+  assert.ok(loss);
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  assert.match(loss.id, uuid);
+  assert.match(loss.firstReceipt, uuid);
+  assert.ok(!lossIds.has(loss.id) && !receipts.has(loss.firstReceipt));
+  lossIds.add(loss.id);
+  receipts.add(loss.firstReceipt);
+  if (engine === "dbos") assert.ok(t.key.startsWith(loss.id + ":"));
+  assert.equal(loss.retryKey, t.key);
+  assert.equal(loss.retryReceipt, loss.firstReceipt);
+  assert.deepEqual(loss.receipt, { value: 42, receipt: loss.firstReceipt });
+  assert.deepEqual(loss.provider, { key: t.key, amount: 41, value: 42, receipt: loss.firstReceipt, requests: 2 });
+  assert.ok(loss.code === "UND_ERR_SOCKET" || loss.code === "ECONNRESET");
+  const times = [loss.startMs, loss.firstReceivedMs, loss.committedMs, loss.droppedMs, loss.failedMs,
+    loss.retryReceivedMs, loss.replayedMs];
+  assert.ok(times.every((ms, i) => Number.isFinite(ms) && ms > 0 && (!i || ms >= times[i - 1])),
+    "Expected provider commit, socket drop, observed failure and replay in order");
+  assert.equal(t.requestGapMs, loss.retryReceivedMs - loss.firstReceivedMs);
+  assert.ok(loss.replayedMs - loss.startMs <= t.elapsedMs);
+}
 
 function verifyPoll(t: RejectedTrial, backoffMs: number, pollMs?: number) {
   const p = t.poll;
@@ -147,10 +178,12 @@ for (const file of files) {
     // Pinned independently from the runner so a changed schedule fails
     // even when the same change appears in both reports.
     const mixed = "first503At" in metadata;
+    const lost = metadata.lostResponse === true;
     const rejected = [28, 137, 262, 319, 488, 555, 606, 779, 864, 927];
     const polled = "pollMs" in metadata.retry;
     const scheduled = "intervalMs" in metadata.retry;
     const discovery = scheduled || polled;
+    if (lost) assert.ok(!mixed && !discovery);
     const { pollMs } = metadata.retry;
     if (scheduled) assert.ok(!mixed && !polled);
     if (polled) assert.ok(!mixed && (pollMs === 5 || pollMs === 25));
@@ -172,9 +205,11 @@ for (const file of files) {
       const elapsed = samples.map((t, i) => {
         const retry = !mixed || rejected.includes(i);
         assert.deepEqual([t.attempts, t.statuses, t.effects],
-          retry ? [[1, 2], [503, 200], 1] : [[1], [200], 1]);
+          retry ? [[1, 2], [lost ? null : 503, 200], 1] : [[1], [200], 1]);
         assert.ok(typeof t.key === "string" && t.key && !retryKeys.has(t.key));
         retryKeys.add(t.key);
+        if (lost) verifyLoss(t, engine);
+        else assert.equal(t.loss, undefined);
         if (discovery && engine === "premier") verifyPoll(t, metadata.retry.backoffMs, pollMs);
         else assert.equal(t.poll, undefined);
         if (mixed || discovery) {
@@ -196,7 +231,7 @@ for (const file of files) {
         assert.equal(requests, 1010);
         assert.equal(results[engine].requests, requests);
       }
-      if (mixed || discovery) {
+      if (mixed || discovery || lost) {
         const series = JSON.stringify(elapsed);
         assert.ok(!seen.has(series), "Retry latency series repeated");
         seen.add(series);
@@ -204,7 +239,18 @@ for (const file of files) {
       return elapsed;
     }
     const left = times("premier"), right = times("dbos");
-    const label = scheduled ? "dbos known rejection, notified scheduler with 1000 ms recovery"
+    if (lost) {
+      let end = 0;
+      for (let i = 0; i < pairs; i++) {
+        for (const engine of i % 2 ? ["premier", "dbos"] : ["dbos", "premier"]) {
+          const sample: RejectedTrial = results[engine].samples[i];
+          assert.ok(sample.loss!.startMs >= end, "Lost-response pairs overlapped or ran out of order");
+          end = sample.loss!.startMs + sample.elapsedMs;
+        }
+      }
+    }
+    const label = lost ? "dbos lost response after provider commit"
+      : scheduled ? "dbos known rejection, notified scheduler with 1000 ms recovery"
       : polled ? "dbos known rejection, " + pollMs + " ms poll" : mixed ? "dbos mixed" : "dbos known rejection";
     report(label, results.premier, results.dbos, left, right);
     if (discovery) {

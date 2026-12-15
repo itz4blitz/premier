@@ -1,0 +1,3998 @@
+{
+  "date": "2026-12-15T15:26:56.542Z",
+  "runId": "9d666ef5-1bb2-4819-b878-f0268be11149",
+  "pid": 52568,
+  "node": "v24.22.2",
+  "platform": "win32",
+  "arch": "x64",
+  "premierRevision": "a5b9b73e2e2b5c80bec3bdc551e68d483f061b8a",
+  "premierSourceSha256": "a7220eb98613ec500c66fc334a0f92741373905035334f55e6acd831a48b4a84",
+  "compilerSha256": "ea899fc78736c9638d7bcbc8808024e79e4635eff8a68adcaeaffb6b0b528044",
+  "benchmarkSha256": "f3006a0e269fdfd274501d4f12b63c2fb0554dd648dcdb8f331028636e4e519f",
+  "db": {
+    "version": "17.12",
+    "synchronous_commit": "on",
+    "fsync": "on"
+  },
+  "image": "sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73",
+  "dbos": "5.7.0",
+  "pg": "8.23.1",
+  "bundleHash": "sha256:73f1c7cd9f417a6bdc3717990ce1accec1bb5632eac092769201f7b2ef11e766",
+  "smoke": false,
+  "warmups": 6,
+  "pairs": 50,
+  "verified": true,
+  "payloadJsonBytes": 1023,
+  "lostResponse": true,
+  "workload": "Warm approval to result. The receiver commits on a separate PostgreSQL connection, drops the socket, and returns the same receipt on retry. DBOS first on even pairs.",
+  "retry": {
+    "maxAttempts": 2,
+    "backoffMs": 10,
+    "premier": "direct persisted alarm on deadline",
+    "dbos": "in-process retry timer"
+  },
+  "results": {
+    "dbos": {
+      "p50Ms": 46.55149999999958,
+      "p95Ms": 50.4350000000004,
+      "samples": [
+        {
+          "elapsedMs": 43.248999999999796,
+          "requestGapMs": 20.777899999999136,
+          "key": "e6a96888-85dd-4ddc-83eb-c62ca76da526:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "e6a96888-85dd-4ddc-83eb-c62ca76da526",
+            "startMs": 4711.1258,
+            "committedMs": 4727.3638,
+            "droppedMs": 4727.4204,
+            "failedMs": 4727.7352,
+            "replayedMs": 4748.3013,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "a7b314d3-885b-4ae4-9844-88dd2c1b7549",
+            "retryReceipt": "a7b314d3-885b-4ae4-9844-88dd2c1b7549",
+            "firstReceivedMs": 4725.9593,
+            "retryReceivedMs": 4746.7372,
+            "retryKey": "e6a96888-85dd-4ddc-83eb-c62ca76da526:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "a7b314d3-885b-4ae4-9844-88dd2c1b7549"
+            },
+            "provider": {
+              "key": "e6a96888-85dd-4ddc-83eb-c62ca76da526:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "a7b314d3-885b-4ae4-9844-88dd2c1b7549",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 49.13879999999972,
+          "requestGapMs": 25.775799999999435,
+          "key": "1be3bf6e-b2bd-4fc4-907e-97a9838285ec:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "1be3bf6e-b2bd-4fc4-907e-97a9838285ec",
+            "startMs": 4842.9817,
+            "committedMs": 4860.2648,
+            "droppedMs": 4860.3364,
+            "failedMs": 4860.7366,
+            "replayedMs": 4885.8835,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "e8e567a2-7307-4f5e-b301-657faf2c5f4d",
+            "retryReceipt": "e8e567a2-7307-4f5e-b301-657faf2c5f4d",
+            "firstReceivedMs": 4858.5572,
+            "retryReceivedMs": 4884.333,
+            "retryKey": "1be3bf6e-b2bd-4fc4-907e-97a9838285ec:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "e8e567a2-7307-4f5e-b301-657faf2c5f4d"
+            },
+            "provider": {
+              "key": "1be3bf6e-b2bd-4fc4-907e-97a9838285ec:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "e8e567a2-7307-4f5e-b301-657faf2c5f4d",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 42.70899999999983,
+          "requestGapMs": 18.561900000000605,
+          "key": "ec89156c-b854-4672-a071-0082760fb18f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ec89156c-b854-4672-a071-0082760fb18f",
+            "startMs": 4910.1229,
+            "committedMs": 4927.921,
+            "droppedMs": 4927.9888,
+            "failedMs": 4928.3292,
+            "replayedMs": 4946.6135,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "0a14d029-b91f-4088-8bfe-5a4bf73af519",
+            "retryReceipt": "0a14d029-b91f-4088-8bfe-5a4bf73af519",
+            "firstReceivedMs": 4926.4805,
+            "retryReceivedMs": 4945.0424,
+            "retryKey": "ec89156c-b854-4672-a071-0082760fb18f:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "0a14d029-b91f-4088-8bfe-5a4bf73af519"
+            },
+            "provider": {
+              "key": "ec89156c-b854-4672-a071-0082760fb18f:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "0a14d029-b91f-4088-8bfe-5a4bf73af519",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 45.05689999999959,
+          "requestGapMs": 19.656300000000556,
+          "key": "73e4482a-7158-4a51-b398-95df2fc3bc51:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "73e4482a-7158-4a51-b398-95df2fc3bc51",
+            "startMs": 5063.5373,
+            "committedMs": 5081.5726,
+            "droppedMs": 5081.6301,
+            "failedMs": 5081.9495,
+            "replayedMs": 5101.3862,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "3967ec13-8c7b-4584-b828-44849c7f4267",
+            "retryReceipt": "3967ec13-8c7b-4584-b828-44849c7f4267",
+            "firstReceivedMs": 5080.1734,
+            "retryReceivedMs": 5099.8297,
+            "retryKey": "73e4482a-7158-4a51-b398-95df2fc3bc51:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "3967ec13-8c7b-4584-b828-44849c7f4267"
+            },
+            "provider": {
+              "key": "73e4482a-7158-4a51-b398-95df2fc3bc51:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "3967ec13-8c7b-4584-b828-44849c7f4267",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 39.006100000000515,
+          "requestGapMs": 16.07010000000082,
+          "key": "bc607a2c-ccce-4c8d-bde2-db7bc5e51864:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "bc607a2c-ccce-4c8d-bde2-db7bc5e51864",
+            "startMs": 5128.958,
+            "committedMs": 5145.8536,
+            "droppedMs": 5145.9129,
+            "failedMs": 5146.2365,
+            "replayedMs": 5161.9642,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "01011fa9-9432-46f9-bfe3-a041196425b1",
+            "retryReceipt": "01011fa9-9432-46f9-bfe3-a041196425b1",
+            "firstReceivedMs": 5144.458,
+            "retryReceivedMs": 5160.5281,
+            "retryKey": "bc607a2c-ccce-4c8d-bde2-db7bc5e51864:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "01011fa9-9432-46f9-bfe3-a041196425b1"
+            },
+            "provider": {
+              "key": "bc607a2c-ccce-4c8d-bde2-db7bc5e51864:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "01011fa9-9432-46f9-bfe3-a041196425b1",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.66559999999936,
+          "requestGapMs": 26.91240000000016,
+          "key": "921cf91e-5ea9-43ee-a255-3c34b0e0fe1d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "921cf91e-5ea9-43ee-a255-3c34b0e0fe1d",
+            "startMs": 5260.0352,
+            "committedMs": 5275.7942,
+            "droppedMs": 5275.8498,
+            "failedMs": 5276.1889,
+            "replayedMs": 5302.8345,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "80b62b15-df3a-4472-90dd-bd32635e78c0",
+            "retryReceipt": "80b62b15-df3a-4472-90dd-bd32635e78c0",
+            "firstReceivedMs": 5274.3884,
+            "retryReceivedMs": 5301.3008,
+            "retryKey": "921cf91e-5ea9-43ee-a255-3c34b0e0fe1d:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "80b62b15-df3a-4472-90dd-bd32635e78c0"
+            },
+            "provider": {
+              "key": "921cf91e-5ea9-43ee-a255-3c34b0e0fe1d:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "80b62b15-df3a-4472-90dd-bd32635e78c0",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 45.52769999999964,
+          "requestGapMs": 20.530799999999545,
+          "key": "f440dbf5-64ae-483b-b4f3-dc82605dffd9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f440dbf5-64ae-483b-b4f3-dc82605dffd9",
+            "startMs": 5326.3473,
+            "committedMs": 5345.2482,
+            "droppedMs": 5345.3407,
+            "failedMs": 5345.8584,
+            "replayedMs": 5365.7237,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "5157546a-bcf8-4bfc-b101-921efc789818",
+            "retryReceipt": "5157546a-bcf8-4bfc-b101-921efc789818",
+            "firstReceivedMs": 5343.5685,
+            "retryReceivedMs": 5364.0993,
+            "retryKey": "f440dbf5-64ae-483b-b4f3-dc82605dffd9:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "5157546a-bcf8-4bfc-b101-921efc789818"
+            },
+            "provider": {
+              "key": "f440dbf5-64ae-483b-b4f3-dc82605dffd9:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "5157546a-bcf8-4bfc-b101-921efc789818",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 47.907100000000355,
+          "requestGapMs": 24.50750000000062,
+          "key": "543caf83-ab96-4363-8872-f5bcbfd8c481:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "543caf83-ab96-4363-8872-f5bcbfd8c481",
+            "startMs": 5477.5126,
+            "committedMs": 5494.2362,
+            "droppedMs": 5494.2942,
+            "failedMs": 5494.646,
+            "replayedMs": 5518.7774,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "510ff447-86b6-4f51-9dda-741c01cc1e76",
+            "retryReceipt": "510ff447-86b6-4f51-9dda-741c01cc1e76",
+            "firstReceivedMs": 5492.7571,
+            "retryReceivedMs": 5517.2646,
+            "retryKey": "543caf83-ab96-4363-8872-f5bcbfd8c481:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "510ff447-86b6-4f51-9dda-741c01cc1e76"
+            },
+            "provider": {
+              "key": "543caf83-ab96-4363-8872-f5bcbfd8c481:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "510ff447-86b6-4f51-9dda-741c01cc1e76",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 43.03890000000047,
+          "requestGapMs": 20.000700000000506,
+          "key": "49cd70e8-bc80-4033-a0ca-2371a2b615f1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "49cd70e8-bc80-4033-a0ca-2371a2b615f1",
+            "startMs": 5544.7188,
+            "committedMs": 5561.0157,
+            "droppedMs": 5561.0723,
+            "failedMs": 5561.4598,
+            "replayedMs": 5581.1307,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "a3fe1f31-34a5-40e4-8cd6-8154387b30e7",
+            "retryReceipt": "a3fe1f31-34a5-40e4-8cd6-8154387b30e7",
+            "firstReceivedMs": 5559.5552,
+            "retryReceivedMs": 5579.5559,
+            "retryKey": "49cd70e8-bc80-4033-a0ca-2371a2b615f1:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "a3fe1f31-34a5-40e4-8cd6-8154387b30e7"
+            },
+            "provider": {
+              "key": "49cd70e8-bc80-4033-a0ca-2371a2b615f1:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "a3fe1f31-34a5-40e4-8cd6-8154387b30e7",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 50.4350000000004,
+          "requestGapMs": 23.689699999999903,
+          "key": "ed2ca966-5493-4fe1-968d-f8e4d875eeb1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ed2ca966-5493-4fe1-968d-f8e4d875eeb1",
+            "startMs": 5678.6358,
+            "committedMs": 5696.4061,
+            "droppedMs": 5696.4687,
+            "failedMs": 5696.8486,
+            "replayedMs": 5720.1774,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "78623b64-4726-4c9b-9749-35f98e513fb8",
+            "retryReceipt": "78623b64-4726-4c9b-9749-35f98e513fb8",
+            "firstReceivedMs": 5694.8008,
+            "retryReceivedMs": 5718.4905,
+            "retryKey": "ed2ca966-5493-4fe1-968d-f8e4d875eeb1:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "78623b64-4726-4c9b-9749-35f98e513fb8"
+            },
+            "provider": {
+              "key": "ed2ca966-5493-4fe1-968d-f8e4d875eeb1:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "78623b64-4726-4c9b-9749-35f98e513fb8",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 40.475899999999456,
+          "requestGapMs": 15.54240000000027,
+          "key": "b2d779d5-824e-4ddf-955f-39718d3dc489:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "b2d779d5-824e-4ddf-955f-39718d3dc489",
+            "startMs": 5747.7555,
+            "committedMs": 5765.7739,
+            "droppedMs": 5765.8465,
+            "failedMs": 5766.2141,
+            "replayedMs": 5781.6312,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "7f3332ec-5461-4bd2-82c1-2a544a9cdd9b",
+            "retryReceipt": "7f3332ec-5461-4bd2-82c1-2a544a9cdd9b",
+            "firstReceivedMs": 5764.2351,
+            "retryReceivedMs": 5779.7775,
+            "retryKey": "b2d779d5-824e-4ddf-955f-39718d3dc489:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "7f3332ec-5461-4bd2-82c1-2a544a9cdd9b"
+            },
+            "provider": {
+              "key": "b2d779d5-824e-4ddf-955f-39718d3dc489:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "7f3332ec-5461-4bd2-82c1-2a544a9cdd9b",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 49.32760000000053,
+          "requestGapMs": 24.791700000000674,
+          "key": "16d36464-1191-41f2-80ba-b4c07b1dc327:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "16d36464-1191-41f2-80ba-b4c07b1dc327",
+            "startMs": 5877.2687,
+            "committedMs": 5894.7334,
+            "droppedMs": 5894.7894,
+            "failedMs": 5895.1822,
+            "replayedMs": 5919.9135,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "31cc6017-0f9a-45e3-b733-193fb70f9a77",
+            "retryReceipt": "31cc6017-0f9a-45e3-b733-193fb70f9a77",
+            "firstReceivedMs": 5893.3398,
+            "retryReceivedMs": 5918.1315,
+            "retryKey": "16d36464-1191-41f2-80ba-b4c07b1dc327:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "31cc6017-0f9a-45e3-b733-193fb70f9a77"
+            },
+            "provider": {
+              "key": "16d36464-1191-41f2-80ba-b4c07b1dc327:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "31cc6017-0f9a-45e3-b733-193fb70f9a77",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 41.55819999999949,
+          "requestGapMs": 17.788800000000265,
+          "key": "0a39a26f-6746-4516-a7f5-ced720136211:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "0a39a26f-6746-4516-a7f5-ced720136211",
+            "startMs": 5945.0019,
+            "committedMs": 5962.2801,
+            "droppedMs": 5962.3406,
+            "failedMs": 5962.67,
+            "replayedMs": 5980.3122,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "a2cdb7b9-ffb0-40b9-9e55-4de723ae6ce8",
+            "retryReceipt": "a2cdb7b9-ffb0-40b9-9e55-4de723ae6ce8",
+            "firstReceivedMs": 5960.8659,
+            "retryReceivedMs": 5978.6547,
+            "retryKey": "0a39a26f-6746-4516-a7f5-ced720136211:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "a2cdb7b9-ffb0-40b9-9e55-4de723ae6ce8"
+            },
+            "provider": {
+              "key": "0a39a26f-6746-4516-a7f5-ced720136211:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "a2cdb7b9-ffb0-40b9-9e55-4de723ae6ce8",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.10559999999987,
+          "requestGapMs": 25.151600000000144,
+          "key": "9e8c0998-249d-40e6-95fe-9deac7784ea3:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "9e8c0998-249d-40e6-95fe-9deac7784ea3",
+            "startMs": 6077.1925,
+            "committedMs": 6093.7415,
+            "droppedMs": 6093.8019,
+            "failedMs": 6094.1586,
+            "replayedMs": 6119.1126,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "c5d1bbc1-67f7-4bf2-b145-2b74e9c2d781",
+            "retryReceipt": "c5d1bbc1-67f7-4bf2-b145-2b74e9c2d781",
+            "firstReceivedMs": 6092.3706,
+            "retryReceivedMs": 6117.5222,
+            "retryKey": "9e8c0998-249d-40e6-95fe-9deac7784ea3:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "c5d1bbc1-67f7-4bf2-b145-2b74e9c2d781"
+            },
+            "provider": {
+              "key": "9e8c0998-249d-40e6-95fe-9deac7784ea3:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "c5d1bbc1-67f7-4bf2-b145-2b74e9c2d781",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 43.4429999999993,
+          "requestGapMs": 20.88000000000011,
+          "key": "0a8ccb04-9862-4b1f-b57a-02ceca0b6739:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "0a8ccb04-9862-4b1f-b57a-02ceca0b6739",
+            "startMs": 6143.6544,
+            "committedMs": 6159.6212,
+            "droppedMs": 6159.679,
+            "failedMs": 6160.0388,
+            "replayedMs": 6180.8024,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "69f65016-a51e-4686-b9e8-5097127b2d23",
+            "retryReceipt": "69f65016-a51e-4686-b9e8-5097127b2d23",
+            "firstReceivedMs": 6158.2779,
+            "retryReceivedMs": 6179.1579,
+            "retryKey": "0a8ccb04-9862-4b1f-b57a-02ceca0b6739:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "69f65016-a51e-4686-b9e8-5097127b2d23"
+            },
+            "provider": {
+              "key": "0a8ccb04-9862-4b1f-b57a-02ceca0b6739:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "69f65016-a51e-4686-b9e8-5097127b2d23",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 47.96069999999963,
+          "requestGapMs": 25.010699999999815,
+          "key": "f4c73a03-3f8f-4d11-bb39-008fb7f05a8b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f4c73a03-3f8f-4d11-bb39-008fb7f05a8b",
+            "startMs": 6278.5227,
+            "committedMs": 6295.1083,
+            "droppedMs": 6295.1673,
+            "failedMs": 6295.5204,
+            "replayedMs": 6320.3909,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "bee905d6-0923-41ff-b1ad-0f1bebceaeb9",
+            "retryReceipt": "bee905d6-0923-41ff-b1ad-0f1bebceaeb9",
+            "firstReceivedMs": 6293.6687,
+            "retryReceivedMs": 6318.6794,
+            "retryKey": "f4c73a03-3f8f-4d11-bb39-008fb7f05a8b:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "bee905d6-0923-41ff-b1ad-0f1bebceaeb9"
+            },
+            "provider": {
+              "key": "f4c73a03-3f8f-4d11-bb39-008fb7f05a8b:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "bee905d6-0923-41ff-b1ad-0f1bebceaeb9",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 42.431399999999485,
+          "requestGapMs": 19.228900000000067,
+          "key": "7f711c99-824c-4218-b927-91dad2ef7ed5:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "7f711c99-824c-4218-b927-91dad2ef7ed5",
+            "startMs": 6345.2484,
+            "committedMs": 6362.3239,
+            "droppedMs": 6362.3883,
+            "failedMs": 6362.7387,
+            "replayedMs": 6381.7362,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "98aa4792-a8de-4eec-aee2-76c1b8390622",
+            "retryReceipt": "98aa4792-a8de-4eec-aee2-76c1b8390622",
+            "firstReceivedMs": 6360.8854,
+            "retryReceivedMs": 6380.1143,
+            "retryKey": "7f711c99-824c-4218-b927-91dad2ef7ed5:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "98aa4792-a8de-4eec-aee2-76c1b8390622"
+            },
+            "provider": {
+              "key": "7f711c99-824c-4218-b927-91dad2ef7ed5:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "98aa4792-a8de-4eec-aee2-76c1b8390622",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 47.55909999999949,
+          "requestGapMs": 24.38459999999941,
+          "key": "c4cb88d8-2814-4124-86e4-2c1fb0c41de7:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "c4cb88d8-2814-4124-86e4-2c1fb0c41de7",
+            "startMs": 6481.1486,
+            "committedMs": 6497.7998,
+            "droppedMs": 6497.8611,
+            "failedMs": 6498.1773,
+            "replayedMs": 6522.193,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "6b6df442-0eff-4d2c-b13a-987a6683b68c",
+            "retryReceipt": "6b6df442-0eff-4d2c-b13a-987a6683b68c",
+            "firstReceivedMs": 6496.0901,
+            "retryReceivedMs": 6520.4747,
+            "retryKey": "c4cb88d8-2814-4124-86e4-2c1fb0c41de7:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "6b6df442-0eff-4d2c-b13a-987a6683b68c"
+            },
+            "provider": {
+              "key": "c4cb88d8-2814-4124-86e4-2c1fb0c41de7:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "6b6df442-0eff-4d2c-b13a-987a6683b68c",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 43.49229999999989,
+          "requestGapMs": 19.944499999999607,
+          "key": "f3e376f4-74f9-428e-b64f-99f9ba12620c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f3e376f4-74f9-428e-b64f-99f9ba12620c",
+            "startMs": 6546.8316,
+            "committedMs": 6564.2171,
+            "droppedMs": 6564.2912,
+            "failedMs": 6564.6529,
+            "replayedMs": 6584.1495,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "f6ff50bd-6d8e-42ac-9970-407f59bddd67",
+            "retryReceipt": "f6ff50bd-6d8e-42ac-9970-407f59bddd67",
+            "firstReceivedMs": 6562.6899,
+            "retryReceivedMs": 6582.6344,
+            "retryKey": "f3e376f4-74f9-428e-b64f-99f9ba12620c:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "f6ff50bd-6d8e-42ac-9970-407f59bddd67"
+            },
+            "provider": {
+              "key": "f3e376f4-74f9-428e-b64f-99f9ba12620c:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "f6ff50bd-6d8e-42ac-9970-407f59bddd67",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 50.772500000000036,
+          "requestGapMs": 25.56750000000011,
+          "key": "b707e032-c228-4a70-bfff-bb963b6090b0:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "b707e032-c228-4a70-bfff-bb963b6090b0",
+            "startMs": 6681.4147,
+            "committedMs": 6698.6217,
+            "droppedMs": 6698.6799,
+            "failedMs": 6699.0079,
+            "replayedMs": 6724.4709,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "4f0f5600-53f2-4515-99fd-381266724a35",
+            "retryReceipt": "4f0f5600-53f2-4515-99fd-381266724a35",
+            "firstReceivedMs": 6697.0805,
+            "retryReceivedMs": 6722.648,
+            "retryKey": "b707e032-c228-4a70-bfff-bb963b6090b0:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "4f0f5600-53f2-4515-99fd-381266724a35"
+            },
+            "provider": {
+              "key": "b707e032-c228-4a70-bfff-bb963b6090b0:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "4f0f5600-53f2-4515-99fd-381266724a35",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 53.84490000000005,
+          "requestGapMs": 30.43239999999969,
+          "key": "ed299ea6-50eb-4b89-8a0e-5928975d9a34:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ed299ea6-50eb-4b89-8a0e-5928975d9a34",
+            "startMs": 6753.2517,
+            "committedMs": 6769.6635,
+            "droppedMs": 6769.7282,
+            "failedMs": 6770.0809,
+            "replayedMs": 6800.3319,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "43efc46d-10a4-44ea-bcce-94aa956bda9d",
+            "retryReceipt": "43efc46d-10a4-44ea-bcce-94aa956bda9d",
+            "firstReceivedMs": 6768.1795,
+            "retryReceivedMs": 6798.6119,
+            "retryKey": "ed299ea6-50eb-4b89-8a0e-5928975d9a34:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "43efc46d-10a4-44ea-bcce-94aa956bda9d"
+            },
+            "provider": {
+              "key": "ed299ea6-50eb-4b89-8a0e-5928975d9a34:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "43efc46d-10a4-44ea-bcce-94aa956bda9d",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 47.22029999999995,
+          "requestGapMs": 23.140599999999722,
+          "key": "98b83f1c-113d-43cf-88af-65365d8608a0:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "98b83f1c-113d-43cf-88af-65365d8608a0",
+            "startMs": 6898.6089,
+            "committedMs": 6915.8855,
+            "droppedMs": 6915.9459,
+            "failedMs": 6916.276,
+            "replayedMs": 6939.2958,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d4b6d0c3-51e4-4318-8a2b-be548c5ebdb4",
+            "retryReceipt": "d4b6d0c3-51e4-4318-8a2b-be548c5ebdb4",
+            "firstReceivedMs": 6914.4075,
+            "retryReceivedMs": 6937.5481,
+            "retryKey": "98b83f1c-113d-43cf-88af-65365d8608a0:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d4b6d0c3-51e4-4318-8a2b-be548c5ebdb4"
+            },
+            "provider": {
+              "key": "98b83f1c-113d-43cf-88af-65365d8608a0:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d4b6d0c3-51e4-4318-8a2b-be548c5ebdb4",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 42.29039999999986,
+          "requestGapMs": 19.021099999999933,
+          "key": "ce5757ed-23b7-4a7a-8fbc-14d0e741ab13:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ce5757ed-23b7-4a7a-8fbc-14d0e741ab13",
+            "startMs": 6964.5917,
+            "committedMs": 6981.623,
+            "droppedMs": 6981.6881,
+            "failedMs": 6982.0368,
+            "replayedMs": 7000.8476,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "58ad4b27-026c-4d0b-8510-f98a92f15fc5",
+            "retryReceipt": "58ad4b27-026c-4d0b-8510-f98a92f15fc5",
+            "firstReceivedMs": 6980.1541,
+            "retryReceivedMs": 6999.1752,
+            "retryKey": "ce5757ed-23b7-4a7a-8fbc-14d0e741ab13:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "58ad4b27-026c-4d0b-8510-f98a92f15fc5"
+            },
+            "provider": {
+              "key": "ce5757ed-23b7-4a7a-8fbc-14d0e741ab13:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "58ad4b27-026c-4d0b-8510-f98a92f15fc5",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 46.55149999999958,
+          "requestGapMs": 23.736499999999978,
+          "key": "9dcaefa8-c5f2-4a1a-a836-350b16d9c137:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "9dcaefa8-c5f2-4a1a-a836-350b16d9c137",
+            "startMs": 7098.6143,
+            "committedMs": 7114.7651,
+            "droppedMs": 7114.825,
+            "failedMs": 7115.1666,
+            "replayedMs": 7138.8729,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "f1e8fca8-2747-442a-b522-d885daac7a29",
+            "retryReceipt": "f1e8fca8-2747-442a-b522-d885daac7a29",
+            "firstReceivedMs": 7113.4216,
+            "retryReceivedMs": 7137.1581,
+            "retryKey": "9dcaefa8-c5f2-4a1a-a836-350b16d9c137:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "f1e8fca8-2747-442a-b522-d885daac7a29"
+            },
+            "provider": {
+              "key": "9dcaefa8-c5f2-4a1a-a836-350b16d9c137:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "f1e8fca8-2747-442a-b522-d885daac7a29",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 44.59489999999914,
+          "requestGapMs": 20.145700000000033,
+          "key": "8083ff64-9b96-478c-b99d-37f7e32f8a00:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "8083ff64-9b96-478c-b99d-37f7e32f8a00",
+            "startMs": 7163.569,
+            "committedMs": 7180.5312,
+            "droppedMs": 7180.6253,
+            "failedMs": 7181.1193,
+            "replayedMs": 7200.887,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "a5f652c0-a8a0-4fb4-bf98-98c33a91dccd",
+            "retryReceipt": "a5f652c0-a8a0-4fb4-bf98-98c33a91dccd",
+            "firstReceivedMs": 7178.976,
+            "retryReceivedMs": 7199.1217,
+            "retryKey": "8083ff64-9b96-478c-b99d-37f7e32f8a00:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "a5f652c0-a8a0-4fb4-bf98-98c33a91dccd"
+            },
+            "provider": {
+              "key": "8083ff64-9b96-478c-b99d-37f7e32f8a00:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "a5f652c0-a8a0-4fb4-bf98-98c33a91dccd",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.71309999999994,
+          "requestGapMs": 26.30460000000039,
+          "key": "e171b15f-c0ef-444c-b04e-1000cead7710:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "e171b15f-c0ef-444c-b04e-1000cead7710",
+            "startMs": 7297.5313,
+            "committedMs": 7312.9315,
+            "droppedMs": 7312.9883,
+            "failedMs": 7313.3699,
+            "replayedMs": 7339.7531,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "69437dc6-c18b-4b52-a94f-166c317f7007",
+            "retryReceipt": "69437dc6-c18b-4b52-a94f-166c317f7007",
+            "firstReceivedMs": 7311.5727,
+            "retryReceivedMs": 7337.8773,
+            "retryKey": "e171b15f-c0ef-444c-b04e-1000cead7710:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "69437dc6-c18b-4b52-a94f-166c317f7007"
+            },
+            "provider": {
+              "key": "e171b15f-c0ef-444c-b04e-1000cead7710:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "69437dc6-c18b-4b52-a94f-166c317f7007",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 40.96090000000004,
+          "requestGapMs": 17.57850000000053,
+          "key": "f8e5df95-014e-4735-9ce3-e5f42af3ff90:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f8e5df95-014e-4735-9ce3-e5f42af3ff90",
+            "startMs": 7366.5721,
+            "committedMs": 7383.553,
+            "droppedMs": 7383.6118,
+            "failedMs": 7384.0005,
+            "replayedMs": 7401.1619,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "20f3467f-a61a-400c-98e4-8a3fcb382b12",
+            "retryReceipt": "20f3467f-a61a-400c-98e4-8a3fcb382b12",
+            "firstReceivedMs": 7382.0534,
+            "retryReceivedMs": 7399.6319,
+            "retryKey": "f8e5df95-014e-4735-9ce3-e5f42af3ff90:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "20f3467f-a61a-400c-98e4-8a3fcb382b12"
+            },
+            "provider": {
+              "key": "f8e5df95-014e-4735-9ce3-e5f42af3ff90:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "20f3467f-a61a-400c-98e4-8a3fcb382b12",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 46.82840000000033,
+          "requestGapMs": 21.46270000000004,
+          "key": "09a38df6-5626-4d19-8a07-23a04cbad4e1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "09a38df6-5626-4d19-8a07-23a04cbad4e1",
+            "startMs": 7499.246,
+            "committedMs": 7517.9713,
+            "droppedMs": 7518.0321,
+            "failedMs": 7518.4168,
+            "replayedMs": 7540.1681,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "bf6d5f0a-aca0-49cf-ae28-ce983e52004f",
+            "retryReceipt": "bf6d5f0a-aca0-49cf-ae28-ce983e52004f",
+            "firstReceivedMs": 7516.5749,
+            "retryReceivedMs": 7538.0376,
+            "retryKey": "09a38df6-5626-4d19-8a07-23a04cbad4e1:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "bf6d5f0a-aca0-49cf-ae28-ce983e52004f"
+            },
+            "provider": {
+              "key": "09a38df6-5626-4d19-8a07-23a04cbad4e1:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "bf6d5f0a-aca0-49cf-ae28-ce983e52004f",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 42.906200000000354,
+          "requestGapMs": 21.425100000000384,
+          "key": "24eb52b8-f76a-4a8c-8978-efc23ab954d5:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "24eb52b8-f76a-4a8c-8978-efc23ab954d5",
+            "startMs": 7563.5497,
+            "committedMs": 7579.3607,
+            "droppedMs": 7579.4162,
+            "failedMs": 7579.7443,
+            "replayedMs": 7600.8054,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "e2e3a8f4-e674-4bca-9af9-0b0fb236efa0",
+            "retryReceipt": "e2e3a8f4-e674-4bca-9af9-0b0fb236efa0",
+            "firstReceivedMs": 7577.9257,
+            "retryReceivedMs": 7599.3508,
+            "retryKey": "24eb52b8-f76a-4a8c-8978-efc23ab954d5:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "e2e3a8f4-e674-4bca-9af9-0b0fb236efa0"
+            },
+            "provider": {
+              "key": "24eb52b8-f76a-4a8c-8978-efc23ab954d5:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "e2e3a8f4-e674-4bca-9af9-0b0fb236efa0",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 49.875199999999495,
+          "requestGapMs": 27.097600000000057,
+          "key": "9f22ced7-ffd6-4786-ba88-7548f45238e8:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "9f22ced7-ffd6-4786-ba88-7548f45238e8",
+            "startMs": 7695.7402,
+            "committedMs": 7711.8068,
+            "droppedMs": 7711.8659,
+            "failedMs": 7712.1877,
+            "replayedMs": 7739.2234,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "a1e845c0-c98e-4ad7-b262-9e09fb16beed",
+            "retryReceipt": "a1e845c0-c98e-4ad7-b262-9e09fb16beed",
+            "firstReceivedMs": 7710.4073,
+            "retryReceivedMs": 7737.5049,
+            "retryKey": "9f22ced7-ffd6-4786-ba88-7548f45238e8:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "a1e845c0-c98e-4ad7-b262-9e09fb16beed"
+            },
+            "provider": {
+              "key": "9f22ced7-ffd6-4786-ba88-7548f45238e8:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "a1e845c0-c98e-4ad7-b262-9e09fb16beed",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 43.200700000000325,
+          "requestGapMs": 20.827900000000227,
+          "key": "76e51cf3-518e-4760-978a-fc18a7d975db:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "76e51cf3-518e-4760-978a-fc18a7d975db",
+            "startMs": 7763.1479,
+            "committedMs": 7779.4987,
+            "droppedMs": 7779.5574,
+            "failedMs": 7779.8907,
+            "replayedMs": 7800.3391,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "8b0282c2-7652-4594-8b14-c272c4cf4911",
+            "retryReceipt": "8b0282c2-7652-4594-8b14-c272c4cf4911",
+            "firstReceivedMs": 7777.9627,
+            "retryReceivedMs": 7798.7906,
+            "retryKey": "76e51cf3-518e-4760-978a-fc18a7d975db:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "8b0282c2-7652-4594-8b14-c272c4cf4911"
+            },
+            "provider": {
+              "key": "76e51cf3-518e-4760-978a-fc18a7d975db:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "8b0282c2-7652-4594-8b14-c272c4cf4911",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 49.168800000000374,
+          "requestGapMs": 28.377300000000105,
+          "key": "74d4ffeb-f5e1-4d0f-aa91-205ea23f21d2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "74d4ffeb-f5e1-4d0f-aa91-205ea23f21d2",
+            "startMs": 7895.0189,
+            "committedMs": 7910.1346,
+            "droppedMs": 7910.193,
+            "failedMs": 7910.5049,
+            "replayedMs": 7938.581,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "537d8ddc-2217-40b7-affd-955f253747e4",
+            "retryReceipt": "537d8ddc-2217-40b7-affd-955f253747e4",
+            "firstReceivedMs": 7908.8098,
+            "retryReceivedMs": 7937.1871,
+            "retryKey": "74d4ffeb-f5e1-4d0f-aa91-205ea23f21d2:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "537d8ddc-2217-40b7-affd-955f253747e4"
+            },
+            "provider": {
+              "key": "74d4ffeb-f5e1-4d0f-aa91-205ea23f21d2:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "537d8ddc-2217-40b7-affd-955f253747e4",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 46.6881999999996,
+          "requestGapMs": 25.79739999999947,
+          "key": "f2b8224a-097e-4247-974b-2107dc7bdb17:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f2b8224a-097e-4247-974b-2107dc7bdb17",
+            "startMs": 7960.8535,
+            "committedMs": 7975.606,
+            "droppedMs": 7975.677,
+            "failedMs": 7976.0382,
+            "replayedMs": 8001.5284,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "7b0bf0a2-7531-47ea-bac6-0c729a322a0c",
+            "retryReceipt": "7b0bf0a2-7531-47ea-bac6-0c729a322a0c",
+            "firstReceivedMs": 7974.2691,
+            "retryReceivedMs": 8000.0665,
+            "retryKey": "f2b8224a-097e-4247-974b-2107dc7bdb17:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "7b0bf0a2-7531-47ea-bac6-0c729a322a0c"
+            },
+            "provider": {
+              "key": "f2b8224a-097e-4247-974b-2107dc7bdb17:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "7b0bf0a2-7531-47ea-bac6-0c729a322a0c",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.401200000000244,
+          "requestGapMs": 24.034300000000258,
+          "key": "7926c4d4-ad64-4e96-a6b5-f27356312d90:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "7926c4d4-ad64-4e96-a6b5-f27356312d90",
+            "startMs": 8083.3471,
+            "committedMs": 8100.4409,
+            "droppedMs": 8100.4996,
+            "failedMs": 8100.8135,
+            "replayedMs": 8124.7649,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "f3a362ff-e136-4575-845c-a9a326bb75d7",
+            "retryReceipt": "f3a362ff-e136-4575-845c-a9a326bb75d7",
+            "firstReceivedMs": 8099.1698,
+            "retryReceivedMs": 8123.2041,
+            "retryKey": "7926c4d4-ad64-4e96-a6b5-f27356312d90:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "f3a362ff-e136-4575-845c-a9a326bb75d7"
+            },
+            "provider": {
+              "key": "7926c4d4-ad64-4e96-a6b5-f27356312d90:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "f3a362ff-e136-4575-845c-a9a326bb75d7",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 42.36579999999958,
+          "requestGapMs": 19.673899999999776,
+          "key": "ab07f622-494e-43a0-a814-eae6aaeb3697:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ab07f622-494e-43a0-a814-eae6aaeb3697",
+            "startMs": 8149.7528,
+            "committedMs": 8165.8761,
+            "droppedMs": 8165.9426,
+            "failedMs": 8166.2607,
+            "replayedMs": 8185.4927,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "4d0649d3-bab2-46b8-acf6-338b212c2c53",
+            "retryReceipt": "4d0649d3-bab2-46b8-acf6-338b212c2c53",
+            "firstReceivedMs": 8164.2877,
+            "retryReceivedMs": 8183.9616,
+            "retryKey": "ab07f622-494e-43a0-a814-eae6aaeb3697:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "4d0649d3-bab2-46b8-acf6-338b212c2c53"
+            },
+            "provider": {
+              "key": "ab07f622-494e-43a0-a814-eae6aaeb3697:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "4d0649d3-bab2-46b8-acf6-338b212c2c53",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 49.21490000000085,
+          "requestGapMs": 25.22740000000158,
+          "key": "5de491df-27cd-4db4-a552-b809dafe08d5:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "5de491df-27cd-4db4-a552-b809dafe08d5",
+            "startMs": 8281.4052,
+            "committedMs": 8297.3937,
+            "droppedMs": 8297.4701,
+            "failedMs": 8297.8497,
+            "replayedMs": 8322.7468,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "411e6906-3ee3-4249-abca-f55df2abfa00",
+            "retryReceipt": "411e6906-3ee3-4249-abca-f55df2abfa00",
+            "firstReceivedMs": 8295.8957,
+            "retryReceivedMs": 8321.1231,
+            "retryKey": "5de491df-27cd-4db4-a552-b809dafe08d5:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "411e6906-3ee3-4249-abca-f55df2abfa00"
+            },
+            "provider": {
+              "key": "5de491df-27cd-4db4-a552-b809dafe08d5:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "411e6906-3ee3-4249-abca-f55df2abfa00",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 38.37640000000101,
+          "requestGapMs": 15.008099999999104,
+          "key": "2150ad5e-cd20-453b-94a2-d04ad9f3cb50:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "2150ad5e-cd20-453b-94a2-d04ad9f3cb50",
+            "startMs": 8350.8128,
+            "committedMs": 8368.1542,
+            "droppedMs": 8368.2077,
+            "failedMs": 8368.5441,
+            "replayedMs": 8383.3229,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "6bc3c945-14a2-4054-9de8-978fa0b4fd35",
+            "retryReceipt": "6bc3c945-14a2-4054-9de8-978fa0b4fd35",
+            "firstReceivedMs": 8366.8811,
+            "retryReceivedMs": 8381.8892,
+            "retryKey": "2150ad5e-cd20-453b-94a2-d04ad9f3cb50:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "6bc3c945-14a2-4054-9de8-978fa0b4fd35"
+            },
+            "provider": {
+              "key": "2150ad5e-cd20-453b-94a2-d04ad9f3cb50:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "6bc3c945-14a2-4054-9de8-978fa0b4fd35",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 47.322699999998804,
+          "requestGapMs": 21.315599999999904,
+          "key": "7bf33902-1960-4bd6-bac5-749264fe65d4:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "7bf33902-1960-4bd6-bac5-749264fe65d4",
+            "startMs": 8496.5256,
+            "committedMs": 8515.7935,
+            "droppedMs": 8515.8495,
+            "failedMs": 8516.1683,
+            "replayedMs": 8537.3616,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "97980f2c-dad0-41ac-a065-7859d40b51a3",
+            "retryReceipt": "97980f2c-dad0-41ac-a065-7859d40b51a3",
+            "firstReceivedMs": 8514.4004,
+            "retryReceivedMs": 8535.716,
+            "retryKey": "7bf33902-1960-4bd6-bac5-749264fe65d4:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "97980f2c-dad0-41ac-a065-7859d40b51a3"
+            },
+            "provider": {
+              "key": "7bf33902-1960-4bd6-bac5-749264fe65d4:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "97980f2c-dad0-41ac-a065-7859d40b51a3",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 39.89799999999923,
+          "requestGapMs": 15.287700000000768,
+          "key": "f5d98c3f-4433-456d-9506-92b39888d4a0:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f5d98c3f-4433-456d-9506-92b39888d4a0",
+            "startMs": 8564.3696,
+            "committedMs": 8582.3354,
+            "droppedMs": 8582.3951,
+            "failedMs": 8582.7201,
+            "replayedMs": 8597.7968,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "c661ed02-2b1f-46e3-93e7-891e1c89ba17",
+            "retryReceipt": "c661ed02-2b1f-46e3-93e7-891e1c89ba17",
+            "firstReceivedMs": 8580.9057,
+            "retryReceivedMs": 8596.1934,
+            "retryKey": "f5d98c3f-4433-456d-9506-92b39888d4a0:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "c661ed02-2b1f-46e3-93e7-891e1c89ba17"
+            },
+            "provider": {
+              "key": "f5d98c3f-4433-456d-9506-92b39888d4a0:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "c661ed02-2b1f-46e3-93e7-891e1c89ba17",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.83690000000024,
+          "requestGapMs": 26.07470000000103,
+          "key": "1a694bf6-5307-4488-aeaa-85a59351d3d3:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "1a694bf6-5307-4488-aeaa-85a59351d3d3",
+            "startMs": 8693.7771,
+            "committedMs": 8710.2269,
+            "droppedMs": 8710.3077,
+            "failedMs": 8710.7023,
+            "replayedMs": 8736.3862,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "aabd33d4-d4ce-492f-b010-2fb8c7247b25",
+            "retryReceipt": "aabd33d4-d4ce-492f-b010-2fb8c7247b25",
+            "firstReceivedMs": 8708.7917,
+            "retryReceivedMs": 8734.8664,
+            "retryKey": "1a694bf6-5307-4488-aeaa-85a59351d3d3:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "aabd33d4-d4ce-492f-b010-2fb8c7247b25"
+            },
+            "provider": {
+              "key": "1a694bf6-5307-4488-aeaa-85a59351d3d3:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "aabd33d4-d4ce-492f-b010-2fb8c7247b25",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 44.94870000000083,
+          "requestGapMs": 22.24499999999898,
+          "key": "2487388e-b8c6-4af0-8080-adffa1066660:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "2487388e-b8c6-4af0-8080-adffa1066660",
+            "startMs": 8759.9705,
+            "committedMs": 8776.9211,
+            "droppedMs": 8776.9846,
+            "failedMs": 8777.3239,
+            "replayedMs": 8798.9368,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "df754695-b58c-4f34-8bef-10b9ba66ec96",
+            "retryReceipt": "df754695-b58c-4f34-8bef-10b9ba66ec96",
+            "firstReceivedMs": 8775.12,
+            "retryReceivedMs": 8797.365,
+            "retryKey": "2487388e-b8c6-4af0-8080-adffa1066660:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "df754695-b58c-4f34-8bef-10b9ba66ec96"
+            },
+            "provider": {
+              "key": "2487388e-b8c6-4af0-8080-adffa1066660:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "df754695-b58c-4f34-8bef-10b9ba66ec96",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.617199999998775,
+          "requestGapMs": 26.473399999998946,
+          "key": "556708b7-75e1-4615-b491-ed39f3efc920:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "556708b7-75e1-4615-b491-ed39f3efc920",
+            "startMs": 8894.913,
+            "committedMs": 8910.8232,
+            "droppedMs": 8910.8789,
+            "failedMs": 8911.1926,
+            "replayedMs": 8937.4788,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "6b60d76e-d778-4d6f-8a7c-65d4fabc51cc",
+            "retryReceipt": "6b60d76e-d778-4d6f-8a7c-65d4fabc51cc",
+            "firstReceivedMs": 8909.4667,
+            "retryReceivedMs": 8935.9401,
+            "retryKey": "556708b7-75e1-4615-b491-ed39f3efc920:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "6b60d76e-d778-4d6f-8a7c-65d4fabc51cc"
+            },
+            "provider": {
+              "key": "556708b7-75e1-4615-b491-ed39f3efc920:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "6b60d76e-d778-4d6f-8a7c-65d4fabc51cc",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 44.017399999998815,
+          "requestGapMs": 19.71429999999964,
+          "key": "654f6793-ee27-4616-881e-a046e549df34:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "654f6793-ee27-4616-881e-a046e549df34",
+            "startMs": 8962.093,
+            "committedMs": 8979.1934,
+            "droppedMs": 8979.2626,
+            "failedMs": 8979.6052,
+            "replayedMs": 8999.8152,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "022edc91-abb8-4791-a565-7e3b9e979016",
+            "retryReceipt": "022edc91-abb8-4791-a565-7e3b9e979016",
+            "firstReceivedMs": 8977.7558,
+            "retryReceivedMs": 8997.4701,
+            "retryKey": "654f6793-ee27-4616-881e-a046e549df34:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "022edc91-abb8-4791-a565-7e3b9e979016"
+            },
+            "provider": {
+              "key": "654f6793-ee27-4616-881e-a046e549df34:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "022edc91-abb8-4791-a565-7e3b9e979016",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.1908999999996,
+          "requestGapMs": 25.490200000000186,
+          "key": "347c9825-39fa-4a70-bbf2-a3aa653875c9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "347c9825-39fa-4a70-bbf2-a3aa653875c9",
+            "startMs": 9095.5789,
+            "committedMs": 9112.3412,
+            "droppedMs": 9112.3982,
+            "failedMs": 9112.7296,
+            "replayedMs": 9137.8813,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "2eb5ff36-9bcc-4175-b8a5-b9cab259986f",
+            "retryReceipt": "2eb5ff36-9bcc-4175-b8a5-b9cab259986f",
+            "firstReceivedMs": 9110.9588,
+            "retryReceivedMs": 9136.449,
+            "retryKey": "347c9825-39fa-4a70-bbf2-a3aa653875c9:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "2eb5ff36-9bcc-4175-b8a5-b9cab259986f"
+            },
+            "provider": {
+              "key": "347c9825-39fa-4a70-bbf2-a3aa653875c9:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "2eb5ff36-9bcc-4175-b8a5-b9cab259986f",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 43.15819999999985,
+          "requestGapMs": 21.597200000000157,
+          "key": "59b6ddf9-6a5e-41bd-9911-b3519c108de8:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "59b6ddf9-6a5e-41bd-9911-b3519c108de8",
+            "startMs": 9161.4393,
+            "committedMs": 9177.0684,
+            "droppedMs": 9177.1246,
+            "failedMs": 9177.4382,
+            "replayedMs": 9198.9568,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d8ddf75f-e85c-446c-8faa-2b20fe29f7dd",
+            "retryReceipt": "d8ddf75f-e85c-446c-8faa-2b20fe29f7dd",
+            "firstReceivedMs": 9175.7028,
+            "retryReceivedMs": 9197.3,
+            "retryKey": "59b6ddf9-6a5e-41bd-9911-b3519c108de8:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d8ddf75f-e85c-446c-8faa-2b20fe29f7dd"
+            },
+            "provider": {
+              "key": "59b6ddf9-6a5e-41bd-9911-b3519c108de8:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d8ddf75f-e85c-446c-8faa-2b20fe29f7dd",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 49.50489999999991,
+          "requestGapMs": 26.217000000000553,
+          "key": "b48cb740-678b-4c2e-88b6-53f39a3e9c96:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "b48cb740-678b-4c2e-88b6-53f39a3e9c96",
+            "startMs": 9294.7101,
+            "committedMs": 9310.8472,
+            "droppedMs": 9310.9038,
+            "failedMs": 9311.2366,
+            "replayedMs": 9337.3241,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d46d4a70-5462-4ed5-a159-2c344aec0c09",
+            "retryReceipt": "d46d4a70-5462-4ed5-a159-2c344aec0c09",
+            "firstReceivedMs": 9309.5743,
+            "retryReceivedMs": 9335.7913,
+            "retryKey": "b48cb740-678b-4c2e-88b6-53f39a3e9c96:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d46d4a70-5462-4ed5-a159-2c344aec0c09"
+            },
+            "provider": {
+              "key": "b48cb740-678b-4c2e-88b6-53f39a3e9c96:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d46d4a70-5462-4ed5-a159-2c344aec0c09",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 39.13080000000082,
+          "requestGapMs": 16.718199999999342,
+          "key": "b78e00c1-3e8d-42a2-a6ad-53e64bc15372:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "b78e00c1-3e8d-42a2-a6ad-53e64bc15372",
+            "startMs": 9365.3242,
+            "committedMs": 9382.0059,
+            "droppedMs": 9382.0709,
+            "failedMs": 9382.4164,
+            "replayedMs": 9398.7742,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "7a3af18d-4459-4ba2-80ea-4fb74722be46",
+            "retryReceipt": "7a3af18d-4459-4ba2-80ea-4fb74722be46",
+            "firstReceivedMs": 9380.6167,
+            "retryReceivedMs": 9397.3349,
+            "retryKey": "b78e00c1-3e8d-42a2-a6ad-53e64bc15372:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "7a3af18d-4459-4ba2-80ea-4fb74722be46"
+            },
+            "provider": {
+              "key": "b78e00c1-3e8d-42a2-a6ad-53e64bc15372:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "7a3af18d-4459-4ba2-80ea-4fb74722be46",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 48.6294999999991,
+          "requestGapMs": 26.113799999999173,
+          "key": "20687ced-5fc6-416f-bd29-2fc8301e14d3:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "20687ced-5fc6-416f-bd29-2fc8301e14d3",
+            "startMs": 9496.4706,
+            "committedMs": 9512.3538,
+            "droppedMs": 9512.4173,
+            "failedMs": 9512.8174,
+            "replayedMs": 9538.6533,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d3678ed8-1df0-4cf1-91d3-5a523535c191",
+            "retryReceipt": "d3678ed8-1df0-4cf1-91d3-5a523535c191",
+            "firstReceivedMs": 9511.0285,
+            "retryReceivedMs": 9537.1423,
+            "retryKey": "20687ced-5fc6-416f-bd29-2fc8301e14d3:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d3678ed8-1df0-4cf1-91d3-5a523535c191"
+            },
+            "provider": {
+              "key": "20687ced-5fc6-416f-bd29-2fc8301e14d3:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d3678ed8-1df0-4cf1-91d3-5a523535c191",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 42.21969999999965,
+          "requestGapMs": 17.207399999999325,
+          "key": "f8b9b6ae-3e51-45af-8b4f-188aa09a52fa:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f8b9b6ae-3e51-45af-8b4f-188aa09a52fa",
+            "startMs": 9567.2048,
+            "committedMs": 9584.7545,
+            "droppedMs": 9584.8277,
+            "failedMs": 9585.1592,
+            "replayedMs": 9602.2415,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "86cd8974-0cae-480f-bb0b-7c2e1b5830e5",
+            "retryReceipt": "86cd8974-0cae-480f-bb0b-7c2e1b5830e5",
+            "firstReceivedMs": 9583.4205,
+            "retryReceivedMs": 9600.6279,
+            "retryKey": "f8b9b6ae-3e51-45af-8b4f-188aa09a52fa:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "86cd8974-0cae-480f-bb0b-7c2e1b5830e5"
+            },
+            "provider": {
+              "key": "f8b9b6ae-3e51-45af-8b4f-188aa09a52fa:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "86cd8974-0cae-480f-bb0b-7c2e1b5830e5",
+              "requests": 2
+            }
+          }
+        },
+        {
+          "elapsedMs": 50.2487000000001,
+          "requestGapMs": 27.193100000000413,
+          "key": "3b22c616-4721-44e6-bba6-810c5141cfb7:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "3b22c616-4721-44e6-bba6-810c5141cfb7",
+            "startMs": 9698.5343,
+            "committedMs": 9714.7046,
+            "droppedMs": 9714.7639,
+            "failedMs": 9715.1104,
+            "replayedMs": 9742.2814,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "cef14168-c3ed-4b16-bd01-b858705cfea4",
+            "retryReceipt": "cef14168-c3ed-4b16-bd01-b858705cfea4",
+            "firstReceivedMs": 9713.3076,
+            "retryReceivedMs": 9740.5007,
+            "retryKey": "3b22c616-4721-44e6-bba6-810c5141cfb7:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "cef14168-c3ed-4b16-bd01-b858705cfea4"
+            },
+            "provider": {
+              "key": "3b22c616-4721-44e6-bba6-810c5141cfb7:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "cef14168-c3ed-4b16-bd01-b858705cfea4",
+              "requests": 2
+            }
+          }
+        }
+      ]
+    },
+    "premier": {
+      "p50Ms": 34.53740000000016,
+      "p95Ms": 39.6855000000005,
+      "samples": [
+        {
+          "elapsedMs": 35.9403999999995,
+          "requestGapMs": 29.022500000000036,
+          "key": "f073edf9-3f83-4a03-a204-63b392267a55:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "92392213-466d-4030-8414-d13ed276b01a",
+            "startMs": 4762.5244,
+            "committedMs": 4766.9332,
+            "droppedMs": 4767.01,
+            "failedMs": 4767.3484,
+            "replayedMs": 4796.0982,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "51738198-683b-450e-af9c-1a18883c8c58",
+            "retryReceipt": "51738198-683b-450e-af9c-1a18883c8c58",
+            "firstReceivedMs": 4765.5947,
+            "retryReceivedMs": 4794.6172,
+            "retryKey": "f073edf9-3f83-4a03-a204-63b392267a55:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "51738198-683b-450e-af9c-1a18883c8c58"
+            },
+            "provider": {
+              "key": "f073edf9-3f83-4a03-a204-63b392267a55:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "51738198-683b-450e-af9c-1a18883c8c58",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 11
+        },
+        {
+          "elapsedMs": 25.419800000000578,
+          "requestGapMs": 18.112500000000182,
+          "key": "f2738829-d156-4f2f-a6e4-044430c8f1cc:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "2a24cbb0-e871-4c80-91ab-4dc23cdd4efa",
+            "startMs": 4802.914,
+            "committedMs": 4807.7672,
+            "droppedMs": 4807.8285,
+            "failedMs": 4808.1386,
+            "replayedMs": 4825.893,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "1781a7f6-bb92-4eb5-bf71-f408fece79ec",
+            "retryReceipt": "1781a7f6-bb92-4eb5-bf71-f408fece79ec",
+            "firstReceivedMs": 4806.3247,
+            "retryReceivedMs": 4824.4372,
+            "retryKey": "f2738829-d156-4f2f-a6e4-044430c8f1cc:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "1781a7f6-bb92-4eb5-bf71-f408fece79ec"
+            },
+            "provider": {
+              "key": "f2738829-d156-4f2f-a6e4-044430c8f1cc:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "1781a7f6-bb92-4eb5-bf71-f408fece79ec",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 47.21610000000055,
+          "requestGapMs": 29.628700000000208,
+          "key": "5543a4c4-a398-4b9a-b384-e14af7cf3e37:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "c1357cda-4812-4da2-bf6a-59845e63e5de",
+            "startMs": 4960.8438,
+            "committedMs": 4965.5451,
+            "droppedMs": 4965.6066,
+            "failedMs": 4965.9511,
+            "replayedMs": 4994.9829,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "314aec57-fa2f-42af-8cf5-94ce15d142b6",
+            "retryReceipt": "314aec57-fa2f-42af-8cf5-94ce15d142b6",
+            "firstReceivedMs": 4963.9421,
+            "retryReceivedMs": 4993.5708,
+            "retryKey": "5543a4c4-a398-4b9a-b384-e14af7cf3e37:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "314aec57-fa2f-42af-8cf5-94ce15d142b6"
+            },
+            "provider": {
+              "key": "5543a4c4-a398-4b9a-b384-e14af7cf3e37:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "314aec57-fa2f-42af-8cf5-94ce15d142b6",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 30.39679999999953,
+          "requestGapMs": 23.375199999999495,
+          "key": "66a75d63-02e0-4052-b8e4-341b065039db:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "0f24d552-e0f7-42c6-ba87-8f542046ace9",
+            "startMs": 5012.9884,
+            "committedMs": 5017.2059,
+            "droppedMs": 5017.2578,
+            "failedMs": 5017.5581,
+            "replayedMs": 5040.8059,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d17a7ca7-4916-45c1-bc7b-dec5d1b4d186",
+            "retryReceipt": "d17a7ca7-4916-45c1-bc7b-dec5d1b4d186",
+            "firstReceivedMs": 5015.8779,
+            "retryReceivedMs": 5039.2531,
+            "retryKey": "66a75d63-02e0-4052-b8e4-341b065039db:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d17a7ca7-4916-45c1-bc7b-dec5d1b4d186"
+            },
+            "provider": {
+              "key": "66a75d63-02e0-4052-b8e4-341b065039db:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d17a7ca7-4916-45c1-bc7b-dec5d1b4d186",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 6
+        },
+        {
+          "elapsedMs": 37.50550000000021,
+          "requestGapMs": 30.57009999999991,
+          "key": "edb5aba2-4f3f-4262-be20-08d503affa0c:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "71446ba3-a124-45f2-946d-e83304a7bc47",
+            "startMs": 5175.9904,
+            "committedMs": 5180.4039,
+            "droppedMs": 5180.4615,
+            "failedMs": 5180.7908,
+            "replayedMs": 5211.0772,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "ce4e031a-0028-43c0-bfae-a8f8ea74c44d",
+            "retryReceipt": "ce4e031a-0028-43c0-bfae-a8f8ea74c44d",
+            "firstReceivedMs": 5179.1058,
+            "retryReceivedMs": 5209.6759,
+            "retryKey": "edb5aba2-4f3f-4262-be20-08d503affa0c:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "ce4e031a-0028-43c0-bfae-a8f8ea74c44d"
+            },
+            "provider": {
+              "key": "edb5aba2-4f3f-4262-be20-08d503affa0c:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "ce4e031a-0028-43c0-bfae-a8f8ea74c44d",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 14
+        },
+        {
+          "elapsedMs": 26.959999999999127,
+          "requestGapMs": 19.411799999999857,
+          "key": "3c84d35d-03d7-4338-9eaa-dcf1fbe3651f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "37f0a5b9-b85e-45dc-a90f-3a52825f4b3b",
+            "startMs": 5218.1441,
+            "committedMs": 5223.1649,
+            "droppedMs": 5223.2536,
+            "failedMs": 5223.6372,
+            "replayedMs": 5242.7347,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "33560534-292b-460e-a644-94060a93136d",
+            "retryReceipt": "33560534-292b-460e-a644-94060a93136d",
+            "firstReceivedMs": 5221.4849,
+            "retryReceivedMs": 5240.8967,
+            "retryKey": "3c84d35d-03d7-4338-9eaa-dcf1fbe3651f:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "33560534-292b-460e-a644-94060a93136d"
+            },
+            "provider": {
+              "key": "3c84d35d-03d7-4338-9eaa-dcf1fbe3651f:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "33560534-292b-460e-a644-94060a93136d",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 36.795900000000074,
+          "requestGapMs": 29.181300000000192,
+          "key": "0eccd4a7-3bc7-40ca-ac0f-8e4aa86fcb7d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "c2c97410-96bd-41c2-a5c5-35068c6da82c",
+            "startMs": 5380.0796,
+            "committedMs": 5384.5435,
+            "droppedMs": 5384.5988,
+            "failedMs": 5384.9329,
+            "replayedMs": 5414.109,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "4d282fcf-7b83-4c43-ba93-74521100128b",
+            "retryReceipt": "4d282fcf-7b83-4c43-ba93-74521100128b",
+            "firstReceivedMs": 5383.1763,
+            "retryReceivedMs": 5412.3576,
+            "retryKey": "0eccd4a7-3bc7-40ca-ac0f-8e4aa86fcb7d:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "4d282fcf-7b83-4c43-ba93-74521100128b"
+            },
+            "provider": {
+              "key": "0eccd4a7-3bc7-40ca-ac0f-8e4aa86fcb7d:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "4d282fcf-7b83-4c43-ba93-74521100128b",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 40.350000000000364,
+          "requestGapMs": 32.35350000000017,
+          "key": "dc4e3691-c441-4f00-8eb7-7360ee380582:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "3906e031-0861-43f4-b1f3-83603eb3a064",
+            "startMs": 5422.159,
+            "committedMs": 5427.3383,
+            "droppedMs": 5427.4144,
+            "failedMs": 5427.8712,
+            "replayedMs": 5459.7615,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "389c261b-a1fd-4184-ad6c-b9740d96405c",
+            "retryReceipt": "389c261b-a1fd-4184-ad6c-b9740d96405c",
+            "firstReceivedMs": 5425.6851,
+            "retryReceivedMs": 5458.0386,
+            "retryKey": "dc4e3691-c441-4f00-8eb7-7360ee380582:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "389c261b-a1fd-4184-ad6c-b9740d96405c"
+            },
+            "provider": {
+              "key": "dc4e3691-c441-4f00-8eb7-7360ee380582:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "389c261b-a1fd-4184-ad6c-b9740d96405c",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 15
+        },
+        {
+          "elapsedMs": 36.055599999999686,
+          "requestGapMs": 28.57210000000032,
+          "key": "c15b3916-b876-4999-8c7c-8e5bb4d782a1:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "57236840-439e-4d0e-a282-14673177042e",
+            "startMs": 5596.7801,
+            "committedMs": 5601.1657,
+            "droppedMs": 5601.2207,
+            "failedMs": 5601.5417,
+            "replayedMs": 5630.0171,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d65f33c5-e78a-4703-b109-b80d6be80d39",
+            "retryReceipt": "d65f33c5-e78a-4703-b109-b80d6be80d39",
+            "firstReceivedMs": 5599.8611,
+            "retryReceivedMs": 5628.4332,
+            "retryKey": "c15b3916-b876-4999-8c7c-8e5bb4d782a1:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d65f33c5-e78a-4703-b109-b80d6be80d39"
+            },
+            "provider": {
+              "key": "c15b3916-b876-4999-8c7c-8e5bb4d782a1:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d65f33c5-e78a-4703-b109-b80d6be80d39",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 25.69260000000031,
+          "requestGapMs": 18.961999999999534,
+          "key": "9a239080-3791-4116-b676-e0d2a820d171:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ca58c81d-535f-4860-bad4-30903eb70d4f",
+            "startMs": 5637.5221,
+            "committedMs": 5641.7883,
+            "droppedMs": 5641.8526,
+            "failedMs": 5642.165,
+            "replayedMs": 5660.7526,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "3548d633-1d1b-4865-8977-b37ddeffddf7",
+            "retryReceipt": "3548d633-1d1b-4865-8977-b37ddeffddf7",
+            "firstReceivedMs": 5640.3791,
+            "retryReceivedMs": 5659.3411,
+            "retryKey": "9a239080-3791-4116-b676-e0d2a820d171:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "3548d633-1d1b-4865-8977-b37ddeffddf7"
+            },
+            "provider": {
+              "key": "9a239080-3791-4116-b676-e0d2a820d171:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "3548d633-1d1b-4865-8977-b37ddeffddf7",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 35.00800000000072,
+          "requestGapMs": 27.835299999999734,
+          "key": "76c75453-487c-44ee-8d22-302a83deb2a4:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "d48385ff-933a-436a-91c1-10e33d9abea1",
+            "startMs": 5796.6729,
+            "committedMs": 5801.1142,
+            "droppedMs": 5801.1716,
+            "failedMs": 5801.5028,
+            "replayedMs": 5828.968,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "50bb4bb9-258b-48f1-aa72-06bb6fd722bd",
+            "retryReceipt": "50bb4bb9-258b-48f1-aa72-06bb6fd722bd",
+            "firstReceivedMs": 5799.7061,
+            "retryReceivedMs": 5827.5414,
+            "retryKey": "76c75453-487c-44ee-8d22-302a83deb2a4:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "50bb4bb9-258b-48f1-aa72-06bb6fd722bd"
+            },
+            "provider": {
+              "key": "76c75453-487c-44ee-8d22-302a83deb2a4:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "50bb4bb9-258b-48f1-aa72-06bb6fd722bd",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 11
+        },
+        {
+          "elapsedMs": 25.60909999999967,
+          "requestGapMs": 18.691500000000815,
+          "key": "d4d79e62-5c85-46a8-b02f-b0f303c39ab9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "9e1eb03c-ad65-4ec9-9a15-1807082ffa2a",
+            "startMs": 5836.3274,
+            "committedMs": 5840.5885,
+            "droppedMs": 5840.6454,
+            "failedMs": 5840.9595,
+            "replayedMs": 5859.4064,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "179eb94f-c5f4-4257-8ca9-10ad2ae1791c",
+            "retryReceipt": "179eb94f-c5f4-4257-8ca9-10ad2ae1791c",
+            "firstReceivedMs": 5839.1945,
+            "retryReceivedMs": 5857.886,
+            "retryKey": "d4d79e62-5c85-46a8-b02f-b0f303c39ab9:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "179eb94f-c5f4-4257-8ca9-10ad2ae1791c"
+            },
+            "provider": {
+              "key": "d4d79e62-5c85-46a8-b02f-b0f303c39ab9:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "179eb94f-c5f4-4257-8ca9-10ad2ae1791c",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 23.997400000000198,
+          "requestGapMs": 16.787599999999657,
+          "key": "ba864f72-97ba-4dda-92e3-7eb384d4fd09:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "e6c2337f-fc82-47c9-9a83-abdd938f353e",
+            "startMs": 5994.8381,
+            "committedMs": 5999.2808,
+            "droppedMs": 5999.3464,
+            "failedMs": 5999.7087,
+            "replayedMs": 6016.2121,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "948ce69e-cf79-468f-861d-10eee6d179e6",
+            "retryReceipt": "948ce69e-cf79-468f-861d-10eee6d179e6",
+            "firstReceivedMs": 5997.8925,
+            "retryReceivedMs": 6014.6801,
+            "retryKey": "ba864f72-97ba-4dda-92e3-7eb384d4fd09:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "948ce69e-cf79-468f-861d-10eee6d179e6"
+            },
+            "provider": {
+              "key": "ba864f72-97ba-4dda-92e3-7eb384d4fd09:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "948ce69e-cf79-468f-861d-10eee6d179e6",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 38.543800000000374,
+          "requestGapMs": 31.206700000000637,
+          "key": "d7582097-e12b-46c5-846d-6250f52252a2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "99f5dc41-13fc-4cf9-bfbc-c148b83dfcf6",
+            "startMs": 6023.498,
+            "committedMs": 6027.9841,
+            "droppedMs": 6028.0383,
+            "failedMs": 6028.3466,
+            "replayedMs": 6059.4286,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "11ab99a0-3b90-42cb-baa1-33b5a66e96e5",
+            "retryReceipt": "11ab99a0-3b90-42cb-baa1-33b5a66e96e5",
+            "firstReceivedMs": 6026.5704,
+            "retryReceivedMs": 6057.7771,
+            "retryKey": "d7582097-e12b-46c5-846d-6250f52252a2:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "11ab99a0-3b90-42cb-baa1-33b5a66e96e5"
+            },
+            "provider": {
+              "key": "d7582097-e12b-46c5-846d-6250f52252a2:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "11ab99a0-3b90-42cb-baa1-33b5a66e96e5",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 14
+        },
+        {
+          "elapsedMs": 35.458300000000236,
+          "requestGapMs": 28.823200000000725,
+          "key": "4e29b7d5-901b-47b6-9f0a-8cb5846187d8:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "4bd3d0fd-332c-47a1-a0d1-277ffc02c4cd",
+            "startMs": 6195.0857,
+            "committedMs": 6199.4157,
+            "droppedMs": 6199.474,
+            "failedMs": 6199.8209,
+            "replayedMs": 6228.2314,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "fda3c0f9-d517-4c7c-81ef-9df3971dd2a3",
+            "retryReceipt": "fda3c0f9-d517-4c7c-81ef-9df3971dd2a3",
+            "firstReceivedMs": 6198.0466,
+            "retryReceivedMs": 6226.8698,
+            "retryKey": "4e29b7d5-901b-47b6-9f0a-8cb5846187d8:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "fda3c0f9-d517-4c7c-81ef-9df3971dd2a3"
+            },
+            "provider": {
+              "key": "4e29b7d5-901b-47b6-9f0a-8cb5846187d8:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "fda3c0f9-d517-4c7c-81ef-9df3971dd2a3",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 27.620899999999892,
+          "requestGapMs": 20.378899999999703,
+          "key": "993fc1b5-49c0-4a24-a478-c84bf59d0a49:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "d45621fc-fae1-46b6-b190-c5cb2a2ed9b1",
+            "startMs": 6235.2402,
+            "committedMs": 6239.5886,
+            "droppedMs": 6239.647,
+            "failedMs": 6239.9672,
+            "replayedMs": 6260.2754,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "644ff700-26ba-44f4-9c0c-2208be340a3a",
+            "retryReceipt": "644ff700-26ba-44f4-9c0c-2208be340a3a",
+            "firstReceivedMs": 6238.2119,
+            "retryReceivedMs": 6258.5908,
+            "retryKey": "993fc1b5-49c0-4a24-a478-c84bf59d0a49:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "644ff700-26ba-44f4-9c0c-2208be340a3a"
+            },
+            "provider": {
+              "key": "993fc1b5-49c0-4a24-a478-c84bf59d0a49:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "644ff700-26ba-44f4-9c0c-2208be340a3a",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 39.6855000000005,
+          "requestGapMs": 32.17900000000009,
+          "key": "8df6a414-eb52-47db-8669-f1bcf3f9aa38:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f6a4d680-1992-481f-a6f0-ec176828b51e",
+            "startMs": 6395.2715,
+            "committedMs": 6399.7075,
+            "droppedMs": 6399.7702,
+            "failedMs": 6400.1466,
+            "replayedMs": 6432.1616,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "2f87ad78-2d94-4b13-ada0-7510ae6a9a1c",
+            "retryReceipt": "2f87ad78-2d94-4b13-ada0-7510ae6a9a1c",
+            "firstReceivedMs": 6398.2428,
+            "retryReceivedMs": 6430.4218,
+            "retryKey": "8df6a414-eb52-47db-8669-f1bcf3f9aa38:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "2f87ad78-2d94-4b13-ada0-7510ae6a9a1c"
+            },
+            "provider": {
+              "key": "8df6a414-eb52-47db-8669-f1bcf3f9aa38:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "2f87ad78-2d94-4b13-ada0-7510ae6a9a1c",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 15
+        },
+        {
+          "elapsedMs": 26.147899999999936,
+          "requestGapMs": 18.089899999999943,
+          "key": "4c68fbe2-cb84-4533-af96-58b678c06856:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "d3dfa340-1c29-4b93-a98a-0d63ae880be5",
+            "startMs": 6439.8581,
+            "committedMs": 6444.4829,
+            "droppedMs": 6444.5391,
+            "failedMs": 6444.8841,
+            "replayedMs": 6463.4501,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d8d88d80-f1f9-4870-b7d2-57f150ade5d0",
+            "retryReceipt": "d8d88d80-f1f9-4870-b7d2-57f150ade5d0",
+            "firstReceivedMs": 6443.2009,
+            "retryReceivedMs": 6461.2908,
+            "retryKey": "4c68fbe2-cb84-4533-af96-58b678c06856:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d8d88d80-f1f9-4870-b7d2-57f150ade5d0"
+            },
+            "provider": {
+              "key": "4c68fbe2-cb84-4533-af96-58b678c06856:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d8d88d80-f1f9-4870-b7d2-57f150ade5d0",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 36.927999999999884,
+          "requestGapMs": 30.144200000000637,
+          "key": "9dffe304-5a75-4562-a642-5962f873f920:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "438b9350-a4a7-4168-84ef-144ee083fc68",
+            "startMs": 6597.9656,
+            "committedMs": 6602.2293,
+            "droppedMs": 6602.286,
+            "failedMs": 6602.6381,
+            "replayedMs": 6632.4278,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "5eb1248b-7693-413b-97a8-2df363ed1335",
+            "retryReceipt": "5eb1248b-7693-413b-97a8-2df363ed1335",
+            "firstReceivedMs": 6600.9248,
+            "retryReceivedMs": 6631.069,
+            "retryKey": "9dffe304-5a75-4562-a642-5962f873f920:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "5eb1248b-7693-413b-97a8-2df363ed1335"
+            },
+            "provider": {
+              "key": "9dffe304-5a75-4562-a642-5962f873f920:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "5eb1248b-7693-413b-97a8-2df363ed1335",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 13
+        },
+        {
+          "elapsedMs": 27.028800000000047,
+          "requestGapMs": 20.139799999999923,
+          "key": "1a1048f9-c081-4fa3-826e-649afcc23b6f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "8744bf8c-930f-4ca6-96ef-1f5a89b462ba",
+            "startMs": 6639.23,
+            "committedMs": 6643.6872,
+            "droppedMs": 6643.7486,
+            "failedMs": 6644.0927,
+            "replayedMs": 6663.9509,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "39380125-810b-4fbb-89f9-8344a834e3d2",
+            "retryReceipt": "39380125-810b-4fbb-89f9-8344a834e3d2",
+            "firstReceivedMs": 6642.2996,
+            "retryReceivedMs": 6662.4394,
+            "retryKey": "1a1048f9-c081-4fa3-826e-649afcc23b6f:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "39380125-810b-4fbb-89f9-8344a834e3d2"
+            },
+            "provider": {
+              "key": "1a1048f9-c081-4fa3-826e-649afcc23b6f:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "39380125-810b-4fbb-89f9-8344a834e3d2",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 35.335299999999734,
+          "requestGapMs": 27.25630000000001,
+          "key": "3bc92368-16f2-4a89-8cf7-b5640e31c247:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "503fd872-56df-4d03-b06a-6ed279176af6",
+            "startMs": 6816.0308,
+            "committedMs": 6821.3114,
+            "droppedMs": 6821.3669,
+            "failedMs": 6821.7094,
+            "replayedMs": 6848.774,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "b4875e25-d4f7-481b-91cb-38c0759c2917",
+            "retryReceipt": "b4875e25-d4f7-481b-91cb-38c0759c2917",
+            "firstReceivedMs": 6819.8892,
+            "retryReceivedMs": 6847.1455,
+            "retryKey": "3bc92368-16f2-4a89-8cf7-b5640e31c247:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "b4875e25-d4f7-481b-91cb-38c0759c2917"
+            },
+            "provider": {
+              "key": "3bc92368-16f2-4a89-8cf7-b5640e31c247:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "b4875e25-d4f7-481b-91cb-38c0759c2917",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 10
+        },
+        {
+          "elapsedMs": 25.938500000000204,
+          "requestGapMs": 18.3149999999996,
+          "key": "98362667-208e-42fc-b90a-be7cfd7fd55a:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "4f284da4-1d53-494c-9f7a-5a8ff2686d4d",
+            "startMs": 6856.3152,
+            "committedMs": 6861.5329,
+            "droppedMs": 6861.5964,
+            "failedMs": 6861.9692,
+            "replayedMs": 6879.8257,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "5707f6b9-d5e0-491a-94c8-bb10d170b201",
+            "retryReceipt": "5707f6b9-d5e0-491a-94c8-bb10d170b201",
+            "firstReceivedMs": 6859.8086,
+            "retryReceivedMs": 6878.1236,
+            "retryKey": "98362667-208e-42fc-b90a-be7cfd7fd55a:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "5707f6b9-d5e0-491a-94c8-bb10d170b201"
+            },
+            "provider": {
+              "key": "98362667-208e-42fc-b90a-be7cfd7fd55a:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "5707f6b9-d5e0-491a-94c8-bb10d170b201",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 35.72809999999936,
+          "requestGapMs": 28.70340000000033,
+          "key": "592485e8-10d4-420b-b23b-f9a19f2ddc8a:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "a4942c85-56e5-4739-a3da-07d42f511f0d",
+            "startMs": 7015.1332,
+            "committedMs": 7019.4971,
+            "droppedMs": 7019.5517,
+            "failedMs": 7019.8623,
+            "replayedMs": 7048.3896,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "82b499d1-0cb6-40e5-8dc3-af009f284627",
+            "retryReceipt": "82b499d1-0cb6-40e5-8dc3-af009f284627",
+            "firstReceivedMs": 7018.2046,
+            "retryReceivedMs": 7046.908,
+            "retryKey": "592485e8-10d4-420b-b23b-f9a19f2ddc8a:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "82b499d1-0cb6-40e5-8dc3-af009f284627"
+            },
+            "provider": {
+              "key": "592485e8-10d4-420b-b23b-f9a19f2ddc8a:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "82b499d1-0cb6-40e5-8dc3-af009f284627",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 27.54399999999987,
+          "requestGapMs": 20.272500000000036,
+          "key": "7367d0eb-519a-44d2-a1f4-e687c6473630:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "92110122-ef14-401a-b857-f6ef57f142e6",
+            "startMs": 7055.243,
+            "committedMs": 7059.7641,
+            "droppedMs": 7059.8203,
+            "failedMs": 7060.1361,
+            "replayedMs": 7080.1392,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "146dc878-4adc-4869-94c2-77e4683b4697",
+            "retryReceipt": "146dc878-4adc-4869-94c2-77e4683b4697",
+            "firstReceivedMs": 7058.2511,
+            "retryReceivedMs": 7078.5236,
+            "retryKey": "7367d0eb-519a-44d2-a1f4-e687c6473630:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "146dc878-4adc-4869-94c2-77e4683b4697"
+            },
+            "provider": {
+              "key": "7367d0eb-519a-44d2-a1f4-e687c6473630:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "146dc878-4adc-4869-94c2-77e4683b4697",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 34.53740000000016,
+          "requestGapMs": 27.262399999999616,
+          "key": "638c0256-78f7-41d2-b86e-a36ecae1da07:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "339eddef-4a4f-46f5-b47c-591d97e9dddf",
+            "startMs": 7217.4174,
+            "committedMs": 7221.7662,
+            "droppedMs": 7221.8186,
+            "failedMs": 7222.1898,
+            "replayedMs": 7249.3886,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "cf6d4965-97fa-419a-a076-0de722e7438b",
+            "retryReceipt": "cf6d4965-97fa-419a-a076-0de722e7438b",
+            "firstReceivedMs": 7220.4609,
+            "retryReceivedMs": 7247.7233,
+            "retryKey": "638c0256-78f7-41d2-b86e-a36ecae1da07:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "cf6d4965-97fa-419a-a076-0de722e7438b"
+            },
+            "provider": {
+              "key": "638c0256-78f7-41d2-b86e-a36ecae1da07:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "cf6d4965-97fa-419a-a076-0de722e7438b",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 11
+        },
+        {
+          "elapsedMs": 26.1875,
+          "requestGapMs": 18.518200000000434,
+          "key": "3faf84e9-8718-4abd-b6d3-0bca1537f675:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "ba46739c-0202-4008-9573-b4f5b49ab968",
+            "startMs": 7256.5304,
+            "committedMs": 7261.2306,
+            "droppedMs": 7261.3061,
+            "failedMs": 7261.7216,
+            "replayedMs": 7280.2745,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "01bbc1ad-71a4-4ac5-b047-3fea0343e1fe",
+            "retryReceipt": "01bbc1ad-71a4-4ac5-b047-3fea0343e1fe",
+            "firstReceivedMs": 7259.7853,
+            "retryReceivedMs": 7278.3035,
+            "retryKey": "3faf84e9-8718-4abd-b6d3-0bca1537f675:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "01bbc1ad-71a4-4ac5-b047-3fea0343e1fe"
+            },
+            "provider": {
+              "key": "3faf84e9-8718-4abd-b6d3-0bca1537f675:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "01bbc1ad-71a4-4ac5-b047-3fea0343e1fe",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 36.852200000000266,
+          "requestGapMs": 29.61319999999978,
+          "key": "6eb0e2f2-ffd2-402d-b4a8-3f4d040eed0d:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "602310e9-fc5f-4d95-8d4e-b77de0359911",
+            "startMs": 7415.632,
+            "committedMs": 7419.8957,
+            "droppedMs": 7419.9532,
+            "failedMs": 7420.3439,
+            "replayedMs": 7449.9942,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "051284b3-4893-45e3-ab53-fae65809c74d",
+            "retryReceipt": "051284b3-4893-45e3-ab53-fae65809c74d",
+            "firstReceivedMs": 7418.6119,
+            "retryReceivedMs": 7448.2251,
+            "retryKey": "6eb0e2f2-ffd2-402d-b4a8-3f4d040eed0d:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "051284b3-4893-45e3-ab53-fae65809c74d"
+            },
+            "provider": {
+              "key": "6eb0e2f2-ffd2-402d-b4a8-3f4d040eed0d:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "051284b3-4893-45e3-ab53-fae65809c74d",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 25.851000000000568,
+          "requestGapMs": 18.050599999999577,
+          "key": "54351b0f-7a6a-4e7e-b2d0-3f63756550ad:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "305f83d7-0328-4f0b-91ce-a24cee8bac59",
+            "startMs": 7457.3654,
+            "committedMs": 7462.3756,
+            "droppedMs": 7462.4316,
+            "failedMs": 7462.8205,
+            "replayedMs": 7480.6871,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "0b33d14b-4ce9-4bd8-8b82-aa711d2fece6",
+            "retryReceipt": "0b33d14b-4ce9-4bd8-8b82-aa711d2fece6",
+            "firstReceivedMs": 7460.9546,
+            "retryReceivedMs": 7479.0052,
+            "retryKey": "54351b0f-7a6a-4e7e-b2d0-3f63756550ad:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "0b33d14b-4ce9-4bd8-8b82-aa711d2fece6"
+            },
+            "provider": {
+              "key": "54351b0f-7a6a-4e7e-b2d0-3f63756550ad:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "0b33d14b-4ce9-4bd8-8b82-aa711d2fece6",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 35.86689999999999,
+          "requestGapMs": 29.23160000000007,
+          "key": "c67e727b-617b-40f0-bb8c-6103db04e0e2:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "136b35b7-e0b3-411f-b257-05e25e1c1abb",
+            "startMs": 7614.8293,
+            "committedMs": 7619.1973,
+            "droppedMs": 7619.2557,
+            "failedMs": 7619.5998,
+            "replayedMs": 7648.446,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "3d47d332-1994-438f-8dee-48f9107c889e",
+            "retryReceipt": "3d47d332-1994-438f-8dee-48f9107c889e",
+            "firstReceivedMs": 7617.8818,
+            "retryReceivedMs": 7647.1134,
+            "retryKey": "c67e727b-617b-40f0-bb8c-6103db04e0e2:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "3d47d332-1994-438f-8dee-48f9107c889e"
+            },
+            "provider": {
+              "key": "c67e727b-617b-40f0-bb8c-6103db04e0e2:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "3d47d332-1994-438f-8dee-48f9107c889e",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 13
+        },
+        {
+          "elapsedMs": 25.209100000000035,
+          "requestGapMs": 18.44890000000032,
+          "key": "4eb907b8-8252-4241-a5b7-63f09e34d11b:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "6127fb37-cf5d-434c-a3a2-531dc19e6f47",
+            "startMs": 7656.034,
+            "committedMs": 7660.2938,
+            "droppedMs": 7660.3542,
+            "failedMs": 7660.6596,
+            "replayedMs": 7678.9384,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "5142dd91-52da-46eb-beca-1412c515eca8",
+            "retryReceipt": "5142dd91-52da-46eb-beca-1412c515eca8",
+            "firstReceivedMs": 7659.0185,
+            "retryReceivedMs": 7677.4674,
+            "retryKey": "4eb907b8-8252-4241-a5b7-63f09e34d11b:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "5142dd91-52da-46eb-beca-1412c515eca8"
+            },
+            "provider": {
+              "key": "4eb907b8-8252-4241-a5b7-63f09e34d11b:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "5142dd91-52da-46eb-beca-1412c515eca8",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 36.428900000000795,
+          "requestGapMs": 29.953300000000127,
+          "key": "7125f93a-26dd-4fab-8c3e-c5e8cdaa18ed:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "d238170a-4799-4343-a387-c0147083a553",
+            "startMs": 7813.9045,
+            "committedMs": 7818.0085,
+            "droppedMs": 7818.0664,
+            "failedMs": 7818.4446,
+            "replayedMs": 7848.1227,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "c0dce1b4-9322-4207-a0c5-2b5013a9f512",
+            "retryReceipt": "c0dce1b4-9322-4207-a0c5-2b5013a9f512",
+            "firstReceivedMs": 7816.7994,
+            "retryReceivedMs": 7846.7527,
+            "retryKey": "7125f93a-26dd-4fab-8c3e-c5e8cdaa18ed:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "c0dce1b4-9322-4207-a0c5-2b5013a9f512"
+            },
+            "provider": {
+              "key": "7125f93a-26dd-4fab-8c3e-c5e8cdaa18ed:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "c0dce1b4-9322-4207-a0c5-2b5013a9f512",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 13
+        },
+        {
+          "elapsedMs": 26.883499999999913,
+          "requestGapMs": 20.693999999999505,
+          "key": "df6a410a-082e-4c15-a0d4-75034c648f1f:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "c90ccf5b-6060-4e9b-a849-7c72d5cd3b76",
+            "startMs": 7854.3859,
+            "committedMs": 7858.7596,
+            "droppedMs": 7858.8175,
+            "failedMs": 7859.1456,
+            "replayedMs": 7879.122,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "90c6e425-c183-4a17-b22a-9dff6d294b4c",
+            "retryReceipt": "90c6e425-c183-4a17-b22a-9dff6d294b4c",
+            "firstReceivedMs": 7857.0258,
+            "retryReceivedMs": 7877.7198,
+            "retryKey": "df6a410a-082e-4c15-a0d4-75034c648f1f:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "90c6e425-c183-4a17-b22a-9dff6d294b4c"
+            },
+            "provider": {
+              "key": "df6a410a-082e-4c15-a0d4-75034c648f1f:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "90c6e425-c183-4a17-b22a-9dff6d294b4c",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 23.451600000000326,
+          "requestGapMs": 16.948500000000422,
+          "key": "c3ec172d-e2c1-4377-9fb8-984d07399a6a:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f7d41485-535f-4bc0-8f60-befe06fee01a",
+            "startMs": 8014.7693,
+            "committedMs": 8018.7624,
+            "droppedMs": 8018.8204,
+            "failedMs": 8019.1754,
+            "replayedMs": 8035.7756,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "b3e33900-9882-4018-8a0b-3cf9e92f57d2",
+            "retryReceipt": "b3e33900-9882-4018-8a0b-3cf9e92f57d2",
+            "firstReceivedMs": 8017.4991,
+            "retryReceivedMs": 8034.4476,
+            "retryKey": "c3ec172d-e2c1-4377-9fb8-984d07399a6a:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "b3e33900-9882-4018-8a0b-3cf9e92f57d2"
+            },
+            "provider": {
+              "key": "c3ec172d-e2c1-4377-9fb8-984d07399a6a:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "b3e33900-9882-4018-8a0b-3cf9e92f57d2",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 23.64599999999973,
+          "requestGapMs": 16.782499999999345,
+          "key": "2b4cecd9-9cae-49bb-8be1-eacedf8a2ca9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "b15b1a4d-768e-49ed-801e-154be3795f77",
+            "startMs": 8043.1596,
+            "committedMs": 8047.4724,
+            "droppedMs": 8047.5329,
+            "failedMs": 8047.844,
+            "replayedMs": 8064.3717,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "53641c30-f3a9-4206-9255-3501f023eb5e",
+            "retryReceipt": "53641c30-f3a9-4206-9255-3501f023eb5e",
+            "firstReceivedMs": 8046.2861,
+            "retryReceivedMs": 8063.0686,
+            "retryKey": "2b4cecd9-9cae-49bb-8be1-eacedf8a2ca9:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "53641c30-f3a9-4206-9255-3501f023eb5e"
+            },
+            "provider": {
+              "key": "2b4cecd9-9cae-49bb-8be1-eacedf8a2ca9:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "53641c30-f3a9-4206-9255-3501f023eb5e",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 36.30630000000019,
+          "requestGapMs": 29.92239999999947,
+          "key": "a173534a-ff06-478d-a7b2-048f43f0a1d4:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "8ac6a8ad-caa0-4ec9-be01-4e28d0ffd6b8",
+            "startMs": 8199.9845,
+            "committedMs": 8203.9806,
+            "droppedMs": 8204.0322,
+            "failedMs": 8204.3336,
+            "replayedMs": 8233.9635,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "62264ccb-eef0-4323-bb27-db6598908b0c",
+            "retryReceipt": "62264ccb-eef0-4323-bb27-db6598908b0c",
+            "firstReceivedMs": 8202.7705,
+            "retryReceivedMs": 8232.6929,
+            "retryKey": "a173534a-ff06-478d-a7b2-048f43f0a1d4:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "62264ccb-eef0-4323-bb27-db6598908b0c"
+            },
+            "provider": {
+              "key": "a173534a-ff06-478d-a7b2-048f43f0a1d4:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "62264ccb-eef0-4323-bb27-db6598908b0c",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 13
+        },
+        {
+          "elapsedMs": 26.03099999999904,
+          "requestGapMs": 19.340899999999237,
+          "key": "9ccb2a15-ebb5-4d93-bcc3-30471234483e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "d1d894fe-d0be-4cf9-8672-a0fa4fe7a8de",
+            "startMs": 8240.7327,
+            "committedMs": 8245.0495,
+            "droppedMs": 8245.1061,
+            "failedMs": 8245.4195,
+            "replayedMs": 8264.4864,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "907b5c2a-0937-4356-af1f-280026c035cb",
+            "retryReceipt": "907b5c2a-0937-4356-af1f-280026c035cb",
+            "firstReceivedMs": 8243.7608,
+            "retryReceivedMs": 8263.1017,
+            "retryKey": "9ccb2a15-ebb5-4d93-bcc3-30471234483e:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "907b5c2a-0937-4356-af1f-280026c035cb"
+            },
+            "provider": {
+              "key": "9ccb2a15-ebb5-4d93-bcc3-30471234483e:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "907b5c2a-0937-4356-af1f-280026c035cb",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        },
+        {
+          "elapsedMs": 39.13020000000142,
+          "requestGapMs": 31.331599999999526,
+          "key": "12419156-59bf-4e09-9fbe-040cb9174128:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "29d2a305-e524-4cd4-87b4-7236815aab64",
+            "startMs": 8397.1544,
+            "committedMs": 8401.296,
+            "droppedMs": 8401.3502,
+            "failedMs": 8401.6572,
+            "replayedMs": 8433.3205,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "c724b2be-f60e-40f0-9ab3-4aee0e77614a",
+            "retryReceipt": "c724b2be-f60e-40f0-9ab3-4aee0e77614a",
+            "firstReceivedMs": 8400.0769,
+            "retryReceivedMs": 8431.4085,
+            "retryKey": "12419156-59bf-4e09-9fbe-040cb9174128:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "c724b2be-f60e-40f0-9ab3-4aee0e77614a"
+            },
+            "provider": {
+              "key": "12419156-59bf-4e09-9fbe-040cb9174128:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "c724b2be-f60e-40f0-9ab3-4aee0e77614a",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 14
+        },
+        {
+          "elapsedMs": 38.08729999999923,
+          "requestGapMs": 30.721299999999246,
+          "key": "5fb5bf1d-eda3-45b3-84b2-9d4764997ce8:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "0267dc6b-3b83-4434-b05b-8d60ef2dfe27",
+            "startMs": 8442.8179,
+            "committedMs": 8447.9283,
+            "droppedMs": 8448.005,
+            "failedMs": 8448.3956,
+            "replayedMs": 8478.3963,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "4a8f8bf6-1e80-463a-af5d-4e8c40f97532",
+            "retryReceipt": "4a8f8bf6-1e80-463a-af5d-4e8c40f97532",
+            "firstReceivedMs": 8446.2437,
+            "retryReceivedMs": 8476.965,
+            "retryKey": "5fb5bf1d-eda3-45b3-84b2-9d4764997ce8:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "4a8f8bf6-1e80-463a-af5d-4e8c40f97532"
+            },
+            "provider": {
+              "key": "5fb5bf1d-eda3-45b3-84b2-9d4764997ce8:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "4a8f8bf6-1e80-463a-af5d-4e8c40f97532",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 13
+        },
+        {
+          "elapsedMs": 36.07500000000073,
+          "requestGapMs": 29.316100000000006,
+          "key": "4cd60810-05da-4afa-bdf2-d78c893967a7:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f0f706e4-2519-4c11-ad58-649582c8bc23",
+            "startMs": 8612.3316,
+            "committedMs": 8616.5015,
+            "droppedMs": 8616.556,
+            "failedMs": 8616.8644,
+            "replayedMs": 8645.8649,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "17b2c04e-017c-402b-af2b-8f6d95a57156",
+            "retryReceipt": "17b2c04e-017c-402b-af2b-8f6d95a57156",
+            "firstReceivedMs": 8615.2068,
+            "retryReceivedMs": 8644.5229,
+            "retryKey": "4cd60810-05da-4afa-bdf2-d78c893967a7:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "17b2c04e-017c-402b-af2b-8f6d95a57156"
+            },
+            "provider": {
+              "key": "4cd60810-05da-4afa-bdf2-d78c893967a7:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "17b2c04e-017c-402b-af2b-8f6d95a57156",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 13
+        },
+        {
+          "elapsedMs": 26.3109000000004,
+          "requestGapMs": 19.52509999999893,
+          "key": "459fb677-11d1-4df0-bb04-f913951aaadf:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "1605e7a3-553e-42b8-89e9-e59b9182bcdf",
+            "startMs": 8652.7309,
+            "committedMs": 8657.0992,
+            "droppedMs": 8657.1554,
+            "failedMs": 8657.4598,
+            "replayedMs": 8676.7306,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "db2ca091-b889-42e3-aca5-771f3e56851d",
+            "retryReceipt": "db2ca091-b889-42e3-aca5-771f3e56851d",
+            "firstReceivedMs": 8655.745,
+            "retryReceivedMs": 8675.2701,
+            "retryKey": "459fb677-11d1-4df0-bb04-f913951aaadf:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "db2ca091-b889-42e3-aca5-771f3e56851d"
+            },
+            "provider": {
+              "key": "459fb677-11d1-4df0-bb04-f913951aaadf:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "db2ca091-b889-42e3-aca5-771f3e56851d",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 37.65589999999975,
+          "requestGapMs": 30.38760000000002,
+          "key": "f67694ff-0ebc-4959-88dc-965e0ed68d21:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "cada4e4a-49f7-42fb-bb47-c20a23ff7aff",
+            "startMs": 8812.9362,
+            "committedMs": 8817.3041,
+            "droppedMs": 8817.3598,
+            "failedMs": 8817.6982,
+            "replayedMs": 8847.9774,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "9b2bcb91-bf8a-4c92-9e72-0cbf07967a29",
+            "retryReceipt": "9b2bcb91-bf8a-4c92-9e72-0cbf07967a29",
+            "firstReceivedMs": 8815.9833,
+            "retryReceivedMs": 8846.3709,
+            "retryKey": "f67694ff-0ebc-4959-88dc-965e0ed68d21:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "9b2bcb91-bf8a-4c92-9e72-0cbf07967a29"
+            },
+            "provider": {
+              "key": "f67694ff-0ebc-4959-88dc-965e0ed68d21:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "9b2bcb91-bf8a-4c92-9e72-0cbf07967a29",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 14
+        },
+        {
+          "elapsedMs": 25.472100000000864,
+          "requestGapMs": 17.956700000000637,
+          "key": "54b9864e-110e-4570-8d05-0c55a51bc8fe:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "94e24cc1-b0ef-4fde-875d-43cf76261b9f",
+            "startMs": 8855.3108,
+            "committedMs": 8860.0945,
+            "droppedMs": 8860.1717,
+            "failedMs": 8860.5646,
+            "replayedMs": 8878.0222,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "c741aca2-230f-4f2c-a218-c2251bf6991c",
+            "retryReceipt": "c741aca2-230f-4f2c-a218-c2251bf6991c",
+            "firstReceivedMs": 8858.5108,
+            "retryReceivedMs": 8876.4675,
+            "retryKey": "54b9864e-110e-4570-8d05-0c55a51bc8fe:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "c741aca2-230f-4f2c-a218-c2251bf6991c"
+            },
+            "provider": {
+              "key": "54b9864e-110e-4570-8d05-0c55a51bc8fe:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "c741aca2-230f-4f2c-a218-c2251bf6991c",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 1
+        },
+        {
+          "elapsedMs": 35.84259999999995,
+          "requestGapMs": 28.95299999999952,
+          "key": "03bd751b-1ab7-435b-87a7-c9cd969e320e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "982c57bf-ae78-4c82-bafd-60d7c95b471d",
+            "startMs": 9013.9969,
+            "committedMs": 9018.3094,
+            "droppedMs": 9018.3687,
+            "failedMs": 9018.6922,
+            "replayedMs": 9047.5216,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "69649668-95f7-4185-ae4e-3cca0299dc8a",
+            "retryReceipt": "69649668-95f7-4185-ae4e-3cca0299dc8a",
+            "firstReceivedMs": 9016.9428,
+            "retryReceivedMs": 9045.8958,
+            "retryKey": "03bd751b-1ab7-435b-87a7-c9cd969e320e:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "69649668-95f7-4185-ae4e-3cca0299dc8a"
+            },
+            "provider": {
+              "key": "03bd751b-1ab7-435b-87a7-c9cd969e320e:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "69649668-95f7-4185-ae4e-3cca0299dc8a",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 26.545599999999467,
+          "requestGapMs": 19.726999999998952,
+          "key": "4223c9ce-1e0a-4389-b394-b49ab0a94aee:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "8242883d-9a02-44b9-8fa6-3bc0c1163891",
+            "startMs": 9054.1412,
+            "committedMs": 9058.3875,
+            "droppedMs": 9058.4392,
+            "failedMs": 9058.7332,
+            "replayedMs": 9078.2358,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "2d55308b-1694-46af-930f-1b5b4972001d",
+            "retryReceipt": "2d55308b-1694-46af-930f-1b5b4972001d",
+            "firstReceivedMs": 9057.1314,
+            "retryReceivedMs": 9076.8584,
+            "retryKey": "4223c9ce-1e0a-4389-b394-b49ab0a94aee:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "2d55308b-1694-46af-930f-1b5b4972001d"
+            },
+            "provider": {
+              "key": "4223c9ce-1e0a-4389-b394-b49ab0a94aee:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "2d55308b-1694-46af-930f-1b5b4972001d",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 36.035499999999956,
+          "requestGapMs": 29.58770000000004,
+          "key": "c0acffdb-0840-416a-b6b6-867ebd40e989:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "f83b92ad-6154-43f8-b3f1-21ced31bb632",
+            "startMs": 9212.5312,
+            "committedMs": 9217.6624,
+            "droppedMs": 9217.7299,
+            "failedMs": 9218.0839,
+            "replayedMs": 9246.2784,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "2d3a9c95-eeb2-4187-b66c-65f072507a6a",
+            "retryReceipt": "2d3a9c95-eeb2-4187-b66c-65f072507a6a",
+            "firstReceivedMs": 9215.2879,
+            "retryReceivedMs": 9244.8756,
+            "retryKey": "c0acffdb-0840-416a-b6b6-867ebd40e989:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "2d3a9c95-eeb2-4187-b66c-65f072507a6a"
+            },
+            "provider": {
+              "key": "c0acffdb-0840-416a-b6b6-867ebd40e989:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "2d3a9c95-eeb2-4187-b66c-65f072507a6a",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 12
+        },
+        {
+          "elapsedMs": 27.20390000000043,
+          "requestGapMs": 20.208599999999933,
+          "key": "4c1c4d53-d69c-4ed0-a01a-0fed89339f52:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "46f5910a-e73a-4d0d-88be-c82e8deca560",
+            "startMs": 9252.7966,
+            "committedMs": 9256.9981,
+            "droppedMs": 9257.0556,
+            "failedMs": 9257.3373,
+            "replayedMs": 9277.2521,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "2adac9b2-cc9e-4e75-b65f-ae336ff82d37",
+            "retryReceipt": "2adac9b2-cc9e-4e75-b65f-ae336ff82d37",
+            "firstReceivedMs": 9255.6726,
+            "retryReceivedMs": 9275.8812,
+            "retryKey": "4c1c4d53-d69c-4ed0-a01a-0fed89339f52:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "2adac9b2-cc9e-4e75-b65f-ae336ff82d37"
+            },
+            "provider": {
+              "key": "4c1c4d53-d69c-4ed0-a01a-0fed89339f52:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "2adac9b2-cc9e-4e75-b65f-ae336ff82d37",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 4
+        },
+        {
+          "elapsedMs": 37.94940000000133,
+          "requestGapMs": 31.340299999999843,
+          "key": "34cadc77-3551-423b-8188-5932c28142ba:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "7be85e45-1184-48ae-8784-802a86a2f117",
+            "startMs": 9412.2262,
+            "committedMs": 9416.2986,
+            "droppedMs": 9416.3528,
+            "failedMs": 9416.6511,
+            "replayedMs": 9447.7823,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "4cb5635a-dd0a-4d42-b7a9-08413c2a233d",
+            "retryReceipt": "4cb5635a-dd0a-4d42-b7a9-08413c2a233d",
+            "firstReceivedMs": 9415.0539,
+            "retryReceivedMs": 9446.3942,
+            "retryKey": "34cadc77-3551-423b-8188-5932c28142ba:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "4cb5635a-dd0a-4d42-b7a9-08413c2a233d"
+            },
+            "provider": {
+              "key": "34cadc77-3551-423b-8188-5932c28142ba:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "4cb5635a-dd0a-4d42-b7a9-08413c2a233d",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 15
+        },
+        {
+          "elapsedMs": 25.788699999999153,
+          "requestGapMs": 18.771699999999328,
+          "key": "1d4827a0-7801-41b5-9e8e-992f56ea33a9:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "d6d8709b-6866-4774-8999-072ae3ad2903",
+            "startMs": 9454.9336,
+            "committedMs": 9459.5576,
+            "droppedMs": 9459.6174,
+            "failedMs": 9459.9459,
+            "replayedMs": 9478.2876,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "cab4d810-83d1-4537-8aa6-fa67da083f93",
+            "retryReceipt": "cab4d810-83d1-4537-8aa6-fa67da083f93",
+            "firstReceivedMs": 9458.1025,
+            "retryReceivedMs": 9476.8742,
+            "retryKey": "1d4827a0-7801-41b5-9e8e-992f56ea33a9:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "cab4d810-83d1-4537-8aa6-fa67da083f93"
+            },
+            "provider": {
+              "key": "1d4827a0-7801-41b5-9e8e-992f56ea33a9:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "cab4d810-83d1-4537-8aa6-fa67da083f93",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 3
+        },
+        {
+          "elapsedMs": 35.71520000000055,
+          "requestGapMs": 28.58060000000114,
+          "key": "9aca2f0b-e723-4c57-aee5-fa8df190d33e:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "9bbc1275-8b9d-49a0-8ce8-8078b4351c5d",
+            "startMs": 9617.6782,
+            "committedMs": 9622.1266,
+            "droppedMs": 9622.1972,
+            "failedMs": 9622.6428,
+            "replayedMs": 9650.9435,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "d02a23ec-3090-49bd-9b1a-03c7f215b568",
+            "retryReceipt": "d02a23ec-3090-49bd-9b1a-03c7f215b568",
+            "firstReceivedMs": 9620.8056,
+            "retryReceivedMs": 9649.3862,
+            "retryKey": "9aca2f0b-e723-4c57-aee5-fa8df190d33e:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "d02a23ec-3090-49bd-9b1a-03c7f215b568"
+            },
+            "provider": {
+              "key": "9aca2f0b-e723-4c57-aee5-fa8df190d33e:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "d02a23ec-3090-49bd-9b1a-03c7f215b568",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 11
+        },
+        {
+          "elapsedMs": 25.29150000000118,
+          "requestGapMs": 18.42869999999857,
+          "key": "e0b13e57-e970-486f-964b-504f4f2a6788:2",
+          "attempts": [
+            1,
+            2
+          ],
+          "statuses": [
+            null,
+            200
+          ],
+          "effects": 1,
+          "loss": {
+            "id": "8b16dd5b-5bd2-4f70-8ad2-ba877e4e73bd",
+            "startMs": 9658.2591,
+            "committedMs": 9662.7855,
+            "droppedMs": 9662.842,
+            "failedMs": 9663.2158,
+            "replayedMs": 9681.1938,
+            "code": "UND_ERR_SOCKET",
+            "firstReceipt": "ecaf99e5-87f5-4857-9aaf-e319c2387de4",
+            "retryReceipt": "ecaf99e5-87f5-4857-9aaf-e319c2387de4",
+            "firstReceivedMs": 9661.3826,
+            "retryReceivedMs": 9679.8113,
+            "retryKey": "e0b13e57-e970-486f-964b-504f4f2a6788:2",
+            "receipt": {
+              "value": 42,
+              "receipt": "ecaf99e5-87f5-4857-9aaf-e319c2387de4"
+            },
+            "provider": {
+              "key": "e0b13e57-e970-486f-964b-504f4f2a6788:2",
+              "amount": 41,
+              "value": 42,
+              "receipt": "ecaf99e5-87f5-4857-9aaf-e319c2387de4",
+              "requests": 2
+            }
+          },
+          "wakeLatenessMs": 2
+        }
+      ]
+    }
+  }
+}

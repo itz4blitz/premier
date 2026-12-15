@@ -525,6 +525,21 @@ The HTTP receiver stores the increment and its own receipt before terminating th
 
 Run `node benchmarks/engines/ambiguous.ts` with the local PostgreSQL prerequisites above. The report under `target/benchmarks` includes every process exit, interruption state, receiver request and receipt. A failed run writes a separate timestamped file and exits nonzero.
 
+## Retrying while the executor stays alive
+
+The [previous experiment](#lost-provider-response) kills the executor. In this [additional workload](./rejected.ts), a live executor sees its HTTP connection drop after the receiver commits. The receiver uses a separate connection to the same local PostgreSQL 17.12 cluster with fsync and synchronous commit on. It saves the increment and a random receipt under a unique provider key. A duplicate increments only the request count. The receiver sends the original receipt back on attempt two.
+
+On zeppelin, Node 24.22.2, the Premier preview worker at `a5b9b73` and DBOS 5.7.0 each ran six warmups and 50 measured trials per round. Engine order alternated. The timer runs from delivery of a 1,023-byte approval through the completed result. It includes the HTTP calls, provider SQL, socket failure and retry. Both allow two attempts with 10 ms backoff. DBOS uses its live retry timer. Premier writes a deadline, then the harness delivers that alarm directly when due. This excludes scheduler discovery, process startup and remote network time.
+
+| Local PostgreSQL | [Round one](./pg-loss-1.json) p50 / p95, ms | [Round two](./pg-loss-2.json) p50 / p95, ms |
+| --- | ---: | ---: |
+| Premier preview | 34.54 / 39.69 | 36.31 / 41.65 |
+| DBOS | 46.55 / 50.44 | 47.90 / 60.40 |
+
+Premier finished sooner in **98 of 100 pairs**. Both engines issued two requests per run, committed one effect and returned its original receipt. Each workflow history contained one completed effect step. A receiver that forgets the key can still apply a duplicate. The [checker](./check-pairs.ts) rejects inconsistent receipt or key identities, reordered fault evidence, duplicated samples and mismatched environment metadata.
+
+Run `node benchmarks/engines/rejected.ts --lost-response` twice and save `target/benchmarks/pg-rejected-lost-response.json` after each round. Verify the saved samples with `node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-loss-1.json benchmarks/engines/pg-loss-2.json`.
+
 ## Provider time and queueing
 
 The earlier workload performs the effect immediately. These experiments use the same PostgreSQL settings and compiler and exercise two additional cases. Each row has 12 warmup pairs and 100 measured pairs in alternating order. Each pair compares Premier with a single engine in a fresh local database for that run. Times below are p50 / p95 in milliseconds.
