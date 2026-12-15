@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// node benchmarks/wake-comparison.ts [--validation] [--smoke] > report.json
+// node benchmarks/wake-comparison.ts [--validation | --queue] [--promises] [--smoke] > report.json
 // Diagnostic before/after pairs at one prior step. Replay has its own gates.
 import assert from "node:assert/strict";
+import { createHook } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,8 +15,15 @@ import type { TransitionStore } from "../packages/runtime/src/transition.ts";
 import type { WorkflowHandle } from "../packages/testing/src/index.ts";
 
 const validation = process.argv.includes("--validation");
-const base = validation ? "a584438" : "ab5664f";
+const queue = process.argv.includes("--queue");
+assert.ok(!(validation && queue), "Choose one baseline");
+const base = queue ? "31271a7" : validation ? "a584438" : "ab5664f";
 const smoke = process.argv.includes("--smoke");
+// Count promise initializations in a separate process from latency runs.
+// Enabling async hooks changes scheduling overhead, so never report its times.
+const countPromises = process.argv.includes("--promises");
+let promises = 0;
+const counter = countPromises ? createHook({ init(_id, type) { if (type === "PROMISE") promises++; } }) : undefined;
 const repo = resolve(import.meta.dirname, "..");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 4e6 });
 const previous = (path: string) => git("cat-file", "blob", base + ":" + path);
@@ -103,6 +111,8 @@ async function run(build: typeof current, driver: string, cache: string, workflo
     }
     if (cache === "cleared") storage.exec("SELECT 1");
     if (file) storage.close();
+    promises = 0;
+    counter?.enable();
     const start = performance.now();
     if (file) storage = openNodeSqliteStorage(path);
     let result: unknown;
@@ -115,7 +125,8 @@ async function run(build: typeof current, driver: string, cache: string, workflo
       await rt!.simulateEviction(handle);
       await rt!.deliverEvent(handle!, "go", payload);
     }
-    const elapsed = (performance.now() - start) * 1000;
+    const elapsed = countPromises ? promises : (performance.now() - start) * 1000;
+    counter?.disable();
     assert.deepEqual(handle ? await handle.result() : result, check);
     if (driver === "worker") {
       assert.deepEqual((await worker().inspect(id)).result, check);
@@ -126,6 +137,7 @@ async function run(build: typeof current, driver: string, cache: string, workflo
     }
     return elapsed;
   } finally {
+    counter?.disable();
     if (rt) rt.close();
     else storage.close();
   }
@@ -143,11 +155,11 @@ try {
   const rows: { driver: string; cache: string; terminal: boolean; trials: number; warmups: number;
     before: Latency; after: Latency; medianSavings: number }[] = [];
   const report = { base, revision: git("rev-parse", "--short", "HEAD").trim(), date: new Date().toISOString(),
-    node: process.version, sqlite: process.versions.sqlite, stepChainSha256, units: "microseconds", smoke, rows };
+    node: process.version, sqlite: process.versions.sqlite, stepChainSha256, units: countPromises ? "PROMISE initializations" : "microseconds", smoke, rows };
   for (const cache of ["reused", "cleared", "reopen"]) {
     for (const driver of validation ? ["worker"] : ["full", "worker"]) {
       for (const terminal of [true, false]) {
-        const trials = smoke ? 2 : cache === "reopen" ? 64 : 256;
+        const trials = smoke ? 2 : countPromises ? 8 : cache === "reopen" ? 64 : 256;
         const warmups = smoke ? 0 : trials / 8;
         const samples: number[][] = [[], []];
         for (let i = -warmups; i < trials; i++) {

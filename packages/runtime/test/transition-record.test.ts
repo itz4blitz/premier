@@ -47,6 +47,25 @@ test("transition records match storage bytes at integer, text, map and buffer bo
   parity({ z: true, a: false, toString: null, "10": undefined, "2": "two" });
 });
 
+test("a final map key can fill or overflow the remaining scratch space", () => {
+  // The first entry ends at byte 264. A 241-byte key and a uint32 fill the remaining 248 bytes.
+  const a = "a".repeat(255);
+  for (const n of [240, 241, 242, 246, 247]) {
+    const record = { a, ["k".repeat(n)]: 0xffff_ffff };
+    assert.equal(reference(record).length, 271 + n);
+    parity(record);
+  }
+
+  // A late non-ASCII character leaves a partial key in scratch. Fall back without invoking the getter.
+  const key = "k".repeat(239) + "é";
+  const record = { a, [key]: 0xffff_ffff };
+  assert.equal(reference(record).length, 512);
+  parity(record);
+  const accessor = { a, get [key]() { return assert.fail("unexpected property access"); } };
+  assert.equal(outcome(() => pack(accessor)), outcome(() => reference(accessor)));
+  parity({ a, ["k".repeat(241)]: 0xffff_ffff });
+});
+
 test("fallback preserves the default storage depth, node and byte limits", () => {
   const { maxDepth, maxNodes, maxBytes } = PROFILES.STORAGE_LOCAL;
   let value: unknown = 0;

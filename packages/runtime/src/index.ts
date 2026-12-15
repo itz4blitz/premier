@@ -3701,7 +3701,7 @@ export class PremierCellRuntime {
             return true;
           });
           if (claimed) next.prepared = { key, providerKey, slots, row: {
-            ...row, slots_cde: encoded, total_steps: Number(row.total_steps) + 1, last_step_label: "step:" + step.label,
+            ...row, status: "RUNNING", slots_cde: encoded, total_steps: Number(row.total_steps) + 1, last_step_label: "step:" + step.label,
           } };
         } catch (error) {
           next.failed = { error };
@@ -4196,24 +4196,24 @@ export class PremierCellRuntime {
   }
 
   /** Run `work` after everything already queued for the execution, and before anything queued later. */
-  #enqueue<T>(executionId: string, work: () => Promise<T>, immediate = false): Promise<T> {
-    // Publish ownership before entering a prepared turn. There must be no
-    // microtask between the admitting commit and consuming the frame.
-    const start = immediate ? Promise.withResolvers<T>() : undefined;
-    const task = start?.promise ?? (this.#turnQueues.get(executionId) ?? Promise.resolve()).then(work);
-    const next = task.finally(() => {
-      if (this.#turnQueues.get(executionId) !== tail) return;
-      this.#turnQueues.delete(executionId);
-      // Until the queue drained this execution was excluded from deadline selection.
-      for (const notify of this.#alarmWaiters) notify();
-      if (this.#pendingWakeups.delete(executionId) && this.isOperational()) this.syncAlarm();
-    });
-    const tail = next.catch(() => {});
-    this.#turnQueues.set(executionId, tail);
-    if (start) {
-      try { start.resolve(work()); } catch (error) { start.reject(error); }
+  async #enqueue<T>(executionId: string, work: () => Promise<T>, immediate = false): Promise<T> {
+    const previous = this.#turnQueues.get(executionId);
+    // Publish ownership before entering a prepared turn. No microtask may
+    // separate admission and dispatch. Other callers wait even on failure.
+    const tail = Promise.withResolvers<void>();
+    this.#turnQueues.set(executionId, tail.promise);
+    try {
+      if (previous || !immediate) await previous;
+      return await work();
+    } finally {
+      tail.resolve();
+      if (this.#turnQueues.get(executionId) === tail.promise) {
+        this.#turnQueues.delete(executionId);
+        // Until the queue drained this execution was excluded from deadline selection.
+        for (const notify of this.#alarmWaiters) notify();
+        if (this.#pendingWakeups.delete(executionId) && this.isOperational()) this.syncAlarm();
+      }
     }
-    return next;
   }
 
   /**
@@ -5083,7 +5083,7 @@ export class PremierCellRuntime {
       const prepared = info.prepared;
       info.prepared = undefined;
       if (prepared) {
-        exec = { ...prepared.row, status: "RUNNING" };
+        exec = prepared.row;
         fib = { pc: exec.pc, loop_iter: exec.loop_iter, rng_seq: exec.rng_seq, slots_cde: exec.slots_cde, status: "READY" };
         firstPass = false;
       } else this.storage.transactionSync(() => {
@@ -8820,6 +8820,7 @@ export class PremierCellRuntime {
   }
 
   #findDroppedOp(created: readonly DurableOp[], root: unknown): (Error & { code: string }) | null {
+    if (created.length === 1 && created[0] === root && root instanceof DurableOp) return null;
     const used = new Set<DurableOp>();
     const visit = (v: unknown): void => {
       if (!(v instanceof DurableOp) || used.has(v)) return;

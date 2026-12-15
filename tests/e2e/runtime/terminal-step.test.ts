@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import test, { type TestContext } from "node:test";
 import { createTestRuntime, type TestRuntime, type TestRuntimeOptions } from "../../../packages/testing/src/index.ts";
 import { load } from "./helpers.ts";
@@ -226,6 +227,52 @@ test("direct return folds only the final checkpoint and reuses a receipt after a
   assert.deepEqual(await h.result(), { amount: 17 });
   assert.deepEqual(calls, [17]);
   assert.equal(persisted(rt).steps.length, 1);
+});
+
+test("a reentrant turn waits for the provider and reuses its receipt after completion fails", async t => {
+  const rt = await createTestRuntime();
+  t.after(() => rt.close());
+  const id = "queued-recovery";
+  const provider = Promise.withResolvers<number>();
+  // A reentrant host request has its own context, outside the provider step barrier.
+  const host = AsyncLocalStorage.snapshot();
+  const queued = Promise.withResolvers<Awaited<ReturnType<typeof rt.runtime.driveTurn>>>();
+  let calls = 0;
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "queued-recovery" }, async ctx => {
+      await ctx.waitEvent("gate", "go");
+      return await ctx.step("pay", () => pay());
+    });
+  `, { pay() {
+    if (++calls === 1) queued.resolve(host(() => rt.runtime.driveTurn(id)));
+    return provider.promise;
+  } });
+  const h = await rt.start(Job, {}, { executionId: id });
+  await rt.simulateEviction(h);
+  // The first failure increments drive_failures, allowing the queued turn to finish.
+  rt.storage.exec(`CREATE TEMP TRIGGER interrupt_first_finish BEFORE UPDATE ON _premier_executions
+    WHEN NEW.status='COMPLETED' AND OLD.drive_failures=0
+    BEGIN SELECT RAISE(ABORT, 'first completion interrupted'); END`);
+  const prior = h.status()!.wakeCount;
+  const settled = Promise.allSettled([rt.deliverEvent(h, "go", {}), queued.promise]);
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    assert.equal(h.status()!.wakeCount, prior + 1, "queued turn must not start while pay is pending");
+    assert.equal(persisted(rt).steps[0].status, "RUNNING");
+    assert.notEqual(rt.storage.alarmAtMs, null);
+  } finally {
+    provider.resolve(42);
+  }
+  const [first, second] = await settled;
+  assert.equal(first.status, "rejected");
+  assert.match(first.reason.message, /first completion interrupted/);
+  assert.equal(second.status, "fulfilled");
+  assert.equal(second.value?.status, "COMPLETED");
+  assert.equal(second.value?.result, 42);
+  assert.equal(calls, 1);
+  assert.deepEqual(persisted(rt).steps.map(s => [s.status, s.runs, s.attempts]), [["COMPLETED", 1, 1]]);
+  assert.equal(rt.storage.alarmAtMs, null);
 });
 
 test("atomic delivery returns the persisted snapshot and schedules retention", async (t) => {
