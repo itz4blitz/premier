@@ -475,7 +475,8 @@ async function profileResume(workDir: string, compilerBin: string) {
     const workflow = driver === "ordinary" ? { ...compiled, terminalSteps: undefined } : compiled;
     const optimizations = inspectOptimizations(workflow);
     for (const cache of ["reused", "cleared"] as const) {
-      const phases = { eviction: [] as number[], admission: [] as number[], drive: [] as number[], prepare: [] as number[], total: [] as number[] };
+      const phases = { eviction: [] as number[], dispatchAndDrive: [] as number[], prepare: [] as number[], total: [] as number[] };
+      const sqlCalls: number[] = [];
       const bySql = new Map<string, number[]>();
       for (let i = -warmups; i < trials; i++) {
         const rt = await createTestRuntime({ maxStepsPerTurn: 20_010 });
@@ -492,24 +493,25 @@ async function profileResume(workDir: string, compilerBin: string) {
             timings.push([sql, performance.now() - start]);
             return stmt;
           };
+          // Use runBenchmark1's public delivery path. Splitting admission from
+          // driving the turn would bypass the fused ordinary dispatch.
+          const sqlBefore = rt.storage.sqlLog.length;
           const start = performance.now();
           await rt.simulateEviction(h);
           const evicted = performance.now();
-          const { completed, woke } = rt.runtime.dispatchEvent(h.executionId, "go", { bonus: 42 });
-          const admitted = performance.now();
-          if (woke && !completed) await rt.runtime.driveTurn(h.executionId);
+          const woke = await rt.deliverEvent(h, "go", { bonus: 42 });
           const end = performance.now();
+          const sqlAfter = rt.storage.sqlLog.length;
           db.prepare = prepare;
           assert.equal(woke, true);
-          assert.equal(Boolean(completed), driver === "terminal");
           assert.equal(h.status()?.status, "COMPLETED");
           assert.deepEqual(await h.result(), { steps: 1, total: 42 });
           assert.equal(rt.storage.get("SELECT count(*) AS n FROM _premier_steps WHERE runs=1 AND attempts=1")?.n, 2);
           assert.equal(rt.storage.get("SELECT count(*) AS n FROM _premier_events WHERE consumed=1")?.n, 1);
           if (i < 0) continue;
+          sqlCalls.push(sqlAfter - sqlBefore);
           phases.eviction.push(evicted - start);
-          phases.admission.push(admitted - evicted);
-          phases.drive.push(end - admitted);
+          phases.dispatchAndDrive.push(end - evicted);
           phases.total.push(end - start);
           phases.prepare.push(timings.reduce((n, [, ms]) => n + ms, 0));
           for (const [sql, ms] of timings) {
@@ -520,9 +522,10 @@ async function profileResume(workDir: string, compilerBin: string) {
       }
       const summary = Object.fromEntries(Object.entries(phases).map(([key, values]) => [key, summarize(values)]));
       const statements = [...bySql].map(([sql, times]) => ({ sql, ...summarize(times) })).sort((a, b) => b.p50Ms - a.p50Ms);
-      console.log(driver, cache, "one prior step, median µs (prepare overlaps all phases)");
+      const sqlQueriesOnResume = { min: Math.min(...sqlCalls), max: Math.max(...sqlCalls) };
+      console.log(driver, cache, "one prior step, SQL calls", sqlQueriesOnResume, "median µs (prepare overlaps both phases)");
       console.table(Object.fromEntries(Object.entries(summary).map(([key, value]) => [key, Math.round(value.p50Ms * 1000)])));
-      runs.push({ driver, cache, optimizations, summary, statements });
+      runs.push({ driver, cache, optimizations, sqlQueriesOnResume, summary, statements });
     }
   }
   return { warmups, trials, steps: 1, bundleHash: compiled.bundleHash, moduleSha256, runs };

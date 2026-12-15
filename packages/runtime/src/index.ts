@@ -1181,6 +1181,9 @@ interface TurnInfo {
   begin?: (status: unknown) => void;
 }
 
+const SELECT_EXECUTION = "SELECT * FROM _premier_executions WHERE execution_id = ?";
+const SELECT_ROOT = "SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'";
+const HAS_LOSER = "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1";
 // Only an isolated root wait may complete in the admission transaction.
 // Leave queued events, detached work and buffered schedules to the ordinary driver.
 const TERMINAL_WAIT = `SELECT durable_name, replay_plan_hash, active_generation, effect_scope, wake_count,
@@ -1195,12 +1198,10 @@ const TERMINAL_WAIT = `SELECT durable_name, replay_plan_hash, active_generation,
       UNION ALL SELECT 1 FROM _premier_fibers WHERE execution_id=e.execution_id AND fiber_id!='root'
       UNION ALL SELECT 1 FROM _premier_compensations WHERE execution_id=e.execution_id AND status='LOSER'
       UNION ALL SELECT 1 FROM _premier_schedules WHERE state=1 AND active_run_id=e.execution_id AND buffered_fire_ms IS NOT NULL)`;
-const RESUME_ROOT = `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = NULL, wait_label = NULL,
+const RESUME_ROOT = `UPDATE _premier_fibers SET status = 'READY', res_slot = NULL, wait_kind = ?, wait_label = ?,
        wait_event = NULL, wake_at_ms = NULL, slots_cde = ? WHERE execution_id = ? AND fiber_id = 'root'
        AND status != 'CANCELLING' AND pending_comp IS NOT 'CANCEL'`;
 const CONSUMED_EVENT = `INSERT INTO _premier_events (execution_id,event_key,visible_gen,consumed,payload_cde) VALUES (?,?,?,1,?)`;
-// A cold recovery at this PC must reuse the existing charge, just like a retry.
-const RESUME_CHARGED = RESUME_ROOT.replace("wait_kind = NULL, wait_label = NULL", "wait_kind = 'Retry', wait_label = ?");
 const CLAIM_STEP = `INSERT INTO _premier_steps (execution_id, fiber_id, step_key, idempotency_key, status, attempts, runs, generation)
               VALUES (?, ?, ?, ?, 'RUNNING', 0, 1, ?) ON CONFLICT(execution_id,fiber_id,step_key) DO NOTHING`;
 const CHARGE_WAKE = `UPDATE _premier_executions SET updated_at_ms=?, wake_count=wake_count+1,
@@ -3474,7 +3475,7 @@ export class PremierCellRuntime {
        WHERE e.execution_id = ?`, [eventName, executionId],
     );
     if (!exec) throw coded("PREMIER_E_EXECUTION_NOT_FOUND", `Execution not found: ${executionId}`);
-    if (exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
+    if (TERMINAL.has(String(exec.status))) {
       return false;
     }
     if (capabilityFiberId === undefined) {
@@ -3681,8 +3682,9 @@ export class PremierCellRuntime {
           next.failed = { error };
         }
       }
-      if (!changed(this.storage, next?.prepared ? RESUME_CHARGED : RESUME_ROOT,
-        next?.prepared ? [step!.label, encoded, id] : [encoded, id])) {
+      // A cold recovery at this PC must reuse the existing charge, just like a retry.
+      if (!changed(this.storage, RESUME_ROOT,
+        [next?.prepared ? "Retry" : null, next?.prepared ? step!.label : null, encoded, id])) {
         if (next?.prepared) throw new Error("Root changed during step admission");
         return;
       }
@@ -3894,12 +3896,12 @@ export class PremierCellRuntime {
     events: Record<string, unknown>[];
     aiLedger: Record<string, unknown>[];
   } | null {
-    const execution = this.storage.get(`SELECT * FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+    const execution = this.storage.get(SELECT_EXECUTION, [executionId]);
     if (!execution) return null;
     const rows = (sql: string) => this.storage.all(sql, [executionId]);
     return {
       execution,
-      fiber: this.storage.get(`SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]) ?? null,
+      fiber: this.storage.get(SELECT_ROOT, [executionId]) ?? null,
       steps: rows(`SELECT * FROM _premier_steps WHERE execution_id = ? ORDER BY step_key`),
       compensations: rows(`SELECT * FROM _premier_compensations WHERE execution_id = ? ORDER BY comp_seq`),
       events: rows(`SELECT * FROM _premier_events WHERE execution_id = ? ORDER BY event_seq`),
@@ -4048,9 +4050,7 @@ export class PremierCellRuntime {
       const begin = (status: unknown) => {
         before = status;
         // A completed root can still have a detached refund to replay after eviction.
-        if (before === "RUNNING" || before === "BLOCKED" || (TERMINAL.has(String(before)) && this.storage.get(
-          "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [executionId],
-        ))) {
+        if (before === "RUNNING" || before === "BLOCKED" || (TERMINAL.has(String(before)) && this.storage.get(HAS_LOSER, [executionId]))) {
           this.#turnRecoveryAt.set(executionId, this.#armTurnRecovery());
         }
       };
@@ -4098,10 +4098,8 @@ export class PremierCellRuntime {
           (state) => {
             this.#turnRecoveryAt.delete(executionId);
             // A turn that yielded or parked a compensation backoff keeps the retry time it set.
-            if (info.yielded) {
-              this.#yielded.add(executionId);
-              this.storage.run(`UPDATE _premier_executions SET drive_failures = 0 WHERE execution_id = ?`, [executionId]);
-            } else if (info.keepRetryAt) {
+            if (info.yielded) this.#yielded.add(executionId);
+            if (info.yielded || info.keepRetryAt) {
               this.storage.run(`UPDATE _premier_executions SET drive_failures = 0 WHERE execution_id = ?`, [executionId]);
             } else if (state?.status !== "COMPLETED" || before === "COMPLETED") {
               this.storage.run(`UPDATE _premier_executions SET drive_failures = 0, retry_at_ms = NULL WHERE execution_id = ? AND retry_at_ms IS NOT NULL`, [executionId]);
@@ -4287,9 +4285,7 @@ export class PremierCellRuntime {
   /** Use the fiber status index before joining the execution table on idle cells. */
   hasRunnableFibers(): boolean {
     return !!this.storage.get(
-      `SELECT 1 AS found FROM _premier_fibers WHERE status = 'READY'
-       UNION ALL SELECT 1 FROM _premier_fibers WHERE status = 'CANCELLING'
-       UNION ALL SELECT 1 FROM _premier_fibers WHERE status = 'COMPENSATING' LIMIT 1`,
+      `SELECT 1 FROM _premier_fibers WHERE status IN ('READY','COMPENSATING','CANCELLING') LIMIT 1`,
     );
   }
 
@@ -4941,7 +4937,7 @@ export class PremierCellRuntime {
 
   /** Commit the prepared checkpoint unless cancellation won during storage. */
   #resume(executionId: string, slotsBlob: Uint8Array): boolean {
-    return changed(this.storage, RESUME_ROOT, [slotsBlob, executionId]);
+    return changed(this.storage, RESUME_ROOT, [null, null, slotsBlob, executionId]);
   }
 
   /** Puts a wait's resume value into the frame and stores (spills) the frame `#resume` then commits. */
@@ -5081,16 +5077,16 @@ export class PremierCellRuntime {
               `UPDATE _premier_executions SET wake_count = wake_count + 1, bill_turns_delta = bill_turns_delta + 1, updated_at_ms = ? WHERE execution_id = ? RETURNING *`,
               [this.clock.now(), executionId],
             )
-          : this.storage.get(`SELECT * FROM _premier_executions WHERE execution_id = ?`, [executionId]);
+          : this.storage.get(SELECT_EXECUTION, [executionId]);
         firstPass = false;
-        fib = this.storage.get(`SELECT * FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+        fib = this.storage.get(SELECT_ROOT, [executionId]);
       });
       if (info.begin) {
         const begin = info.begin;
         info.begin = undefined;
         begin(exec?.status);
       }
-      if (!exec || !fib || exec.status === "COMPLETED" || exec.status === "FAILED" || exec.status === "CANCELLED") {
+      if (!exec || !fib || TERMINAL.has(String(exec.status))) {
         // A race loser that committed after its run ended, and that a crash kept from being undone: undo it now if its build matches.
         const done = exec ? this.#workflowFor(exec) : undefined;
         if (done && exec && replayHashOf(done) === (exec.replay_plan_hash ?? replayHashOf(done))) {
@@ -5158,9 +5154,7 @@ export class PremierCellRuntime {
 
       // A detached loser can outlive its winner's turn. Its rollback must not depend
       // on an unrelated event ever arriving for the waiting root.
-      if (!prepared && stepsInTurn === 1 && this.storage.get(
-        "SELECT 1 FROM _premier_compensations WHERE execution_id = ? AND status = 'LOSER' LIMIT 1", [executionId],
-      )) {
+      if (!prepared && stepsInTurn === 1 && this.storage.get(HAS_LOSER, [executionId])) {
         await this.#runCompensations(executionId, wf, "status = 'LOSER'", [], new Set());
       }
 
@@ -6601,12 +6595,13 @@ export class PremierCellRuntime {
       if (this.storage.prepare) {
         try {
           const suffix = this.storage.reportsChanges ? "" : " RETURNING 1 AS inserted";
-          const statements = wf.terminalSteps?.[frame.$pc]
+          const terminal = wf.terminalSteps?.[frame.$pc];
+          const statements = terminal
             ? [TERMINAL_WAIT, CONSUMED_EVENT, TERMINAL_RECEIPT + suffix, COMPLETE_EXECUTION, COMPLETE_ROOT]
             : [TERMINAL_WAIT, CONSUMED_EVENT, RESUME_ROOT + suffix, FINISH_ROOT + suffix, FINISH_EXECUTION, AFTER_TERMINAL];
-          for (const sql of statements) {
-            this.storage.prepare(sql);
-          }
+          if (!terminal && wf.dispatchSteps?.[frame.$pc] && this.storage.nestedSavepoints &&
+              this.storage.transactionalAlarms) statements.push(CLAIM_STEP + suffix, CHARGE_WAKE);
+          for (const sql of statements) this.storage.prepare(sql);
         } catch (error) {
           if (isFatalTurnAbort(error)) throw error;
           // Cache pressure or an unsupported hint cannot prevent the wait from committing.

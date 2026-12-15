@@ -119,12 +119,24 @@ export function openNodeSqliteStorage(path: string): NodeSqliteStorage {
   try {
     // EXCLUSIVE locking mode retains the OS lock between commits. A process
     // exit releases it without requiring a separate lock-file recovery protocol.
-    db.exec(`
-      PRAGMA locking_mode = EXCLUSIVE;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
-      BEGIN EXCLUSIVE;
-    `);
+    // A zero-row query resolves both adapter tables without scanning them or
+    // compiling DDL on every reopen. A missing table stops exec before COMMIT.
+    try {
+      db.exec(`
+        PRAGMA locking_mode = EXCLUSIVE;
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = FULL;
+        BEGIN EXCLUSIVE;
+        SELECT 1 FROM _premier_node_kv, _premier_node_alarm LIMIT 0;
+        COMMIT;
+      `);
+      return new FileStorage(db, true);
+    } catch (error) {
+      if (!db.isTransaction || !(error instanceof Error) ||
+          !/^no such table: _premier_node_(kv|alarm)$/.test(error.message)) throw error;
+    }
+    // Older files may have just one adapter table. Keep pristine files
+    // untouched until the first write, as before.
     const existing = !!db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
     db.exec(existing ? TABLES + "COMMIT" : "COMMIT");
     return new FileStorage(db, existing);

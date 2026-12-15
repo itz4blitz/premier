@@ -180,6 +180,30 @@ test("a pristine file keeps its lock and can retry a rolled-back first transacti
   assert.equal(reopened.getAlarm(), 321);
 });
 
+test("reopening a partially initialized Node file restores either missing adapter table", t => {
+  const open = cellFile(t);
+  const first = open();
+  first.kv.put("prior", 1);
+  first.setAlarm(42);
+  first.exec("DROP TABLE _premier_node_kv");
+  first.close();
+
+  const second = open();
+  assert.equal(second.getAlarm(), 42);
+  assert.equal(second.kv.get("prior"), undefined);
+  second.kv.put("next", 2);
+  second.exec("DROP TABLE _premier_node_alarm");
+  second.close();
+
+  const third = open();
+  assert.equal(third.getAlarm(), null);
+  assert.equal(third.kv.get("next"), 2);
+  third.setAlarm(43);
+  assert.throws(open, /locked|busy/i);
+  third.close();
+  assert.equal(open().getAlarm(), 43);
+});
+
 test("Node SQLite keeps exclusive ownership between writes and rolls back SQL, KV and alarms together", t => {
   const open = cellFile(t);
   const storage = open();
