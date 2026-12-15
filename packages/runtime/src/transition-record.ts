@@ -58,22 +58,24 @@ function record(value: unknown, buf: Uint8Array): Uint8Array | undefined {
     return true;
   }
   if (!write(value, 0)) return;
+  // The scratch buffer is zeroed on every exit. The flag byte stays zero.
   buf.set(MAGIC);
-  buf[3] = 0;
   return buf.slice(0, pos);
 }
 
-export function pack(value: unknown, maxBytes?: number): Uint8Array {
+export function smallBytes(value: unknown) {
   const buf = scratch;
-  if (maxBytes === undefined && buf && typeof types.isProxy === "function") {
+  if (buf && typeof types.isProxy === "function") {
     scratch = undefined;
     try {
-      const bytes = record(value, buf);
-      if (bytes) return bytes;
+      return record(value, buf);
     } finally {
       buf.fill(0);
       scratch = buf;
     }
   }
-  return encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy, maxBytes });
+}
+
+export function pack(value: unknown, maxBytes?: number): Uint8Array {
+  return maxBytes === undefined && smallBytes(value) || encode(value, "STORAGE_LOCAL", { isProxy: types.isProxy, maxBytes });
 }

@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { types } from "node:util";
 import { decode, encode, type EncodeOptions } from "@premierdev/cde";
-import { compareCaptures, pack } from "./transition-record.ts";
+import { compareCaptures, pack, smallBytes } from "./transition-record.ts";
 import { DurableOp } from "@premierdev/core/internal/durable-op";
 import type { DurableStepContext } from "@premierdev/core";
 import { parseDurationMs } from "./duration.ts";
@@ -111,7 +111,9 @@ function advance(wf: CompiledWorkflow, step: CompiledWorkflow["step"], frame: Co
   if (result.kind !== "SUSPEND" || !op || op !== result.op) unsupported();
   if (op.kind === "wait") return { kind: "wait", event: op.payload as string };
   if (op.kind === "sleep") return { kind: "sleep", ms: op.payload as number };
-  return { kind: "step", run: op.payload as Provider, retry, frame, before: reuse ? undefined : pack(frame.s),
+  // A tiny snapshot keeps both the slots and head on the single-pass
+  // writer. On a miss, a certified switch can defer to the head encoder.
+  return { kind: "step", run: op.payload as Provider, retry, frame, before: reuse ? smallBytes(frame.s) : pack(frame.s),
     directReturn: result.returnClears !== undefined && !!frame.$resSlot };
 }
 
@@ -269,15 +271,15 @@ function bindExecution(settings: ReturnType<typeof checkExecution>, row: Transit
         // Read step once. A host can replace the switch or expose it via an
         // accessor while retaining descriptors from the original build.
         const step = wf.step;
-        const first = !row.state && wf.firstStep?.isOriginalStep?.(step);
-        const dispatch = first || wf.dispatchSteps?.[frame.$pc];
+        const dispatch = row.state ? wf.dispatchSteps?.[frame.$pc] : wf.firstStep?.isOriginalStep?.(step);
         saved = dispatch ? { ...frame, s: { ...frame.s } } : pack(frame);
         // The entry input was just detached by start(). A certified switch
         // leaves the slots untouched until the intent has committed, so the
         // checkpoint writer can take the independent mutation snapshot too.
         // Exhausted steps must validate slots before consuming an event.
-        op = advance(wf, step, frame, !!(first || dispatch && count < maxSteps && writes.eventPayload &&
-          (writes.eventPayload.length > 512 || row.state!.length > 512) && wf.ordinaryTailV1?.(step, frame.$pc)));
+        const reuse = dispatch && (!row.state ||
+          count < maxSteps && writes.eventPayload && wf.ordinaryTailV1?.(step, frame.$pc));
+        op = advance(wf, step, frame, !!reuse);
         if (retry && op.kind !== "step") throw new Error("Mismatched provider intent");
       } catch (error) {
         // A failed timer continuation must consume that wake or every poll
