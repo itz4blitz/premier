@@ -7,6 +7,7 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | Does a new build improve resume latency? | [Paired revision measurements](../portable-worker.md) | Change only the Premier build and alternate their order. |
 | Where does reading history become expensive? | [Replay matrices](../repeat-resume.ts) | Vary prior steps, dispatch and SQL reuse. Keep the replay implementation fixed. |
 | How quickly does an application receive a result? | [Warm history](#does-a-longer-history-change-approval-time) and [queued approval](#approvals-before-the-receiver-is-ready) | Run the actual engines with matching inputs and verify durable effects. |
+| Can a running worker find a retry sooner? | [Notifications on SQLite and PostgreSQL](#notifications-on-a-running-scheduler) | Change only the deadline notification with the same 25 ms recovery interval. |
 | How much delay does a retry scheduler add? | [PostgreSQL alarm discovery](#discovering-a-retry-through-postgresql) | Compare two scan intervals with no deadline hint, under a fixed first-attempt rejection. |
 | What happens when approvals arrive together? | [Concurrent approvals](#concurrent-approvals) | Include connection pool queueing and time through the last result. |
 | How quickly does the backlog drain? | [Fixed arrival rate](#approvals-at-a-fixed-arrival-rate) | Start timing at the scheduled arrival and keep launching even while requests are queued. |
@@ -438,6 +439,44 @@ Run `node benchmarks/engines/rejected.ts --poll-ms=5` or `--poll-ms=25` and save
 ```sh
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-poll-5-1.json benchmarks/engines/pg-rejected-poll-5-2.json
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-poll-25-1.json benchmarks/engines/pg-rejected-poll-25-2.json
+```
+
+### Retrying a rejected HTTP request with the scheduler
+
+On zeppelin at `abd6b96`, we used the same PostgreSQL 17.12 setup, DBOS 5.7.0, loopback HTTP 503, approval and two-attempt policy as in the [polling experiment](#discovering-a-retry-through-postgresql). After the first rejection, Premier started a fresh [scheduler](../../packages/runtime/src/transition-scheduler.ts) and notified it of the committed deadline. The scheduler scanned on startup, with a one-second recovery interval. Only the store supplied the alarm's execution ID and version. Timing includes scheduler shutdown. DBOS retried in process. Each round used ten warmup pairs, then 100 measured pairs in alternating order.
+
+| Round | Premier p50 / p95, ms | DBOS p50 / p95, ms | Premier faster | Discovery lag p50 / p95, ms | Scans |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [First](./pg-rejected-scheduled-1.json) | 26.75 / 33.87 | 43.84 / 48.82 | 100/100 | 6 / 13 | 129 |
+| [Repeat](./pg-rejected-scheduled-2.json) | 24.96 / 28.40 | 34.93 / 46.93 | 100/100 | 7 / 10 | 130 |
+
+Both engines produced one effect per approval. **141 of 200 retries were already due at Premier's startup scan.** The remaining 59 needed a second scan. This comparison measures the whole approval on a warm pool. A separate test below isolates the effect of notifying a running scheduler.
+
+Run `node benchmarks/engines/rejected.ts --scheduled` twice, saving `target/benchmarks/pg-rejected-scheduled.json` after each run. Verify the two files together.
+
+```sh
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-rejected-scheduled-1.json benchmarks/engines/pg-rejected-scheduled-2.json
+```
+
+### Notifications on a running scheduler
+
+[This comparison](./notifications.ts) at `25bfed2` keeps the same scheduler, worker and store open for both sides of each pair. It waits for the empty startup scan before warmup. Both modes recover by polling after 25 ms. One also calls `notify` with the committed retry deadline. Each event triggers a local callback that fails once and retries after 10 ms. We time event delivery through the scheduler's completion observer, then check the event, attempts, stable key, single effect, persisted result and receipt. There is no provider network call.
+
+Each round on zeppelin ran ten warmup pairs and 100 measured pairs per store. SQLite used a local file with WAL and full synchronization. PostgreSQL used a fresh local database with fsync and synchronous commit enabled. Order alternated. Each side requested the same pre-delivery delay of `(pairIndex * 7) % 25` ms outside the timer. The actual position relative to the next poll varies with timer drift and the preceding operation.
+
+| Round and store | Poll p50 / p95, ms | Notify p50 / p95, ms | Notify faster | Poll → notify discovery lag p95, ms | Scans during samples, poll → notify |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [First](./notifications-1.json), SQLite | 17.09 / 32.97 | 16.71 / 17.24 | 70/100 | 22 → 6 | 138 → 141 |
+| [Repeat](./notifications-2.json), SQLite | 17.03 / 33.22 | 16.70 / 17.28 | 71/100 | 22 → 6 | 135 → 142 |
+| First, PostgreSQL | 37.20 / 38.40 | 21.46 / 26.26 | 94/100 | 20 → 6 | 170 → 171 |
+| Repeat, PostgreSQL | 36.82 / 38.35 | 21.07 / 22.10 | 93/100 | 20 → 5 | 168 → 170 |
+
+Notifications cut p95 on both stores in both rounds. SQLite's median moved by less than 0.4 ms. **Polling alone finished first in 72 of 400 pairs.** Scans count queries that finished during a measured delivery, including queries already in flight. Notifications increased that count in each round. These serial runs do not measure idle traffic, concurrent backlog, remote databases or managed schedulers.
+
+Run `node benchmarks/engines/notifications.ts` twice, preserving `target/benchmarks/notifications.json` before the next run. The checker verifies the environment, both latency series, timing order, deadlines, attempts, effects and receipts. It reports losses without dropping samples.
+
+```sh
+node benchmarks/engines/check-notifications.ts benchmarks/engines/notifications-1.json benchmarks/engines/notifications-2.json
 ```
 
 ### Approvals before the receiver is ready

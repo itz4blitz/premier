@@ -34,6 +34,8 @@ Each round contains 990 immediate successes and ten retries per engine. The over
 
 A [separate experiment](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#discovering-a-retry-through-postgresql) required a retry on every approval. A fresh Premier worker had to find the alarm in PostgreSQL without knowing its deadline. Premier finished sooner in all 200 pairs with a 5 ms polling interval and in 159 of 200 with a 25 ms interval. Both engines used a warm database pool on the same machine. Managed service performance remains unmeasured here.
 
+With the [scheduler running continuously](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#notifications-on-a-running-scheduler), we held the recovery interval at 25 ms and changed only whether Premier received the retry deadline. Across two rounds, p95 fell from about 33 to 17 ms on file SQLite and from 38 to 22–26 ms on PostgreSQL. The callback ran locally. Notifications increased the number of scans during delivery and polling alone finished first in 72 of 400 pairs.
+
 ## Historical release measurements
 
 The following line chart and frame measurements come from the [Premier 0.1.4 benchmark suite](https://github.com/itz4blitz/premier/blob/v0.1.4/benchmarks/run.ts). The test uses Node’s in-memory SQLite database and simulates a worker restart with `@premierdev/testing`.

@@ -19,6 +19,8 @@ The [runner](./wake-comparison.ts) alternated `65363d4` and `c70dc30` within eac
 
 At 64 KiB all 12 medians improved. The p95 rose in three of four file comparisons and in the second full-runtime run with reused SQL. With **zero extra bytes**, both p50 and p95 rose twice for the full runtime with cleared SQL and the preview worker with reused SQL. At 1 KiB the full runtime improved at both percentiles twice on file reopen, while the preview worker's file median rose twice. These local revision pairs leave the replay scores below unchanged and establish no hosted performance claim.
 
+A separate diagnostic counted growth during one ordinary wake with cleared SQL. At 64 KiB the full runtime grew its encode buffers five times, copying 320 bytes. Applying the old capacity rule to the same writes would have required ten growths and copied 328,135 bytes. The preview worker grew three times and copied 640 bytes, versus a modeled six growths and 197,585 bytes. These counts exclude the initial writes and final output copies. The zero-extra-byte case never grew a buffer in either driver. This probe cannot explain the small-case timing regressions.
+
 To reproduce on `c70dc30`, run the first command twice in separate processes, saving its JSON output as `first.json` and `repeat.json` respectively. Then verify both series.
 
 ```sh

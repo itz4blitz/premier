@@ -52,10 +52,14 @@ function read(file: string) {
   assert.deepEqual(measured.map(l => l.store), ["sqlite", "postgres"]);
   for (const { pairs } of measured) {
     assert.ok(Array.isArray(pairs) && pairs.length === trials);
+    let completed = 0;
     for (const [i, pair] of pairs.entries()) {
       assert.deepEqual([pair.phaseMs, pair.first], [i * 7 % intervalMs, i % 2 ? "notify" : "poll"]);
       verify(pair.notify);
       verify(pair.poll);
+      const [a, b] = pair.first === "notify" ? [pair.notify, pair.poll] : [pair.poll, pair.notify];
+      assert.ok(completed <= a.rejectedMs && a.completedMs <= b.rejectedMs, "Samples out of order");
+      completed = b.completedMs;
     }
     for (const mode of ["notify", "poll"] as const) {
       unique(series, JSON.stringify(pairs.map(p => p[mode].elapsedMs)), "latency series");
