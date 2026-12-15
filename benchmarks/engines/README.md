@@ -11,6 +11,7 @@ Use the same **application** in each engine and keep its SDK, compiler, durable 
 | What if a provider commits and the caller dies? | [Lost response](#lost-provider-response) | Verify stable keys, repeated requests, persisted receipts and distinct effects. |
 | How does the full runtime handle a persisted wait? | [Local Workflows](#full-cells-and-local-cloudflare-workflows) | Restart workerd between phases and compare caller-visible completion. |
 | How quickly does a fresh Node process recover from disk? | [SQLite restart](#sqlite-process-restart) | Kill a parked worker and time its replacement through caller-visible completion. |
+| Can a new process find an expired timer by itself? | [Overdue timer recovery](#overdue-timer-recovery) | Kill before the deadline, wait for expiration and withhold the execution ID until the next callback. |
 | What happens if a worker disappears? | [Process restart](#process-restart) | Kill the parked executor. Keep the database. Verify the replacement finishes without rerunning earlier calls. |
 
 The PostgreSQL comparisons use Premier's **preview transition worker**. The local Workflows comparison uses Premier's **full cell runtime**. Each result applies to its workload, durability settings and host. Report those together.
@@ -151,6 +152,30 @@ The [pair checker](./check-pairs.ts) recomputes nearest-rank p50 and p95 from ev
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-approval-history-1.json benchmarks/engines/pg-approval-history-2.json
 node benchmarks/engines/check-pairs.ts benchmarks/engines/vercel/pg-approval-direct-history-1.json benchmarks/engines/vercel/pg-approval-direct-history-2.json
 node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-approval-reserved-1.json benchmarks/engines/pg-approval-reserved-2.json
+```
+
+## Overdue timer recovery
+
+The [runner](./overdue.ts) tests whether a replacement can discover work from PostgreSQL after an unplanned process exit. The [child](./overdue-child.ts) executes a provider step, sleeps for 500 ms and executes a second step. Both implementations persist the first receipt and the deadline. The parent kills the first executor before that deadline and starts a replacement at least 100 ms after it. The database remains online.
+
+The clock runs from **fork to parent receipt of the second callback's IPC message**. This includes process startup, imports, database setup, recovery and IPC. The replacement receives no execution ID, prior provider key or wake token until the callback reaches that point. DBOS recovers its [durable sleep](https://docs.dbos.dev/typescript/tutorials/workflow-tutorial#durable-sleep) on launch with the same executor identity. Premier's preview worker performs one startup `poll()`. After timing, each child verifies distinct provider keys, one callback per process, both receipts and the completed result. Premier also checks the persisted alarm index is empty.
+
+The deliberate delay, callback completion and final commit are outside the measured interval. This tests the time to discover and begin overdue work on one host with one job. It does not estimate the latency of a cloud scheduler, the accuracy of a live timer, or the cost of launching PostgreSQL. The callback executes locally.
+
+These local runs on zeppelin used Premier `6bf512c`, DBOS 5.7.0, Node 24.22.2 and PostgreSQL 17.12 with fsync and synchronous commit enabled. Each configuration used two warmups and 20 measured pairs per round with alternating engine order. DBOS used either its default recovery queue or a named queue configured with a [10 ms minimum polling interval](https://docs.dbos.dev/typescript/reference/queues) before parking. The replacement checks the recovered queue name. Actual polling intervals were not instrumented.
+
+| DBOS configuration | Premier p50 / p95, ms | DBOS p50 / p95, ms | Premier repeat | DBOS repeat | Premier faster |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default recovery | [185.1 / 224.5](./pg-overdue-1.json) | 1378.5 / 1425.1 | [186.1 / 234.8](./pg-overdue-2.json) | 1375.4 / 1414.9 | 40/40 |
+| 10 ms configured minimum | [190.3 / 231.2](./pg-overdue-fast-1.json) | 376.5 / 413.9 | [191.7 / 213.9](./pg-overdue-fast-2.json) | 376.9 / 402.9 | 40/40 |
+
+Replay the two queue configurations in separate processes. Each command writes to `target/benchmarks`. Save the file before starting the next round. The comparison checks reject mixed queue settings, repeated timing series, an early restart or a percentile inconsistent with the raw times.
+
+```sh
+node benchmarks/engines/overdue.ts
+node benchmarks/engines/overdue.ts --fast-queue
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-overdue-1.json benchmarks/engines/pg-overdue-2.json
+node benchmarks/engines/check-pairs.ts benchmarks/engines/pg-overdue-fast-1.json benchmarks/engines/pg-overdue-fast-2.json
 ```
 
 ## Process restart

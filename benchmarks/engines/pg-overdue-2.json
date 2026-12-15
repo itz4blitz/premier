@@ -1,0 +1,198 @@
+{
+  "date": "2026-12-15T09:16:14.983Z",
+  "node": "v24.22.2",
+  "db": {
+    "version": "17.12",
+    "synchronous_commit": "on",
+    "fsync": "on"
+  },
+  "image": "sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73",
+  "premierRevision": "6bf512c498714d7f7f043dde921f8bda040daf18",
+  "premierSourceSha256": "648a244942cfa4d5dc8e726ba2ef7a8e7b6d226b90428adfb66407a71b4a7136",
+  "dbosVersion": "5.7.0",
+  "pg": "8.23.1",
+  "bundleHash": "sha256:5a2a86e8b03bfa72918f4c9302d745df415c1e628a2ddf73fce1fc44c998802a",
+  "compilerSha256": "ef549929369b2e0eef01f74cd44868cf587eedafa2eb0e4882d1a5d678f793d9",
+  "moduleSha256": "da54f7759afffd6f159ef9608c3fc02cc828084aea648ee2af09fed132f36a7d",
+  "childSha256": "37cfd1148e34b5dae8347d5d2259addd02858a8fc718fe931362a55d383da31a",
+  "workload": "Kill a parked timer before expiration. Fork a replacement after expiration with no execution ID. Measure fork to IPC from the second provider callback including startup, PostgreSQL and discovery. Verify both receipts and completion after timing. DBOS launch, Premier startup poll.",
+  "dbosQueue": "default internal recovery queue",
+  "warmups": 2,
+  "pairs": 20,
+  "delayMs": 500,
+  "overdueMs": 100,
+  "smoke": false,
+  "verified": true,
+  "premier": {
+    "p50Ms": 186.09470000000147,
+    "p95Ms": 234.82300000000032,
+    "trials": [
+      {
+        "lateAtForkMs": 105,
+        "forkToEffectMs": 193.1797000000006
+      },
+      {
+        "lateAtForkMs": 116,
+        "forkToEffectMs": 186.4934000000012
+      },
+      {
+        "lateAtForkMs": 110,
+        "forkToEffectMs": 234.82300000000032
+      },
+      {
+        "lateAtForkMs": 117,
+        "forkToEffectMs": 259.5511000000006
+      },
+      {
+        "lateAtForkMs": 108,
+        "forkToEffectMs": 187.1238000000012
+      },
+      {
+        "lateAtForkMs": 115,
+        "forkToEffectMs": 193.83700000000317
+      },
+      {
+        "lateAtForkMs": 114,
+        "forkToEffectMs": 181.61119999999937
+      },
+      {
+        "lateAtForkMs": 104,
+        "forkToEffectMs": 179.34870000000228
+      },
+      {
+        "lateAtForkMs": 109,
+        "forkToEffectMs": 202.15980000000127
+      },
+      {
+        "lateAtForkMs": 108,
+        "forkToEffectMs": 183.22690000000148
+      },
+      {
+        "lateAtForkMs": 108,
+        "forkToEffectMs": 181.50009999999747
+      },
+      {
+        "lateAtForkMs": 105,
+        "forkToEffectMs": 203.88360000000102
+      },
+      {
+        "lateAtForkMs": 118,
+        "forkToEffectMs": 206.9429999999993
+      },
+      {
+        "lateAtForkMs": 106,
+        "forkToEffectMs": 183.5550000000003
+      },
+      {
+        "lateAtForkMs": 109,
+        "forkToEffectMs": 200.7453999999998
+      },
+      {
+        "lateAtForkMs": 103,
+        "forkToEffectMs": 181.25499999999738
+      },
+      {
+        "lateAtForkMs": 102,
+        "forkToEffectMs": 183.82510000000184
+      },
+      {
+        "lateAtForkMs": 103,
+        "forkToEffectMs": 184.84910000000673
+      },
+      {
+        "lateAtForkMs": 106,
+        "forkToEffectMs": 182.9713000000047
+      },
+      {
+        "lateAtForkMs": 115,
+        "forkToEffectMs": 186.09470000000147
+      }
+    ]
+  },
+  "dbos": {
+    "p50Ms": 1375.3626999999979,
+    "p95Ms": 1414.8935999999958,
+    "trials": [
+      {
+        "lateAtForkMs": 114,
+        "forkToEffectMs": 1360.8805000000011
+      },
+      {
+        "lateAtForkMs": 103,
+        "forkToEffectMs": 1362.7689999999984
+      },
+      {
+        "lateAtForkMs": 110,
+        "forkToEffectMs": 1407.4565000000002
+      },
+      {
+        "lateAtForkMs": 112,
+        "forkToEffectMs": 1429.5623000000014
+      },
+      {
+        "lateAtForkMs": 111,
+        "forkToEffectMs": 1373.0144
+      },
+      {
+        "lateAtForkMs": 115,
+        "forkToEffectMs": 1376.2151000000013
+      },
+      {
+        "lateAtForkMs": 118,
+        "forkToEffectMs": 1266.1754999999976
+      },
+      {
+        "lateAtForkMs": 103,
+        "forkToEffectMs": 1361.3424000000014
+      },
+      {
+        "lateAtForkMs": 103,
+        "forkToEffectMs": 1383.4920000000056
+      },
+      {
+        "lateAtForkMs": 102,
+        "forkToEffectMs": 1375.3626999999979
+      },
+      {
+        "lateAtForkMs": 115,
+        "forkToEffectMs": 1282.3649000000005
+      },
+      {
+        "lateAtForkMs": 114,
+        "forkToEffectMs": 1397.531299999995
+      },
+      {
+        "lateAtForkMs": 111,
+        "forkToEffectMs": 1414.8935999999958
+      },
+      {
+        "lateAtForkMs": 117,
+        "forkToEffectMs": 1360.8559999999998
+      },
+      {
+        "lateAtForkMs": 104,
+        "forkToEffectMs": 1379.0244999999995
+      },
+      {
+        "lateAtForkMs": 117,
+        "forkToEffectMs": 1376.2294000000038
+      },
+      {
+        "lateAtForkMs": 114,
+        "forkToEffectMs": 1380.0019999999931
+      },
+      {
+        "lateAtForkMs": 114,
+        "forkToEffectMs": 1357.8801999999996
+      },
+      {
+        "lateAtForkMs": 118,
+        "forkToEffectMs": 1363.2569999999978
+      },
+      {
+        "lateAtForkMs": 116,
+        "forkToEffectMs": 1377.2145000000019
+      }
+    ]
+  }
+}

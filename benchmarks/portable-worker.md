@@ -2,6 +2,61 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Queue and checkpoint cost
+
+Revision `6bf512c` tested a full-runtime queue change and a separate preview-worker encoder change. These are the two planned rounds against the [unchanged replay controls](./README.md#performance-acceptance-test). Each win requires both a lower p50 and a lower p95 for that case. A repeated win must pass in both rounds.
+
+| Driver | First | Repeat | Same cases won twice |
+| --- | ---: | ---: | ---: |
+| Full, in memory | [23/40](./resume-queue-1.json) | [23/40](./resume-queue-2.json) | **22/40** |
+| Preview worker, in memory | [38/40](./transition-queue-1.json) | [38/40](./transition-queue-2.json) | **37/40** |
+| Preview worker, WAL FULL file reopen | [2/6](./reopen-queue-1.json) | [2/6](./reopen-queue-2.json) | **2/6** |
+
+The full runtime won twice on pure dispatch from five steps with reused SQL and from 250 steps with cleared SQL. Ordinary dispatch won twice from 100 steps with reused SQL and from 250 with cleared SQL. With cleared statements and one prior step the ordinary median was 425.0 and 416.8 µs against replay's 112.8 and 111.9 µs. That gap remains despite the lower promise count. In a separate instrumented profile before these edits, SQLite preparation alone took a median 298 µs of a 584 µs wake.
+
+The worker won 38 cases twice, with 37 wins in common. All 20 pure cases passed in both rounds. Three ordinary cases missed at least once.
+
+| SQL, prior steps | First Premier vs replay p50 / p95, µs | Repeat Premier vs replay p50 / p95, µs |
+| --- | ---: | ---: |
+| reused, 5 | 88.6 / 138.4 vs 118.9 / 134.1 | 97.6 / 151.1 vs 156.7 / 219.3 |
+| cleared, 1 | 111.5 / 147.1 vs 107.8 / 169.4 | 112.3 / 343.9 vs 108.7 / 175.4 |
+| cleared, 5 | 111.6 / 128.9 vs 119.2 / 129.4 | 140.1 / 173.7 vs 123.4 / 195.6 |
+
+On a fresh WAL FULL file both modes beat replay twice at 500 steps. Neither mode won at one or five. Ordinary dispatch at one prior step took 2.787 / 3.329 ms against 2.060 / 2.978 ms in the first round and 2.255 / 2.794 ms against 1.598 / 3.126 ms in the second. There are 15 samples in each file case, making p95 the maximum. The file control persists its event and receipt together after the callback, while ordinary Premier persists intent before calling and completion afterwards. No provider network time is included.
+
+### Effect of the code change
+
+The [first paired comparison](./queue-pair-1.json) and [repeat](./queue-pair-2.json) alternate `31271a7` and `6bf512c` with one prior step and identical compiler output. Each uses 256 pairs after 32 warmups in memory and 64 pairs after eight warmups on file reopen. The paired saving is the median of each old time minus its matching new time. A positive value favors the new build. It can differ from the change in marginal medians.
+
+| Driver, SQL, dispatch | First p50 / p95, µs | Repeat p50 / p95, µs | Paired saving, µs |
+| --- | ---: | ---: | ---: |
+| Full, reused, pure | 110.6 / 159.2 → 109.8 / 162.7 | 115.6 / 172.7 → 116.0 / 163.1 | 0.8 / -0.5 |
+| Full, reused, ordinary | 295.0 / 380.1 → 289.6 / 405.4 | 326.1 / 411.1 → 322.9 / 417.1 | 2.6 / 2.7 |
+| Worker, reused, pure | 72.0 / 107.7 → 71.9 / 112.0 | 109.1 / 133.8 → 110.0 / 142.3 | 0.0 / -1.2 |
+| Worker, reused, ordinary | 93.2 / 150.6 → 92.6 / 152.1 | 94.0 / 138.8 → 93.8 / 139.0 | 0.8 / 0.1 |
+| Full, cleared, pure | 226.3 / 319.1 → 225.2 / 319.2 | 225.5 / 343.4 → 226.1 / 346.0 | 0.1 / -0.9 |
+| Full, cleared, ordinary | 525.5 / 759.7 → 545.7 / 746.9 | 430.6 / 640.0 → 427.8 / 577.8 | 2.4 / 1.7 |
+| Worker, cleared, pure | 80.8 / 131.2 → 80.9 / 134.8 | 81.9 / 147.2 → 84.0 / 143.1 | 0.1 / -0.9 |
+| Worker, cleared, ordinary | 108.4 / 172.6 → 108.1 / 158.2 | 109.8 / 160.8 → 110.1 / 164.0 | 0.3 / -0.5 |
+| Full, reopen, pure | 2316.2 / 2941.9 → 2365.3 / 2973.0 | 2197.4 / 3001.4 → 2235.4 / 2809.9 | -20.6 / -15.9 |
+| Full, reopen, ordinary | 3020.6 / 3938.4 → 3023.5 / 3898.8 | 2928.4 / 3636.7 → 2913.0 / 3500.1 | 26.2 / 22.2 |
+| Worker, reopen, pure | 1936.8 / 3571.2 → 2008.6 / 2511.6 | 1609.0 / 2098.9 → 1646.8 / 2214.7 | -51.0 / -51.4 |
+| Worker, reopen, ordinary | 2478.9 / 4580.4 → 2499.1 / 3650.1 | 2515.6 / 3046.6 → 2576.3 / 2985.7 | 45.1 / 9.5 |
+
+The full runtime registers an execution queue entry before starting prepared work, releases waiters even if completion fails and avoids copying an owned row twice. A [separate count](./queue-promises.json) using Node async hooks recorded **34 → 30 promise initializations** per ordinary in-memory resume and **30 → 26** on reopen. Counts were unchanged on pure paths and the worker. No instrumented times enter these comparisons. The [interrupted completion test](../tests/e2e/runtime/terminal-step.test.ts) queues a second turn during a live provider call and verifies that recovery uses the committed receipt.
+
+For ordinary full-runtime dispatch the paired medians improved in both rounds in all three modes. Reused SQL p95 regressed twice, and the first cleared SQL median rose despite positive paired savings. Pure full-runtime dispatch bypasses this queue and still showed movement, including two slower file medians. The worker experiment wrote ASCII keys directly. It showed no consistent advantage with cleared statements and the pure file path cost about 51 µs at the paired median in each round.
+
+A separate exploratory file layout test rotated 72 samples per variant after 12 warmups. Using SQLite [WITHOUT ROWID](https://sqlite.org/withoutrowid.html) for events alone or for events and state reduced the WAL by 4,120 bytes but raised the median at all three payload sizes. With 64 KiB of padding the medians were 3.305 ms for the original, 3.465 ms for events and 3.334 ms for both. The stored schema remains unchanged.
+
+```sh
+node benchmarks/wake-comparison.ts --queue
+node benchmarks/wake-comparison.ts --queue --promises
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-queue-1.json benchmarks/resume-queue-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/transition-queue-1.json benchmarks/transition-queue-2.json
+node benchmarks/repeat-resume.ts --require-wins benchmarks/reopen-queue-1.json benchmarks/reopen-queue-2.json
+```
+
 ## Worker validation and portability
 
 The worker at `3166c20` accepts SDK binary data from another JavaScript context while keeping the returned value independent of the SDK buffer. Node's [binary type checks](https://nodejs.org/api/util.html#utiltypesisuint8arrayvalue) replace the same-context constructor check. The worker also shares integer validation for deadlines, step limits and retry settings. The [full runtime measurements](#replay-after-the-checkpoint-changes) still apply to its unchanged code at `a584438`.

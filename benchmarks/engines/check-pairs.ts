@@ -44,7 +44,8 @@ for (const file of files) {
     assert.match(environment.premierSourceSha256, /^[a-f0-9]{64}$/);
   }
   const pairs = environment.beforeSha256 ? environment.trials : environment.pairs;
-  const raw = JSON.stringify(environment.retry ? environment.results : rows);
+  const raw = JSON.stringify(environment.overdueMs !== undefined ? [environment.premier, environment.dbos]
+    : environment.retry ? environment.results : rows);
   assert.ok(!seen.has(raw), "Same observations submitted twice");
   seen.add(raw);
   function report(name: string, a: Summary, b: Summary, left: number[], right: number[]) {
@@ -56,6 +57,32 @@ for (const file of files) {
     totalsForRow.samples += pairs;
     totalsForRow.wins += Number(a.p50Ms < b.p50Ms && a.p95Ms < b.p95Ms);
     totals.set(name, totalsForRow);
+  }
+
+  if (environment.overdueMs !== undefined) {
+    const { premier, dbos, ...metadata } = environment;
+    assert.deepEqual([metadata.smoke, metadata.verified, pairs, warmups, metadata.delayMs, metadata.overdueMs,
+      db.fsync, db.synchronous_commit], [false, true, 20, 2, 500, 100, "on", "on"]);
+    assert.match(bundleHash, /^sha256:[a-f0-9]{64}$/);
+    for (const hash of [compilerSha256, metadata.moduleSha256, metadata.childSha256, metadata.premierSourceSha256]) {
+      assert.match(hash, /^[a-f0-9]{64}$/);
+    }
+    assert.ok(metadata.dbosVersion && metadata.premierRevision);
+    assert.ok(["timer, 10 ms minimum poll", "default internal recovery queue"].includes(metadata.dbosQueue));
+    reference ??= metadata;
+    assert.deepEqual(reference, metadata, "Timer, recovery queue, SDK or environment changed");
+    const times = (s: { trials: {lateAtForkMs: number; forkToEffectMs: number}[] }) => s.trials.map(t => {
+      assert.ok(Number.isSafeInteger(t.lateAtForkMs) && t.lateAtForkMs >= metadata.overdueMs);
+      return t.forkToEffectMs;
+    });
+    const left = times(premier), right = times(dbos);
+    for (const series of [left, right]) {
+      const key = JSON.stringify(series);
+      assert.ok(!seen.has(key), "Timer observations repeated");
+      seen.add(key);
+    }
+    report("overdue timer " + metadata.dbosQueue, premier, dbos, left, right);
+    continue;
   }
 
   if (environment.retry) {

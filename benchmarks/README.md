@@ -10,7 +10,7 @@ Reproducible local benchmarks measuring Premier's shipped Rust compiler (`premie
 
 Recent measurements cover [repeated HTTP approvals with DBOS and Workflow](./engines/README.md#repeated-http-approvals), [retrying a rejected request](./engines/README.md#retry-after-a-known-provider-rejection), [warm SQLite approvals with Workflow Local World](./engines/README.md#warm-sqlite-approvals), [concurrent approvals with DBOS](./engines/README.md#concurrent-approvals), [SQLite restarts with Workflow Local World](./engines/README.md#sqlite-process-restart) and [recovery when a provider response is lost](./engines/README.md#lost-provider-response). The separate [discarded-result comparison](./portable-worker.md#consecutive-calls-with-discarded-results) measures the compiler's effect on adjacent provider calls in the full runtime.
 
-The [full runtime at `a584438`](./portable-worker.md#replay-after-the-checkpoint-changes) beat replay at both percentiles in the same **23/40** cases over two rounds. The [preview worker at `3166c20`](./portable-worker.md#worker-validation-and-portability) won **39/40** twice and **0/6** on file reopen. The previous worker revision won **35/40** repeatably. The [paired revision test](./portable-worker.md#checkpoint-decoding-and-retry-recovery) showed faster decoding and lower median retry time. Tail latency still varied. The separate [grouped write experiment](./portable-worker.md#concurrent-sqlite-approvals) improved both percentiles on bursts of 8, 32 and 128 approvals. The strict gates remain open. The [local Workflows emulator](./engines/README.md#full-cells-and-local-cloudflare-workflows) tests the full runtime. [DBOS and self-hosted Workflow](./engines/README.md) test the preview worker on PostgreSQL.
+At [`6bf512c`](./portable-worker.md#queue-and-checkpoint-cost) the full runtime won **22/40**, the preview worker **37/40** and the worker on file reopen **2/6** at both p50 and p95 in both rounds. The previous [worker measurement](./portable-worker.md#worker-validation-and-portability) won 39/40 and 0/6. The strict gates remain open. The [local Workflows emulator](./engines/README.md#full-cells-and-local-cloudflare-workflows) tests the full runtime. [DBOS and self-hosted Workflow](./engines/README.md) test the preview worker on PostgreSQL.
 
 ## Run it yourself
 
@@ -52,7 +52,15 @@ Every combination runs the same five history lengths. After timing, the harness 
 
 Run `node benchmarks/run.ts --resume-matrix --require-wins` on an idle host. It runs 35 measured pairs after five warmups for each driver and cache combination at 1, 5, 10, 25, 50, 100, 250, 500, 1,000 and 10,000 prior steps. It increases the turn budget so the setup loop can finish in a single turn. It writes `target/benchmarks/resume-matrix.json` before exiting with a failure if any Premier median or p95 is greater than or equal to its paired replay measurement. Omit `--require-wins` to collect observations only.
 
-The controls deliberately disable the generated evaluator or clear the statement cache. Both engines keep their in-memory SQLite connection. The replay reference prepares statements on demand. This experiment measures resume latency for a synthetic workflow. Use the [approval drill](./hosted.md) for provider, queue and recovery behavior.
+Compare each driver with its own replay measurements. All three paths keep an in-memory SQLite connection open. Ordinary dispatch removes only the pure terminal evaluator. Dispatch and direct-return hints stay available. Cleared SQL discards Premier's prepared statements before timing. Replay prepares on demand in either configuration.
+
+| Path | Timed operation |
+| --- | --- |
+| Full runtime | Simulate eviction, rebuild and register the cell, check for work and deliver the event. The handle's result read is outside the timer. |
+| Preview worker | Construct a worker over an initialized store, deliver the event and return the result. This excludes cell reconstruction and scheduler startup. |
+| Replay in either matrix | Rebuild the driver with schema checks, read the complete history and replay through the result. The event is persisted before the callback. Replay has no durable provider intent. |
+
+Premier runs first in each pair. Each score compares the two sets of 35 observations at p50 and p95. It does not count individual pairs won. Small margins can change sign between rounds. The [paired revision diagnostic](./portable-worker.md#queue-and-checkpoint-cost) alternates build order and answers a separate question about a code change. The [file benchmark](./worker-reopen.ts) uses a different replay implementation. Use the [approval drill](./hosted.md) for provider, queue and recovery behavior.
 
 The [0.1.8 candidate run](./resume-0.1.8.json) passed both latency thresholds in 21 of 40 cases. Release checks ran concurrently on the same Windows desktop, so use the sample to identify the remaining gaps and repeat it on an idle host before drawing conclusions about small differences. No hosted provider was measured.
 
