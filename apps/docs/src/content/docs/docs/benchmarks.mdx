@@ -17,13 +17,19 @@ Each cell counts four comparisons. Premier earns one point for a lower median (p
 
 The full runtime simulates eviction. The [preview worker](/docs/where-it-runs/#one-worker-across-stores-preview) starts a new worker on the existing store. The file comparison reopens the preview worker's database with full synchronization. It includes the time through reading the response. Each uses the same workflow as its replay control. The pure path allows a compiler-proven calculation. The ordinary path disables that optimization and commits an intent before the callback. Neither makes a network call. The file replay script saves the event and receipt together after its callback.
 
-These development results use revision `031ae09`, Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+The full runtime results use revision `253e447`. Both preview views use `031ae09`. All three ran on Node 24.22.2 and local SQLite on Windows x64. The published 0.1.8 package predates the preview worker. See the [paired measurements and limitations](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md) for details.
+
+## What changes on a fresh start?
+
+A separate [direct start comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/portable-worker.md#direct-starts-on-persistent-sqlite) timed one, three or eight dependent steps on an open, initialized SQLite database. At eight steps the full runtime reduced write commits from 19 to 11 on file storage. The median fell from 7.30 to 5.26 ms in one round and from 7.37 to 5.07 ms in the other. Both used WAL with full synchronization. In memory the one- and three-step medians rose. These measurements compare Premier revisions `6857870` and `05437c2`. They exclude starting the process, reopening the file and waiting for a provider over the network.
 
 ## How do applications compare?
 
 Replay isolates the cost of reading history. To compare products, run the same application through each engine's SDK, persistence and scheduling. The [engine comparisons](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md) include DBOS, self-hosted Vercel Workflow and local Cloudflare Workflows emulation.
 
-For example, on local PostgreSQL 17.12, a waiting workflow received an approval and performed one loopback HTTP increment. One percent of approvals encountered an HTTP 503 before any effect and retried once. Each engine produced one effect per approval in all 2,000 pairs.
+In a [local SQLite comparison](https://github.com/itz4blitz/premier/blob/main/benchmarks/engines/README.md#full-runtime-and-workflow-local-world), the full runtime completed single approvals in a median 2.00–2.19 ms. Workflow Local World took 17.39–18.02 ms. With 32 simultaneous approvals the full runtime had a lower median in both rounds, but its second-round p95 was 220.88 ms against Workflow’s 209.80 ms. Timing starts when the burst is released. Premier used WAL FULL and Workflow used WAL NORMAL, with [different protection against power loss](https://www.sqlite.org/pragma.html#pragma_synchronous). The benchmark runs the SDK locally and cannot predict hosted latency.
+
+On local PostgreSQL 17.12, a waiting workflow received an approval and performed one loopback HTTP increment. One percent of approvals encountered an HTTP 503 before any effect and retried once. Each engine produced one effect per approval in all 2,000 pairs.
 
 | Approval to completed result | First p50 / p95 | Repeat p50 / p95 |
 | --- | ---: | ---: |

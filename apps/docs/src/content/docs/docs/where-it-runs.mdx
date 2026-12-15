@@ -309,6 +309,7 @@ export interface DoStorageAdapter {
   run(sql: string, params?: unknown[]): unknown;
   get(sql: string, params?: unknown[]): Record<string, unknown> | undefined;
   all(sql: string, params?: unknown[]): Record<string, unknown>[];
+  readAlarmSync?(): number | null;
   setAlarm(tsMs: number): void;
   deleteAlarm?(): void;
   flushAlarms?(): Promise<void>;
@@ -318,11 +319,12 @@ export interface DoStorageAdapter {
 
 A custom host must preserve SQLite semantics, synchronous transactions, durable KV and one writer per cell key. Persist wake-ups across process restarts and route each alarm to the correct cell. If alarm writes are asynchronous, use `flushAlarms` to wait for them in order. Exercise cold starts, interrupted writes and upgrades before relying on a custom adapter.
 
-The four optional capabilities above let the runtime avoid extra work on hosts that support them.
+The following optional capabilities let the runtime use the guarantees your host provides.
 
 - Set `reportsChanges` only if `run()` returns SQLite's direct row count as `{ changes: number | bigint }`. A conflicting step insert must report zero so recovery reads the existing receipt. Other adapters use SQL `RETURNING`.
 - Set `nestedSavepoints` only if nested `transactionSync` calls use independent savepoints. The Node adapter can commit a successful step receipt with its next checkpoint. If the checkpoint statement aborts, the receipt can still commit. A full rollback or a crash before commit can repeat the provider call with the same idempotency key. Use that key when making external changes. Leave the flag unset to commit the receipt separately.
-- Set `transactionalAlarms` only if an alarm written inside `transactionSync` commits and rolls back with the workflow rows. The Node file adapter can persist a consumed event, the ready checkpoint and its recovery alarm in a single commit. Leave this flag unset for a separate scheduler.
+- Set `transactionalAlarms` only if an alarm written inside `transactionSync` commits and rolls back with the workflow rows. The Node file adapter commits a new execution and its recovery alarm together. It can also commit a consumed event, the ready checkpoint and the alarm in one transaction. Leave this flag unset for a separate scheduler.
+- On the development branch, implement `readAlarmSync()` if the host can read the deadline synchronously. Return epoch milliseconds or `null` without consuming the alarm. Include changes in the current transaction. This preserves a sleeping peer’s earlier deadline during startup, including after an outer rollback. Reconcile alarms with `syncAlarm()` on boot even when this method is available.
 - Implement `prepare(sql)` to compile a statement without executing it. Cache SQL on the owning connection and discard it on schema changes. Every continuation must also work on a new connection.
 
 | Host | Adapter | Storage | Isolation | Timer |

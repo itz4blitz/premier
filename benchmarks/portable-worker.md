@@ -2,6 +2,65 @@
 
 All measurements here used local hardware on zeppelin, Windows x64, Node 24.22.2. Rebuild the compiler and point `PREMIER_COMPILE_BIN` at that executable. The replay matrices record the compiler and generated module SHA-256 values. A workflow bundle hash alone cannot distinguish compiler optimizations.
 
+## Full runtime resume at 253e447
+
+The unchanged full-runtime matrix produced [23/40](./resume-start-1.json) and [24/40](./resume-start-2.json) wins. **23/40 won at both p50 and p95 in both rounds.** Repeated wins began at five prior steps for pure delivery with reused SQL, 100 for pure with cleared SQL and ordinary with reused SQL, and 250 for ordinary with cleared SQL. The strict gate still fails.
+
+| Ordinary, cleared SQL | First Premier | First replay | Repeat Premier | Repeat replay |
+| --- | ---: | ---: | ---: | ---: |
+| 1 prior step | 522.3 / 701.5 | 152.6 / 215.7 | 422.9 / 569.6 | 111.6 / 185.2 |
+| 10,000 prior steps | 497.6 / 775.0 | 14,465.6 / 28,913.2 | 488.2 / 766.0 | 15,314.4 / 37,580.0 |
+
+Values are p50 / p95 in microseconds. Each process used five warmups and 35 measured pairs per cell on zeppelin with the same compiler and emitted module. The matrix varies the number of steps **before** the wait and times one step after it. It cannot establish whether chaining consecutive provider calls on a fresh start saves time. A few short regression tests ran on this shared machine during the first process. The scores reflect host variation as well as the code. The later rollback and race corrections were checked separately. The [preview and reopen reports](#repeatable-wins-at-031ae09) remain at `031ae09`, with 39/40 and 0/6 repeated wins respectively.
+
+```sh
+node benchmarks/repeat-resume.ts --require-wins benchmarks/resume-start-1.json benchmarks/resume-start-2.json
+```
+
+## Direct starts on persistent SQLite
+
+[Direct starts](./start-comparison.ts) compare two revisions of the full runtime. Each fresh cell starts on an open, initialized store. Timing runs from `startExecution` through `driveTurn` returning the result of one, three or eight dependent callbacks. The callbacks increment a number in process. There is no event, network request, file open or process restart in that interval. The file cases verify the records after closing and reopening. The comparison checks provider keys, attempts, receipts, charged steps and turns, the result, and the cleared alarm in every trial.
+
+On zeppelin the corrected build **cut median direct-start latency by 11–13%, 18–21% and 28–31%** for the three file cases respectively. All three file p95s also improved twice. The old and new revisions used the same compiler, generated code, exclusive SQLite ownership, WAL and FULL synchronization. The [first](./start-chain-1.json) and [reverse](./start-chain-2.json) rounds each alternate 64 measured pairs in each file case after eight warmups and 160 in memory after 16 warmups. Round two reverses the first measured order. Values are **p50 / p95 in milliseconds**, `6857870` → `05437c2`. Commit counts come from a separate diagnostic pass.
+
+| Store | Steps | SQLite write commits | First | Reverse order |
+| --- | ---: | ---: | ---: | ---: |
+| WAL FULL | 1 | 5 → 4 | 2.2476 / 8.3327 → 1.9956 / 6.7646 | 2.2541 / 3.0650 → 1.9582 / 2.3710 |
+| WAL FULL | 3 | 9 → 6 | 3.7718 / 4.6803 → 2.9738 / 3.7213 | 4.0544 / 4.8546 → 3.3318 / 3.9674 |
+| WAL FULL | 8 | 19 → 11 | 7.3005 / 8.8043 → 5.2611 / 7.2799 | 7.3697 / 9.1214 → 5.0677 / 5.9952 |
+| Memory | 1 | 4 → 4 | 0.5391 / 0.7701 → 0.5436 / 0.8496 | 0.5535 / 0.8164 → 0.5588 / 0.7933 |
+| Memory | 3 | 8 → 6 | 0.8174 / 1.2450 → 0.8702 / 1.2378 | 0.8901 / 1.2983 → 0.9295 / 1.3902 |
+| Memory | 8 | 18 → 11 | 1.2011 / 1.8546 → 1.2037 / 1.7643 | 1.2247 / 1.8993 → 1.2215 / 1.6686 |
+
+The current build finished first in 357 of 384 file pairs. **No in-memory case improved at both percentiles twice.** The three-step median rose 4–6%. The harness has no file sync to save. Its three-step path makes two fewer SQL calls but now prepares a query checking whether the first step can hand off the next intent.
+
+On transactional hosts the initial root and recovery deadline now commit together. The optional `readAlarmSync()` on the storage adapter lets the runtime preserve an earlier alarm and check it again after a possible outer rollback. A direct file start now reads the persisted alarm twice. An eligible first receipt can carry the next intent and its charge, as in the existing event path. The provider still runs outside the transaction. A failed next intent rolls back to a savepoint and preserves the accepted receipt. Cancellation, intervening work and exhausted step budgets prevent the handoff. The [recovery tests](../tests/e2e/runtime/start-chain.test.ts) cover these boundaries. The [race regression](../tests/e2e/runtime/settled-order.test.ts) checks that an already recorded failure keeps its original ordering against a timer.
+
+For these direct file runs, N step callbacks needed N + 3 write commits. The previous build used 2N + 3. Signed RPC already grouped start with its claim and alarm. The measurements do not predict RPC savings. Both file versions keep a separate wake charge and commit the first intent before calling the provider. The preview worker, which uses a different storage protocol, is outside this experiment.
+
+To reproduce, use a clean checkout at `05437c2` with `6857870` in Git history and the same compiler for both rounds. The checker validates the source and compiler identifiers across rounds, raw timings, sample counts, percentiles and operation counts. It accepts both improvements and regressions.
+
+```sh
+node benchmarks/start-comparison.ts > target/start-1.json
+node benchmarks/start-comparison.ts --reverse > target/start-2.json
+node benchmarks/check-start-comparison.ts target/start-1.json target/start-2.json
+```
+
+### Initial direct start experiment
+
+The [first report](./start-initial-1.json) and [reverse order report](./start-initial-2.json) compare `6857870` with `253e447`. Each cell shows **p50 / p95 in milliseconds**, previous → experiment. The count is SQLite transactions that changed rows, including autocommit writes. The in-memory harness uses a JavaScript slot for the alarm. Updating that slot separately in the previous build cost one extra operation outside the count.
+
+| Store | Steps | Commits | First | Reverse order |
+| --- | ---: | ---: | ---: | ---: |
+| WAL FULL | 1 | 5 → 4 | 2.3365 / 3.0529 → 2.1201 / 2.9312 | 2.8335 / 3.7115 → 2.5960 / 3.0722 |
+| WAL FULL | 3 | 9 → 6 | 3.8719 / 5.0209 → 3.0016 / 3.9140 | 4.9154 / 5.6369 → 3.9860 / 4.7075 |
+| WAL FULL | 8 | 19 → 11 | 7.5865 / 16.8563 → 5.2508 / 9.9466 | 7.6341 / 10.0309 → 5.2670 / 6.7200 |
+| Memory | 1 | 4 → 4 | 0.5582 / 0.8146 → 0.5659 / 0.8795 | 0.5717 / 0.8770 → 0.5833 / 0.8543 |
+| Memory | 3 | 8 → 6 | 0.8380 / 1.1056 → 0.8941 / 1.1880 | 1.2984 / 1.6162 → 1.3738 / 1.6523 |
+| Memory | 8 | 18 → 11 | 1.2082 / 1.5769 → 1.2034 / 1.5529 | 1.2211 / 2.0219 → 1.1931 / 1.9022 |
+
+All three file cases improved at both percentiles twice. Memory showed higher medians at one and three steps. In a [rollback test](../tests/e2e/runtime/start-alarm.test.ts), a nested start left the scheduler relying on a deadline that the caller had rolled back. We kept the measurements of that revision to distinguish the initial experiment from the corrected implementation.
+
 ## Repeatable wins at 031ae09
 
 For each scenario Premier must have **lower p50 and p95 in both independent processes**. Ties fail. Two complete rounds used the unchanged replay and reopen benchmarks and the same compiler binary. SQLite used its default page size. There were 35 measured trials after five warmups per in-memory case, and 15 after two warmups per file case. In a file case the measured p95 is the slowest observation.
