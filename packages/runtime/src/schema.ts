@@ -49,6 +49,10 @@ export interface DoStorageAdapter {
   deleteAlarm?(): void;
   /** Resolves once every `setAlarm`/`deleteAlarm` issued so far has reached the platform, in order. */
   flushAlarms?(): Promise<void>;
+  /** Resolves once every transaction committed before the call is durable, or returns undefined if nothing
+   * is pending. Omit it when a commit is already durable. A rejection means this storage lost ownership: the
+   * engine must not call a provider, record a result or retry against it (ADR-0031). */
+  flush?(): Promise<void> | undefined;
   transactionSync<T>(fn: () => T): T;
 }
 
