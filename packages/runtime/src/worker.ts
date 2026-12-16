@@ -312,6 +312,39 @@ export class PremierWorker {
     return this.#send(id, { eventId: randomUUID(), name: null });
   }
 
+  /**
+   * Run the compensations of a failed execution again after they gave up, once you have fixed what stopped them.
+   * Resolves as soon as that is durable, with how many there are: 0 when none failed or the execution has not ended.
+   */
+  async retryCompensations(id: string): Promise<number> {
+    assertValidExecutionId(id);
+    checkText(id, "id", "PREMIER_E_INVALID_EXECUTION_ID");
+    while (this.#loading.has(id)) await this.#loading.get(id);
+    this.#assertOpen();
+    const here = this.#active.get(id);
+    if (here) return here.retryCompensations();
+    const loading = (async () => {
+      const row = await this.#store.get(id);
+      if (!row) throw notFound(id);
+      if (!isEnded(row.status)) return null;
+      if (!this.#claim.builds.includes(row.build)) throw coded("PREMIER_E_BUILD_MISSING", `execution "${id}" needs the build "${row.build}". Pass that build in retainedWorkflows`);
+      const { cell: c, template: base, image } = await this.#image((await this.#store.load(id))!);
+      // Nobody owns an ended execution, so its first write takes the lease, or fails if someone was faster.
+      const cell = new Cell(this.#owner, id, base, image, {
+        epoch: c.epoch, seq: c.seq, baseSeq: c.baseSeq, baseBytes: c.base.length, logBytes: c.log.length,
+        mail: c.mail, mailDone: c.mailDone, owner: "", held: false,
+      });
+      cell.deferred = this.#room() < 0; // this load holds a slot already
+      if (!cell.deferred) this.#active.set(id, cell);
+      return cell;
+    })();
+    this.#loading.set(id, loading.catch(() => {}).finally(() => { this.#loading.delete(id); this.#freed(); }));
+    const cell = await loading;
+    const failed = cell ? await cell.retryCompensations() : 0;
+    if (failed && cell!.deferred) this.#crowd();
+    return failed;
+  }
+
   async get(id: string): Promise<WorkflowRun | null> {
     const row = await this.#store.get(id);
     return row ? toRun(row) : null;

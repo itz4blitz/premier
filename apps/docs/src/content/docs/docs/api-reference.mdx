@@ -173,11 +173,12 @@ The browser authenticates to your app. Authorize each operation and validate its
 | `start(workflow, input, { id? })` | `{ id, created }` once the run is stored. An existing ID of the same workflow gives `created: false`. |
 | `deliverEvent(id, name, payload?, { eventId? })` | `true` once the event is stored, `false` if the run has ended. |
 | `cancel(id)` | `true` once the request is stored, `false` if the run has ended. |
+| `retryCompensations(id)` | How many failed undos run again, once that is stored. `0` if none failed or the run has not ended. [Check the failure first](/docs/sagas/#failure-during-a-rollback). |
 | `result(id, { timeoutMs? })` | The workflow's return value. Rejects if the run failed or was cancelled. |
 | `get(id)` | A run, or `null`. |
 | `list({ status?, workflow?, limit?, cursor? })` | `{ runs, cursor? }`, newest first. `limit` is 50 by default and 1,000 at most. |
 | `inspect(id)` | The run and the rows the engine stores for it, for debugging. |
-| `close({ drainMs? })` | Resolves when running steps have finished, or after `drainMs` (default 30,000) when the rest are handed back. The store and pool stay open. |
+| `close({ drainMs? })` | Resolves when running steps have finished, or after `drainMs` (default 20,000) when the rest are handed back, which can take up to 5 more seconds. The store and pool stay open. |
 
 A run is `{ id, workflow, status, error?, createdAt, updatedAt, wakeAt }`. `status` is `RUNNING` (also while waiting), `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`. Times are epoch milliseconds.
 

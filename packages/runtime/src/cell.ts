@@ -223,6 +223,17 @@ export class Cell {
     return true;
   }
 
+  /** Run the undos that gave up again and wait until that is durable. Says how many there are. */
+  async retryCompensations(): Promise<number> {
+    if (this.lost) throw this.lost;
+    const { runtime, id } = this, failed = runtime.retryFailedCompensations(id);
+    if (failed) this.done = false;
+    if (failed && !this.deferred) void this.#track(runtime.driveTurn(id)).catch(() => {});
+    this.schedule(); // with nothing to run, this lets the cell go
+    await this.flush();
+    return failed;
+  }
+
   /** The lease is good until `leaseMs` after `sent`. */
   leased(sent: number): void {
     clearTimeout(this.#deadline);

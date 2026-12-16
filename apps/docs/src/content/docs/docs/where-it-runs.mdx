@@ -127,7 +127,7 @@ Start as many copies of your app as you like on one database. Give each the same
 
 ### Deploy a new version
 
-**Stop cleanly.** Close your HTTP server first, then call `worker.close()`. It stops taking new work and waits up to 30 seconds for running steps. Whatever is left goes to another process, which calls the step again with the same idempotency key. If your platform kills the process sooner than that, pass a shorter time, such as `worker.close({ drainMs: 10_000 })`.
+**Stop cleanly.** Close your HTTP server first, then call `worker.close()`. It stops taking new work and waits up to 20 seconds for running steps. Whatever is left is handed to another process within 5 more seconds, which calls the step again with the same idempotency key. That fits the 30 seconds most platforms allow. If yours allows less, pass a shorter time, such as `worker.close({ drainMs: 10_000 })`.
 
 **Keep old builds that are still needed.** A run finishes on the build it started on. Compare the new source with the one you deployed last.
 
@@ -168,7 +168,7 @@ export const charge = premier.durable({ name: "charge" }, async (ctx, order: { i
 });
 ```
 
-Without `retry`, a step that throws is not tried again. It also survives only one interrupted process. If a second process dies or is cut off in the same step, the step fails with `PREMIER_E_STEP_POISONED`. Otherwise a step that crashes its process could do so forever. Set `maxAttempts` on any step that a deploy might interrupt.
+Without `retry`, a step that throws is not tried again. A deploy or crash that cuts a step off is not a failed attempt: the step is called again with the same idempotency key. After 10 cut-off runs in a row the step fails with `PREMIER_E_STEP_POISONED`, so a step that crashes its process cannot do so forever.
 
 ### Secrets
 

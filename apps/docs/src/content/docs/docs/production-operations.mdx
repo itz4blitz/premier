@@ -34,9 +34,19 @@ const { runs } = await worker.list({ status: "FAILED", limit: 100 });
 
 **Back up the schema with the rest of your database.** Everything Premier stores is in that schema. If you restore an older backup, runs continue from that point and call later steps again with the same idempotency keys.
 
-**Plan for growth.** Finished runs stay in the `cells` table. There is no automatic removal yet.
+**Remove old runs.** Finished runs stay in the `cells` table until you delete them. Run this from a daily job. The other tables follow by themselves.
 
-**Know what is missing.** A failed compensation ends the run as `FAILED` with `PREMIER_E_COMPENSATION_FAILED`. The worker has no call to run it again, so finish that undo by hand. The OpenTelemetry events below also need a cell.
+```sql
+DELETE FROM premier.cells
+WHERE status IN ('COMPLETED', 'CANCELLED') AND lease_until IS NULL AND wake_at IS NULL
+  AND updated_at < extract(epoch FROM now() - interval '30 days') * 1000;
+```
+
+After that, `start` with the same ID begins a new run. Keep runs for longer than a caller might repeat a request. Failed runs are left out on purpose, because their undo may still need you.
+
+**Retry a failed undo.** If a compensation gives up, the run ends as `FAILED` with `PREMIER_E_COMPENSATION_FAILED`. Fix what stopped it, then call `worker.retryCompensations(id)`. It uses the same idempotency key.
+
+**Know what is missing.** The OpenTelemetry events below need a cell.
 
 ## 1. Observability & OpenTelemetry
 

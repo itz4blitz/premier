@@ -96,7 +96,8 @@ export function sqliteStore(path: string): CellStore & { close(): void } {
     async write(w) {
       return tx(() => {
         const [row] = all("SELECT mail, owner, lease_until, wake_at FROM cells WHERE id = ? AND epoch = ? AND seq = ?", w.id, w.epoch, w.seq);
-        if (!row || (w.claim ? row.mail !== w.mailDone : row.lease_until === null)) return landed(w);
+        const held = row && row.lease_until !== null;
+        if (!row || (w.claim ? row.mail !== w.mailDone || held && Number(row.lease_until) > Date.now() : !held)) return landed(w);
         const m = w.meta, image = w.image, mail = row.mail as number, released = w.release && mail === w.mailDone;
         run(`UPDATE cells SET status = ?, build = ?, engine = ?, error_code = ?, error_message = ?, updated_at = ?, failures = 0,
             mail_done = ?, written = ?, epoch = epoch + ?, owner = ?, lease_until = ?, wake_at = ? WHERE id = ?`,

@@ -25,9 +25,6 @@ export interface DoStorageAdapter {
   readonly nestedSavepoints?: true;
   /** True while the caller owns a transaction. A provider must only run after commit. */
   readonly inTransaction?: boolean;
-  /** Existing SQLite file with INDEXED BY and native missing-table/index errors.
-   * Allows transition store startup to resolve its schema without issuing DDL. */
-  readonly canProbeSchema?: boolean;
   /** False on managed hosts that prohibit changing SQLite foreign key enforcement. */
   readonly canToggleForeignKeys?: boolean;
   /** Compile parameterized SQL for a known continuation, if the connection caches statements.

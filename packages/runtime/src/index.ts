@@ -4108,11 +4108,14 @@ export class PremierCellRuntime {
       );
       if (cnt === 0) return;
       reset = cnt;
+      const fib = this.storage.get(`SELECT status, unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+      const rollback = exec.status === "FAILED" || fib?.status === "COMPENSATING";
       this.storage.run(
-        `UPDATE _premier_compensations SET status = 'PENDING', attempts = 0, error_cde = NULL WHERE execution_id = ? AND generation = ? AND status = 'FAILED'`,
-        [executionId, activeGen],
+        `UPDATE _premier_compensations SET status = ?, attempts = 0, error_cde = NULL WHERE execution_id = ? AND generation = ? AND status = 'FAILED'`,
+        [rollback ? "PENDING" : "LOSER", executionId, activeGen],
       );
-      const fib = this.storage.get(`SELECT unwind_cde FROM _premier_fibers WHERE execution_id = ? AND fiber_id = 'root'`, [executionId]);
+      // Outside a rollback only the undo of a losing branch can have failed. It says nothing about the execution itself.
+      if (!rollback) return;
       let unwindBlob = fib?.unwind_cde as Uint8Array | null | undefined;
       if (unwindBlob == null) {
         const storedErr = exec.error_cde ? (decodeSafe(exec.error_cde as ArrayLike<number>) as RecordedError) : undefined;

@@ -169,8 +169,8 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | :--- | :--- | :--- |
 | `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | One or more undo operations exhausted retries or hit a permanent failure. Inspect the failed rows. The original failure is the `cause`. |
 | `PREMIER_E_COMPENSATION_HANDLER_MISSING` | Undo failed | Restore the handler expected by the recorded compensation. |
-| `PREMIER_E_COMPENSATION_POISONED` | Undo failed | Attempts repeatedly started without finishing. Reconcile the provider's state before retrying. |
-| `PREMIER_E_STEP_POISONED` | Step failed | The process died in this step more often than its attempts allow. Without `retry`, that is the second time. Raise `retry.maxAttempts` if deploys interrupt the step, or look for a crash inside it. |
+| `PREMIER_E_COMPENSATION_POISONED` | Undo failed | The process died in this undo 10 times in a row. Check what the provider did, then [retry the undo](/docs/sagas/#failure-during-a-rollback). |
+| `PREMIER_E_STEP_POISONED` | Step failed | The process died in this step 10 times in a row. Deploys rarely do that, so look for a crash inside the step, such as running out of memory. |
 | `PREMIER_E_TURN_FAILED` | `FAILED` | A turn failed eight times in a row for a reason outside the workflow. The last error is the `cause`. |
 | `PREMIER_E_VERSION_MISMATCH` | `BLOCKED` | The deployed build cannot resume what an earlier build stored. Nothing ran. |
 | `PREMIER_E_WORKFLOW_NOT_REGISTERED` | `BLOCKED` | The cell has no workflow with the execution's name. Nothing ran. |
@@ -189,6 +189,10 @@ For `FAILED` rollbacks, [inspect the compensations](/docs/api-reference/#cell-me
 | `PREMIER_E_EXECUTION_NOT_FOUND` | There is no run with this ID. |
 | `PREMIER_E_RESULT_TIMEOUT` | The run had not ended when `timeoutMs` was up. It continues. |
 | `PREMIER_E_EXECUTION_CANCELLED` | `result` was called for a cancelled run. |
+| `PREMIER_E_START_UNCONFIRMED` | The store did not answer, so the run may or may not exist. Call `start` again with the same ID, which the error carries as `id`. |
+| `PREMIER_E_STORE_TIMEOUT` | The store did not answer within a quarter of `leaseMs`. Runs are not affected. Try the call again. |
+| `PREMIER_E_ISOLATION_LEVEL` | The PostgreSQL pool does not run at `read committed`. Set `default_transaction_isolation` for this pool, role or database. |
+| `PREMIER_E_INVALID_EXECUTION_ID` | The ID is empty, too long or not plain text. |
 | `PREMIER_E_WORKER_CLOSED` | The worker was closed before this call. |
 | `PREMIER_E_INVALID_CURSOR` | Pass the `cursor` from an earlier `list` result. |
 

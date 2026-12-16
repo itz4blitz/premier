@@ -178,6 +178,68 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.deepEqual(calls.filter(c => c.name.startsWith(x + ":undo")).map(c => c.name), [x + ":undo-hotel", x + ":undo-flight"]);
   });
 
+  test("an undo that gave up runs again on request, on any worker, with its first key", { timeout: 60_000 }, async t => {
+    const { worker, errors } = await fixture(t), a = worker(), b = worker({ concurrency: 1 }), x = tag();
+    let down = true;
+    providers.set(x + ":charge", () => { throw new Error("card declined"); });
+    providers.set(x + ":undo-hotel", () => { if (down) throw Object.assign(new Error("hotel is closed"), { retryable: false }); return "undone"; });
+    await a.start(saga, x, { id: x });
+    await assert.rejects(a.result(x, { timeoutMs: 30_000 }), { code: "PREMIER_E_COMPENSATION_FAILED" });
+    const before = named(x + ":undo-hotel").length;
+
+    assert.equal(await b.retryCompensations(x), 1); // the hotel is still closed
+    await assert.rejects(b.result(x, { timeoutMs: 30_000 }), { code: "PREMIER_E_COMPENSATION_FAILED" });
+    assert.ok(named(x + ":undo-hotel").length > before);
+
+    down = false;
+    const busy = tag(); // b has no free slot, so the request is stored for whoever has one
+    providers.set(busy + ":one", c => delay(60_000, "late", { signal: c.signal }));
+    await b.start(steps, busy, { id: busy });
+    assert.equal(await b.retryCompensations(x), 1);
+    assert.equal((await b.get(x))?.status, "RUNNING");
+    a.run();
+    await assert.rejects(a.result(x, { timeoutMs: 30_000 }), /card declined/);
+    assert.equal(new Set(named(x + ":undo-hotel").map(c => c.key)).size, 1);
+    assert.equal(named(x + ":undo-flight").length, 1);
+    for (const w of [a, b]) assert.equal(await w.retryCompensations(x), 0);
+    assert.equal(await b.retryCompensations(busy), 0);
+    await assert.rejects(a.retryCompensations("nobody"), { code: "PREMIER_E_EXECUTION_NOT_FOUND" });
+
+    // Both ask at once: one of them reopens the run, and the undo runs as often as one request would run it.
+    down = true;
+    const y = tag();
+    providers.set(y + ":charge", () => { throw new Error("card declined"); });
+    providers.set(y + ":undo-hotel", () => { if (down) throw new Error("hotel is closed"); return "undone"; });
+    await a.start(saga, y, { id: y });
+    await assert.rejects(a.result(y, { timeoutMs: 30_000 }), { code: "PREMIER_E_COMPENSATION_FAILED" });
+    down = false;
+    const tries = named(y + ":undo-hotel").length, c = worker();
+    const both = await Promise.allSettled([a.retryCompensations(y), c.retryCompensations(y)]);
+    assert.ok(both.some(r => r.status === "fulfilled" && r.value === 1), JSON.stringify(both));
+    await assert.rejects(a.result(y, { timeoutMs: 30_000 }), /card declined/);
+    assert.equal(named(y + ":undo-hotel").length, tries + 1);
+    assert.deepEqual(errors, []);
+  });
+
+  test("retrying the undo of a losing branch leaves a completed run completed", { timeout: 60_000 }, async t => {
+    const { worker } = await fixture(t), a = worker(), x = tag();
+    let down = true;
+    providers.set(x + ":hold", () => delay(400, "late")); // ignores its signal, so it commits after the run has ended
+    providers.set(x + ":release", () => { if (down) throw new Error("the bank is closed"); return "released"; });
+    await a.start(loser, x, { id: x });
+    assert.equal(await a.result(x, { timeoutMs: 10_000 }), "moved on");
+    const failed = async () => JSON.stringify((await a.inspect(x))!.detail).includes('"FAILED"');
+    await until(failed, "the undo to give up");
+    down = false;
+    const tries = named(x + ":release").length;
+    assert.equal(await a.retryCompensations(x), 1);
+    await until(() => named(x + ":release").length > tries, "the undo to run again");
+    await until(async () => !await failed(), "the undo to be recorded");
+    assert.equal(await a.result(x, { timeoutMs: 10_000 }), "moved on");
+    assert.equal(named(x + ":release").length, tries + 1);
+    assert.equal((await a.get(x))?.status, "COMPLETED");
+  });
+
   test("a retry keeps its key, counts attempts and waits out its backoff", async t => {
     const { worker } = await fixture(t), w = worker(), x = tag();
     providers.set(x + ":flaky", c => { if (c.attempt < 4) throw new Error("try again"); return "ok"; });
@@ -234,7 +296,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
       providers.set(x + ":one", () => delay(3500, "done"));
       for (const w of [a, ...others]) w.run();
       await a.start(steps, x, { id: x });
-      const result = await others[0].result(x, { timeoutMs: 20_000 });
+      const result = await worker().result(x, { timeoutMs: 20_000 });
       return () => {
         assert.deepEqual(result, ["done", x + ":two"]);
         assert.equal(named(x + ":one").length, 1);

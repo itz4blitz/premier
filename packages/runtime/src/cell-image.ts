@@ -112,7 +112,7 @@ export interface CellImage {
 
 function lend(image: FileStorage, flush: () => Promise<void> | undefined, capture: () => Buffer, done: () => void): CellImage {
   const { proxy, revoke } = Proxy.revocable<CellStorage>({
-    reportsChanges: true, transactionalAlarms: true, nestedSavepoints: true, canProbeSchema: true, flush, kv: image.kv,
+    reportsChanges: true, transactionalAlarms: true, nestedSavepoints: true, flush, kv: image.kv,
     get inTransaction() { return image.inTransaction; },
     prepare: sql => image.prepare(sql), exec: sql => image.exec(sql),
     run: (sql, values) => image.run(sql, values), get: (sql, values) => image.get(sql, values), all: (sql, values) => image.all(sql, values),

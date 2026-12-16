@@ -1,6 +1,6 @@
 # ADR-0031: One engine, durable in your own database
 
-- **Status:** Accepted, in progress
+- **Status:** Accepted
 - **Date:** 2026-12-16
 - **Replaces:** the preview transition worker (`@premierdev/runtime/transitions`), which was never published
 
@@ -35,6 +35,7 @@ A rejected flush means the image is no longer authoritative. The engine must not
 - New cells start from a template image for the current schema. A cell stores only pages that differ from its template, compressed. Templates are stored once by content hash and kept while any cell refers to them.
 - Small cells rewrite one value on the cell row. Larger cells append a delta per commit and fold the deltas in when they outgrow the base.
 - One write is in flight per cell. Later commits join the next write.
+- Every write carries a token that is stored on the row. When an answer is lost, the same write is sent again: if the store finds the token, it repeats the answer and applies nothing.
 - Receipts are written soon after they commit locally even when no gate is reached, so a fast branch is not lost while a slow sibling runs.
 
 ### 3.3 Ownership
@@ -42,6 +43,8 @@ A rejected flush means the image is no longer authoritative. The engine must not
 - A claim increments the cell's `epoch` and sets `lease_until` from the **database** clock. Every write checks the epoch and the sequence number. A stale owner changes nothing and stops.
 - The worker renews leases for its active cells in one statement on a timer. **A step may run longer than the lease.** Only a dead or disconnected worker loses its cell.
 - A worker that cannot renew before its own deadline aborts the step signal and discards the image.
+- No store call may wait longer than a quarter of the lease. A connection can die without a word, and one hung query must not cost the worker its cells. A late answer that took a lease gives it back.
+- The PostgreSQL pool must run at `read committed`. At any other level PostgreSQL refuses a statement that met a concurrent one, so the store checks the level and refuses to start.
 - The last write of a turn releases the lease. The worker may keep the image and skip the load if the sequence number is unchanged.
 - Due cells are claimed with `FOR UPDATE SKIP LOCKED`, so workers do not race for the same page.
 
@@ -57,5 +60,17 @@ The cell row carries workflow name, status, error, timestamps and next wake time
 
 - One cell holds one execution on this host. Cell-wide services (schedules, shared limits, channels, streams) stay on the cell hosts until they have a deployment-wide design.
 - DynamoDB support from the preview is removed. A store needs conditional writes and an ordered wake index, so it can return behind the same interface.
-- An execution's live state must fit in memory. Large payloads already spill to a blob store.
+- An execution's live state must fit in memory. This host has no blob store, so a value over 1.5 MB is refused. Store large files yourself and keep their key.
+- Finished executions stay until the operator deletes their rows.
 - A provider that commits just before the worker dies is called again with the same idempotency key. No engine can remove that window.
+
+### 4.1 Rules the merge exposed in the engine
+
+These hold on every host, not only on PostgreSQL:
+
+- A cut-off run is not a failed attempt. Only errors use attempts. Ten cut-off runs in a row end the step or the undo.
+- The winner of `ctx.race` is stored before the losers are aborted, so a crash cannot change it.
+- A call that a crash cut off in a group that is already over is made again with its idempotency key, because its answer says what to undo.
+- `ctx.all` reports the first failure by time, not by position.
+
+Known gap: if the process dies while a race loser is still on its very first call, after the race has already returned, only a compensation with `compensateOnAmbiguousTimeout` covers that call.

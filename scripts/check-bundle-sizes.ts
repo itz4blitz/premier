@@ -64,7 +64,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/security", dir: "runtime", entry: "src/security.ts", platform: "browser", maxGzipBytes: 14_000, forbid: NO_EVAL },
   { name: "@premierdev/runtime/metering", dir: "runtime", entry: "src/metering.ts", platform: "browser", maxGzipBytes: 10_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // Testing includes the runtime, SQLite adapter and fault-aware dispatch (~102.6 kB).
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 106_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 107_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "@premierdev/vite/app", dir: "vite", entry: "src/app.ts", platform: "node", maxGzipBytes: 8_000, forbid: NO_EVAL },

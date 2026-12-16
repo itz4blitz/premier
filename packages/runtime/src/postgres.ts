@@ -151,7 +151,7 @@ export function postgresStore(pool: PostgresPool, options: PostgresStoreOptions 
              ${image ? `, seq = ${next}, checksum = ${$(image.checksum, "bigint")}` : ""}
              ${image?.base ? `, base = ${$(image.base, "bytea")}, base_seq = ${next}` : ""}
            WHERE c.id = ${id} AND c.epoch = ${$(w.epoch, "bigint")} AND c.seq = ${$(w.seq, "bigint")}
-             AND ${w.claim ? `c.mail = ${done}` : "c.lease_until IS NOT NULL"}
+             AND ${w.claim ? `c.mail = ${done} AND (c.lease_until IS NULL OR c.lease_until <= ${NOW})` : "c.lease_until IS NOT NULL"}
            RETURNING c.id, c.mail, c.lease_until IS NULL AS released
          )
          ${image?.delta ? `, l AS (INSERT INTO ${s}.cell_log (cell_id, seq, data) SELECT id, ${next}, ${$(image.delta, "bytea")} FROM w)` : ""}
