@@ -398,6 +398,21 @@ function releaseReads(reads: FrameReads) {
   reads.releases.length = 0;
 }
 
+/** An all, race, any or map whose branches run in this turn. */
+interface Join {
+  readonly executionId: string;
+  readonly frame: CompiledFrame;
+  readonly signal: AbortSignal;
+  /** Branches (map: workers) that are not parked. */
+  running: number;
+  /** The parked branches: each call runs its branch again in this turn (true) or leaves it to the next one (false). */
+  readonly parked: Set<(again: boolean) => void>;
+}
+
+function endWaits(join: Join, again: boolean): void {
+  for (const end of join.parked) end(again);
+}
+
 interface TurnToken {
   readonly turnId: symbol;
   closed: boolean;
@@ -842,7 +857,12 @@ export interface PremierLifecycleEvent {
 
 export interface PremierCellRuntimeOptions {
   storage: DoStorageAdapter;
-  clock: { now(): number };
+  clock: {
+    now(): number;
+    /** Call `wake` once `now()` reaches `atMs`, never before this returns, and return a function that cancels it. For a
+     * clock that does not run in real time, such as a test's. Default: `setTimeout`. */
+    schedule?(atMs: number, wake: () => void): () => void;
+  };
   secrets?: Record<string, string>;
   handlers?: Record<string, (arg: unknown, ctx: unknown) => unknown>;
   mockAi?: Record<string, unknown>;
@@ -1371,6 +1391,8 @@ interface TurnState {
   /** Executions currently inside a `continueAsNew` (`t: 5`) `finally` unwind — forbids new compensation registrations (ADR-0020 §2.1). */
   continueAsNewUnwind?: Set<string>;
   turnRecoveryAt?: Map<string, number>;
+  /** Joins with a branch parked while a sibling holds the turn open. */
+  joins?: Set<Join>;
 }
 
 export class PremierCellRuntime {
@@ -1383,6 +1405,7 @@ export class PremierCellRuntime {
   get #deletingKeys() { return this.#turnState.deletingKeys ??= new Set<string>(); }
   get #dispatchingCompensable() { return this.#turnState.dispatchingCompensable ??= new Map<string, number>(); }
   get #execReplayRecorders() { return this.#turnState.execReplayRecorders ??= new Map<string, ReplayRecorder>(); }
+  get #joins() { return this.#turnState.joins ??= new Set<Join>(); }
   get #pendingDeletes() { return this.#turnState.pendingDeletes ??= new Set<Promise<void>>(); }
   get #pinnedBlobs() { return this.#turnState.pinnedBlobs ??= new Map<string, number>(); }
   get #spilled() { return this.#turnState.spilled ??= new Map<string, Set<string>>(); }
@@ -1395,7 +1418,7 @@ export class PremierCellRuntime {
   get #yielded() { return this.#turnState.yielded ??= new Set<string>(); }
   get #turnState(): TurnState { return this.#driver ??= Object.create(null); }
   readonly storage: DoStorageAdapter;
-  readonly clock: { now(): number };
+  readonly clock: PremierCellRuntimeOptions["clock"];
   readonly secrets: Record<string, string>;
   readonly handlers: Record<string, (arg: unknown, ctx: unknown) => unknown>;
   readonly mockAi: Record<string, unknown>;
@@ -1488,6 +1511,10 @@ export class PremierCellRuntime {
   // A query selection hint only. Always read the live database.
   #probedDeadlines = false;
   #alarmWriteFailed = false;
+  /** Events stored or given back so far: tells a branch that one came in while it was parking. */
+  #deliveries = 0;
+  /** Set once the storage no longer owns these executions. Nothing this runtime holds may be acted on after that. */
+  #lost?: { error: unknown };
 
   constructor({
     storage,
@@ -2245,8 +2272,8 @@ export class PremierCellRuntime {
     if (!this.blobStore) return;
     while (this.#pendingDeletes.size < MAX_CONCURRENT_BLOB_DELETES && this.#deleteQueue.length > 0) {
       const key = this.#deleteQueue.shift()!;
-      const p: Promise<void> = this.blobStore
-        .delete(key)
+      const store = this.blobStore;
+      const p: Promise<void> = (this.storage.flush ? this.#flushWrites().then(() => store.delete(key)) : store.delete(key))
         .then(
           () => {
             try {
@@ -2257,7 +2284,7 @@ export class PremierCellRuntime {
           },
           (err) => {
             // Keep the key in `_premier_blobs` so a future alarm/prune retries the R2 delete.
-            console.error(`Premier: spilled checkpoint "${key}" could not be deleted`, err);
+            if (!this.#lost) console.error(`Premier: spilled checkpoint "${key}" could not be deleted`, err);
           },
         )
         .finally(() => {
@@ -2332,6 +2359,7 @@ export class PremierCellRuntime {
       const blobId = String(r.blob_id);
       const r2Key = String(r.r2_key);
       if ((this.#pinnedBlobs.get(r2Key) ?? 0) > 0) continue;
+      if (this.storage.flush) await this.#flushWrites();
       try {
         await this.blobStore.delete(r2Key);
         this.storage.run(`DELETE FROM _premier_blob_refs WHERE blob_id = ? AND state = 'DELETING'`, [blobId]);
@@ -2742,7 +2770,7 @@ export class PremierCellRuntime {
       if (outcome === "upgraded") {
         this.syncAlarm();
         await this.flushAlarms();
-      }
+      } else if (this.storage.flush) await this.#flushWrites();
       return outcome;
     });
   }
@@ -2879,6 +2907,7 @@ export class PremierCellRuntime {
    */
   /** Non-throwing operational status check (used by cold-boot constructors to avoid throwing on quarantined/shredded Cells). */
   isOperational(): boolean {
+    if (this.#lost) return false;
     if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) return false;
     return this.opMode === "ACTIVE";
   }
@@ -2896,6 +2925,7 @@ export class PremierCellRuntime {
   }
 
   #verifiedMode(): CellOpMode {
+    if (this.#lost) throw this.#lost.error;
     if (this.#tenantKeyRegistry && (this.#coldBootFailed || !this.#coldBootVerified)) {
       throw Object.assign(
         coded("PREMIER_E_KEY_REGISTRY_UNAVAILABLE", "Cold-boot registry check failed"),
@@ -2910,6 +2940,37 @@ export class PremierCellRuntime {
       );
     }
     return mode;
+  }
+
+  /**
+   * Nothing may leave the process before the writes it depends on are durable (ADR-0031): no provider call, no
+   * compensation, no outgoing message and no result. Callers test `storage.flush` first, so a storage whose commits
+   * are already durable never waits.
+   */
+  async #flushWrites(): Promise<void> {
+    if (!this.#lost) {
+      try {
+        await this.storage.flush!();
+      } catch (error) {
+        this.abandon(error);
+      }
+    }
+    if (this.#lost) throw this.#lost.error;
+  }
+
+  /**
+   * Another owner has these executions, or may have them by now (a rejected flush, a lease that could not be renewed).
+   * The calls in flight see their signal abort, every turn rejects with `error` and the runtime refuses further work.
+   */
+  abandon(error: unknown): void {
+    if (this.#lost) return;
+    this.#lost = { error };
+    for (const ac of this.#turnAborts.values()) ac.abort(error);
+  }
+
+  /** The turn ends here: nothing after this error is journaled, retried or compensated by this runtime. */
+  #isFatal(err: unknown): boolean {
+    return this.#lost !== undefined || isFatalTurnAbort(err);
   }
 
   assertOperational(): void {
@@ -2974,6 +3035,7 @@ export class PremierCellRuntime {
         `INSERT INTO _premier_meta (key, value) VALUES ('op_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
         [res.tenantState],
       );
+      if (this.storage.flush) await this.#flushWrites();
       this.#coldBootVerified = true;
       this.#coldBootFailed = false;
       throw Object.assign(
@@ -3025,6 +3087,7 @@ export class PremierCellRuntime {
       );
     }
 
+    if (this.storage.flush) await this.#flushWrites();
     this.#coldBootVerified = true;
     this.#coldBootFailed = false;
     return res;
@@ -3044,6 +3107,7 @@ export class PremierCellRuntime {
   }
 
   async #ackRestore(restoreId: string): Promise<void> {
+    if (this.storage.flush) await this.#flushWrites();
     try {
       await this.#registryCall(registry => registry.markRestoreApplied(this.tenantId, this.doId, restoreId, this.clock.now()));
     } catch {
@@ -3249,6 +3313,7 @@ export class PremierCellRuntime {
     });
 
     // Step 2: Emit idempotent VERSION_PRESENCE_FULL_SNAPSHOT only after rekey succeeded.
+    if (this.storage.flush) await this.#flushWrites();
     if (opts.emitVersionPresenceSnapshot) {
       await opts.emitVersionPresenceSnapshot({
         cellId: this.doId,
@@ -3297,6 +3362,7 @@ export class PremierCellRuntime {
       );
       this.#recordRestore("resumed", restoreId);
     });
+    if (this.storage.flush) await this.#flushWrites();
     return { bootEpoch: epoch, searchEpoch: nextSearchEpoch, activeBundleHashes, rekeyedRows };
   }
 
@@ -3425,6 +3491,7 @@ export class PremierCellRuntime {
         [minted.tokenHash, executionId, fiberId],
       );
     });
+    if (this.storage.flush) await this.#flushWrites();
     return { ...minted, expiresAtMs };
   }
 
@@ -3490,6 +3557,7 @@ export class PremierCellRuntime {
       );
     });
     if (woke) this.#scheduleWakeup(executionId);
+    if (this.storage.flush) await this.#flushWrites();
     return woke;
   }
 
@@ -3622,6 +3690,7 @@ export class PremierCellRuntime {
       `INSERT INTO _premier_events (execution_id, event_key, visible_gen, consumed, payload_cde, target_fiber_id) VALUES (?, ?, ?, 0, ?, ?)`,
       [executionId, eventName, exec.active_generation, blob, capabilityFiberId ?? null],
     );
+    this.#wakeJoins(executionId);
     if (exec.fiber_status === "WAITING" && exec.wait_kind === "WaitEvent" && exec.wait_event === eventName) {
       this.storage.run(
         `UPDATE _premier_fibers SET status = 'READY', wake_at_ms = NULL WHERE execution_id = ? AND fiber_id = 'root'`,
@@ -3669,8 +3738,15 @@ export class PremierCellRuntime {
     if (commit) commit(admit);
     else admit();
     if (next.failed) throw next.failed.error;
-    if (admission?.completed) return { woke: true, state: admission.completed };
-    if (!admission?.woke && !commit) return { woke: false };
+    const { flush } = this.storage;
+    if (admission?.completed) {
+      if (flush) await this.#flushWrites();
+      return { woke: true, state: admission.completed };
+    }
+    if (!admission?.woke && !commit) {
+      if (flush) await this.#flushWrites();
+      return { woke: false };
+    }
     // A host may reenter the runtime between admission and returning its RPC
     // claim. Never dispatch a cached frame after a cancellation or takeover.
     const wakeCharged = !!next.prepared;
@@ -3736,7 +3812,7 @@ export class PremierCellRuntime {
     // Earlier providers can synchronously cancel a later execution. Recheck
     // subsequent prepared intents as each takes ownership, keeping wake charge.
     let firstReady = true;
-    return Promise.allSettled(staged.map(async ({ id, result, step }) => {
+    const settled = Promise.allSettled(staged.map(async ({ id, result, step }) => {
       if (result !== "ready") return result;
       const isFirst = firstReady;
       firstReady = false;
@@ -3745,6 +3821,8 @@ export class PremierCellRuntime {
       const prep = valid ? step : undefined;
       return (prep && this.#tailDispatch(id, prep)) ?? this.#startTurn(id, prep, true);
     }));
+    // An entry that its admission completed had no turn to wait for the commit.
+    return s.flush ? settled.then(async (all) => (await this.#flushWrites(), all)) : settled;
   }
 
   #currentIntent(executionId: string, step: PreparedStep) {
@@ -3900,7 +3978,7 @@ export class PremierCellRuntime {
         else release();
       }
     } catch (error) {
-      if (isFatalTurnAbort(error)) throw error;
+      if (this.#isFatal(error)) throw error;
       return;
     }
     if (!tail) {
@@ -4186,12 +4264,15 @@ export class PremierCellRuntime {
     const n = this.pruneTerminalExecutions(olderThanMs, limit);
     await this.#reapOrphanBlobs();
     await this.flushPendingDeletions();
+    if (this.storage.flush) await this.#flushWrites();
     return n;
   }
 
   /** `getExecutionState`, with a spilled result read back from the blob store. */
   async getExecutionStateAsync(executionId: string): Promise<ExecutionSnapshot | null> {
-    return this.#hydrateState(this.#readSnapshot(executionId));
+    const snapshot = this.#readSnapshot(executionId);
+    if (this.storage.flush) await this.#flushWrites();
+    return this.#hydrateState(snapshot);
   }
 
   async #hydrateState(snapshot: StoredSnapshot | null): Promise<ExecutionSnapshot | null> {
@@ -4299,9 +4380,10 @@ export class PremierCellRuntime {
         this.assertOperational();
         this.#writeNextAlarm(false);
       }
-      return Promise.resolve({ ...done, result: decodeSafe(resultBlob) });
+      const state = { ...done, result: decodeSafe(resultBlob) };
+      return this.storage.flush ? this.#flushWrites().then(() => state) : Promise.resolve(state);
     } catch (err) {
-      if (!isFatalTurnAbort(err)) {
+      if (!this.#isFatal(err)) {
         this.#turnFailed(executionId, err);
         this.syncAlarm();
       }
@@ -4366,7 +4448,7 @@ export class PremierCellRuntime {
           async (err) => {
             // An injected crash is the process dying: nothing runs after it. Any other failed turn still frees what it spilled.
             this.#unpinTurnBlobs(executionId);
-            if (!isCrash(err)) {
+            if (!isCrash(err) && !this.#lost) {
               const errCode = codeOf(err);
               this.#emit("turn_end", executionId, { durationMs: performance.now() - started, status: "error", code: errCode == null ? undefined : this.#scrub(String(errCode)) });
               this.#turnMeta.delete(executionId);
@@ -4380,6 +4462,7 @@ export class PremierCellRuntime {
         .then(
           (state) => {
             this.#turnRecoveryAt.delete(executionId);
+            if (this.#lost) throw this.#lost.error;
             // A turn that yielded or parked a compensation backoff keeps the retry time it set.
             if (info.yielded) this.#yielded.add(executionId);
             if (info.yielded || info.keepRetryAt) {
@@ -4421,14 +4504,14 @@ export class PremierCellRuntime {
             this.#writeNextAlarm(!!state?.waitKind);
             for (const nextId of bufferedIds) {
               void this.driveTurn(nextId).catch((err) => {
-                if (!isCrash(err)) console.error(`Premier: buffered scheduled run "${nextId}" failed`, err);
+                if (!isCrash(err) && !this.#lost) console.error(`Premier: buffered scheduled run "${nextId}" failed`, err);
               });
             }
             return state;
           },
           (err) => {
             this.#turnRecoveryAt.delete(executionId);
-            if (!isFatalTurnAbort(err)) {
+            if (!this.#isFatal(err)) {
               if (codeOf(err) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") {
                 // Transient isolate/DO memory pressure (ADR-0015/0021): defer with 250-1000 ms jitter without counting as a turn failure.
                 const jitter = 250 + Math.floor(Math.random() * 750);
@@ -4441,12 +4524,14 @@ export class PremierCellRuntime {
                 this.#turnFailed(executionId, err);
               }
               this.syncAlarm();
+              // The error is a result too: the caller must find the retry it scheduled.
+              if (this.storage.flush) return this.#flushWrites().then(() => { throw err; });
             }
-            throw err;
+            throw this.#lost ? this.#lost.error : err;
           },
         )
         // After the retry bookkeeping: a blob-store read that fails here is the caller's error, not a failed turn.
-        .then((state) => this.#hydrateState(state));
+        .then((state) => this.storage.flush ? this.#flushWrites().then(() => this.#hydrateState(state)) : this.#hydrateState(state));
     }, !!prepared);
   }
 
@@ -4719,10 +4804,16 @@ export class PremierCellRuntime {
     }
   }
 
-  /** Resolves once every alarm write issued so far has reached the platform (a no-op on a synchronous storage). */
+  /**
+   * Resolves once every alarm write issued so far has reached the platform (a no-op on a synchronous storage), and every
+   * commit too if the storage makes them durable later (ADR-0031). On such a storage the host awaits this after a
+   * synchronous call (`startExecution`, `deliverEvent`, `dispatchEvent`, `requestCancel`, `getExecutionState` and the
+   * like) before it tells anyone what that call returned.
+   */
   async flushAlarms(): Promise<void> {
     await this.#flushAlarmWrites();
     await this.flushPendingDeletions();
+    if (this.storage.flush) await this.#flushWrites();
   }
 
   /**
@@ -4779,7 +4870,7 @@ export class PremierCellRuntime {
             if (this.#yielded.delete(id)) deferred.add(id);
           },
           (err) => {
-            if (isFatalTurnAbort(err)) crashed ??= err;
+            if (this.#isFatal(err)) crashed ??= err;
             else if (codeOf(err) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") {
               // Defer ONLY this contended execution so smaller due executions can still run in this alarm tick.
               deferred.add(id);
@@ -4836,7 +4927,7 @@ export class PremierCellRuntime {
         progressed += count;
         state.retry = 0;
       }).catch(err => {
-        if (isCrash(err)) crashed ??= err;
+        if (isCrash(err) || this.#lost) crashed ??= err;
         else {
           state.retry = this.clock.now() + 5_000;
           console.error("Premier alarm service failed, retrying in 5s");
@@ -4850,7 +4941,11 @@ export class PremierCellRuntime {
     // Run outbox dispatch INSIDE `running` so while a slow webhook is open, `while (running.size)` keeps driving
     // any workflows, schedules, or lease reaps that become due in the meantime (N2 + P1-4, zero unhandled rejections).
     if (this.#outboxDispatcher) {
-      const dispatcher = this.#outboxDispatcher;
+      const send = this.#outboxDispatcher;
+      // Checked per message: the pump reads whatever is committed by then, not what was durable when it was started.
+      const dispatcher: OutboxDispatcher = this.storage.flush
+        ? (item, signal) => this.#flushWrites().then(() => send(item, signal))
+        : send;
       const outboxTurn: Promise<void> = this.outbox
         .pumpOutbox(dispatcher)
         .then(
@@ -4860,7 +4955,7 @@ export class PremierCellRuntime {
             progressed += moved;
           },
           (err) => {
-            if (isCrash(err)) crashed ??= err;
+            if (isCrash(err) || this.#lost) crashed ??= err;
             else console.error("Premier alarm: outbox pump failed", err);
           },
         )
@@ -5092,6 +5187,7 @@ export class PremierCellRuntime {
       if (deletedHere > 0) {
         await this.#collect(execId, reapedCandidates);
       }
+      if (this.storage.flush) await this.#flushWrites();
       if (finishedGen) {
         compactedGenerations++;
         this.#emit("premier.compacted", execId, { generation: gen + 1, archiveKey, replayKey });
@@ -6375,6 +6471,7 @@ export class PremierCellRuntime {
       rtIdxConcat([executionId, executionId], filterParams),
     );
     this.storage.run(`DELETE FROM _premier_fibers WHERE execution_id = ? AND (${filterSql})`, rtIdxConcat([executionId], filterParams));
+    this.#wakeJoins(executionId);
   }
 
   #makeSecretResolver(executionId: string, activeSecrets?: Set<string>): (ref: unknown) => Secret<string> {
@@ -6690,6 +6787,108 @@ export class PremierCellRuntime {
     return { parked: true, wakeAtMs: this.clock.now() };
   }
 
+  #openJoin(executionId: string, frame: CompiledFrame, signal: AbortSignal, running: number): Join {
+    const join: Join = { executionId, frame, signal, running, parked: new Set() };
+    signal.addEventListener("abort", () => endWaits(join, false), { once: true });
+    return join;
+  }
+
+  /** A branch ended or stays parked. Once none runs, nothing holds the turn open and the next one wakes the parked ones. */
+  #leaveJoin(join: Join, fatal = false): void {
+    join.running = fatal ? -Infinity : join.running - 1;
+    if (join.running <= 0) endWaits(join, false);
+  }
+
+  /** Events changed: a branch waiting for one looks again, once the transaction that calls this is through. */
+  #wakeJoins(executionId: string): void {
+    this.#deliveries++;
+    const joins = this.#driver?.joins;
+    if (joins) for (const join of joins) if (join.executionId === executionId) endWaits(join, true);
+  }
+
+  #wakeAt(atMs: number, wake: () => void): () => void {
+    if (this.clock.schedule) return this.clock.schedule(atMs, wake);
+    let timer: ReturnType<typeof setTimeout>;
+    // Looks at the clock again: a timer can fire early and cannot count past 2^31 ms. Never calls `wake` at once, so a
+    // branch that is always due lets its siblings' I/O through.
+    const arm = () => {
+      timer = setTimeout(() => (this.clock.now() < atMs ? arm() : wake()), Math.min(Math.max(0, atMs - this.clock.now()), 0x7fffffff));
+    };
+    arm();
+    return () => clearTimeout(timer);
+  }
+
+  /** Whether a parked branch comes due while a sibling still holds the turn open. */
+  #dueInTurn(join: Join, res: OpResult, deliveries: number): Promise<boolean> | boolean {
+    if (join.running <= 1 || join.signal.aborted) return false;
+    if (deliveries !== this.#deliveries) return true;
+    join.running--;
+    return new Promise((resolve) => {
+      let stop: (() => void) | undefined;
+      const end = (again: boolean) => {
+        stop?.();
+        join.parked.delete(end);
+        if (!join.parked.size) this.#joins.delete(join);
+        join.running++;
+        resolve(again);
+      };
+      join.parked.add(end);
+      this.#joins.add(join);
+      if (res.wakeAtMs != null) stop = this.#wakeAt(res.wakeAtMs, () => end(true));
+    });
+  }
+
+  /**
+   * A parked branch waits for the next turn, and a sibling's provider call can hold this one open past its deadline or
+   * its event. So until every sibling is parked too, the branch runs again here when it is due, as the next turn would
+   * run it: the same fiber id over the rows it stored. Otherwise a race against a slow call could only end with that call.
+   */
+  async #resumeInTurn(join: Join, res: OpResult, deliveries: number, rng: number, keys: string[], run: () => Promise<OpResult>): Promise<OpResult> {
+    const { frame, executionId } = join;
+    const turnReads = currentReads(this.instanceEpoch);
+    while (res.parked && await this.#dueInTurn(join, res, deliveries)) {
+      deliveries = this.#deliveries;
+      keys.length = 0; // it collects its compensations again
+      // What it loads is given back when it parks again: a branch that polls would use up the execution's memory lease.
+      const reads = frameReads(executionId, this.instanceEpoch);
+      if (turnReads) reads.pending = turnReads.pending;
+      const reached = frame.$rng;
+      try {
+        // A callback that draws an ID gets the one it would get after a crash.
+        frame.$rng = rng;
+        const next = frameReadsALS.run(reads, run);
+        frame.$rng = Math.max(reached, frame.$rng);
+        res = await next;
+      } finally {
+        if (res.parked || !turnReads || turnReads.closed) releaseReads(reads);
+        else rtIdxPush(turnReads.releases, () => releaseReads(reads));
+      }
+    }
+    return res;
+  }
+
+  /** Launch one branch. One that never parks settles without an extra promise, which could reorder a race. */
+  #branch(
+    join: Join, keys: string[], run: () => Promise<OpResult>,
+    settle: (res: OpResult) => OpResult, fail?: (err: unknown) => void,
+  ): Promise<OpResult> {
+    const deliveries = this.#deliveries;
+    const rng = join.frame.$rng;
+    const done = (res: OpResult) => {
+      this.#leaveJoin(join);
+      return settle(res);
+    };
+    const failed = (err: unknown): never => {
+      this.#leaveJoin(join, true);
+      fail?.(err);
+      throw err;
+    };
+    return run().then(
+      (res) => res.parked ? this.#resumeInTurn(join, res, deliveries, rng, keys, run).then(done, failed) : done(res),
+      failed,
+    );
+  }
+
   // Keep settlement in the caller. Adopting an extra promise can reorder a race.
   #restoreBranchKeys(executionId: string, prefix: string, branchComps?: string[]): void {
     if (branchComps) {
@@ -6922,7 +7121,7 @@ export class PremierCellRuntime {
               this.storage.transactionalAlarms) statements.push(CLAIM_STEP + suffix, CHARGE_WAKE, COMPLETE_STEP);
           for (const sql of statements) this.storage.prepare(sql);
         } catch (error) {
-          if (isFatalTurnAbort(error)) throw error;
+          if (this.#isFatal(error)) throw error;
           // Cache pressure or an unsupported hint cannot prevent the wait from committing.
         }
       }
@@ -7274,6 +7473,7 @@ export class PremierCellRuntime {
           : { parked: false, threw: true, error: thrown(decodeSafe(done.error_cde as ArrayLike<number>) as RecordedError) };
       }
 
+      if (this.storage.flush) await this.#flushWrites();
       const activeSecrets = new Set<string>();
       const secretResolver = this.#makeSecretResolver(executionId, activeSecrets);
       const ac = linkedAbort(branchAbortSignal);
@@ -7369,7 +7569,7 @@ export class PremierCellRuntime {
         outBlob = this.#enc(out);
         if (holdsSecret(outBlob, activeSecrets)) throw secretExposed(`durableGenerate("${label}")`);
       } catch (err) {
-        if (isFatalTurnAbort(err)) {
+        if (this.#isFatal(err)) {
           activeSecrets.clear();
           if (isReplayFatal(err)) {
             this.storage.run(`UPDATE _premier_ai_ledger SET status = 'REFUNDED', settled_nanos = '0' WHERE entry_id = ?`, [entryId]);
@@ -7654,7 +7854,18 @@ export class PremierCellRuntime {
           frame.s = shadowEntry.snap;
         }
         shadowEntry.depth++;
+        let skipped = false;
         try {
+          if (this.storage.flush) {
+            // Cleanup after a cancellation runs with the signal already aborted: only an abort during the wait counts.
+            const before = branchAbortSignal?.aborted;
+            await this.#flushWrites();
+            if (!before && branchAbortSignal?.aborted) {
+              skipped = true;
+              attempt--;
+              throw branchAbortSignal.reason;
+            }
+          }
           const runStepBody = () =>
             stepBarrierALS.run({ inAtomicStep: true, stepLabel: label, activeSecrets }, () => {
               const failure = this.stepFailureHook?.(label, executionId);
@@ -7686,11 +7897,11 @@ export class PremierCellRuntime {
           }
         } catch (err) {
           ac.unlink();
-          if (isFatalTurnAbort(err)) {
+          if (this.#isFatal(err)) {
             activeSecrets.clear();
             throw err;
           }
-          if (compensateOnAmbiguous && isAmbiguousStepError(err, branchAbortSignal?.aborted)) ambiguous = true;
+          if (compensateOnAmbiguous && !skipped && isAmbiguousStepError(err, branchAbortSignal?.aborted)) ambiguous = true;
           // If the failed attempt mutated `orig` (through an early closure capture) before throwing,
           // fail immediately with E221/E301 instead of retrying on corrupted outer state.
           // Skip when `shadowEntry.detached` (a slow race/any loser whose root already moved on).
@@ -7892,11 +8103,12 @@ export class PremierCellRuntime {
       const ac = linkedAbort(branchAbortSignal);
       const perBranchComps: string[][] = [];
       for (let bi = 0; bi < ops.length; bi++) rtIdxPush(perBranchComps, []);
+      const join = this.#openJoin(executionId, frame, ac.signal, ops.length);
       let settled: OpResult[];
       try {
         settled = await Promise.all(
           ops.map((childOp, idx) =>
-            this.#handleSuspendOp(
+            this.#branch(join, perBranchComps[idx], () => this.#handleSuspendOp(
               executionId,
               wf,
               frame,
@@ -7905,7 +8117,7 @@ export class PremierCellRuntime {
               `${joinPrefix}.${idx}`,
               ac.signal,
               perBranchComps[idx],
-            ).then((res) => {
+            ), (res) => {
               if (!isSettled && res.threw && !ac.signal.aborted) ac.abort(res.error);
               return res;
             }),
@@ -8056,17 +8268,21 @@ export class PremierCellRuntime {
         rejectRace = rej;
       });
 
+      const join = this.#openJoin(executionId, frame, ac.signal, ops.length);
       const branchPromises = ops.map((childOp, idx) =>
-        this.#handleSuspendOp(
-          executionId,
-          wf,
-          frame,
-          childOp,
-          activeGen,
-          `${racePrefix}.${idx}`,
-          ac.signal,
+        this.#branch(
+          join,
           perBranchComps[idx],
-        ).then(
+          () => this.#handleSuspendOp(
+            executionId,
+            wf,
+            frame,
+            childOp,
+            activeGen,
+            `${racePrefix}.${idx}`,
+            ac.signal,
+            perBranchComps[idx],
+          ),
           (res) => {
             settled[idx] = res;
             remaining--;
@@ -8091,7 +8307,6 @@ export class PremierCellRuntime {
               branchFatal = err;
             }
             if (!winnerCommitted) rejectRace(err);
-            throw err;
           },
         ),
       );
@@ -8141,8 +8356,8 @@ export class PremierCellRuntime {
       if (remaining > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const grace = new Promise<"timeout">((res) => {
+          // Not unref'd: the turn waits for it, and a loser that ignores its signal may hold nothing else open.
           timer = setTimeout(() => res("timeout"), 50);
-          (timer as { unref?: () => void }).unref?.();
         });
         try {
           await Promise.race([Promise.all(branchPromises), grace]);
@@ -8256,6 +8471,8 @@ export class PremierCellRuntime {
       for (let ii = 0; ii < items.length; ii++) rtIdxPush(perItemComps, []);
       const parkedResults: OpResult[] = [];
       const ac = linkedAbort(branchAbortSignal);
+      const slots = Math.min(concurrency, items.length);
+      const join = this.#openJoin(executionId, frame, ac.signal, slots);
       let cursor = 0;
       let firstErr: OpResult | null = null;
 
@@ -8299,7 +8516,7 @@ export class PremierCellRuntime {
             ac.abort(badOp);
             return;
           }
-          const res = await this.#handleSuspendOp(
+          const run = () => this.#handleSuspendOp(
             executionId,
             wf,
             frame,
@@ -8309,6 +8526,10 @@ export class PremierCellRuntime {
             ac.signal,
             perItemComps[idx],
           );
+          const deliveries = this.#deliveries;
+          const rng = frame.$rng;
+          let res = await run();
+          if (res.parked) res = await this.#resumeInTurn(join, res, deliveries, rng, perItemComps[idx], run);
           if (res.parked) {
             // Sliding window: a parked item occupies this concurrency slot until its timer/event wakes.
             parkedResults.push(res);
@@ -8327,7 +8548,13 @@ export class PremierCellRuntime {
         }
       };
 
-      const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+      const workers = Array.from({ length: slots }, () => worker().then(
+        () => this.#leaveJoin(join),
+        (err) => {
+          this.#leaveJoin(join, true);
+          throw err;
+        },
+      ));
       await Promise.all(workers).finally(() => ac.unlink());
       this.#orderBranchCompensations(executionId, perItemComps, branchComps);
 
@@ -8593,7 +8820,7 @@ export class PremierCellRuntime {
       });
     } catch (err) {
       // The isolate is gone (a crash): the compensations stay PENDING and the rollback or the race's replay settles them.
-      if (!isCrash(err)) console.error(`Premier: could not mark the late race loser of execution "${executionId}"`, err);
+      if (!isCrash(err) && !this.#lost) console.error(`Premier: could not mark the late race loser of execution "${executionId}"`, err);
       return;
     }
     this.#enqueue(executionId, async () => {
@@ -8612,7 +8839,7 @@ export class PremierCellRuntime {
       if (this.storage.flushAlarms) await this.#flushAlarmWrites();
     }).catch((err) => {
       // A failure is already stored on the compensation row (and reported as a dead letter); this is the crash case.
-      if (!isCrash(err)) console.error(`Premier: compensations of a late race loser of execution "${executionId}" did not settle`, err);
+      if (!isCrash(err) && !this.#lost) console.error(`Premier: compensations of a late race loser of execution "${executionId}" did not settle`, err);
     });
   }
 
@@ -8809,12 +9036,13 @@ export class PremierCellRuntime {
         arg = await this.#load(executionId, row.args_cde as ArrayLike<number>);
         if (row.captures_cde != null) captures = await this.#load(executionId, row.captures_cde as ArrayLike<number>) as Record<string, unknown>;
       } catch (error) {
-        if (isFatalTurnAbort(error) || codeOf(error) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") throw error;
+        if (this.#isFatal(error) || codeOf(error) === "PREMIER_E_MEMORY_BUDGET_EXCEEDED") throw error;
         inputFailure = { error };
       }
     }
     // Counted before it runs, so one that keeps killing the process still reaches its limit.
     if (!poisoned) this.storage.transactionSync(() => this.storage.run(`UPDATE _premier_compensations SET attempts = ? WHERE comp_seq = ?`, [attempts, row.comp_seq]));
+    if (this.storage.flush) await this.#flushWrites();
     const t0 = performance.now();
     this.#emit("compensate_start", executionId, { label, fiberId: String(row.fiber_id ?? "root"), attempt: attempts });
     try {
@@ -8851,7 +9079,7 @@ export class PremierCellRuntime {
         await fn(arg, cctx);
       }
     } catch (err) {
-      if (isFatalTurnAbort(err)) throw err;
+      if (this.#isFatal(err)) throw err;
       failure = recordableError(err, (s) => makeScrubber(activeSecrets)(this.#scrub(s)));
       // A missing handler or a poisoned one will not get better by running again.
       const code = codeOf(err);

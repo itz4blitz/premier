@@ -134,7 +134,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 ### `Premier-CDE` (`PC\x01` RFC 8949 §4.2 Deterministic CBOR Codec)
 
-- **Intuition:** `Premier-CDE` is Premier's tiny (`~3.5 kB`), zero-dependency binary format - faster and richer than JSON (supporting `Date`, `BigInt`, `Map`, `Set`, `Uint8Array`, and cycles) and guaranteed to produce bit-identical bytes in both TypeScript and Rust.
+- **Intuition:** `Premier-CDE` is Premier's tiny (`~3.5 kB`), zero-dependency binary format - richer than JSON (supporting `Date`, `BigInt`, `Map`, `Set`, `Uint8Array`, and cycles) and guaranteed to produce bit-identical bytes in both TypeScript and Rust.
 - **Technical (v5):** 4-byte envelope header `0x50 0x43 0x01 <flags>` (`PC\x01`, `bit 0 = deflate-raw`, `bit 1 = R2 spillover`, `bit 2 = Tag 28/29 cycles`) followed by RFC 8949 §4.2 deterministic CBOR (`-0.0 → +0`, canonical quiet `NaN` `0xf97e00`, definite lengths, shortest ints/floats, length-first sorted keys, forbidden `__proto__`/`constructor`/`prototype`). Tested against 12 hex vectors (`TV-01`-`TV-12`) and 10 reject vectors (`AV-01`-`AV-10`) in V8.
 - **Authoritative ADR:** [ADR-0007](adr/ADR-0007-durable-checkpoint-codec-and-r2-spillover.md), [PREMIER_CDE_WIRE_SPEC.md](specs/PREMIER_CDE_WIRE_SPEC.md)
 

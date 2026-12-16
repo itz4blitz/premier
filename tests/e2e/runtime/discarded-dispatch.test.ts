@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { decode } from "../../../packages/cde/src/index.ts";
-import { createSqliteTransitionStore, createTransitionWorker } from "../../../packages/runtime/src/transition-driver.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { crash, isCrash, load } from "./helpers.ts";
 
@@ -75,101 +74,6 @@ async function parked(t: TestContext, pauseSecond?: () => Promise<void>) {
   }
   return { rt, h, calls, steps, checkReceipts, recover };
 }
-
-test("the preview worker persists all three receipts when the workflow discards the first two results", async t => {
-  const rt = await createTestRuntime();
-  t.after(() => rt.close());
-  const store = createSqliteTransitionStore(rt.storage);
-  const calls: { label: string; key: string }[] = [];
-  const { Job } = await load(source, {
-    async effect(label: string, key: string) {
-      assert.equal(rt.storage.txDepth, 0);
-      assert.deepEqual(await store.step("job", key), { key, result: null });
-      calls.push({ label, key });
-      return { label };
-    },
-  });
-  const boot = () => createTransitionWorker({ store, workflows: [Job] });
-  const parked = await boot().start("job", Job.name, {});
-  assert.equal(parked.phase, "waiting");
-  const done = await boot().deliverEvent("job", "evt", "go", { ignored: true });
-  assert.equal(done.phase, "completed");
-  assert.equal(done.version, parked.version + 4);
-  assert.equal(done.alarmAtMs, null);
-  assert.deepEqual(done.result, { label: "third" });
-  assert.deepEqual(await boot().inspect("job"), done);
-  assert.deepEqual(calls.map(c => c.label), labels);
-  assert.equal(new Set(calls.map(c => c.key)).size, 3);
-  for (const { label, key } of calls) {
-    const receipt = await store.step("job", key);
-    assert.ok(receipt?.result);
-    assert.deepEqual(decode(receipt.result, "STORAGE_LOCAL"), { label });
-  }
-});
-
-test("the preview worker recovers the original event after committing a discarded receipt and the next intent", async t => {
-  const rt = await createTestRuntime();
-  t.after(() => rt.close());
-  const store = createSqliteTransitionStore(rt.storage);
-  const calls: { label: string; key: string; amount: number }[] = [];
-  const { Job } = await load(`
-    export const Job = premier.durable({ name: "event-recovery" }, async ctx => {
-      const event = await ctx.waitEvent<{ amount: number }>("gate", "go");
-      await ctx.step("first", s => effect("first", s.idempotencyKey, event.amount));
-      return await ctx.step("second", s => effect("second", s.idempotencyKey, event.amount));
-    });
-  `, {
-    effect(label: string, key: string, amount: number) {
-      calls.push({ label, key, amount });
-      return label === "first" ? amount + 100 : amount + 1;
-    },
-  });
-  const first = Object.values(Job.dispatchSteps ?? {}).find(step => step.label === "first");
-  assert.ok(first?.eventSlot);
-  assert.equal(first.resultSlot, null);
-  assert.equal(Job.dispatchSteps?.[first.pc]?.eventSlot, null);
-
-  let now = 1;
-  let secondKey = "";
-  const options = { store, workflows: [Job], now: () => now, recoveryMs: 10 };
-  const worker = createTransitionWorker({
-    ...options,
-    store: { ...store, async commit(change) {
-      const saved = await store.commit(change);
-      if (change.receipt && change.intent) {
-        secondKey = change.intent;
-        crash();
-      }
-      return saved;
-    } },
-  });
-  await worker.start("job", Job.name, {});
-  const event = { amount: 41 };
-  await assert.rejects(worker.deliverEvent("job", "evt", "go", event), isCrash);
-  event.amount = 99;
-  assert.deepEqual(calls.map(c => c.label), ["first"]);
-  const firstKey = calls[0].key;
-  const receipt = await store.step("job", firstKey);
-  assert.ok(receipt?.result);
-  assert.equal(decode(receipt.result, "STORAGE_LOCAL"), 141);
-  assert.notEqual(firstKey, secondKey);
-  assert.deepEqual(await store.step("job", secondKey), { key: secondKey, result: null });
-
-  const cold = createTransitionWorker(options);
-  now += options.recoveryMs;
-  const [alarm] = await store.due(now);
-  const done = await cold.alarm(alarm);
-  assert.equal(done.phase, "completed");
-  assert.equal(done.result, 42);
-  assert.deepEqual(calls, [
-    { label: "first", key: firstKey, amount: 41 },
-    { label: "second", key: secondKey, amount: 41 },
-  ]);
-  assert.deepEqual(await store.step("job", firstKey), receipt);
-  assert.equal(decode((await store.step("job", secondKey))!.result!, "STORAGE_LOCAL"), 42);
-  assert.deepEqual(decode((await store.event("job", "evt"))!, "STORAGE_LOCAL"), { amount: 41 });
-  assert.deepEqual(await store.due(now), []);
-});
 
 test("discarded results hand off three providers in four wake commits", async t => {
   const { rt, h, steps, checkReceipts } = await parked(t);

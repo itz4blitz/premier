@@ -26,7 +26,7 @@ The [0.1.6 upgrade notes](releases/REL-0.1.6.md) cover shared queue limits, rest
 | Area | Evidence | Remaining work |
 | --- | --- | --- |
 | Event admission | [Parked, buffered and child waits](../tests/e2e/runtime/hydration-admission.test.ts) and [rollback](../tests/e2e/runtime/branch-cleanup.test.ts) | Calibrate the decoded-size estimate against actual peak heap under concurrent traffic. Check a mixture of large payloads, busy cells and idle cells. |
-| Latency | [Repeatable resume controls](../benchmarks/README.md#checking-the-resume-optimization) separate the pure final step from ordinary execution and distinguish SQL cache states. | Measure p95 and p99 under offered load on deployed Durable Objects. Record queue delay, fairness across tenants and provider latency separately. |
+| Latency | The [hosted drill](../benchmarks/hosted.md) records p95 and p99 for two fixed arrival rates on disposable Durable Objects. | Repeat it with your own traffic and region. Record queue delay, fairness across tenants and provider latency separately. |
 | Language fidelity | [Destructuring across waits](../tests/e2e/compiler/await-positions.test.ts) and [binary value ownership](../packages/cde/test/cde.test.ts) | Nested array patterns, defaults and `for…of` loops can still exhaust an iterator before the body finishes. Use finite, side-effect-free sources there. |
 | First deploy and upgrades | [Installed starter](../scripts/pack-smoke.ts), [deployment inputs](../packages/cli/test/project-lock.test.ts) and [previous releases](../scripts/verify-upgrade.ts) | Rehearse failover from an independent backup on the target host. Verify credentials, resource identities, routing, retained workflow versions and provider reconciliation. |
 

@@ -115,7 +115,7 @@ The assertion checks that the timestamp still belongs to the original request, t
 
 ## Connect your app
 
-**Portable worker preview in this checkout.** Run the same compiled workflow against SQLite, PostgreSQL or DynamoDB using [one asynchronous store interface](apps/docs/src/content/docs/docs/where-it-runs.mdx#one-worker-across-stores-preview). Choose the store at startup and poll its durable deadlines. The worker supports steps with optional bounded retries, untimed event waits, sleeps and returns. Keep existing executions and workflows that need cancellation, compensation, upgrades or secret resolution on the full cell runtime. The preview uses a separate state format and is absent from npm 0.1.8.
+<!-- POSTGRES-WORKER -->
 
 Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
 
@@ -130,7 +130,7 @@ Your application can run anywhere. Its server authenticates the user and [signs 
 
 | I want to… | Start here |
 | --- | --- |
-| Decide between a queue and a workflow | [Why Premier?](https://premier.dev/docs/why-premier/) · [Local benchmarks and methodology](https://premier.dev/docs/benchmarks/) |
+| Decide between a queue and a workflow | [Why Premier?](https://premier.dev/docs/why-premier/) · [Benchmarks](https://premier.dev/docs/benchmarks/) |
 | Build onboarding, billing or approval flows | [Recipes](https://premier.dev/docs/recipes/) · [Workflow syntax](https://premier.dev/docs/workflows/) · [AI approval example](examples/ai-approval-agent) |
 | Understand a compiler decision | [Generated code](https://premier.dev/compiler-examples/) · [Checkpoint internals](https://premier.dev/docs/architecture/) · [Error codes](https://premier.dev/docs/errors/) |
 | Operate a running cell | [Secrets and security](https://premier.dev/docs/security/) · [Monitoring, recovery and retention](https://premier.dev/docs/production-operations/) |

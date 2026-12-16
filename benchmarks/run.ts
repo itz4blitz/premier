@@ -19,13 +19,9 @@ import type { DurableContext } from "../packages/core/src/index.ts";
 import type { CompiledWorkflow } from "../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../packages/testing/src/index.ts";
 
-import { artifact, loadArtifacts } from "./resume-artifacts.ts";
-
-const artifacts = loadArtifacts();
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const STEP_COUNTS = [10, 50, 100, 250, 500] as const;
-const RESUME_COUNTS = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 10000] as const;
 
 // ---------------------------------------------------------------------------
 // Statistics helpers
@@ -142,18 +138,12 @@ async function compileAndLoadWorkflow<I = unknown, O = unknown>(
   const outPath = path.join(workDir, `${name}.compiled.ts`);
   fs.writeFileSync(srcPath, tsSource, "utf8");
 
-  const prepared = artifacts?.read("step", tsSource);
-  let compileMs = 0;
-  if (prepared) {
-    fs.writeFileSync(outPath, prepared.code);
-  } else {
-    const t0 = performance.now();
-    const res = runCompiler(["compile", srcPath, "--json", "-o", outPath], compilerBin);
-    compileMs = performance.now() - t0;
-    const env = JSON.parse(res.stdout) as CompilerEnvelope;
-    if (!env.ok || res.exitCode !== 0) {
-      throw new Error(`premier-compile failed for ${name}: ${JSON.stringify(env.diagnostics)}`);
-    }
+  const t0 = performance.now();
+  const res = runCompiler(["compile", srcPath, "--json", "-o", outPath], compilerBin);
+  const compileMs = performance.now() - t0;
+  const env = JSON.parse(res.stdout) as CompilerEnvelope;
+  if (!env.ok || res.exitCode !== 0) {
+    throw new Error(`premier-compile failed for ${name}: ${JSON.stringify(env.diagnostics)}`);
   }
 
   const compiledBytes = fs.readFileSync(outPath);
@@ -165,7 +155,6 @@ async function compileAndLoadWorkflow<I = unknown, O = unknown>(
   const uncompiled = uncompiledMod[exportName];
   assert.ok(compiled && compiled.$kind === "premier.compiled", `missing compiled export ${exportName}`);
   assert.ok(uncompiled && uncompiled.$kind === "premier.durable", `missing uncompiled export ${exportName}`);
-  if (prepared) assert.equal(compiled.bundleHash, prepared.bundleHash);
   return { srcPath, outPath, compiledCode, moduleSha256, compiled, uncompiled, compileMs };
 }
 
@@ -542,7 +531,7 @@ async function profileResume(workDir: string, compilerBin: string) {
 async function runBenchmark1(workDir: string, compilerBin: string, control?: ResumeControl): Promise<{
   warmupTrials: number;
   measuredTrials: number;
-  compileMs: number | null;
+  compileMs: number;
   bundleHash: string;
   moduleSha256: string;
   optimizations: WorkflowOptimizations;
@@ -567,8 +556,7 @@ async function runBenchmark1(workDir: string, compilerBin: string, control?: Res
   const optimizations = inspectOptimizations(workflow);
   const rows: ResumeBenchmarkRow[] = [];
 
-  const extended = process.argv.includes("--resume-matrix");
-  for (const steps of extended ? RESUME_COUNTS : STEP_COUNTS) {
+  for (const steps of STEP_COUNTS) {
     const premierSamples: number[] = [];
     const replaySamples: number[] = [];
     let frameBytesAtPark = 0;
@@ -578,7 +566,7 @@ async function runBenchmark1(workDir: string, compilerBin: string, control?: Res
 
     for (let t = 0; t < WARMUP + TRIALS; t++) {
       // --- Premier (shipped compiler + runtime + simulateEviction) ---
-      const rt = await createTestRuntime(extended ? { maxStepsPerTurn: 20_010 } : {});
+      const rt = await createTestRuntime();
       const h = await rt.start(workflow, { steps });
       assert.equal(h.status()?.waitKind, "WaitEvent");
 
@@ -649,125 +637,12 @@ async function runBenchmark1(workDir: string, compilerBin: string, control?: Res
   return {
     warmupTrials: WARMUP,
     measuredTrials: TRIALS,
-    compileMs: artifacts ? null : Number(compileMs.toFixed(2)),
+    compileMs: Number(compileMs.toFixed(2)),
     bundleHash: workflow.bundleHash,
     moduleSha256,
     optimizations,
     rows,
   };
-}
-
-// Isolate the hints on a fixed module. Every variant passes through the same
-// wrapper. Keep provider calls enabled except in the explicit pure control.
-async function transitionHints(workDir: string, compilerBin: string) {
-  const { createSqliteTransitionStore, createTransitionWorker } = await import("../packages/runtime/src/transition-driver.ts");
-  const { compiled, moduleSha256 } = await compileAndLoadWorkflow(workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain", compilerBin);
-  assert.deepEqual(inspectOptimizations(compiled), { terminalSteps: true, dispatchSteps: true, returnClears: true });
-  const variants = ["neither", "dispatch", "return", "both", "pure"] as const;
-  const warmups = 40, trials = 320;
-  const lanes = variants.map(name => {
-    const dispatch = name !== "return" && name !== "neither";
-    const fold = name !== "dispatch" && name !== "neither";
-    const workflow: CompiledWorkflow = {
-      ...compiled,
-      terminalSteps: name === "pure" ? compiled.terminalSteps : undefined,
-      dispatchSteps: dispatch ? compiled.dispatchSteps : undefined,
-      step(...args) {
-        const result = compiled.step(...args);
-        if (!fold) result.returnClears = undefined;
-        return result;
-      },
-    };
-    return { name, workflow, samples: [] as number[] };
-  });
-  for (let i = -warmups; i < trials; i++) {
-    const offset = (i + warmups) % lanes.length;
-    for (const lane of [...lanes.slice(offset), ...lanes.slice(0, offset)]) {
-      const rt = await createTestRuntime();
-      try {
-        const store = createSqliteTransitionStore(rt.storage);
-        const boot = () => createTransitionWorker({ store, workflows: [lane.workflow] });
-        const id = "exec_1";
-        const wait = await boot().start(id, compiled.name, { steps: 1 });
-        assert.equal(wait.phase, "waiting");
-        rt.storage.exec("SELECT 1");
-        const start = performance.now();
-        const result = await boot().deliverEvent(id, "evt", "go", { bonus: 42 });
-        const elapsed = performance.now() - start;
-        assert.equal(result.version - wait.version, lane.name === "pure" ? 1 : 2);
-        assert.deepEqual(result.result, { steps: 1, total: 42 });
-        assert.deepEqual(await boot().inspect(id), result);
-        assert.ok(await store.event(id, "evt"));
-        assert.equal(rt.storage.get("SELECT COUNT(*) n FROM _premier_transition_steps WHERE result IS NOT NULL")?.n, 2);
-        if (i >= 0) lane.samples.push(elapsed);
-      } finally { rt.close(); }
-    }
-  }
-  const rows = lanes.map(({ name, samples }) => ({
-    name, ...summarize(samples), samplesMs: samples.map(x => Number(x.toFixed(6))),
-  }));
-  console.table(rows.map(({ name, p50Ms, p95Ms }) => ({ name, p50Ms, p95Ms })));
-  return { moduleSha256, bundleHash: compiled.bundleHash, warmups, trials,
-    timing: "Rotating groups, 1 prior step, cleared SQLite, fresh worker on open store. Pure control alone bypasses ordinary dispatch.", rows };
-}
-
-// Separate experiment. A new worker uses the already-open store after parking.
-// This cannot replace the full runtime's resume gate or its SQL assertions.
-async function transitionMatrix(workDir: string, compilerBin: string, smoke: boolean) {
-  const { createSqliteTransitionStore, createTransitionWorker } = await import("../packages/runtime/src/transition-driver.ts");
-  const { compiled, uncompiled, moduleSha256 } = await compileAndLoadWorkflow<{ steps: number }, { steps: number; total: number }>(
-    workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain", compilerBin,
-  );
-  assert.ok(compiled.terminalSteps);
-  const warmupTrials = smoke ? 0 : 5, measuredTrials = smoke ? 1 : 35;
-  const runs = [];
-  for (const driver of ["terminal", "ordinary"] as const) {
-    const workflow = driver === "ordinary" ? { ...compiled, terminalSteps: undefined } : compiled;
-    for (const cache of ["reused", "cleared"] as const) {
-      const rows = [];
-      for (const steps of smoke ? [1] : RESUME_COUNTS) {
-        const workerSamples: number[] = [], replaySamples: number[] = [];
-        let sqlQueriesOnResume = 0;
-        for (let trial = -warmupTrials; trial < measuredTrials; trial++) {
-          const rt = await createTestRuntime();
-          const store = createSqliteTransitionStore(rt.storage);
-          const boot = () => createTransitionWorker({ store, workflows: [workflow] });
-          const id = "exec_1";
-          assert.equal((await boot().start(id, workflow.name, { steps })).phase, "waiting");
-          if (cache === "cleared") rt.storage.exec("SELECT 1");
-          const before = rt.storage.sqlLog.length;
-          const start = performance.now();
-          const result = await boot().deliverEvent(id, "evt", "go", { bonus: 42 });
-          const elapsed = performance.now() - start;
-          sqlQueriesOnResume = rt.storage.sqlLog.length - before;
-          assert.equal(result.phase, "completed");
-          assert.equal(result.alarmAtMs, null);
-          assert.deepEqual((await boot().inspect(id)).result, result.result);
-          assert.deepEqual(decodeCde((await store.event(id, "evt"))!, "STORAGE_LOCAL"), { bonus: 42 });
-          assert.equal(rt.storage.get("SELECT COUNT(*) n FROM _premier_transition_steps WHERE result IS NOT NULL")?.n, steps + 1);
-          rt.close();
-          const replay = new SqliteReplayEngine();
-          assert.equal((await replay.start(id, uncompiled, { steps })).status, "WAITING");
-          const replayStart = performance.now();
-          const done = await replay.coldClone().deliverEvent(id, uncompiled, "go", { bonus: 42 });
-          const replayElapsed = performance.now() - replayStart;
-          assert.equal(done.status, "COMPLETED");
-          assert.deepEqual(done.result, result.result);
-          replay.close();
-          if (trial >= 0) {
-            workerSamples.push(elapsed);
-            replaySamples.push(replayElapsed);
-          }
-        }
-        rows.push({ steps, worker: { ...summarize(workerSamples), sqlQueriesOnResume }, replayBaseline: summarize(replaySamples) });
-      }
-      runs.push({ driver, cache, optimizations: inspectOptimizations(workflow), rows });
-      console.log(driver, cache, rows.filter(({ worker: w, replayBaseline: r }) =>
-        w.p50Ms < r.p50Ms && w.p95Ms < r.p95Ms).length, "of", rows.length);
-    }
-  }
-  return { engine: "transition-worker", timing: "New worker on open store through event delivery vs coldClone replay",
-    bundleHash: compiled.bundleHash, moduleSha256, warmupTrials, measuredTrials, runs };
 }
 
 // ---------------------------------------------------------------------------
@@ -1147,13 +1022,9 @@ async function runBenchmark3(workDir: string, compilerBin: string): Promise<{
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
-  if (artifacts) {
-    assert.ok(["--resume-matrix", "--check-resume-sql", "--transition-smoke", "--transition-matrix"]
-      .includes(process.argv[2]), "Precompiled artifacts only support the resume matrices and their checks");
-  }
-  const compilerBin = artifacts?.compilerBinary ?? resolveCompilerBinary();
-  const compilerProfile = artifacts?.compilerProfile ?? compilerProfileOf(compilerBin);
-  const compilerSha256 = artifacts?.compilerSha256 ?? sha256File(compilerBin);
+  const compilerBin = resolveCompilerBinary();
+  const compilerProfile = compilerProfileOf(compilerBin);
+  const compilerSha256 = sha256File(compilerBin);
   const cpus = os.cpus();
   const envInfo = {
     date: new Date().toISOString(),
@@ -1164,7 +1035,6 @@ async function main(): Promise<void> {
     compilerBinary: path.basename(compilerBin),
     compilerProfile,
     compilerSha256,
-    precompiled: artifacts?.precompiled,
   };
 
   console.log("Premier Reproducible Benchmark Suite");
@@ -1179,50 +1049,14 @@ async function main(): Promise<void> {
   prepareWorkspaceDir(workDir);
 
   try {
-    if (process.argv.includes("--prepare-resume")) {
-      assert.equal(process.argv.length, 3);
-      const step = await compileAndLoadWorkflow(workDir, "step-chain", STEP_CHAIN_SOURCE, "StepChain", compilerBin);
-      const { source } = await import("./host-workflow.ts");
-      const { compileSource } = await import("../tests/e2e/compiler/harness.ts");
-      const host = await compileSource(source);
-      assert.ok(host.mod?.Chain, JSON.stringify(host.envelope.diagnostics));
-      const out = path.join(ROOT, "target", "benchmarks", "resume-artifacts.json");
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, JSON.stringify({
-        format: 1, buildPlatform: process.platform + "/" + process.arch,
-        compilerBinary: envInfo.compilerBinary, compilerProfile, compilerSha256,
-        step: artifact(STEP_CHAIN_SOURCE, step.compiledCode, step.compiled.bundleHash),
-        host: artifact(source, fs.readFileSync(host.outPath, "utf8"), host.mod.Chain.bundleHash),
-      }) + "\n");
-      console.log("Wrote", path.relative(ROOT, out));
-      return;
-    }
-    const matrix = process.argv.includes("--resume-matrix");
     const sqlCheck = process.argv.includes("--check-resume-sql");
-    if (process.argv.includes("--transition-hints")) {
-      if (process.argv.length !== 3) throw new Error("Run the compiler hint experiment separately");
-      const report = await transitionHints(workDir, compilerBin);
-      const out = path.join(ROOT, "target", "benchmarks", "transition-hints.json");
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, JSON.stringify({ environment: envInfo, ...report }, null, 2) + "\n");
-      return;
-    }
-    if (process.argv.includes("--transition-matrix") || process.argv.includes("--transition-smoke")) {
-      if (process.argv.length !== 3) throw new Error("Run the compact worker experiment separately");
-      const smoke = process.argv.includes("--transition-smoke");
-      const report = await transitionMatrix(workDir, compilerBin, smoke);
-      const out = path.join(ROOT, "target", "benchmarks", smoke ? "transition-smoke.json" : "transition-matrix.json");
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, JSON.stringify({ environment: envInfo, ...report }, null, 2) + "\n");
-      return;
-    }
     if (process.argv.includes("--profile-scheduler")) {
       if (process.argv.length !== 3) throw new Error("Run --profile-scheduler separately");
       console.table(await profileScheduler(workDir, compilerBin));
       return;
     }
     if (process.argv.includes("--profile-resume")) {
-      if (matrix || sqlCheck || process.argv.includes("--require-wins") || process.argv.includes("--resume-controls")) {
+      if (sqlCheck || process.argv.includes("--resume-controls")) {
         throw new Error("Run --profile-resume separately from latency and SQL checks");
       }
       const report = await profileResume(workDir, compilerBin);
@@ -1231,10 +1065,7 @@ async function main(): Promise<void> {
       fs.writeFileSync(out, JSON.stringify({ environment: envInfo, ...report }, null, 2) + "\n");
       return;
     }
-    if (sqlCheck && (matrix || process.argv.includes("--require-wins"))) {
-      throw new Error("Run the SQL budget check separately from latency measurements");
-    }
-    if (matrix || sqlCheck || process.argv.includes("--resume-controls") || process.argv.includes("--require-wins")) {
+    if (sqlCheck || process.argv.includes("--resume-controls")) {
       const runs = [];
       for (const driver of ["terminal", "ordinary"] as const) {
         for (const cache of ["reused", "cleared"] as const) {
@@ -1261,18 +1092,11 @@ async function main(): Promise<void> {
         ROOT,
         "target",
         "benchmarks",
-        sqlCheck ? "resume-sql.json" : matrix ? "resume-matrix.json" : "resume-controls.json",
+        sqlCheck ? "resume-sql.json" : "resume-controls.json",
       );
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.writeFileSync(out, JSON.stringify({ environment: envInfo, runs }, null, 2) + "\n");
       console.log(`Wrote ${path.relative(ROOT, out)}`);
-      if (sqlCheck) return;
-      if (process.argv.includes("--require-wins")) {
-        const losses = runs.flatMap(({driver, cache, rows}) => rows
-          .filter(r => r.premier.p50Ms >= r.replayBaseline.p50Ms || r.premier.p95Ms >= r.replayBaseline.p95Ms)
-          .map(r => `${driver}/${cache}/${r.steps}`));
-        assert.deepEqual(losses, [], "Premier must beat replay at both p50 and p95");
-      }
       return;
     }
     // Benchmark 1

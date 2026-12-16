@@ -42,14 +42,14 @@ const GATES: Gate[] = [
   { name: "@premierdev/ai/agent", dir: "ai", entry: "src/agent.ts", platform: "browser", maxGzipBytes: 2_800, forbid: NO_EVAL },
   // 0.1.4 adds atomic terminal event delivery and the SQLite statement cache (~139.7 kB).
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 145_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/transition-waits", dir: "runtime", entry: "src/transition-waits.ts", platform: "node", maxGzipBytes: 12_500, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/transitions", dir: "runtime", entry: "src/transitions.ts", platform: "node", maxGzipBytes: 14_500, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/transition-scheduler", dir: "runtime", entry: "src/transition-scheduler.ts", platform: "browser", maxGzipBytes: 1_200, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/transition-driver.ts", "runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/sqlite-group", dir: "runtime", entry: "src/sqlite-group.ts", platform: "node", maxGzipBytes: 4_000, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/postgres-group", dir: "runtime", entry: "src/postgres-group.ts", platform: "node", maxGzipBytes: 4_700, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
-  { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 1_800, forbid: NO_EVAL },
+  // ADR-0031 adds the output gate and the waits a race settles inside an open turn (145948 B).
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 147_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 2_050, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
+  // ADR-0031: the PostgreSQL host (worker 107020, postgres 3201, sqlite 2385). A store holds SQL only, so importing one never pulls in the engine.
+  { name: "@premierdev/runtime/worker", dir: "runtime", entry: "src/worker.ts", platform: "node", maxGzipBytes: 123_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/postgres.ts", "runtime/src/sqlite.ts"] },
+  { name: "@premierdev/runtime/postgres", dir: "runtime", entry: "src/postgres.ts", platform: "node", maxGzipBytes: 3_700, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
+  { name: "@premierdev/runtime/sqlite", dir: "runtime", entry: "src/sqlite.ts", platform: "node", maxGzipBytes: 2_750, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts"] },
   // The subpath exports are Web APIs only, so a Worker or a browser can import them without the runtime's node: imports.
   // Measured 2026-12-10/11: crypto 8370, spillover 9234, otel 1560, channel 10766, stream 3853, mcp, replay.
   { name: "@premierdev/runtime/crypto", dir: "runtime", entry: "src/crypto.ts", platform: "browser", maxGzipBytes: 9_900, forbid: NO_EVAL },
@@ -64,7 +64,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/security", dir: "runtime", entry: "src/security.ts", platform: "browser", maxGzipBytes: 14_000, forbid: NO_EVAL },
   { name: "@premierdev/runtime/metering", dir: "runtime", entry: "src/metering.ts", platform: "browser", maxGzipBytes: 10_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   // Testing includes the runtime, SQLite adapter and fault-aware dispatch (~102.6 kB).
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 103_000, forbid: ["PRAGMA user_version"] },
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 106_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "@premierdev/vite/app", dir: "vite", entry: "src/app.ts", platform: "node", maxGzipBytes: 8_000, forbid: NO_EVAL },

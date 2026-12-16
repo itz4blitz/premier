@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // @premierdev/testing - Sub-20ms in-memory `node:sqlite` Virtual Clock & Crash/Eviction Harness (ADR-0016)
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { inspect, isDeepStrictEqual } from "node:util";
 import {
   PremierCellRuntime,
@@ -27,6 +29,8 @@ class InMemoryDoStorage extends SqliteStatements implements DoStorageAdapter {
   readonly sqlLog: string[] = [];
   alarmAtMs: number | null = null;
   txDepth = 0;
+  /** Only in the `gated` mode: commits are not durable until it settles. Replace it to make a flush fail. */
+  flush?: () => Promise<void> | undefined;
   constructor() {
     super(new DatabaseSync(":memory:"), sql => this.sqlLog.push(sql));
   }
@@ -130,6 +134,7 @@ function isolateView(storage: InMemoryDoStorage) {
     setAlarm: (t) => (alive(), storage.setAlarm(t)),
     deleteAlarm: () => (alive(), storage.deleteAlarm()),
     transactionSync: (fn) => (alive(), storage.transactionSync(fn)),
+    ...(storage.flush && { flush: () => (alive(), storage.flush!()) }),
   };
   return {
     view,
@@ -137,6 +142,107 @@ function isolateView(storage: InMemoryDoStorage) {
       dead = true;
     },
   };
+}
+
+/**
+ * The `gated` mode: commits are durable only once `storage.flush` settles, as on a cell whose database is an image in
+ * memory with its durable copy in PostgreSQL (ADR-0031). A crash goes back to the last image that was flushed. Writes a
+ * test makes on `rt.storage` itself are its own setup and do not count.
+ */
+function createCommitGate(storage: InMemoryDoStorage, landed: boolean) {
+  const capture = () => ({ db: storage.db.serialize(), kv: storage.kv.snapshot(), alarmAtMs: storage.alarmAtMs });
+  const countChanges = () => storage.db.prepare("SELECT total_changes() AS n");
+  let changes = countChanges();
+  let image = capture();
+  let committed = 0;
+  let durable = 0;
+  let epoch = 0;
+  let touched = false;
+  let next: Promise<void> | undefined;
+  let flushing = 0;
+  /** The last commit the running code can have seen: another execution's later commit is no reason for it to wait. */
+  const seen = new AsyncLocalStorage<number>();
+
+  storage.flush = () => {
+    if (committed === durable) return undefined;
+    const owner = epoch;
+    // Branches launched together commit together, as they would in one round trip to the database.
+    if (next) return next;
+    flushing++;
+    return next = Promise.resolve().then(async () => {
+      next = undefined;
+      const upTo = committed;
+      const copy = owner === epoch ? capture() : image;
+      await setImmediate();
+      if (owner !== epoch) throw Object.assign(new Error("injected crash: this isolate is gone"), { code: "INJECTED_CRASH" });
+      durable = upTo;
+      image = copy;
+    }).finally(() => void flushing--);
+  };
+
+  function track<T>(call: () => T): T {
+    if (storage.txDepth) return call();
+    const before = changes.get()!.n;
+    const { alarmAtMs } = storage;
+    touched = false;
+    try {
+      return call();
+    } finally {
+      if (touched || storage.alarmAtMs !== alarmAtMs || changes.get()!.n !== before) seen.enterWith(++committed);
+    }
+  }
+
+  return {
+    flushing: () => flushing > 0,
+    /** Count what the runtime commits through its view. */
+    watchWrites(view: DoStorageAdapter): void {
+      const v = view as unknown as Record<string, (...args: unknown[]) => unknown>;
+      for (const name of ["exec", "run", "get", "all", "setAlarm", "deleteAlarm", "transactionSync"]) {
+        const call = v[name];
+        v[name] = (...args) => track(() => {
+          // Schema changes are not in SQLite's change counter.
+          if (name === "exec") touched = true;
+          return call(...args);
+        });
+      }
+      const { put, delete: remove } = view.kv;
+      view.kv.put = (k, value) => track(() => (put(k, value), void (touched = true)));
+      view.kv.delete = (k) => track(() => (remove(k), void (touched = true)));
+    },
+    /** Uncaught on purpose: the runtime must not be able to journal this as the failure of a step. */
+    assertDurable(what: string): void {
+      if ((seen.getStore() ?? 0) <= durable) return;
+      const err = new Error(`${what} ran before the writes it depends on were durable`);
+      queueMicrotask(() => { throw err; });
+      throw err;
+    },
+    crash(): void {
+      epoch++;
+      if (committed !== durable && !landed) {
+        storage.db.deserialize(image.db);
+        storage.exec("SELECT 1"); // drops the statements prepared against the database it replaced
+        changes = countChanges();
+        storage.kvMap = new Map(Object.entries(image.kv));
+        storage.alarmAtMs = image.alarmAtMs;
+      }
+      durable = committed;
+      next = undefined;
+    },
+  };
+}
+
+/** `target`, with `before` called ahead of each of its functions, or of the one named. */
+function intercept<T extends object>(target: T, before: (name: string) => void, only?: string): T {
+  return new Proxy(target, {
+    get(t, key) {
+      const value = Reflect.get(t, key) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if (!only || key === only) before(String(key));
+        return Reflect.apply(value, t, args) as unknown;
+      };
+    },
+  });
 }
 
 export interface WorkflowHandle {
@@ -196,6 +302,13 @@ export interface TestRuntimeOptions extends PassThroughOptions {
   maxBudgetNanos?: bigint;
   /** Every visit to an injectable checkpoint, including repeated and computed labels. */
   onCheckpoint?: (point: CrashPoint) => void;
+  /**
+   * Commits become durable only when the runtime flushes, and `simulateEviction` goes back to the last flush. A provider,
+   * compensation, message or blob delete that starts ahead of the writes it depends on crashes the test.
+   * `"landed"`: every commit reached the database before the crash and only its acknowledgement was lost.
+   * Default: `PREMIER_TEST_GATED` (`1` or `landed`).
+   */
+  gated?: boolean | "landed";
 }
 
 class TestCellRuntime extends PremierCellRuntime {
@@ -227,6 +340,7 @@ export async function createTestRuntime({
   clockStartMs,
   startTime,
   onCheckpoint,
+  gated = process.env.PREMIER_TEST_GATED === "landed" ? "landed" : process.env.PREMIER_TEST_GATED === "1",
   maxBudgetNanos = 5_000_000_000n,
   ...passThrough
 }: TestRuntimeOptions = {}) {
@@ -239,7 +353,46 @@ export async function createTestRuntime({
   let execCounter = 0;
   let intermediateAlarmPolls = 0;
   const injections = createFaults();
-  const { faults } = injections;
+  const { faults, onStep } = injections;
+  const gate = gated ? createCommitGate(storage, gated === "landed") : undefined;
+  if (gate) {
+    injections.onStep = (label, executionId) => (gate.assertDurable(`step "${label}"`), onStep(label, executionId));
+    const { outboxDispatcher: send, blobStore } = passThrough;
+    if (mockAi) mockAi = intercept(mockAi, (name) => gate.assertDurable(`model call "${name}"`));
+    if (handlers) handlers = intercept(handlers, (name) => gate.assertDurable(`compensation "${name}"`));
+    if (send) passThrough.outboxDispatcher = (item, signal) => (gate.assertDurable(`message "${item.idempotencyKey}"`), send(item, signal));
+    if (blobStore) passThrough.blobStore = intercept(blobStore, () => gate.assertDurable("blob delete"), "delete");
+  }
+
+  /** Deadlines of branches parked inside a turn that is still open: no alarm rings for those. */
+  const waits = new Set<{ atMs: number; wake: () => void }>();
+  const nextWait = () => [...waits].reduce<{ atMs: number; wake: () => void } | undefined>((a, b) => (a && a.atMs <= b.atMs ? a : b), undefined);
+  async function fireWait(wait: { atMs: number; wake: () => void }): Promise<void> {
+    currentNowMs = Math.max(currentNowMs, wait.atMs);
+    waits.delete(wait);
+    wait.wake();
+    await settle();
+  }
+
+  /** Let an open turn get as far as its providers and timers. */
+  async function settle(): Promise<void> {
+    do await setImmediate();
+    while (gate?.flushing());
+  }
+
+  /** An alarm stays open while a turn it drives does, and that turn can need the clock to go on before it ends. */
+  async function ringUntil(targetMs: number): Promise<void> {
+    let open = true;
+    const alarm = nextAlarm().finally(() => (open = false));
+    while (open) {
+      // shortcut: a provider gets 50 ms of real time before virtual time passes it by, raise it if a slower mock loses.
+      const patience = new AbortController();
+      await Promise.race([alarm, setTimeout(50, undefined, { signal: patience.signal }).catch(() => {})]).finally(() => patience.abort());
+      const wait = nextWait();
+      if (open && wait && wait.atMs <= targetMs) await fireWait(wait);
+    }
+    await alarm;
+  }
 
   // The platform clears its single alarm slot before invoking alarm(). Redeliver a failed alarm.
   async function nextAlarm(): Promise<number> {
@@ -258,7 +411,19 @@ export async function createTestRuntime({
 
   const clock = {
     now: () => currentNowMs,
-    next: nextAlarm,
+    schedule(atMs: number, wake: () => void): () => void {
+      const wait = { atMs, wake };
+      waits.add(wait);
+      if (atMs <= currentNowMs) void setImmediate().then(() => { if (waits.delete(wait)) wake(); });
+      return () => void waits.delete(wait);
+    },
+    /** Go to the next deadline: an alarm, or a timer raced against a call that is still running. */
+    async next(): Promise<number> {
+      const wait = nextWait();
+      if (wait && wait.atMs < (storage.alarmAtMs ?? Infinity)) await fireWait(wait);
+      else await ringUntil(Infinity);
+      return currentNowMs;
+    },
     async advance(durationOrIso: string | number): Promise<void> {
       let targetMs: number;
       if (typeof durationOrIso === "string" && /^\d{4}-\d{2}-\d{2}T/.test(durationOrIso.trim())) {
@@ -269,14 +434,24 @@ export async function createTestRuntime({
       } else {
         targetMs = currentNowMs + parseDurationMs(durationOrIso);
       }
-      while (storage.alarmAtMs !== null && storage.alarmAtMs <= targetMs) {
-        await nextAlarm();
+      await settle(); // a turn the test started and did not await
+      while (true) {
+        const alarmAt = storage.alarmAtMs ?? Infinity;
+        const wait = nextWait();
+        if (wait && wait.atMs <= targetMs && wait.atMs < alarmAt) await fireWait(wait);
+        else if (alarmAt <= targetMs) await ringUntil(targetMs);
+        else break;
       }
-      currentNowMs = targetMs;
+      currentNowMs = Math.max(currentNowMs, targetMs);
     },
   };
 
-  let isolate = isolateView(storage);
+  function openIsolate() {
+    const opened = isolateView(storage);
+    gate?.watchWrites(opened.view);
+    return opened;
+  }
+  let isolate = openIsolate();
   function boot(): PremierCellRuntime {
     return new TestCellRuntime({ ...passThrough, storage: isolate.view, clock, secrets, handlers: handlers ? { ...handlers } : undefined, mockAi, maxBudgetNanos }, injections, onCheckpoint);
   }
@@ -323,6 +498,8 @@ export async function createTestRuntime({
     async start(compiledWorkflow: CompiledWorkflow, input: unknown, { executionId }: { executionId?: string } = {}): Promise<WorkflowHandle> {
       const id = executionId ?? `exec_${++execCounter}`;
       cellRuntime.startExecution(id, compiledWorkflow, input);
+      // What a host does before it tells the caller that the execution exists.
+      if (gate) await cellRuntime.flushAlarms();
       try {
         await cellRuntime.driveTurn(id);
       } catch (err) {
@@ -337,7 +514,8 @@ export async function createTestRuntime({
       const savedLenses = cellRuntime.upgradeLenses.length ? [...cellRuntime.upgradeLenses] : undefined;
       const armed = cellRuntime.crashHooks;
       isolate.kill();
-      isolate = isolateView(storage);
+      gate?.crash();
+      isolate = openIsolate();
       cellRuntime = boot();
       for (const wf of savedWorkflows) cellRuntime.registerVersion(wf);
       // Restore lenses that were registered imperatively (skip those already supplied via passThrough.upgradeLenses).
@@ -397,6 +575,7 @@ export async function createTestRuntime({
     },
     async cancel(handle: Pick<WorkflowHandle, "executionId">): Promise<void> {
       cellRuntime.requestCancel(handle.executionId);
+      if (gate) await cellRuntime.flushAlarms();
       try {
         await cellRuntime.driveTurn(handle.executionId);
       } catch (err) {

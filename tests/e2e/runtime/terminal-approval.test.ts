@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSqliteTransitionStore, openTransitionExecution } from "../../../packages/runtime/src/transition-driver.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { runNative } from "../compiler/harness.ts";
 import { load } from "./helpers.ts";
@@ -24,7 +23,7 @@ for (const { name, event, eligible } of [
   // JS strict equality accepts an object operand. The guarded reader must defer to the switch.
   { name: "nonprimitive fallback", event: { decision: {}, amount: 1 }, eligible: false },
 ]) {
-  test(`terminal approval matches JavaScript on both runtimes with and without the evaluator: ${name}`, async t => {
+  test(`terminal approval matches JavaScript with and without the evaluator: ${name}`, async t => {
     const native = await runNative(source, {}, { events: { go: event } });
     assert.ok(native.ok);
     assert.deepEqual(native.steps, ["approve"]);
@@ -41,21 +40,11 @@ for (const { name, event, eligible } of [
       if (!admission.completed) await rt.runtime.driveTurn(h.executionId);
       assert.deepEqual(await h.result(), native.value);
       assert.equal(rt.storage.get("SELECT count(*) n FROM _premier_steps WHERE status='COMPLETED'")?.n, 1);
-
-      const store = createSqliteTransitionStore(rt.storage);
-      const opts = { workflow, store, id: "approval" };
-      const waiting = await (await openTransitionExecution(opts)).start({});
-      const resumed = await openTransitionExecution(opts);
-      const done = await resumed.deliverEvent("event-1", "go", event);
-      assert.equal(done.version - waiting.version, fast ? 1 : 2);
-      assert.equal(done.phase, "completed");
-      assert.deepEqual(done.result, native.value);
-      assert.equal(rt.storage.get("SELECT count(*) n FROM _premier_transition_steps WHERE result IS NOT NULL")?.n, 1);
     }
   });
 }
 
-test("an approval failure still unwinds a prior reservation and the compact worker declines the saga", async t => {
+test("an approval failure still unwinds a prior reservation", async t => {
   const undos: string[] = [];
   const { Saga } = await load(`
     export const Saga = premier.durable({ name: "approval-saga" }, async ctx => {
@@ -67,9 +56,6 @@ test("an approval failure still unwinds a prior reservation and the compact work
   assert.equal(Saga.terminalSteps, undefined);
   const rt = await createTestRuntime();
   t.after(() => rt.close());
-  const store = createSqliteTransitionStore(rt.storage);
-  await assert.rejects(openTransitionExecution({ workflow: Saga, store, id: "saga" }), /Compact execution/);
-  assert.equal(await store.read("saga"), undefined);
   const h = await rt.start(Saga, {});
   await rt.simulateEviction(h);
   await rt.deliverEvent(h, "go", { amount: 100, review: null });
