@@ -46,7 +46,7 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 147_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 2_050, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
-  // ADR-0031: the PostgreSQL host (worker 107020, postgres 3201, sqlite 2385). A store holds SQL only, so importing one never pulls in the engine.
+  // ADR-0031: the PostgreSQL host (worker 109254, postgres 3524, sqlite 2474). A store holds SQL only, so importing one never pulls in the engine.
   { name: "@premierdev/runtime/worker", dir: "runtime", entry: "src/worker.ts", platform: "node", maxGzipBytes: 123_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/postgres.ts", "runtime/src/sqlite.ts"] },
   { name: "@premierdev/runtime/postgres", dir: "runtime", entry: "src/postgres.ts", platform: "node", maxGzipBytes: 3_700, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts", "runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/sqlite", dir: "runtime", entry: "src/sqlite.ts", platform: "node", maxGzipBytes: 2_750, forbid: NO_EVAL, forbidInputs: ["runtime/src/index.ts"] },

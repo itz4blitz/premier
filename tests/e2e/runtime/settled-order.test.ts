@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
-import { crash, load } from "./helpers.ts";
+import { crash, load, STORED } from "./helpers.ts";
 
 test("a persisted retry failure wins a race against a sibling sleep that expires during eviction", async t => {
-  const rt = await createTestRuntime();
+  const rt = await createTestRuntime({ gated: STORED }); // the group's failure is the row that was persisted
   t.after(() => rt.close());
   let calls = 0;
   const { Job } = await load(`

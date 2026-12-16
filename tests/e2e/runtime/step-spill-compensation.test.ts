@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createInMemoryBlobStore, type PremierLifecycleEvent } from "../../../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
-import { crash, load } from "./helpers.ts";
+import { crash, load, STORED } from "./helpers.ts";
 
 for (const kind of ["root", "child"]) {
   test(`${kind} step journals the refund before a spill breaker unwinds, even across eviction`, async () => {
@@ -19,6 +19,7 @@ for (const kind of ["root", "child"]) {
       });
     `, { log });
     const rt = await createTestRuntime({
+      gated: STORED, // the failure and its refund are stored in one commit before the crash
       blobStore: createInMemoryBlobStore(),
       spilloverThresholdBytes: 512,
       compressCheckpoints: false,

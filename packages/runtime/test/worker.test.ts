@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { describe, test, type TestContext } from "node:test";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { captureImage, checksum, compress, decompress, diff, openImage, restore } from "../src/cell-image.ts";
-import type { CellStore } from "../src/cell-store.ts";
+import { buildTemplate, captureImage, checksum, compress, decompress, diff, frame, ImagePool, openImage, restore } from "../src/cell-image.ts";
+import type { CellStore, CellWrite, StoredCell } from "../src/cell-store.ts";
 import type { CompiledWorkflow } from "../src/index.ts";
 import { FileStorage } from "../src/node-sqlite.ts";
 import { postgresSchema, postgresStore, type PostgresPool } from "../src/postgres.ts";
@@ -13,7 +13,7 @@ import { ensureRuntimeSchema, MIGRATIONS, SCHEMA_VERSION } from "../src/schema.t
 import { sqliteStore } from "../src/sqlite.ts";
 import { createWorker, type PremierWorker, type WorkerOptions } from "../src/worker.ts";
 import { load } from "../../../tests/e2e/runtime/helpers.ts";
-import { onSteadyClock, openPostgres, openSqlite, postgresUrl, tap, until, type Database } from "./worker-kit.ts";
+import { onSteadyClock, openPool, openPostgres, openSqlite, postgresUrl, tap, until, type Database } from "./worker-kit.ts";
 
 interface Call { name: string; key: string; attempt: number; signal: AbortSignal }
 
@@ -27,7 +27,7 @@ const call = async (name: string, ctx: { idempotencyKey: string; attempt: number
   return providers.has(name) ? await providers.get(name)!(entry) : name;
 };
 
-const { approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, grow } = await load(`
+const { approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, grow, naps, large } = await load(`
   export const approval = premier.durable({ name: "approval" }, async (ctx, order: { id: string }) => {
     const requestedAt = await ctx.now();
     const decision = await ctx.waitEvent<{ approved: boolean }>("review", "manager-approval", { timeout: "7d" });
@@ -101,8 +101,15 @@ const { approval, language, saga, retrying, counter, early, steps, gated, due, b
     await ctx.waitEvent("go", "go");
     return kept.length;
   });
+  export const naps = premier.durable({ name: "naps" }, async (ctx, n: number) => {
+    for (let i = 0; i < n; i++) await ctx.sleep("nap", 30);
+    return n;
+  });
+  export const large = premier.durable({ name: "large" }, async (ctx, input: { size: number; text: string }) => {
+    return await ctx.step("big", () => "x".repeat(input.size));
+  });
 `, { call });
-const all = [approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, grow];
+const all = [approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, grow, naps, large];
 
 let tags = 0;
 const tag = () => `t${++tags}`;
@@ -110,6 +117,7 @@ const tag = () => `t${++tags}`;
 function suite(open: (t: TestContext) => Promise<Database>) {
   const fixture = async (t: TestContext) => {
     const db = await open(t), workers: PremierWorker[] = [], errors: { error: Error & { code?: string }; id?: string }[] = [];
+    await db.store().list({ limit: 1 }); // creates the tables, which can take longer than a short lease gives one call
     t.after(() => Promise.all(workers.map(w => w.close({ drainMs: 0 }))));
     return {
       db, errors,
@@ -220,7 +228,9 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     const { db, worker } = await fixture(t);
     await onSteadyClock(t, db, async () => {
       const x = tag(), errors: unknown[] = [];
-      const [a, ...others] = Array.from({ length: 3 }, () => worker({ leaseMs: 1000, onError: e => { errors.push(e); } }));
+      // A busy machine can make one renewal slow. That is reported and repeated, and costs nothing.
+      const onError = (e: unknown) => { if ((e as { code?: string }).code !== "PREMIER_E_STORE_TIMEOUT") errors.push(e); };
+      const [a, ...others] = Array.from({ length: 3 }, () => worker({ leaseMs: 1000, onError }));
       providers.set(x + ":one", () => delay(3500, "done"));
       for (const w of [a, ...others]) w.run();
       await a.start(steps, x, { id: x });
@@ -268,10 +278,9 @@ function suite(open: (t: TestContext) => Promise<Database>) {
   test("nothing reaches the provider while the write before it fails", async t => {
     const { worker, errors } = await fixture(t), x = tag();
     let failures = 0;
-    const a = worker({ wrap: s => tap(s, { write: next => async w => { if (failures-- > 0) throw new Error("connection reset"); return next(w); } }) });
+    const a = worker({ leaseMs: 1000, wrap: s => tap(s, { write: next => async w => { if (failures-- > 0) throw new Error("connection reset"); return next(w); } }) });
     await a.start(gated, x, { id: x });
     failures = 1;
-    // The warm image is discarded, and the same event goes through the store instead.
     assert.equal(await a.deliverEvent(x, "go", undefined, { eventId: "n1" }), true);
     assert.equal(await a.result(x, { timeoutMs: 5000 }), x + ":one");
     assert.equal(errors.filter(e => /connection reset/.test(e.error.message)).length, 1);
@@ -290,24 +299,230 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.equal(named(y + ":one").length, 1);
   });
 
-  test("when the write after a provider call fails, the step runs again only if it has to, under the same key", async t => {
-    const { worker } = await fixture(t), x = tag();
+  test("a connection lost on every write costs no finished provider call", async t => {
+    const { db, worker, errors } = await fixture(t), x = tag();
     // Applied but never acknowledged on one run, lost before it was applied on the other.
     for (const applied of [true, false]) {
-      const id = `${x}-${applied}`;
-      let writes = 0;
-      const w = worker({ wrap: s => tap(s, { write: next => async write => {
-        if (write.id !== id || ++writes !== 1) return next(write);
-        if (applied) await next(write);
+      const id = `${x}-${applied}`, tried = new Set<string>();
+      const lossy = (next: (w: CellWrite) => ReturnType<CellStore["write"]>) => async (w: CellWrite) => {
+        if (tried.has(w.token)) return next(w);
+        tried.add(w.token);
+        if (applied) await next(w);
         throw new Error("connection reset");
+      };
+      const w = worker({ wrap: s => tap(s, { write: lossy, insert: lossy }) });
+      w.run();
+      assert.deepEqual(await w.start(steps, id, { id }), { id, created: true });
+      assert.deepEqual(await w.result(id, { timeoutMs: 10_000 }), [id + ":one", id + ":two"]);
+      for (const step of ["one", "two"]) assert.equal(named(`${id}:${step}`).length, 1);
+      assert.equal(tried.size, 3);
+      assert.equal(Number((await db.sql("SELECT epoch FROM cells WHERE id = $1", id))[0].epoch), 1, "nobody had to take the cell over");
+    }
+    assert.equal(errors.length, 6, "each lost write is reported once");
+  });
+
+  test("a repeated write is applied once, and never after another worker took over", async t => {
+    const { db } = await fixture(t), store = db.store(), id = tag();
+    await store.putTemplate("t", Buffer.from("t"));
+    const meta = { workflow: "w", build: "w@1", engine: 1, status: "RUNNING", errorCode: null, errorMessage: null, createdAt: 1, updatedAt: 1 };
+    const commit = (seq: number, more: Partial<CellWrite> = {}): CellWrite => ({
+      id, token: `write-${seq}`, epoch: seq ? 1 : 0, seq, claim: !seq, leaseMs: 60_000, release: false, wakeAt: null, mailDone: 0, meta,
+      image: { template: "t", checksum: seq, ...(seq ? { delta: frame(Buffer.from([seq])) } : { base: Buffer.from("base") }) }, ...more,
+    });
+    const row = async () => (await db.sql("SELECT * FROM cells WHERE id = $1", id))[0];
+    const twice = async (write: CellWrite, expected: object) => {
+      const send = () => write.seq ? store.write(write) : store.insert(write);
+      assert.deepEqual(await send(), expected);
+      const after = await row();
+      assert.deepEqual(await send(), expected, "the repeat gives the first answer");
+      assert.deepEqual(await row(), after, "and changes nothing");
+    };
+    const held = { released: false, mail: 0 }, take = { owner: "other", leaseMs: 60_000, builds: ["w@1"], engine: 1 };
+    await twice(commit(0), held);
+    assert.equal(await store.insert(commit(0, { token: "another start" })), null);
+    await twice(commit(1), held);
+    assert.equal(await store.write(commit(1, { token: "another write" })), null);
+    assert.equal((await db.sql("SELECT seq FROM cell_log WHERE cell_id = $1", id)).length, 1);
+    await twice(commit(2, { image: undefined, release: true }), { released: true, mail: 0 });
+
+    // The release landed, its answer was lost, and by the time it is repeated another worker has the cell.
+    const mail = { eventId: "e", name: "go", payload: null };
+    const claimed = await store.send(id, mail, take, 5) as StoredCell;
+    assert.deepEqual([claimed.epoch, claimed.seq], [2, 2]);
+    const theirs = await row();
+    for (const stale of [commit(1), commit(2), commit(2, { image: undefined, release: true }), commit(2, { token: "new" })]) assert.equal(await store.write(stale), null);
+    assert.deepEqual(await row(), theirs, "the new owner's row is untouched");
+
+    // A warm image must not commit an event ahead of one that was stored before it.
+    await store.abandon(id, "other", 5, false);
+    assert.equal(await store.send(id, mail, null, 5), "stored");
+    const warm = commit(2, { epoch: 3, claim: true, token: "warm" });
+    assert.equal(await store.write(warm), null);
+    await twice({ ...warm, mailDone: 1 }, { released: false, mail: 1 });
+  });
+
+  test("a store call that never answers holds nothing up", { timeout: 60_000 }, async t => {
+    const { db, worker } = await fixture(t);
+    /** The first call of one method goes nowhere. */
+    const hangs = (method: "renew" | "claimDue" | "insert" | "mail") => (s: CellStore) => {
+      let hung = false;
+      return tap(s, { [method]: (next: (...args: unknown[]) => unknown) => (...args: unknown[]) => hung ? next(...args) : (hung = true, new Promise(() => {})) });
+    };
+    await onSteadyClock(t, db, async () => {
+      const x = tag(), errors: string[] = [], onError = (e: unknown) => { errors.push((e as { code: string }).code); };
+      // The renewal after the one that hung fails too. Waiting a third of the lease for the next would be too late.
+      let failed = false;
+      const fails = (s: CellStore) => tap(s, { renew: next => async (...args) => {
+        if (!failed) { failed = true; throw new Error("connection reset"); }
+        return next(...args);
+      } });
+      const options = { leaseMs: 1200, onError };
+      providers.set(x + ":one", () => delay(2500, "long"));
+      const renews = worker({ ...options, wrap: s => hangs("renew")(fails(s)) }), claims = worker({ ...options, wrap: hangs("claimDue") });
+      await renews.start(steps, x, { id: x });
+      claims.run();
+      await worker({ ...options, concurrency: 1 }).start(steps, x + "-due", { id: x + "-due" });
+      const inserted = await worker({ ...options, wrap: hangs("insert") }).start(steps, x + "-new", { id: x + "-new" });
+      const result = await renews.result(x, { timeoutMs: 10_000 });
+      return () => {
+        assert.deepEqual(result, ["long", x + ":two"]);
+        assert.equal(named(x + ":one").length, 1);
+        assert.deepEqual(inserted, { id: x + "-new", created: true });
+        assert.ok(failed);
+        assert.deepEqual(new Set(errors), new Set(["PREMIER_E_STORE_TIMEOUT"]), "and no lease was lost");
+      };
+    });
+    // Polling goes on after the claim that hung.
+    const y = tag(), poller = worker({ leaseMs: 1200, wrap: hangs("claimDue") }), later = worker({ clock: { now: () => Date.now() - 3_600_000 } });
+    await later.start(due, y, { id: y });
+    poller.run();
+    assert.equal(await poller.result(y, { timeoutMs: 5000 }), y);
+  });
+
+  test("a claim answered too late is used, or returned if the worker has closed", async t => {
+    const { db, worker } = await fixture(t), past = worker({ clock: { now: () => Date.now() - 3_600_000 } });
+    for (const closed of [false, true]) {
+      const id = tag();
+      await past.start(due, id, { id });
+      const answer = Promise.withResolvers<void>();
+      let claimed = 0;
+      const w = worker({ leaseMs: 2000, wrap: s => tap(s, { claimDue: next => async (...args) => {
+        const cells = await next(...args);
+        if (cells.length && !claimed++) await answer.promise;
+        return cells;
       } }) });
       w.run();
+      await until(() => claimed, "the claim");
+      await delay(600); // longer than the call may take, shorter than the lease
+      if (closed) await w.close({ drainMs: 0 });
+      answer.resolve();
+      if (closed) await until(async () => (await db.sql("SELECT 1 FROM cells WHERE id = $1 AND lease_until IS NULL", id)).length, "the lease to come back", 1000);
+      else assert.equal(await w.result(id, { timeoutMs: 1000 }), id);
+      assert.equal(named(id + ":one").length, closed ? 0 : 1);
+      await w.close(); // or it would claim the next one
+    }
+  });
+
+  test("events arrive in the order their sends were acknowledged, through whichever process", async t => {
+    const { worker, errors } = await fixture(t), a = worker({ pollMs: 60_000 }), b = worker({ pollMs: 60_000 });
+    // While one process runs a step, the other stores the first event.
+    const ids = Array.from({ length: 10 }, () => tag());
+    await Promise.all(ids.map(async id => {
+      providers.set(id + ":first", () => delay(150));
+      await a.start(early, id, { id });
+      await b.deliverEvent(id, "value", 1);
+      await a.deliverEvent(id, "value", 2);
+    }));
+    for (const id of ids) assert.deepEqual(await a.result(id, { timeoutMs: 4000 }), [1, 2]);
+
+    // The first event finds every slot taken and is stored. The second finds a slot, and an image that has not seen it.
+    const one = worker({ concurrency: 1, pollMs: 60_000 }), x = tag(), busy = tag(), step = Promise.withResolvers<void>();
+    await one.start(early, x, { id: x });
+    await until(async () => (await one.inspect(x))?.detail.events !== undefined && named(x + ":first").length, "the first step");
+    await delay(50);
+    providers.set(busy + ":one", () => step.promise);
+    await one.start(steps, busy, { id: busy });
+    await one.deliverEvent(x, "value", 1);
+    step.resolve();
+    await one.result(busy, { timeoutMs: 4000 });
+    await delay(20);
+    await one.deliverEvent(x, "value", 2);
+    assert.deepEqual(await one.result(x, { timeoutMs: 4000 }), [1, 2]);
+    assert.deepEqual(errors, []);
+  });
+
+  test("executions that only nap let go of their slots when others wait", async t => {
+    const { worker, errors } = await fixture(t), w = worker({ concurrency: 2, pollMs: 1000 }), x = tag();
+    w.run();
+    for (const n of [1, 2]) await w.start(naps, 100, { id: `${x}-nap${n}` }); // three seconds each
+    const from = performance.now();
+    await w.start(steps, x, { id: x });
+    assert.deepEqual(await w.result(x, { timeoutMs: 5000 }), [x + ":one", x + ":two"]);
+    assert.ok(performance.now() - from < 1000, `waited ${performance.now() - from} ms`);
+    for (const n of [1, 2]) assert.equal(await w.result(`${x}-nap${n}`, { timeoutMs: 20_000 }), 100);
+    assert.deepEqual(errors, []);
+  });
+
+  test("start() never leaves its caller without the ID of a run that may exist", async t => {
+    const { worker } = await fixture(t), x = tag();
+    const down = async () => { throw new Error("connection reset"); };
+    // Committed, then nothing answers any more.
+    let cut = false;
+    const a = worker({ leaseMs: 2000, wrap: s => tap(s, {
+      insert: next => async w => { if (!cut) { cut = true; await next(w); } return down(); },
+      get: next => id => cut ? down() : next(id),
+    }) });
+    const error = await a.start(steps, x).then(() => assert.fail("it cannot know"), (e: Error & { code: string; id: string }) => e);
+    assert.equal(error.code, "PREMIER_E_START_UNCONFIRMED");
+    assert.match(error.message, /connection reset/);
+    const b = worker();
+    b.run();
+    assert.deepEqual(await b.start(steps, x, { id: error.id }), { id: error.id, created: false });
+    assert.deepEqual(await b.result(error.id, { timeoutMs: 5000 }), [x + ":one", x + ":two"]);
+    // Committed, unanswered, and only the final question gets through.
+    const c = worker({ leaseMs: 2000, wrap: s => tap(s, { insert: next => async w => { await next(w).catch(() => {}); return down(); } }) });
+    assert.equal((await c.start(steps, tag())).created, true);
+  });
+
+  test("a value over the limit fails with the limit in its message", async t => {
+    const { worker } = await fixture(t), w = worker(), x = tag(), limit = /1500000 bytes/, code = "PREMIER_E_CDE_MAX_BYTES_EXCEEDED";
+    await w.start(large, { size: 2_000_000, text: "" }, { id: x });
+    await assert.rejects(w.result(x, { timeoutMs: 5000 }), { code, message: limit });
+    assert.match((await w.get(x))!.error!.message, limit);
+    await assert.rejects(w.start(large, { size: 1, text: "x".repeat(2_000_000) }), { code, message: limit });
+    await w.start(early, x, { id: x + "-event" });
+    await assert.rejects(w.deliverEvent(x + "-event", "value", "x".repeat(2_000_000)), { code, message: limit });
+  });
+
+  test("get() and list() name the build a run needs", async t => {
+    const { worker } = await fixture(t), w = worker(), x = tag(), build = `approval@${approval.replayPlanHash}`;
+    await w.start(approval, { id: "o" }, { id: x });
+    assert.equal((await w.get(x))?.build, build);
+    assert.deepEqual((await w.list()).runs.map(r => r.build), [build]);
+  });
+
+  test("a reused connection starts from the exact template, and cuts off the execution before it", async t => {
+    const { db, worker } = await fixture(t), template = buildTemplate(), pool = new ImagePool(1), none = () => undefined;
+    for (let i = 0; i < 3; i++) {
+      const { storage, capture, release } = pool.open(() => {}, none);
+      assert.ok(capture().equals(template.image));
+      assert.throws(() => storage.transactionSync(() => { storage.kv.put("lost", 1); throw new Error("undo"); }), /undo/);
+      assert.ok(capture().equals(template.image), "the engine's own rollback works inside the open transaction");
+      storage.transactionSync(() => { storage.kv.put("private", "x".repeat(50_000)); storage.setAlarm(1); });
+      assert.ok(capture().includes("x".repeat(500)));
+      assert.equal(openImage(capture()).get("PRAGMA integrity_check")?.integrity_check, "ok");
+      release();
+      for (const late of [() => storage.run("DELETE FROM _premier_meta"), () => storage.get("SELECT 1"), () => storage.kv, () => storage.transactionSync(() => {})]) assert.throws(late, /revoked/);
+    }
+    pool.close();
+
+    const w = worker({ concurrency: 2 }), ids = Array.from({ length: 12 }, () => `${tag()}-${crypto.randomUUID()}`);
+    for (const id of ids) {
       await w.start(steps, id, { id });
-      assert.deepEqual(await w.result(id, { timeoutMs: 10_000 }), [id + ":one", id + ":two"]);
-      const one = named(id + ":one"), two = named(id + ":two");
-      assert.equal(new Set(one.map(c => c.key)).size, 1);
-      assert.equal(one.length, applied ? 1 : 2);
-      assert.equal(two.length, 1);
+      await w.result(id, { timeoutMs: 5000 });
+      const stored = (await db.store().load(id))!, image = restore(decompress((await db.store().getTemplate(stored.template))!), stored)!;
+      assert.ok(image.includes(id));
+      for (const other of ids) assert.equal(other !== id && image.includes(other), false);
     }
   });
 
@@ -382,6 +597,15 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     await Promise.all(ids.map(id => w.start(steps, id, { id })));
     for (const id of ids) await w.result(id, { timeoutMs: 10_000 });
     assert.ok(most <= 2, `${most} ran at once`);
+  });
+
+  test("a finished execution has freed its slot when its result is told", async t => {
+    const { worker } = await fixture(t), w = worker({ concurrency: 1 }); // no run(): a start without a slot would wait for ever
+    for (let i = 0; i < 5; i++) {
+      const id = tag();
+      await w.start(steps, id, { id });
+      await w.result(id, { timeoutMs: 2000 });
+    }
   });
 
   test("an execution finishes on the build it started on", async t => {
@@ -486,6 +710,8 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     providers.set(x + ":hold", () => delay(600, "held")); // ignores its signal
     await a.start(loser, x, { id: x });
     assert.equal(await b.result(x, { timeoutMs: 5000 }), "moved on");
+    assert.equal(await a.result(x, { timeoutMs: 5000 }), "moved on");
+    assert.equal(named(x + ":release").length, 0, "neither waited for the losing branch");
     await until(() => named(x + ":release").length, "the undo");
     await delay(150);
     assert.equal(named(x + ":hold").length, 1);
@@ -571,6 +797,20 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     b.run();
     assert.deepEqual(await b.result(y, { timeoutMs: 5000 }), ["again", y + ":two"]);
   });
+
+  test("close() hands back well within the 30 seconds Kubernetes gives it", { timeout: 20_000 }, async t => {
+    const { db, worker } = await fixture(t), w = worker(), x = tag();
+    providers.set(x + ":one", () => new Promise(() => {}));
+    await w.start(steps, x, { id: x });
+    await until(() => named(x + ":one").length, "the step");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const closing = w.close();
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    t.mock.timers.tick(25_000);
+    await closing;
+    t.mock.timers.reset();
+    assert.equal((await db.sql("SELECT lease_until FROM cells WHERE id = $1", x))[0].lease_until, null);
+  });
 }
 
 describe("worker on SQLite", () => suite(openSqlite));
@@ -591,10 +831,52 @@ describe("worker on PostgreSQL", { skip: postgresUrl ? false : "set PREMIER_TEST
     };
     assert.equal(await cost(() => a.start(gated, "warm", { id: "warm" })), 1, "a start that parks at once");
     assert.equal(await cost(() => a.start(gated, "cold", { id: "cold" })), 1);
-    assert.equal(await cost(() => a.deliverEvent("warm", "go")), 2, "claim with the intent, then finish");
-    assert.equal(await cost(() => b.deliverEvent("cold", "go")), 3, "claim and load, intent, finish");
-    assert.equal(await cost(() => a.start(steps, "s", { id: "s" })), 3, "one intent or result per statement, two steps");
+    // The process that ran it asks nobody for the result.
+    assert.equal(await cost(async () => { await a.deliverEvent("warm", "go"); await a.result("warm"); }), 2, "claim with the intent, then finish");
+    assert.equal(await cost(async () => { await b.deliverEvent("cold", "go"); await b.result("cold"); }), 3, "claim and load, intent, finish");
+    assert.equal(await cost(async () => { await a.start(steps, "s", { id: "s" }); await a.result("s"); }), 3, "one intent or result per statement, two steps");
     assert.deepEqual([await a.result("warm"), await a.result("cold")], ["warm:one", "cold:one"]);
+  });
+
+  test("a write repeated while the first one is still on its way waits for it and repeats its answer", async t => {
+    const db = await openPostgres(t), x = tag(), errors: unknown[] = [];
+    // The connection dies for the client while the server still holds the row lock.
+    let first: Promise<void> | undefined;
+    const slow: PostgresPool = { query: async (text, values) => {
+      if (first || !/UPDATE .*cells c SET status/s.test(text)) return db.pool.query(text, values);
+      const client = await (db.pool as unknown as { connect(): Promise<PostgresPool & { release(): void }> }).connect(), locked = Promise.withResolvers<void>();
+      first = (async () => {
+        await client.query("BEGIN");
+        assert.equal((await client.query(text, values)).rows.length, 1);
+        locked.resolve();
+        await delay(200);
+        await client.query("COMMIT");
+        client.release();
+      })();
+      await locked.promise;
+      throw new Error("Connection terminated unexpectedly");
+    } };
+    const w = createWorker({ store: postgresStore(slow, { schema: db.target }), workflows: all, onError: e => { errors.push(e); } });
+    t.after(() => w.close());
+    await w.start(steps, x, { id: x });
+    assert.deepEqual(await w.result(x, { timeoutMs: 5000 }), [x + ":one", x + ":two"]);
+    await first;
+    assert.equal(named(x + ":one").length, 1);
+    assert.equal(errors.length, 1);
+    const [row] = await db.sql("SELECT epoch, seq FROM cells WHERE id = $1", x);
+    assert.deepEqual([Number(row.epoch), Number(row.seq)], [1, 3]);
+  });
+
+  test("a pool with another isolation level is refused before it can do harm", async t => {
+    const { pool, target: schema } = await openPostgres(t);
+    for (const level of ["repeatable read", "serializable"]) {
+      const strict = openPool(1, `-c default_transaction_isolation=${level.replace(" ", "\\ ")}`);
+      t.after(() => strict.end());
+      const w = createWorker({ store: postgresStore(strict, { schema }), workflows: all });
+      await assert.rejects(w.start(steps, "x"), { code: "PREMIER_E_ISOLATION_LEVEL", message: new RegExp(`at "${level}".*read committed`) });
+      await w.close();
+    }
+    await postgresStore(pool, { schema }).list({ limit: 1 });
   });
 
   test("a claim that waited for the previous owner's last append reads it", async t => {
@@ -653,7 +935,7 @@ describe("registration", () => {
   const register = (workflows: unknown[]) => () => createWorker({ store, workflows: workflows as CompiledWorkflow[] });
 
   test("refuses what cannot mean what the author expects", async () => {
-    const { mutates, branches, searches, helper, eu, undo, lookalike } = await load(`
+    const { mutates, branches, searches, helper, eu, undo, undoComma, undoParen, undone, lookalike } = await load(`
       export const mutates = premier.durable({ name: "mutates" }, async (ctx, n: number) => { await ctx.mutate("stock", (db) => { db.run("SELECT 1"); }); return n; });
       export const branches = premier.durable({ name: "branches" }, async (c, n: number) => c.all([c.step("a", () => n), c.mutate("stock", (db) => { db.run("SELECT 1"); })]));
       export const searches = premier.durable({ name: "searches" }, async (ctx, q: string) => ctx.search("find", { index: "docs", query: q, limit: 3 }));
@@ -661,6 +943,9 @@ describe("registration", () => {
       export const helper = premier.durable({ name: "helper" }, async (ctx, n: number) => await inner(ctx, n));
       export const eu = premier.durable({ name: "eu", jurisdiction: "eu" }, async (ctx, n: number) => ctx.step("a", () => n));
       export const undo = premier.durable({ name: "undo" }, async (ctx, n: number) => { ctx.onRollback("release"); return await ctx.step("a", () => n); });
+      export const undoComma = premier.durable({ name: "undoComma" }, async (ctx, n: number) => { ctx.onRollback("release hold, then refund"); return await ctx.step("a", () => n); });
+      export const undoParen = premier.durable({ name: "undoParen" }, async (ctx, n: number) => { ctx.onRollback("release (card)"); return await ctx.step("a", () => n); });
+      export const undone = premier.durable({ name: "undone" }, async (ctx, n: number) => { ctx.onRollback("release (card), then refund", () => {}); return await ctx.step("a", () => n); });
       export const lookalike = premier.durable({ name: "lookalike" }, async (ctx, n: number) => ctx.step("a", () => index.search("query") + n));
     `, { index: { search: () => 1 } });
     const refused = (wf: unknown, pattern: RegExp) => assert.throws(register([wf]), (e: Error & { code?: string }) => {
@@ -674,12 +959,14 @@ describe("registration", () => {
     refused(helper, /"helper" uses ctx\.mutate\("deep"\)/);
     refused(eu, /"eu" requires jurisdiction "eu"/);
     refused(undo, /"undo" calls ctx\.onRollback\("release"\) without a function/);
+    refused(undoComma, /"undoComma" calls ctx\.onRollback\("release hold, then refund"\) without a function/);
+    refused(undoParen, /"undoParen" calls ctx\.onRollback\("release \(card\)"\) without a function/);
     refused({ $kind: "premier.schedule", config: { name: "nightly" } }, /premier\.schedule/);
     refused(undefined, /received undefined/);
     assert.throws(register([{ $kind: "premier.durable", config: { name: "raw" }, handler: async () => {} }]),
       { code: "PREMIER_E_NOT_COMPILED", message: /"raw" is not compiled.*premier compile/ });
     assert.throws(register([steps, steps]), { code: "PREMIER_E_DUPLICATE_WORKFLOW" });
-    assert.doesNotThrow(register([lookalike, ...all]));
+    assert.doesNotThrow(register([lookalike, undone, ...all]));
     await assert.rejects(createWorker({ store, workflows: [steps] }).start(saga, "x"), { code: "PREMIER_E_WORKFLOW_NOT_REGISTERED" });
   });
 });

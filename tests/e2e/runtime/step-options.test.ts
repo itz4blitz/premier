@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { PremierCellRuntime } from "../../../packages/runtime/src/index.ts";
-import { crash, isCrash, load } from "./helpers.ts";
+import { crash, isCrash, load, STORED } from "./helpers.ts";
 
 const stepRows = (rt: Awaited<ReturnType<typeof createTestRuntime>>) =>
   rt.storage.all(`SELECT status, attempts, idempotency_key FROM _premier_steps ORDER BY step_key`);
@@ -27,7 +27,7 @@ test("a step result the codec refuses fails the step once: no retry, no second r
   );
   for (const point of [null, "after-step:fetch"]) {
     T.calls = 0;
-    const rt = await createTestRuntime();
+    const rt = await createTestRuntime({ gated: STORED }); // no second run only once the failure is stored
     if (point) rt.setCrashHook(point, crash);
     const h = await rt.start(mod.Codec, {});
     await rt.simulateEviction(h);

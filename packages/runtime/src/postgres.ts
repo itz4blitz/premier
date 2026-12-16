@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-import { ENDED, MAX_BACKOFF_MS, type CellRow, type CellStore, type CellWrite, type ClaimFilter, type StoredCell } from "./cell-store.ts";
+import { ENDED, MAX_BACKOFF_MS, type CellRow, type CellStore, type CellWrite, type CellWritten, type ClaimFilter, type StoredCell } from "./cell-store.ts";
 
 /** Any pool that runs one autocommit statement on the primary, such as `pg.Pool`. Its size and lifetime stay yours. */
 export interface PostgresPool {
@@ -39,7 +39,7 @@ export function postgresSchema(schema = "premier"): string {
     workflow text NOT NULL, build text NOT NULL, engine integer NOT NULL,
     status text NOT NULL, error_code text, error_message text,
     created_at bigint NOT NULL, updated_at bigint NOT NULL, wake_at bigint,
-    owner text, epoch bigint NOT NULL, lease_until bigint, failures integer NOT NULL DEFAULT 0,
+    owner text, written text NOT NULL, epoch bigint NOT NULL, lease_until bigint, failures integer NOT NULL DEFAULT 0,
     mail bigint NOT NULL DEFAULT 0, mail_done bigint NOT NULL DEFAULT 0,
     seq bigint NOT NULL, base_seq bigint NOT NULL,
     template text NOT NULL REFERENCES ${s}.templates, checksum bigint NOT NULL,
@@ -62,10 +62,10 @@ export function postgresSchema(schema = "premier"): string {
 END $premier$`;
 }
 
-const ROW = `id, workflow, status, error_code, error_message, created_at, updated_at,
+const ROW = `id, workflow, build, status, error_code, error_message, created_at, updated_at,
   CASE WHEN lease_until IS NULL THEN wake_at END AS wake_at`;
 const toRow = (r: Row): CellRow => ({
-  id: r.id as string, workflow: r.workflow as string, status: r.status as string,
+  id: r.id as string, workflow: r.workflow as string, build: r.build as string, status: r.status as string,
   errorCode: r.error_code as string | null, errorMessage: r.error_message as string | null,
   createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), wakeAt: r.wake_at == null ? null : Number(r.wake_at),
 });
@@ -79,21 +79,30 @@ const toCell = (r: Row): StoredCell => ({
 
 /**
  * Keep executions in PostgreSQL 13 or later. Use a pool in autocommit mode that reaches the primary: a replica or a
- * driver that retries statements by itself would break the ownership checks.
+ * driver that retries statements by itself would break the ownership checks. Give the pool a timeout of its own as well
+ * (`query_timeout` in `pg`), so it replaces a connection that stopped answering instead of keeping it.
  */
 export function postgresStore(pool: PostgresPool, options: PostgresStoreOptions = {}): CellStore {
   const schema = options.schema ?? "premier", s = quoted(schema);
-  let ready: Promise<unknown> | undefined;
+  let ready = false;
   const query = async (text: string, values: unknown[]): Promise<Row[]> => {
-    if (options.createSchema !== false) {
-      ready ??= pool.query(postgresSchema(schema)).catch(error => {
-        ready = undefined;
-        throw error;
-      });
-      await ready;
+    if (!ready) {
+      // Callers do not share one promise here: if its query never answered, all of them would wait for it for ever.
+      const { level } = (await pool.query("SELECT current_setting('transaction_isolation') AS level")).rows[0];
+      if (!/^read /.test(level)) {
+        throw Object.assign(new Error(`PREMIER_E_ISOLATION_LEVEL: this pool runs statements at "${level}". Premier needs "read committed", because at any other level PostgreSQL refuses statements that met a concurrent one. Set default_transaction_isolation for this pool's connections, role or database`),
+          { code: "PREMIER_E_ISOLATION_LEVEL" });
+      }
+      if (options.createSchema !== false) await pool.query(postgresSchema(schema));
+      ready = true;
     }
     return (await pool.query(text, values)).rows;
   };
+  /** Whether this very write is the one the row holds. Asked in a new statement, which sees what the failed one waited for. */
+  const landed = async (w: CellWrite): Promise<CellWritten | null> => answer(await query(
+    `SELECT mail, lease_until IS NULL AS released FROM ${s}.cells WHERE id = $1 AND epoch = $2 AND written = $3`,
+    [w.id, w.epoch + (w.claim ? 1 : 0), w.token]));
+  const answer = ([row]: Row[]): CellWritten | null => row ? { released: row.released === true, mail: Number(row.mail) } : null;
   /** Collects parameters so every value stays out of the SQL text. */
   const params = () => {
     const values: unknown[] = [];
@@ -115,14 +124,14 @@ export function postgresStore(pool: PostgresPool, options: PostgresStoreOptions 
       const { values, $ } = params(), m = w.meta, image = w.image!;
       const rows = await query(
         `INSERT INTO ${s}.cells (id, workflow, build, engine, status, error_code, error_message, created_at, updated_at,
-           wake_at, owner, epoch, lease_until, seq, base_seq, template, checksum, base)
+           wake_at, owner, written, epoch, lease_until, seq, base_seq, template, checksum, base)
          VALUES (${$(w.id, "text")}, ${$(m.workflow, "text")}, ${$(m.build, "text")}, ${$(m.engine, "integer")}, ${$(m.status, "text")},
            ${$(m.errorCode, "text")}, ${$(m.errorMessage, "text")}, ${$(m.createdAt, "bigint")}, ${$(m.updatedAt, "bigint")},
-           ${$(w.release ? w.wakeAt : null, "bigint")}, ${$(w.release ? null : w.claim, "text")}, 1,
+           ${$(w.release ? w.wakeAt : null, "bigint")}, ${$(w.release ? null : w.token, "text")}, ${$(w.token, "text")}, 1,
            ${w.release ? "NULL" : `${NOW} + ${$(w.leaseMs, "bigint")}`}, 1, 1,
            ${$(image.template, "text")}, ${$(image.checksum, "bigint")}, ${$(image.base, "bytea")})
-         ON CONFLICT (id) DO NOTHING RETURNING 1`, values);
-      return rows.length === 1;
+         ON CONFLICT (id) DO NOTHING RETURNING mail, lease_until IS NULL AS released`, values);
+      return answer(rows) ?? landed(w);
     },
 
     async write(w) {
@@ -134,21 +143,22 @@ export function postgresStore(pool: PostgresPool, options: PostgresStoreOptions 
         `WITH w AS (
            UPDATE ${s}.cells c SET status = ${$(m.status, "text")}, build = ${$(m.build, "text")}, engine = ${$(m.engine, "integer")},
              error_code = ${$(m.errorCode, "text")}, error_message = ${$(m.errorMessage, "text")}, updated_at = ${$(m.updatedAt, "bigint")},
-             failures = 0, mail_done = ${done}, epoch = c.epoch + ${w.claim ? 1 : 0}
+             failures = 0, mail_done = ${done}, written = ${$(w.token, "text")}, epoch = c.epoch + ${w.claim ? 1 : 0}
              ${w.release || w.claim ? `,
-             owner = CASE WHEN ${free} THEN NULL ELSE ${w.claim ? $(w.claim, "text") : "c.owner"} END,
+             owner = CASE WHEN ${free} THEN NULL ELSE ${w.claim ? $(w.token, "text") : "c.owner"} END,
              lease_until = CASE WHEN ${free} THEN NULL ELSE ${w.claim ? `${NOW} + ${$(w.leaseMs, "bigint")}` : "c.lease_until"} END,
              wake_at = CASE WHEN ${free} THEN ${$(w.wakeAt, "bigint")} ELSE c.wake_at END` : ""}
              ${image ? `, seq = ${next}, checksum = ${$(image.checksum, "bigint")}` : ""}
              ${image?.base ? `, base = ${$(image.base, "bytea")}, base_seq = ${next}` : ""}
            WHERE c.id = ${id} AND c.epoch = ${$(w.epoch, "bigint")} AND c.seq = ${$(w.seq, "bigint")}
+             AND ${w.claim ? `c.mail = ${done}` : "c.lease_until IS NOT NULL"}
            RETURNING c.id, c.mail, c.lease_until IS NULL AS released
          )
          ${image?.delta ? `, l AS (INSERT INTO ${s}.cell_log (cell_id, seq, data) SELECT id, ${next}, ${$(image.delta, "bytea")} FROM w)` : ""}
          ${image?.base ? `, f AS (DELETE FROM ${s}.cell_log l USING w WHERE l.cell_id = w.id)` : ""}
          ${w.mailDone ? `, i AS (DELETE FROM ${s}.cell_inbox i USING w WHERE i.cell_id = w.id AND i.seq <= ${done})` : ""}
          SELECT mail, released FROM w`, values);
-      return rows[0] ? { released: rows[0].released === true, mail: Number(rows[0].mail) } : null;
+      return answer(rows) ?? landed(w);
     },
 
     async send(id, mail, take, now) {

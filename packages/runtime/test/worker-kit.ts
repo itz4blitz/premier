@@ -13,8 +13,8 @@ import { sqliteStore } from "../src/sqlite.ts";
 
 export const postgresUrl = process.env.PREMIER_TEST_POSTGRES_URL;
 /** `pg` is a benchmark dependency, so the published packages never depend on a driver. */
-export const openPool = (max = 10): PostgresPool & { end(): Promise<void> } =>
-  new (createRequire(new URL("../../../benchmarks/engines/package.json", import.meta.url))("pg").Pool)({ connectionString: postgresUrl, max });
+export const openPool = (max = 10, options?: string): PostgresPool & { end(): Promise<void> } =>
+  new (createRequire(new URL("../../../benchmarks/engines/package.json", import.meta.url))("pg").Pool)({ connectionString: postgresUrl, max, options });
 
 /** A fake payment provider for the kill test. It keeps its first answer for a key, and counts repeats. */
 export function openProvider(target: string): { call(run: string, step: string, key: string): Promise<string>; all(): Promise<{ run: string; step: string; answer: string; calls: number }[]>; create(): Promise<void>; close(): Promise<void> } {

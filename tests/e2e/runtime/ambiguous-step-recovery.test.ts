@@ -25,18 +25,18 @@ for (const kind of ["race", "any"] as const) {
     t.after(() => rt.close());
     const handle = await rt.start(Order, {});
     const undo = () => rt.storage.get("SELECT status FROM _premier_compensations")?.status;
-    for (let attempt = 1; attempt < rt.runtime.maxCompensationAttempts; attempt++) {
+    for (let run = 1; run < 10; run++) {
       assert.equal(undo(), "LOSER");
       await rt.simulateEviction(handle);
     }
     assert.equal(undo(), "LOSER");
-    // Crash once more immediately after failure commits, before the race can replay.
+    // The host crashes once more as soon as the undo is given up, before the race can replay.
     rt.setCrashHook("after-comp:compensate:charge", crash);
     await rt.simulateEviction(handle);
     assert.equal(undo(), "FAILED");
     assert.equal(handle.status()?.status, "RUNNING");
     await rt.simulateEviction(handle);
-    assert.deepEqual(events, ["charged", ...Array(rt.runtime.maxCompensationAttempts).fill("refund:paid")]);
+    assert.deepEqual(events, ["charged", ...Array(10).fill("refund:paid")]);
     assert.equal(handle.status()?.status, "FAILED");
     assert.equal(handle.status()?.error?.code, "PREMIER_E_COMPENSATION_FAILED");
   });
@@ -108,6 +108,7 @@ for (const branch of [false, true]) {
       const handle = await rt.start(Book, {});
       const cancel = scenario === "cancel-in-backoff" || scenario === "lost-receipt" || scenario === "pre-dispatch";
       if (cancel) rt.runtime.requestCancel(handle.executionId);
+      await rt.runtime.flushAlarms(); // a host flushes before it answers a cancel
       await rt.simulateEviction(handle);
       await rt.clock.advance("1m");
       assert.equal(handle.status()?.status, cancel ? "CANCELLED" : "FAILED");

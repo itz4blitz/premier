@@ -81,6 +81,16 @@ jobs:
       - name: Framework, compiler, CLI and workerd tests
         if: matrix.suite == 'Framework'
         run: node --test "tests/e2e/**/*.test.ts" "packages/*/test/**/*.test.ts"
+      - name: Runtime tests on the gated store, which loses what no flush covered
+        if: matrix.suite == 'Framework'
+        env:
+          PREMIER_TEST_GATED: "1"
+        run: node --test "tests/e2e/runtime/*.test.ts"
+      - name: Runtime tests on the gated store, with only the acknowledgement lost
+        if: matrix.suite == 'Framework'
+        env:
+          PREMIER_TEST_GATED: landed
+        run: node --test "tests/e2e/runtime/*.test.ts"
       - name: Check resume latency in isolation
         if: matrix.suite == 'Framework'
         env:

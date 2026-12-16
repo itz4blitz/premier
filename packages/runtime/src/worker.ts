@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { decode, encode } from "@premierdev/cde";
-import { buildTemplate, compress, decompress, openImage, restore } from "./cell-image.ts";
-import type { CellRow, CellStore, ClaimFilter, StoredCell } from "./cell-store.ts";
-import { buildOf, Cell, fencedError, isEnded, type CellOwner, type Message } from "./cell.ts";
+import { buildTemplate, compress, decompress, ImagePool, openImage, restore } from "./cell-image.ts";
+import type { CellRow, CellStore, CellWrite, CellWritten, ClaimFilter, StoredCell } from "./cell-store.ts";
+import { buildOf, Cell, fencedError, isEnded, sized, type CellOwner, type Message } from "./cell.ts";
 import { assertValidExecutionId, IsolateMemoryLeaseTable, PremierCellRuntime, type CompiledWorkflow } from "./index.ts";
 import { SCHEMA_VERSION } from "./schema.ts";
 
@@ -25,7 +26,10 @@ export interface WorkerOptions {
   secrets?: Record<string, string>;
   /** Executions this process runs at once (default 64). Waiting executions do not count. */
   concurrency?: number;
-  /** How long a dead worker keeps its executions (default 30,000). Steps may run longer: live workers renew. */
+  /**
+   * How long a dead worker keeps its executions (default 30,000). Steps may run longer: live workers renew. A store call
+   * that takes more than a quarter of this counts as failed and is tried again, so keep it well above four slow statements.
+   */
   leaseMs?: number;
   /** How often to look for due work and for requests from other processes (default 1,000). */
   pollMs?: number;
@@ -38,6 +42,8 @@ export interface WorkerOptions {
 export interface WorkflowRun {
   id: string;
   workflow: string;
+  /** The compiled build it runs on, as `name@hash`. A build in `retainedWorkflows` can go once no RUNNING or BLOCKED run has it. */
+  build: string;
   /** RUNNING (also while waiting), COMPLETED, FAILED, CANCELLED or BLOCKED. */
   status: string;
   error?: { code: string; message: string };
@@ -51,9 +57,14 @@ const IDLE_CELLS = 64, IDLE_BYTES = 1024 * 1024;
 const CLAIM_BATCH = 32;
 const STRANDED_MS = 60_000;
 const MAX_NAME = 256;
-const HAND_BACK_MS = 5000;
+/** Together less than the 30 seconds Kubernetes gives a process between SIGTERM and SIGKILL. */
+const DRAIN_MS = 20_000, HAND_BACK_MS = 5000;
 
 const coded = (code: string, message: string, extra?: object): Error => Object.assign(new Error(`${code}: ${message}`), { code }, extra);
+const codeOf = (error: unknown) => (error as { code?: unknown } | undefined)?.code;
+/** A value over the size limit is the caller's to fix, so say what the limit is. */
+const refused = (error: unknown) => codeOf(error) === "PREMIER_E_CDE_MAX_BYTES_EXCEEDED"
+  ? Object.assign(new Error(sized(codeOf(error), (error as Error).message), { cause: error }), { code: codeOf(error) }) : error;
 const notFound = (id: string) => coded("PREMIER_E_EXECUTION_NOT_FOUND", `there is no execution "${id}"`);
 
 function checkText(value: unknown, what: string, code = "PREMIER_E_INVALID_EVENT"): asserts value is string {
@@ -70,6 +81,32 @@ function positive(value: number, what: string): number {
 // These reach for state that belongs to a cell shared by many executions. Here each execution has a private one.
 const SHARED_CELL = new Set(["Mutate", "MutateBatch", "Query", "QueryLive"]);
 const BRANCH_OP = /^(mutate|mutateBatch|query|queryLive)\(/;
+
+type Late = (method: string, args: unknown[], value: unknown, sent: number) => void;
+
+/**
+ * A connection can die without a word, so no call may wait for its answer longer than `ms`. An answer that comes after
+ * that goes to `late`, because it may have taken a lease that nobody here knows of.
+ */
+function bounded(store: CellStore, ms: number, late: Late): CellStore {
+  return new Proxy(store, {
+    get: (target, method) => (...args: unknown[]) => new Promise((resolve, reject) => {
+      const sent = performance.now();
+      let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+        timer = undefined;
+        reject(coded("PREMIER_E_STORE_TIMEOUT", `the store did not answer "${String(method)}" within ${ms} ms`));
+      }, ms);
+      (target as unknown as Record<PropertyKey, (...args: unknown[]) => Promise<unknown>>)[method](...args).then(value => {
+        if (!timer) return late(String(method), args, value, sent);
+        clearTimeout(timer);
+        resolve(value);
+      }, error => {
+        clearTimeout(timer);
+        reject(error as Error);
+      });
+    }),
+  });
+}
 
 /** Refuse at registration what could only fail, or quietly mean something else, once executions are running. */
 function checkWorkflow(wf: WorkerWorkflow): CompiledWorkflow {
@@ -105,14 +142,16 @@ function checkWorkflow(wf: WorkerWorkflow): CompiledWorkflow {
     // These two leave no checkpoint of their own. The emitted function takes the context as its second parameter.
     const source = String(fn.step), ctx = /\(\s*[\w$]+\s*,\s*([\w$]+)/.exec(source)?.[1].replaceAll("$", "\\$");
     if (ctx && new RegExp(`(?<![\\w$.])${ctx}\\.search\\(`).test(source)) refuse("ctx.search");
-    const undo = ctx && new RegExp(`(?<![\\w$.])${ctx}\\.onRollback\\(\\s*([^(),]+?)\\s*\\)`).exec(source);
+    // shortcut: finds only a lone argument that is a plain string or has no comma or parenthesis. An undo passed as
+    // `undefined`, or a template or call as the label, still fails at rollback. Upgrade when the compiler reports onRollback.
+    const undo = ctx && new RegExp(`(?<![\\w$.])${ctx}\\.onRollback\\(\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^(),]+?)\\s*\\)`).exec(source);
     if (undo) throw coded("PREMIER_E_UNSUPPORTED_WORKFLOW", `workflow "${name}" calls ctx.onRollback(${undo[1]}) without a function. Pass the undo as the second argument`);
   }
   return compiled;
 }
 
 const toRun = (r: CellRow): WorkflowRun => ({
-  id: r.id, workflow: r.workflow, status: r.status,
+  id: r.id, workflow: r.workflow, build: r.build, status: r.status,
   ...(r.errorCode === null ? {} : { error: { code: r.errorCode, message: r.errorMessage ?? "" } }),
   createdAt: r.createdAt, updatedAt: r.updatedAt, wakeAt: r.wakeAt,
 });
@@ -122,7 +161,7 @@ let template: ReturnType<typeof buildTemplate> | undefined;
 export class PremierWorker {
   readonly #store: CellStore;
   readonly #owner: CellOwner;
-  readonly #take: Omit<ClaimFilter, "owner">;
+  readonly #claim: Omit<ClaimFilter, "owner">;
   readonly #current = new Map<string, CompiledWorkflow>();
   readonly #concurrency: number;
   readonly #pollMs: number;
@@ -134,7 +173,8 @@ export class PremierWorker {
   readonly #idle = new Map<string, Cell>();
   /** Loads in flight. Others asking for the same execution wait for them. */
   readonly #loading = new Map<string, Promise<unknown>>();
-  readonly #waiters = new Map<string, Set<() => void>>();
+  /** Callers of result(). Told the outcome when this process reaches it, and nothing when it lets the execution go. */
+  readonly #waiters = new Map<string, Set<(cell?: Cell) => void>>();
   readonly #templates = new Map<string, Promise<Buffer>>();
   readonly #renewal: ReturnType<typeof setInterval>;
   #running = false;
@@ -146,6 +186,8 @@ export class PremierWorker {
   #polling?: Promise<void>;
   #more = false;
   #pollFailures = 0;
+  /** Timers due by then have been looked for. */
+  #polledAt = 0;
   #renewing = false;
   #strandedAt = 0;
 
@@ -162,9 +204,9 @@ export class PremierWorker {
     this.#concurrency = positive(options.concurrency ?? 64, "concurrency");
     this.#pollMs = positive(options.pollMs ?? 1000, "pollMs");
     this.#clock = options.clock ?? Date;
-    this.#store = options.store;
+    this.#store = bounded(options.store, leaseMs / 4, (...answer) => this.#late(...answer));
     const workflows = [...retained, ...current];
-    this.#take = { leaseMs, builds: [...new Set(workflows.map(buildOf))], engine: SCHEMA_VERSION };
+    this.#claim = { leaseMs, builds: [...new Set(workflows.map(buildOf))], engine: SCHEMA_VERSION };
     this.#report = (error, id) => {
       try {
         if (options.onError) options.onError(error, id);
@@ -176,28 +218,39 @@ export class PremierWorker {
     this.#owner = {
       store: this.#store, clock: this.#clock, leaseMs, pollMs: this.#pollMs, secrets: options.secrets, workflows,
       memory: new IsolateMemoryLeaseTable({ maxIsolateBytes: this.#concurrency * 8 * 1024 * 1024 }),
+      images: new ImagePool(Math.min(this.#concurrency, IDLE_CELLS)),
       get closing() { return worker.#closing !== undefined; },
+      get crowded() { return worker.#more; },
       token: () => `${prefix}/${++claims}`,
       activate: cell => {
         if (this.#idle.get(cell.id) === cell) this.#idle.delete(cell.id);
         if (!this.#active.has(cell.id)) this.#active.set(cell.id, cell);
         this.#pollIn(this.#pollMs);
       },
-      settled: (cell, ended, wakeAt) => this.#settled(cell, ended, wakeAt),
+      settled: (cell, ended) => this.#settled(cell, ended),
       dropped: cell => {
         if (this.#idle.get(cell.id) === cell) this.#idle.delete(cell.id);
         if (this.#active.get(cell.id) === cell) this.#active.delete(cell.id);
+        this.#tell(cell.id);
         this.#freed();
       },
-      ended: id => { for (const wake of this.#waiters.get(id) ?? []) wake(); },
-      fetchMail: cell => void this.#fetchMail([cell]),
+      ended: cell => {
+        // Free its slot first: whoever hears of the result may start the next execution at once.
+        if (!cell.held && !this.#closing && this.#active.get(cell.id) === cell) this.#active.delete(cell.id);
+        this.#tell(cell.id, cell);
+      },
+      fetchMail: cell => this.#fetchMail([cell]),
       report: this.#report,
     };
     this.#renewal = setInterval(() => void this.#renew(), Math.max(1, Math.floor(leaseMs / 3)));
     this.#renewal.unref();
   }
 
-  /** Resolves once the execution is durable. Starting the same workflow again under one ID returns the first execution. */
+  /**
+   * Resolves once the execution is durable. Starting the same workflow again under one ID returns the first execution.
+   * PREMIER_E_START_UNCONFIRMED means the store never said whether it has the execution. The error carries the `id`:
+   * start it again under that one, because a new ID could run the work twice.
+   */
   async start<W extends WorkerWorkflow>(workflow: W, input: WorkflowInput<W>, options: { id?: string } = {}): Promise<{ id: string; created: boolean }> {
     this.#assertOpen();
     const wf = this.#current.get((workflow as unknown as CompiledWorkflow).name);
@@ -209,6 +262,7 @@ export class PremierWorker {
     assertValidExecutionId(id);
     checkText(id, "id", "PREMIER_E_INVALID_EXECUTION_ID");
     const base = await this.#template();
+    let failure: Error | undefined;
     for (;;) {
       while (this.#loading.has(id)) await this.#loading.get(id);
       this.#assertOpen();
@@ -224,18 +278,22 @@ export class PremierWorker {
       if (!cell.deferred) this.#active.set(id, cell);
       try {
         await cell.start(wf, input);
+        if (cell.deferred) this.#crowd();
         return { id, created: true };
       } catch (error) {
-        const taken = (cell.lost as { code?: string } | undefined)?.code === "PREMIER_E_CELL_FENCED";
-        if (!cell.lost) void cell.lose(error as Error, false);
-        if (!taken) throw error;
+        if (!cell.lost) { // the engine refused it, so nothing was written
+          void cell.lose(error as Error, false);
+          throw refused(error);
+        }
+        if (codeOf(cell.lost) !== "PREMIER_E_CELL_FENCED") failure = cell.lost;
         break;
       }
     }
-    const row = await this.#store.get(id);
-    if (!row) throw notFound(id);
-    if (row.workflow !== wf.name) throw coded("PREMIER_E_EXECUTION_EXISTS", `execution "${id}" already exists and runs "${row.workflow}"`);
-    return { id, created: false };
+    const row = await this.#store.get(id).catch((error: Error) => { failure ??= error; });
+    if (row && row.workflow !== wf.name) throw coded("PREMIER_E_EXECUTION_EXISTS", `execution "${id}" already exists and runs "${row.workflow}"`);
+    if (row) return { id, created: options.id === undefined }; // nobody else can know an ID made here
+    if (!failure) throw notFound(id);
+    throw coded("PREMIER_E_START_UNCONFIRMED", `the store did not confirm execution "${id}", which may exist. Start it again under the same id. ${failure.message}`, { id, cause: failure });
   }
 
   /**
@@ -269,20 +327,39 @@ export class PremierWorker {
   /** Wait for the execution to end, whichever process runs it. Rejects if it failed or was cancelled. */
   async result(id: string, options: { timeoutMs?: number } = {}): Promise<unknown> {
     const until = options.timeoutMs === undefined ? Infinity : performance.now() + options.timeoutMs;
-    for (let delay = 20; ; delay = Math.min(delay * 2, this.#pollMs)) {
-      const row = await this.#store.get(id);
-      if (!row) throw notFound(id);
-      if (isEnded(row.status)) break;
-      const left = until - performance.now();
-      if (left <= 0) throw coded("PREMIER_E_RESULT_TIMEOUT", `execution "${id}" is still ${row.status} after ${options.timeoutMs} ms`);
-      await this.#ended(id, Math.min(delay, left));
+    let state: ReturnType<PremierCellRuntime["getExecutionState"]> = null, wake = () => {};
+    const told = (cell?: Cell) => {
+      if (cell) state = cell.runtime.getExecutionState(id);
+      wake();
+    };
+    const waiting = this.#waiters.get(id) ?? new Set();
+    this.#waiters.set(id, waiting.add(told));
+    try {
+      for (let pause = 20; !state; pause = Math.min(pause * 2, this.#pollMs)) {
+        const left = until - performance.now(), here = left > 0 ? this.#active.get(id) : undefined;
+        if (here?.done) told(here); // a losing branch can keep a finished execution here
+        if (state) break;
+        if (!here) { // an execution that runs here needs no question: this process hears first
+          const row = await this.#store.get(id);
+          if (!row) throw notFound(id);
+          if (isEnded(row.status)) break;
+          if (left <= 0) throw coded("PREMIER_E_RESULT_TIMEOUT", `execution "${id}" is still ${row.status} after ${options.timeoutMs} ms`);
+        }
+        if (state) break;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>(resolve => { timer = setTimeout(wake = resolve, Math.min(here ? this.#pollMs : pause, left)); });
+        clearTimeout(timer);
+      }
+    } finally {
+      waiting.delete(told);
+      if (!waiting.size && this.#waiters.get(id) === waiting) this.#waiters.delete(id);
     }
-    const state = await this.#view(id, runtime => runtime.getExecutionState(id));
+    state ??= await this.#view(id, runtime => runtime.getExecutionState(id));
     if (!state) throw notFound(id);
     if (state.status === "COMPLETED") return state.result;
     if (state.status === "CANCELLED") throw coded("PREMIER_E_EXECUTION_CANCELLED", `execution "${id}" was cancelled`);
     const { name = "Error", message = "", code, cause } = state.error ?? {};
-    throw Object.assign(new Error(message, { cause }), { name, code: code ?? "PREMIER_E_EXECUTION_FAILED" });
+    throw Object.assign(new Error(sized(code, message), { cause }), { name, code: code ?? "PREMIER_E_EXECUTION_FAILED" });
   }
 
   /** Runs across the whole deployment, newest first. Pass `cursor` back to get the next page. */
@@ -310,12 +387,15 @@ export class PremierWorker {
   }
 
   /**
-   * Stop claiming and wait for active executions to reach a wait or their end. After `drainMs` (default 30,000) the
+   * Stop claiming and wait for active executions to reach a wait or their end. After `drainMs` (default 20,000) the
    * rest are handed back at once. A provider call cut off there runs again elsewhere under the same idempotency key.
    * The store and its pool stay open.
+   *
+   * Handing back takes up to 5 seconds more if the store is slow, so the default fits the 30 seconds Kubernetes waits
+   * before it kills a process. If your platform waits less, pass its limit minus those 5 seconds and a little room.
    */
   close(options: { drainMs?: number } = {}): Promise<void> {
-    return this.#closing ??= this.#close(options.drainMs ?? 30_000);
+    return this.#closing ??= this.#close(options.drainMs ?? DRAIN_MS);
   }
 
   async #close(drainMs: number): Promise<void> {
@@ -340,6 +420,7 @@ export class PremierWorker {
     clearTimeout(timer);
     for (const cell of this.#idle.values()) cell.close();
     this.#idle.clear();
+    this.#owner.images.close();
   }
 
   #assertOpen(): void {
@@ -401,9 +482,10 @@ export class PremierWorker {
         epoch: c.epoch, seq: c.seq, baseSeq: c.baseSeq, baseBytes: c.base.length, logBytes: c.log.length,
         mail: c.mail, mailDone: c.mailDone, owner, held: true,
       });
-      // Whatever this process still had for the execution is older than the claim.
       const old = this.#active.get(c.id) ?? this.#idle.get(c.id);
-      if (old?.held) this.#report(fencedError(c.id), c.id);
+      if (old && old.position.epoch > c.epoch) throw fencedError(c.id); // an answer so late that another claim came first
+      // Otherwise whatever this process still had for the execution is older than the claim.
+      if (old?.held && !old.writing) this.#report(fencedError(c.id), c.id); // an unanswered write may be the release
       void old?.lose(fencedError(c.id), false);
       this.#active.set(c.id, cell);
       cell.leased(sent);
@@ -420,11 +502,13 @@ export class PremierWorker {
   async #send(id: string, message: Message): Promise<boolean> {
     assertValidExecutionId(id);
     checkText(id, "id", "PREMIER_E_INVALID_EXECUTION_ID");
-    const payload = message.name === null ? null : encode(message.payload, "STORAGE_LOCAL");
-    let failures = 0;
+    let payload: Uint8Array | null = null, failures = 0;
+    try {
+      if (message.name !== null) payload = encode(message.payload, "STORAGE_LOCAL");
+    } catch (error) { throw refused(error); }
     // The event never left a lost image, or left it under the same event ID, so it is safe to send again. Losing to
     // another owner can repeat. A store that refuses writes cannot.
-    const again = (cell: Cell) => (cell.lost as { code?: string } | undefined)?.code === "PREMIER_E_CELL_FENCED" || cell.lost && failures++ === 0;
+    const again = (cell: Cell) => codeOf(cell.lost) === "PREMIER_E_CELL_FENCED" || cell.lost && failures++ === 0;
     for (;;) {
       while (this.#loading.has(id)) await this.#loading.get(id);
       this.#assertOpen();
@@ -440,7 +524,7 @@ export class PremierWorker {
           continue;
         }
       }
-      const owner = this.#owner.token(), sent = performance.now(), take = this.#room() > 0 ? { ...this.#take, owner } : null;
+      const owner = this.#owner.token(), sent = performance.now(), take = this.#room() > 0 ? { ...this.#claim, owner } : null;
       const loading = (async () => {
         const reply = await this.#store.send(id, { eventId: message.eventId, name: message.name, payload }, take, this.#clock.now());
         return reply && typeof reply === "object" ? this.#open(reply, owner, sent) : reply;
@@ -450,32 +534,53 @@ export class PremierWorker {
       const reply = await loading;
       if (reply === null) throw notFound(id);
       if (reply === "ended") return false;
-      if (reply === "stored") return true;
-      try { return await reply.apply(message); } catch (error) {
+      if (reply === "stored") {
+        if (!take) this.#crowd();
+        return true;
+      }
+      // Not apply(): whatever was acknowledged before this call came along with the claim.
+      try { return await reply.deliver(message); } catch (error) {
         if (!again(reply)) throw error;
       }
     }
   }
 
   async #fetchMail(cells: readonly Cell[]): Promise<void> {
-    try {
-      for (const m of await this.#store.mail(cells.map(c => c.id))) {
-        const cell = this.#active.get(m.id);
-        if (!cell || cell.lost || m.seq <= cell.position.mailDone) continue;
-        // The commit that contains the event also deletes its row.
-        cell.position.mailDone = m.seq;
-        cell.apply({ eventId: m.eventId, name: m.name, payload: m.payload && decode(m.payload, "STORAGE_LOCAL") })
-          .catch(error => { if (!cell.lost) this.#report(error, m.id); });
-      }
-      for (const cell of cells) cell.schedule();
-    } catch (error) {
-      this.#report(error); // the rows stay, and the next poll asks again
+    for (const m of await this.#store.mail(cells.map(c => c.id))) {
+      const cell = this.#active.get(m.id);
+      if (!cell || cell.lost || m.seq <= cell.position.mailDone) continue;
+      // The commit that contains the event also deletes its row.
+      cell.position.mailDone = m.seq;
+      cell.deliver({ eventId: m.eventId, name: m.name, payload: m.payload && decode(m.payload, "STORAGE_LOCAL") })
+        .catch(error => { if (!cell.lost) this.#report(error, m.id); });
+    }
+    for (const cell of cells) cell.schedule();
+  }
+
+  /** Run what a claim returned, or give it back if this worker closed in the meantime. */
+  #take(claimed: StoredCell, owner: string, sent: number): void {
+    if (this.#closed) return void this.#store.abandon(claimed.id, owner, this.#clock.now(), false).catch(() => {});
+    this.#loading.set(claimed.id, this.#open(claimed, owner, sent).catch(() => {}).finally(() => { this.#loading.delete(claimed.id); this.#freed(); }));
+  }
+
+  /** The caller has given up on this answer. If it took a lease, use the lease or return it. */
+  #late(method: string, args: unknown[], value: unknown, sent: number): void {
+    if (method === "claimDue") {
+      for (const cell of value as StoredCell[]) this.#take(cell, (args[0] as ClaimFilter).owner, sent);
+    } else if (method === "send" && value && typeof value === "object") {
+      this.#take(value as StoredCell, (args[2] as ClaimFilter).owner, sent);
+    } else if (method === "insert" || method === "write") {
+      const { id, token, claim } = args[0] as CellWrite;
+      // While the cell lives it is sending this write again, and that answer counts.
+      if (!claim || !value || (value as CellWritten).released || this.#active.get(id)?.position.owner === token) return;
+      void this.#store.abandon(id, token, this.#clock.now(), false).catch(() => {});
     }
   }
 
-  #settled(cell: Cell, ended: boolean, wakeAt: number | null): void {
+  #settled(cell: Cell, ended: boolean): void {
     if (this.#active.get(cell.id) === cell) this.#active.delete(cell.id);
-    if (wakeAt !== null && this.#running) this.#pollIn(Math.max(0, wakeAt - this.#clock.now()) + 2); // Node timers can fire a little early
+    if (!ended) this.#tell(cell.id);
+    if (cell.wakeAt !== null && this.#running) this.#pollIn(Math.max(0, cell.wakeAt - this.#clock.now()) + 2); // Node timers can fire a little early
     if (ended || cell.deferred || cell.bytes > IDLE_BYTES || this.#closing) cell.close();
     else if (!this.#idle.has(cell.id)) {
       this.#idle.set(cell.id, cell);
@@ -493,41 +598,43 @@ export class PremierWorker {
     if (!this.#active.size && !this.#loading.size) this.#drained?.();
   }
 
-  #ended(id: string, ms: number): Promise<void> {
-    return new Promise(resolve => {
-      const waiting = this.#waiters.get(id) ?? new Set();
-      const wake = () => {
-        clearTimeout(timer);
-        waiting.delete(wake);
-        if (!waiting.size) this.#waiters.delete(id);
-        resolve();
-      };
-      const timer = setTimeout(wake, ms);
-      this.#waiters.set(id, waiting.add(wake));
-    });
+  /** Something waits for a slot. Executions that hold one only for a timer that is close give it up. */
+  #crowd(): void {
+    if (!this.#running) return; // nobody here would pick them up again
+    this.#more = true;
+    for (const cell of this.#active.values()) if (cell.napping) cell.schedule();
+  }
+
+  #tell(id: string, cell?: Cell): void {
+    for (const told of this.#waiters.get(id) ?? []) told(cell);
   }
 
   async #renew(): Promise<void> {
-    const held = [...this.#active.values()].filter(c => c.held).map(cell => ({ cell, id: cell.id, epoch: cell.position.epoch }));
-    if (!held.length || this.#renewing) return; // a hung renewal runs into each cell's own deadline
+    if (this.#renewing) return;
     this.#renewing = true;
-    const sent = performance.now();
-    try {
-      const kept = new Set(await this.#store.renew(held.map(({ id, epoch }) => ({ id, epoch })), this.#owner.leaseMs));
-      for (const { cell, id, epoch } of held) {
-        if (cell.lost || !cell.held || cell.position.epoch !== epoch) continue;
-        if (kept.has(id)) cell.leased(sent);
-        // With a write in flight the row may just have been released. That write's own answer decides.
-        else if (!cell.writing) {
-          this.#report(fencedError(id), id);
-          void cell.lose(fencedError(id), false);
+    // Try again at once, on another connection if the last one hung. Each cell stops at its own deadline, which ends this.
+    for (let failed = false; !this.#closed; failed = true) {
+      const held = [...this.#active.values()].filter(c => c.held).map(cell => ({ cell, id: cell.id, epoch: cell.position.epoch }));
+      if (!held.length) break;
+      const sent = performance.now();
+      try {
+        const kept = new Set(await this.#store.renew(held.map(({ id, epoch }) => ({ id, epoch })), this.#owner.leaseMs));
+        for (const { cell, id, epoch } of held) {
+          if (cell.lost || !cell.held || cell.position.epoch !== epoch) continue;
+          if (kept.has(id)) cell.leased(sent);
+          // With a write in flight the row may just have been released. That write's own answer decides.
+          else if (!cell.writing) {
+            this.#report(fencedError(id), id);
+            void cell.lose(fencedError(id), false);
+          }
         }
+        break;
+      } catch (error) {
+        if (!failed) this.#report(error);
+        await delay(this.#owner.leaseMs / 50);
       }
-    } catch (error) {
-      this.#report(error);
-    } finally {
-      this.#renewing = false;
     }
+    this.#renewing = false;
   }
 
   #pollIn(ms: number): void {
@@ -541,7 +648,13 @@ export class PremierWorker {
       this.#polling = this.#poll().finally(() => {
         this.#polling = undefined;
         if (this.#running && !this.#closing || this.#active.size) {
-          this.#pollIn(this.#more && this.#room() > 0 && !this.#pollFailures ? 0 : Math.min(30_000, this.#pollMs * 2 ** Math.min(this.#pollFailures, 10)));
+          let next = Math.min(30_000, this.#pollMs * 2 ** Math.min(this.#pollFailures, 10));
+          if (!this.#pollFailures && this.#running) {
+            if (this.#more && this.#room() > 0) next = 0;
+            // One poll can stand in front of several timers, so look at all that are known here.
+            for (const { wakeAt } of this.#idle.values()) if (wakeAt !== null && wakeAt > this.#polledAt) next = Math.min(next, Math.max(0, wakeAt - this.#clock.now()) + 2);
+          }
+          this.#pollIn(next);
         }
       });
     }, Math.min(ms, 0x7fff_ffff));
@@ -550,17 +663,16 @@ export class PremierWorker {
   async #poll(): Promise<void> {
     try {
       const held = [...this.#active.values()].filter(c => c.held);
-      const limit = this.#running && !this.#closing ? Math.min(this.#room(), CLAIM_BATCH) : 0;
-      this.#more = this.#running && !this.#closing && limit <= 0;
-      const mail = held.length ? this.#fetchMail(held) : undefined;
+      const claiming = this.#running && !this.#closing, limit = claiming ? Math.min(this.#room(), CLAIM_BATCH) : 0;
+      const mail = held.length ? this.#fetchMail(held).catch(this.#report) : undefined; // the rows stay, and the next poll asks again
+      this.#more = false;
+      if (claiming && limit <= 0) this.#crowd();
       if (limit > 0) {
-        const owner = this.#owner.token(), sent = performance.now();
-        const cells = await this.#store.claimDue({ ...this.#take, owner }, this.#clock.now(), limit);
+        const owner = this.#owner.token(), sent = performance.now(), now = this.#clock.now();
+        const cells = await this.#store.claimDue({ ...this.#claim, owner }, now, limit);
+        this.#polledAt = now;
         this.#more = cells.length === limit;
-        if (this.#closed) return void await Promise.all(cells.map(c => this.#store.abandon(c.id, owner, this.#clock.now(), false)));
-        for (const c of cells) {
-          this.#loading.set(c.id, this.#open(c, owner, sent).catch(() => {}).finally(() => { this.#loading.delete(c.id); this.#freed(); }));
-        }
+        for (const c of cells) this.#take(c, owner, sent);
         await this.#reportStranded();
       }
       await mail;
@@ -575,7 +687,7 @@ export class PremierWorker {
     const now = performance.now();
     if (now < this.#strandedAt) return;
     this.#strandedAt = now + STRANDED_MS;
-    for (const { build, count } of await this.#store.stranded(this.#take.builds, SCHEMA_VERSION, this.#clock.now() - STRANDED_MS)) {
+    for (const { build, count } of await this.#store.stranded(this.#claim.builds, SCHEMA_VERSION, this.#clock.now() - STRANDED_MS)) {
       this.#report(coded("PREMIER_E_BUILD_MISSING", `${count} due execution(s) need the build "${build}", which this worker does not have or which a newer Premier wrote. Pass that build in retainedWorkflows`));
     }
   }

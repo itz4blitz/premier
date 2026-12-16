@@ -15,7 +15,7 @@ export interface CellMeta {
   updatedAt: number;
 }
 
-export interface CellRow extends Omit<CellMeta, "build" | "engine"> {
+export interface CellRow extends Omit<CellMeta, "engine"> {
   id: string;
   /** When the next durable timer is due. Null while a worker owns the cell or nothing is timed. */
   wakeAt: number | null;
@@ -46,11 +46,19 @@ export interface CellMail {
 /** One commit. It applies only while `epoch` and `seq` are still current. */
 export interface CellWrite {
   id: string;
+  /**
+   * Unique to this commit and stored with it. A caller that never got an answer sends the same write again: if the first
+   * one was applied, the store finds the token and repeats its answer instead of applying anything.
+   */
+  token: string;
   epoch: number;
   seq: number;
   meta: CellMeta;
-  /** Take the lease under this token and move to the next epoch. Omitted while the cell is already held. */
-  claim?: string;
+  /**
+   * Take the lease, with `token` as its owner, and move to the next epoch. False while the cell is already held. Refused
+   * while mail is waiting: this commit may hold an event that was sent after it.
+   */
+  claim: boolean;
   leaseMs: number;
   /** Give the lease back, unless mail newer than `mailDone` is waiting. */
   release: boolean;
@@ -58,6 +66,11 @@ export interface CellWrite {
   mailDone: number;
   /** Omitted when only ownership changes. Exactly one of `base` and `delta` is set. */
   image?: { template: string; checksum: number; base?: Uint8Array; delta?: Uint8Array };
+}
+
+export interface CellWritten {
+  released: boolean;
+  mail: number;
 }
 
 export interface ClaimFilter {
@@ -82,10 +95,10 @@ export interface CellQuery {
 export interface CellStore {
   getTemplate(hash: string): Promise<Uint8Array | undefined>;
   putTemplate(hash: string, image: Uint8Array): Promise<void>;
-  /** Create the row at epoch 1 and sequence 1. False when the ID is taken. */
-  insert(write: CellWrite): Promise<boolean>;
+  /** Create the row at epoch 1 and sequence 1. Null when another write has the ID. */
+  insert(write: CellWrite): Promise<CellWritten | null>;
   /** Null when another worker has moved the cell on. */
-  write(write: CellWrite): Promise<{ released: boolean; mail: number } | null>;
+  write(write: CellWrite): Promise<CellWritten | null>;
   /** Claim the cell for the sender, or leave the mail for its owner. Null when the ID is unknown. */
   send(id: string, mail: CellMail, take: ClaimFilter | null, now: number): Promise<StoredCell | "stored" | "ended" | null>;
   /** Claim cells whose wake time has come or whose owner's lease ran out, oldest first. */

@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-import type { StatementSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { PROFILES } from "@premierdev/cde";
 import { startCellAlarms } from "./alarm-driver.ts";
-import { captureImage, checksum, diff, frame, openImage } from "./cell-image.ts";
-import { ENDED, type CellStore, type CellWrite } from "./cell-store.ts";
+import { checksum, diff, frame, lendImage, type CellImage, type ImagePool } from "./cell-image.ts";
+import { ENDED, type CellStore, type CellWrite, type CellWritten } from "./cell-store.ts";
 import { IsolateMemoryLeaseTable, PremierCellRuntime, type CompiledWorkflow } from "./index.ts";
-import type { FileStorage } from "./node-sqlite.ts";
 import { SCHEMA_VERSION } from "./schema.ts";
 
 /** Rewrite the whole change set while it is this small, and append to the log above it. */
 const SMALL_IMAGE = 8 * 1024;
+/** Stop using a lease this early, before anybody else can have the cell. */
+const LEASE_SHARE = 0.9;
+const RETRY_MS = 25, MAX_RETRY_MS = 1000;
 
 export interface CellOwner {
   readonly store: CellStore;
@@ -20,15 +23,19 @@ export interface CellOwner {
   /** Retained builds first, so the current build of a name is registered last and takes new generations. */
   readonly workflows: readonly CompiledWorkflow[];
   readonly closing: boolean;
+  /** Something waits for a slot, so none is kept for a timer that is only close. */
+  readonly crowded: boolean;
+  readonly images: ImagePool;
   token(): string;
   /** The cell has writes of its own to make, so it needs a slot again. */
   activate(cell: Cell): void;
   /** The lease is back and nothing is running or unwritten. */
-  settled(cell: Cell, ended: boolean, wakeAt: number | null): void;
+  settled(cell: Cell, ended: boolean): void;
   dropped(cell: Cell): void;
   /** The execution reached a terminal state and the store has it. */
-  ended(id: string): void;
-  fetchMail(cell: Cell): void;
+  ended(cell: Cell): void;
+  /** Apply what other processes left for this cell. Rejects when the store cannot be read. */
+  fetchMail(cell: Cell): Promise<void>;
   report(error: unknown, id: string): void;
 }
 
@@ -63,6 +70,12 @@ export const buildOf = (wf: CompiledWorkflow): string => `${wf.name}@${wf.replay
 // PostgreSQL text cannot hold NUL, and a message it refuses would fail every later write of this cell.
 const rowText = (s: unknown): string => String(s).replaceAll("\0", "").slice(0, 2000);
 
+/** The codec only says how large a value was. */
+export function sized(code: unknown, message: string): string {
+  return code !== "PREMIER_E_CDE_MAX_BYTES_EXCEEDED" ? message
+    : `${message} bytes. One input, event, step result or set of live variables can have at most ${PROFILES.STORAGE_LOCAL.maxBytes} bytes. Keep larger data in a store of your own and pass a reference`;
+}
+
 export function fencedError(id: string): Error {
   return Object.assign(new Error(`PREMIER_E_CELL_FENCED: another worker owns execution "${id}"`), { code: "PREMIER_E_CELL_FENCED" });
 }
@@ -76,11 +89,16 @@ export class Cell {
   lost?: Error;
   /** Create the row without a lease, for another worker or a later slot to run. */
   deferred = false;
+  /** The execution has reached a terminal state and the store has it. */
+  done = false;
+  /** When the next timer was due at the last write. */
+  wakeAt: number | null = null;
+  /** Parked, and holding the lease only because its next timer is close. */
+  napping = false;
   readonly #owner: CellOwner;
-  readonly #storage: FileStorage;
+  readonly #image: CellImage;
   readonly #template: { hash: string; image: Buffer };
   readonly #alarms: ReturnType<typeof startCellAlarms>;
-  readonly #state: StatementSync;
   #durable: Buffer;
   #dirty = false;
   #scheduled = false;
@@ -88,6 +106,7 @@ export class Cell {
   #next?: PromiseWithResolvers<void>;
   #deadline?: ReturnType<typeof setTimeout>;
   #calls = 0;
+  #inbox: Promise<unknown> = Promise.resolve();
 
   constructor(owner: CellOwner, id: string, template: { hash: string; image: Buffer }, image: Buffer, position: CellPosition) {
     this.id = id;
@@ -95,23 +114,23 @@ export class Cell {
     this.#owner = owner;
     this.#template = template;
     this.#durable = image;
-    this.#storage = openImage(image, sql => {
+    const onQuery = (sql: string) => {
       if (/^\s*SELECT\b/i.test(sql)) return;
       this.#dirty = true;
       this.schedule();
-    });
+    };
     // The engine waits here before every provider call and before it returns a result.
-    const storage = Object.assign(this.#storage, { flush: () => this.flush() });
+    const flush = () => this.flush();
+    this.#image = image === template.image ? owner.images.open(onQuery, flush) : lendImage(image, onQuery, flush);
     this.runtime = new PremierCellRuntime({
-      storage, clock: owner.clock, doId: id, secrets: owner.secrets, memoryLeaseTable: owner.memory,
+      storage: this.#image.storage, clock: owner.clock, doId: id, secrets: owner.secrets, memoryLeaseTable: owner.memory,
       // An event another process was told is stored must never be refused afterwards.
       maxPendingEvents: Number.MAX_SAFE_INTEGER,
     });
     for (const wf of owner.workflows) this.runtime.registerVersion(wf);
-    this.#state = this.#storage.db.prepare(STATE);
     this.#alarms = startCellAlarms({
       getAlarm: () => {
-        const at = this.position.held && !this.lost ? this.#storage.getAlarm() : null;
+        const at = this.position.held && !this.lost ? this.#image.storage.getAlarm() : null;
         return at === null ? null : at - owner.clock.now() + Date.now();
       },
       deliver: () => this.#track(this.runtime.alarm()),
@@ -166,21 +185,31 @@ export class Cell {
     await this.flush();
   }
 
-  /** Apply one request and wait until it is durable, not until the turn it starts ends. False when the execution has ended. */
+  /**
+   * Apply one request of this process. While the cell is held, another process may already have been told that its event
+   * is stored, and that one goes first. An idle cell needs no look: its claim is refused while mail is waiting.
+   */
   async apply(message: Message): Promise<boolean> {
+    if (this.held || this.#writing) await (this.#inbox = this.#inbox.catch(() => {}).then(() => this.#owner.fetchMail(this)));
+    return this.deliver(message);
+  }
+
+  /** Apply one request and wait until it is durable, not until the turn it starts ends. False when the execution has ended. */
+  async deliver(message: Message): Promise<boolean> {
     const { runtime, id } = this;
     if (this.lost) throw this.lost;
-    if (isEnded(this.#state.get()?.status)) return false;
+    const { storage } = this.#image;
+    if (isEnded(storage.get(STATE)?.status)) return false;
     if (message.name === null) {
       runtime.requestCancel(id);
       void this.#track(runtime.driveTurn(id)).catch(() => {});
     } else {
       const key = "event:" + message.eventId;
-      if (!this.#storage.get("SELECT 1 FROM _premier_inbox WHERE idempotency_key = ?", [key])) {
+      if (!storage.get("SELECT 1 FROM _premier_inbox WHERE idempotency_key = ?", [key])) {
         let admitted = false;
         const turn = runtime.dispatchAndDrive(id, message.name, message.payload, admit => {
-          this.#storage.transactionSync(() => {
-            this.#storage.run("INSERT INTO _premier_inbox (idempotency_key, received_at_ms, expires_at_ms) VALUES (?, ?, ?)",
+          storage.transactionSync(() => {
+            storage.run("INSERT INTO _premier_inbox (idempotency_key, received_at_ms, expires_at_ms) VALUES (?, ?, ?)",
               [key, this.#owner.clock.now(), Number.MAX_SAFE_INTEGER]);
             admit();
           });
@@ -194,7 +223,7 @@ export class Cell {
     return true;
   }
 
-  /** The lease is good until `leaseMs` after `sent`. Stop a tenth early, before anybody else can have the cell. */
+  /** The lease is good until `leaseMs` after `sent`. */
   leased(sent: number): void {
     clearTimeout(this.#deadline);
     this.#deadline = setTimeout(() => {
@@ -202,7 +231,7 @@ export class Cell {
         { code: "PREMIER_E_LEASE_LOST" });
       this.#owner.report(error, this.id);
       void this.lose(error, true);
-    }, sent + this.#owner.leaseMs * 0.9 - performance.now());
+    }, sent + this.#owner.leaseMs * LEASE_SHARE - performance.now());
   }
 
   /** Discard the image: abort running steps, fail every waiting gate and ignore whatever still arrives. */
@@ -215,7 +244,11 @@ export class Cell {
     this.#release();
     this.#owner.dropped(this);
     // Best effort: without it the cell waits for its lease to run out.
-    if (abandon) return this.#owner.store.abandon(this.id, this.position.owner, this.#owner.clock.now(), failed).catch(() => {});
+    if (abandon) return this.#abandon(this.position.owner, failed);
+  }
+
+  #abandon(token: string, failed: boolean): Promise<void> {
+    return this.#owner.store.abandon(this.id, token, this.#owner.clock.now(), failed).catch(() => {});
   }
 
   /** Only for a settled cell. A lost one may still have a provider call in flight, so its database is left to the collector. */
@@ -223,7 +256,7 @@ export class Cell {
     this.lost = fencedError(this.id);
     this.runtime.abandon(this.lost); // a losing branch that ignored its signal must not write to a closed database
     this.#release();
-    this.#storage.close();
+    this.#image.release();
   }
 
   #release(): void {
@@ -244,59 +277,64 @@ export class Cell {
   }
 
   #write(): void {
-    const owner = this.#owner, at = this.position, waiting = this.#next;
-    let image: Buffer | undefined, delta: Buffer | undefined;
+    const owner = this.#owner, at = this.position, waiting = this.#next, { storage } = this.#image;
+    let image: Buffer | undefined;
     if (this.#dirty) {
       this.#dirty = false;
-      image = captureImage(this.#storage);
-      delta = diff(this.#durable, image);
+      image = this.#image.capture();
+      if (image.equals(this.#durable)) image = undefined;
     }
-    const s = this.#state.get()!;
+    const s = storage.get(STATE)!;
     this.#alarms.refresh();
-    const alarm = this.#storage.getAlarm(), loser = !!s.loser;
+    const alarm = storage.getAlarm(), loser = !!s.loser;
     const ended = isEnded(s.status) && !loser;
     // `ended` and WAITING come first: the turn itself is still waiting for this very write, so #calls is not zero yet.
     // A losing branch with an undo may still be inside its provider call after the turn has gone.
     const parked = ended || (this.#calls === 0 && !(loser && s.running)) || (s.fiber === "WAITING" && !s.running);
-    const soon = alarm !== null && !ended && !owner.closing && alarm <= owner.clock.now() + owner.pollMs;
-    const release = this.deferred || (parked && !soon);
-    const wakeAt = ended ? null : this.deferred ? owner.clock.now() : alarm;
+    const left = alarm === null || ended || owner.closing ? Infinity : alarm - owner.clock.now();
+    this.napping = parked && left > 0 && left <= owner.pollMs;
+    const release = this.deferred || (parked && left > 0 && !(this.napping && !owner.crowded));
+    const wakeAt = this.wakeAt = ended ? null : this.deferred ? owner.clock.now() : alarm;
 
-    if (!delta && !(at.held && release)) {
+    if (!image && !(at.held && release)) {
       this.#next = undefined;
       waiting?.resolve();
-      if (!at.held && !this.#calls) owner.settled(this, ended, wakeAt);
+      if (!at.held && !this.#calls) owner.settled(this, ended);
       return;
     }
     const gate = this.#writing = waiting ?? Promise.withResolvers<void>();
     gate.promise.catch(() => {});
     this.#next = undefined;
-    const claim = at.held ? undefined : owner.token();
+    const token = owner.token(), claim = !at.held;
     if (claim) {
-      at.owner = claim;
+      at.owner = token;
       if (!this.deferred) owner.activate(this);
     }
     const write: CellWrite = {
-      id: this.id, epoch: at.epoch, seq: at.seq, claim, leaseMs: owner.leaseMs, release, wakeAt, mailDone: at.mailDone,
+      id: this.id, token, epoch: at.epoch, seq: at.seq, claim, leaseMs: owner.leaseMs, release, wakeAt, mailDone: at.mailDone,
       meta: {
         workflow: String(s.durable_name), build: `${s.durable_name}@${s.replay_plan_hash}`, engine: SCHEMA_VERSION, status: String(s.status),
         ...this.#error(!!s.failed), createdAt: Number(s.created_at_ms), updatedAt: Number(s.updated_at_ms),
       },
     };
-    if (delta) {
-      const entry = frame(delta);
-      const fold = at.baseBytes + delta.length <= SMALL_IMAGE || at.logBytes + entry.length > at.baseBytes;
-      write.image = {
-        template: this.#template.hash, checksum: checksum(image!),
-        ...(fold ? { base: diff(this.#template.image, image!)! } : { delta: entry }),
-      };
+    if (image) {
+      let base = at.baseBytes <= SMALL_IMAGE ? diff(this.#template.image, image) : undefined, delta: Buffer | undefined;
+      if (at.seq && !(base && base.length <= SMALL_IMAGE)) {
+        delta = frame(diff(this.#durable, image)!);
+        if (at.logBytes + delta.length > at.baseBytes) {
+          delta = undefined;
+          base ??= diff(this.#template.image, image);
+        }
+      }
+      write.image = { template: this.#template.hash, checksum: checksum(image), ...(delta ? { delta } : { base }) };
     }
     const sent = performance.now();
-    const stored = at.seq === 0
-      ? owner.store.insert(write).then(created => created ? { released: release, mail: 0 } : null)
-      : owner.store.write(write);
-    stored.then(result => {
-      if (this.lost) return;
+    this.#store(write, sent + owner.leaseMs * LEASE_SHARE).then(result => {
+      if (this.lost) {
+        // The claim was still on its way when the cell was given up, so giving it up found nothing to release.
+        if (claim && result && !result.released) void this.#abandon(token, false);
+        return;
+      }
       if (!result) {
         const error = fencedError(this.id);
         if (at.held) owner.report(error, this.id);
@@ -317,10 +355,13 @@ export class Cell {
           at.logBytes = 0;
         } else at.logBytes += write.image.delta!.length;
       }
-      if (at.held && at.mail > at.mailDone) owner.fetchMail(this);
+      if (at.held && at.mail > at.mailDone) owner.fetchMail(this).catch(error => owner.report(error, this.id)); // the next poll asks again
       this.#alarms.refresh();
       gate.resolve();
-      if (isEnded(s.status)) owner.ended(this.id);
+      if (isEnded(s.status)) {
+        this.done = true;
+        owner.ended(this);
+      }
       this.schedule();
     }, error => {
       if (this.lost) return;
@@ -329,11 +370,30 @@ export class Cell {
     });
   }
 
+  /**
+   * One lost connection must not throw away a finished provider call, so the same write goes out until the store answers
+   * or a lease taken with the first attempt would be over. Its token makes a repeat harmless: the store applies it at
+   * most once, says what an earlier attempt did, and refuses it when another worker has the cell.
+   */
+  async #store(write: CellWrite, until: number): Promise<CellWritten | null> {
+    const { store } = this.#owner;
+    for (let wait = RETRY_MS; ; wait = Math.min(wait * 2, MAX_RETRY_MS)) {
+      try {
+        return await (write.seq ? store.write(write) : store.insert(write));
+      } catch (error) {
+        if (this.lost || performance.now() + wait > until) throw error;
+        if (wait === RETRY_MS) this.#owner.report(error, this.id);
+        await delay(wait);
+        if (this.lost) throw error;
+      }
+    }
+  }
+
   #error(failed: boolean): { errorCode: string | null; errorMessage: string | null } {
     const error = failed ? this.runtime.getExecutionState(this.id)?.error : undefined;
     return {
       errorCode: error ? rowText(error.code ?? error.name ?? "Error") : null,
-      errorMessage: error ? rowText(error.message ?? "") : null,
+      errorMessage: error ? rowText(sized(error.code, error.message ?? "")) : null,
     };
   }
 }

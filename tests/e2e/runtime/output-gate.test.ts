@@ -157,7 +157,8 @@ test("a call whose branch lost the race during the wait is not made", { timeout:
   const rt = await open(t);
   const flush = rt.storage.flush!;
   const landed = Promise.withResolvers<void>();
-  rt.storage.flush = () => (log.length ? landed.promise.then(flush) : flush());
+  let held = false; // only the retry's flush waits: the decision needs its own to abort the loser
+  rt.storage.flush = () => (log.length && !held ? ((held = true), landed.promise.then(flush)) : flush());
   const turn = rt.start(Job, {}, { executionId: "job" });
   await failed.promise;
   await tick(); // the second attempt waits for its flush
@@ -311,11 +312,13 @@ test("the gated mode fails loudly when an engine does not wait", () => {
     import { load } from ${url("./helpers.ts")};
     import { createTestRuntime } from ${url("../../../packages/testing/src/index.ts")};
     const { Job } = await load('export const Job = premier.durable({ name: "job" }, async (ctx) => await ctx.step("a", () => 1));');
-    const rt = await createTestRuntime({ gated: true });
+    const rt = await createTestRuntime({ gated: true, handlers: { undo() {} } });
     ${sabotage}
     console.log((await rt.start(Job, {})).status().status);`], { encoding: "utf8" });
   assert.match(run("").stdout, /COMPLETED/);
   const bad = run("rt.storage.flush = () => undefined;");
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /step "a" ran before the writes it depends on were durable/);
+  const child = run("await rt.runtime.flushAlarms(); await (async () => { await 0; rt.runtime.startExecution('child', Job, {}); })(); rt.runtime.handlers.undo();");
+  assert.match(child.stderr, /compensation "undo" ran before/, "a commit made by a child branch counts for its parent");
 });

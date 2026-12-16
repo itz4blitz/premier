@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { ENDED, MAX_BACKOFF_MS, type CellRow, type CellStore, type ClaimFilter, type StoredCell } from "./cell-store.ts";
+import { ENDED, MAX_BACKOFF_MS, type CellRow, type CellStore, type CellWrite, type CellWritten, type ClaimFilter, type StoredCell } from "./cell-store.ts";
 
 type Row = Record<string, unknown>;
 
@@ -10,7 +10,7 @@ const TABLES = `
     id TEXT PRIMARY KEY, workflow TEXT NOT NULL, build TEXT NOT NULL, engine INTEGER NOT NULL,
     status TEXT NOT NULL, error_code TEXT, error_message TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, wake_at INTEGER,
-    owner TEXT, epoch INTEGER NOT NULL, lease_until INTEGER, failures INTEGER NOT NULL DEFAULT 0,
+    owner TEXT, written TEXT NOT NULL, epoch INTEGER NOT NULL, lease_until INTEGER, failures INTEGER NOT NULL DEFAULT 0,
     mail INTEGER NOT NULL DEFAULT 0, mail_done INTEGER NOT NULL DEFAULT 0,
     seq INTEGER NOT NULL, base_seq INTEGER NOT NULL, template TEXT NOT NULL, checksum INTEGER NOT NULL, base BLOB NOT NULL
   );
@@ -25,7 +25,7 @@ const TABLES = `
 `;
 
 const toRow = (r: Row): CellRow => ({
-  id: r.id as string, workflow: r.workflow as string, status: r.status as string,
+  id: r.id as string, workflow: r.workflow as string, build: r.build as string, status: r.status as string,
   errorCode: r.error_code as string | null, errorMessage: r.error_message as string | null,
   createdAt: r.created_at as number, updatedAt: r.updated_at as number,
   wakeAt: r.lease_until === null ? r.wake_at as number | null : null,
@@ -72,6 +72,10 @@ export function sqliteStore(path: string): CellStore & { close(): void } {
     run("UPDATE cells SET epoch = epoch + 1, owner = ?, lease_until = ? WHERE id = ?", take.owner, Date.now() + take.leaseMs, id);
     return cell(id)!;
   };
+  const landed = (w: CellWrite): CellWritten | null => {
+    const [row] = all("SELECT mail, lease_until FROM cells WHERE id = ? AND epoch = ? AND written = ?", w.id, w.epoch + (w.claim ? 1 : 0), w.token);
+    return row ? { released: row.lease_until === null, mail: row.mail as number } : null;
+  };
   const isEnded = (status: unknown) => (ENDED as readonly unknown[]).includes(status);
 
   return {
@@ -80,23 +84,24 @@ export function sqliteStore(path: string): CellStore & { close(): void } {
 
     async insert(w) {
       const m = w.meta, image = w.image!;
-      return run(`INSERT INTO cells (id, workflow, build, engine, status, error_code, error_message, created_at, updated_at,
-          wake_at, owner, epoch, lease_until, seq, base_seq, template, checksum, base)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+      const created = run(`INSERT INTO cells (id, workflow, build, engine, status, error_code, error_message, created_at, updated_at,
+          wake_at, owner, written, epoch, lease_until, seq, base_seq, template, checksum, base)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
         w.id, m.workflow, m.build, m.engine, m.status, m.errorCode, m.errorMessage, m.createdAt, m.updatedAt,
-        w.release ? w.wakeAt : null, w.release ? null : w.claim, w.release ? null : Date.now() + w.leaseMs,
-        image.template, image.checksum, image.base) === 1;
+        w.release ? w.wakeAt : null, w.release ? null : w.token, w.token, w.release ? null : Date.now() + w.leaseMs,
+        image.template, image.checksum, image.base);
+      return created ? { released: w.release, mail: 0 } : landed(w);
     },
 
     async write(w) {
       return tx(() => {
         const [row] = all("SELECT mail, owner, lease_until, wake_at FROM cells WHERE id = ? AND epoch = ? AND seq = ?", w.id, w.epoch, w.seq);
-        if (!row) return null;
+        if (!row || (w.claim ? row.mail !== w.mailDone : row.lease_until === null)) return landed(w);
         const m = w.meta, image = w.image, mail = row.mail as number, released = w.release && mail === w.mailDone;
         run(`UPDATE cells SET status = ?, build = ?, engine = ?, error_code = ?, error_message = ?, updated_at = ?, failures = 0,
-            mail_done = ?, epoch = epoch + ?, owner = ?, lease_until = ?, wake_at = ? WHERE id = ?`,
-          m.status, m.build, m.engine, m.errorCode, m.errorMessage, m.updatedAt, w.mailDone, w.claim ? 1 : 0,
-          released ? null : w.claim ?? row.owner, released ? null : w.claim ? Date.now() + w.leaseMs : row.lease_until,
+            mail_done = ?, written = ?, epoch = epoch + ?, owner = ?, lease_until = ?, wake_at = ? WHERE id = ?`,
+          m.status, m.build, m.engine, m.errorCode, m.errorMessage, m.updatedAt, w.mailDone, w.token, w.claim ? 1 : 0,
+          released ? null : w.claim ? w.token : row.owner, released ? null : w.claim ? Date.now() + w.leaseMs : row.lease_until,
           released ? w.wakeAt : row.wake_at, w.id);
         if (image) run("UPDATE cells SET seq = ?, checksum = ? WHERE id = ?", w.seq + 1, image.checksum, w.id);
         if (image?.base) {

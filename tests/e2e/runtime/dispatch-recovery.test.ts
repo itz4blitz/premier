@@ -5,7 +5,7 @@ import { decode } from "../../../packages/cde/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { premier } from "../../../packages/core/src/index.ts";
 import { PremierCellRuntime } from "../../../packages/runtime/src/index.ts";
-import { crash, isCrash, load } from "./helpers.ts";
+import { crash, isCrash, load, STORED } from "./helpers.ts";
 
 test("a bare wait consumes its payload without putting it in the recovered frame", async t => {
   const calls: Array<{ key: string; order: string }> = [];
@@ -57,8 +57,8 @@ test("a bare wait consumes its payload without putting it in the recovered frame
   }
 });
 
-async function parked(t: TestContext, first?: () => Promise<void>) {
-  const rt = await createTestRuntime();
+async function parked(t: TestContext, first?: () => Promise<void>, gated?: typeof STORED) {
+  const rt = await createTestRuntime({ gated });
   t.after(() => rt.close());
   const calls: { label: string; key: string; value: number }[] = [];
   const { Job } = await load(`
@@ -237,7 +237,8 @@ test("cancellation after host admission prevents dispatch of the prepared effect
 
 for (const phase of ["before-step", "after-run", "after-step"] as const) {
   test(`ordinary dispatch preserves the ${phase} crash hook and its billing boundary`, async t => {
-    const { rt, h, calls, steps, recover } = await parked(t);
+    // After the step its receipt is stored, and nothing runs twice.
+    const { rt, h, calls, steps, recover } = await parked(t, undefined, phase === "after-step" ? STORED : undefined);
     rt.faults.crashOnce(`${phase}:first`);
     assert.equal(await rt.deliverEvent(h, "go", { n: 40 }), true);
     assert.deepEqual(calls.map(c => c.label), phase === "before-step" ? [] : ["first"]);

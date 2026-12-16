@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import test, { type TestContext } from "node:test";
 import { createTestRuntime, type TestRuntime, type TestRuntimeOptions } from "../../../packages/testing/src/index.ts";
-import { load } from "./helpers.ts";
+import { load, STORED } from "./helpers.ts";
 
 const { Add } = await load(`
   export const Add = premier.durable({ name: "terminal-add" }, async (ctx, req: { amount: number }) => {
@@ -347,7 +347,7 @@ test("a reentrant turn waits for the provider and reuses its receipt after compl
   const prior = h.status()!.wakeCount;
   const settled = Promise.allSettled([rt.deliverEvent(h, "go", {}), queued.promise]);
   try {
-    await new Promise<void>(resolve => setImmediate(resolve));
+    while (!calls) await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(calls, 1);
     assert.equal(h.status()!.wakeCount, prior + 1, "queued turn must not start while pay is pending");
     assert.equal(persisted(rt).steps[0].status, "RUNNING");
@@ -466,7 +466,7 @@ test("a capability-gated wait rejects an unauthenticated terminal event", async 
 });
 
 test("terminal steps honor crash and failure hooks armed after eviction", async (t) => {
-  const { rt, h } = await parked(t);
+  const { rt, h } = await parked(t, { gated: STORED }); // no second run only once the receipt is stored
   rt.faults.crashOnce("after-step:finish");
   await rt.deliverEvent(h, "go", { amount: 2 });
   rt.faults.assertConsumed();

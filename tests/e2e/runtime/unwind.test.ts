@@ -117,6 +117,7 @@ test("runtime R3: cancelling after a turn was cut inside a step runs the finally
     rt.setCrashHook(point, crash);
     const h = await rt.start(mod.Job, { fail: false });
     rt.runtime.requestCancel(h.executionId);
+    await rt.runtime.flushAlarms(); // a host flushes before it answers a cancel
     await rt.simulateEviction(h);
     assert.equal(h.status()?.status, "CANCELLED", point);
     assert.deepEqual(log.filter((l) => l !== "try entered").slice(-2), ["release", "UNDO-acquire"], point);
@@ -176,6 +177,7 @@ test("RT3-1: cancel during the last step of a try block or at a cut entering fin
   rt2.setCrashHook("before-step:release", crash);
   const h2 = await rt2.start(mod.OneStepTry, {}, { executionId: "exec-b" });
   rt2.runtime.requestCancel(h2.executionId);
+  await rt2.runtime.flushAlarms(); // a host flushes before it answers a cancel
   await rt2.simulateEviction(h2);
   assert.equal(h2.status()?.status, "CANCELLED");
   assert.deepEqual(log, ["lock", "work", "release", "release-2", "UNDO-lock"]);
