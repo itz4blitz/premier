@@ -26,7 +26,7 @@ const guides = [
 ];
 ---
 <SiteShell home title="Premier — Durable workflows in TypeScript"
-  description="Write long-running workflows as async TypeScript. Premier compiles them into SQLite-backed state machines that resume from a checkpoint without replaying completed steps.">
+  description="Write long-running workflows as async TypeScript. Run them in your Node app with PostgreSQL or on Cloudflare. They resume from a checkpoint without replaying completed steps.">
   <section class="hero">
     <p class="eyebrow">
       <svg width="37" height="12" viewBox="0 0 37 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -35,7 +35,7 @@ const guides = [
       Replay-free durable workflows
     </p>
     <h1>Async TypeScript that <span>never loses its place.</span></h1>
-    <p class="lead">Write a multi-day workflow as one async function. Premier saves progress in SQLite and resumes at the last checkpoint, even after a restart.</p>
+    <p class="lead">Write a multi-day workflow as one async function. Premier saves progress in your PostgreSQL or on Cloudflare and resumes at the last checkpoint, even after a restart.</p>
     <div class="actions">
       <a class="button" href="/docs/quickstart/">Get started <span aria-hidden="true">→</span></a>
       <CopyButton command="npx create-premier my-app" label="Copy create-premier command" />
@@ -62,10 +62,10 @@ const guides = [
   <section class="start">
     <div>
       <h2>Keep your app where it runs.</h2>
-      <p>Call workflows from your server over signed HTTP. Test with Node’s built-in SQLite, then deploy to Cloudflare Durable Objects or bring your own storage adapter.</p>
+      <p>Run workflows inside your Express, Fastify, NestJS, Next.js or Hono app and keep them in your PostgreSQL. Or run them on Cloudflare Durable Objects and call them over signed HTTP.</p>
     </div>
     <div class="links">
-      <a class="button" href="/docs/calling-from-your-app/">Connect your app <span aria-hidden="true">→</span></a>
+      <a class="button" href="/docs/where-it-runs/#any-node-app-with-postgresql">Add it to your Node app <span aria-hidden="true">→</span></a>
       <a class="more" href="/docs/where-it-runs/">Explore runtime options <span aria-hidden="true">→</span></a>
     </div>
   </section>

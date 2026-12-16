@@ -10,7 +10,8 @@ Start with the part of Premier you need. Use the same release of the compiler, r
 - **Operate a deployment** with [self-hosting](/docs/hosting/), [version inventory](/docs/versions/) and [offline replay](/docs/replay/).
 
 - **Declare a workflow** with [`premier.durable`](#premierdevcore) and [`DurableContext`](#durablecontext). [Workflow guide](/docs/workflows/)
-- **Start a run or deliver an event** with [`createPremierClient`](#premierdevclient) and [cell methods](#cell-methods). [Signed requests](/docs/calling-from-your-app/)
+- **Run workflows in your Node app** with [`createWorker`](#premierdevruntimeworker) and PostgreSQL or a SQLite file. [Setup guide](/docs/where-it-runs/#any-node-app-with-postgresql)
+- **Call a cell** with [`createPremierClient`](#premierdevclient) and [cell methods](#cell-methods). [Signed requests](/docs/calling-from-your-app/)
 - **Host a cell** with [`createPremierCellClass`](#cloudflare) or [`PremierCellRuntime`](#the-runtime-itself). [Deploy](/docs/deploy/)
 - **Reproduce a crash locally** with [`createTestRuntime` and `verifyCrashSafety`](#premierdevtesting). [Testing](/docs/testing/)
 - **Check a deployment** with [`premier inspect --diff`](#premierdevcli). [Upgrade a waiting workflow](/docs/deploy/#5-changing-a-workflow-while-executions-wait)
@@ -31,7 +32,7 @@ export const reminder = premier.durable(
 
 | Export | What it is |
 | :--- | :--- |
-| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `name` must be a string literal written in the call. The runtime checks the workflow's declared jurisdiction against the cell's jurisdiction. |
+| `premier.durable(config, handler)` | Declares a workflow. `config` is `{ name: string; jurisdiction?: "global" \| "eu" \| "fedramp" }`. `name` must be a string literal written in the call. The runtime checks the workflow's declared jurisdiction against the cell's jurisdiction. `createWorker` only accepts `"global"`. |
 | `premier.upgrade(config, lens)` | Defines a synchronous forward transformation of stored workflow slots. Register it with `createPremierCellClass({ workflows, upgradeLenses })` or `runtime.registerUpgradeLens`. |
 | `premier.schedule(config)` | Declares a cron or interval schedule. Activate it with `runtime.schedules.forTenant(definition, tenantId).upsert(id)`. |
 | `premier.limiter(config)` | Declares a rate, concurrency or fair-queue limit. Bind it with `runtime.limiters.bind(definition, tenantId, entityKey)`. |
@@ -43,6 +44,8 @@ export const reminder = premier.durable(
 | `Secret`, `SecretRef`, `SealedRef` | See [Secrets and security](/docs/security/). |
 | `DurableContext`, `DurableStepContext`, `DurablePromise`, `MutateDb` | Types. |
 | `PremierUncompiledFrameError` | Thrown, with code `PREMIER_E_UNCOMPILED_FRAME`, when a `ctx` operation is awaited in code that was not compiled. |
+
+`schedule`, `limiter`, `repo`, `migrations` and `upgrade` need a [cell host](/docs/where-it-runs/#what-works-where). So do `ctx.mutate`, `ctx.mutateBatch`, `ctx.query`, `ctx.queryLive` and `ctx.search` below.
 
 For a Cloudflare Worker, use [`createPremierCellClass` and `createPremierWorkerHandler`](/docs/deploy/#2-the-worker-and-the-cell).
 
@@ -147,6 +150,44 @@ For a WebSocket session, use the separate [socket gateway](/docs/capnweb/) expor
 The browser authenticates to your app. Authorize each operation and validate its arguments and result. Keep the signing key on the Worker, which still calls the cell through signed Premier RPC. Earlier writes in a batch may commit before a later call fails. Give each write its own stable key.
 
 ## `@premierdev/runtime`
+
+### `@premierdev/runtime/worker`
+
+`createWorker(options)` runs compiled workflows in the current Node process and keeps them in a store. It needs Node.js 24.22 or later in 24.x, or 26.1 or later, and a newer build than npm 0.1.8. See [the guide](/docs/where-it-runs/#any-node-app-with-postgresql).
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `store` | required | `postgresStore(pool)` or `sqliteStore(path)`. |
+| `workflows` | required | The current compiled build of each workflow. New runs start on these. |
+| `retainedWorkflows` | none | Earlier builds that unfinished runs still need. |
+| `secrets` | none | Values for `ctx.secret(name)`. |
+| `concurrency` | `64` | Runs this process works on at once. Waiting runs do not count. |
+| `leaseMs` | `30000` | How long a dead process keeps its runs. Live processes renew, so a step may take longer. |
+| `pollMs` | `1000` | How often to look for due work and for requests from other processes. |
+| `clock` | `Date` | `{ now() }` for workflow time and wake times. |
+| `onError` | `console.error` | `(error, executionId?) => void` for failures that no caller is waiting for. |
+
+| Method | Returns |
+| :--- | :--- |
+| `run()` | Nothing. Starts taking due work from every process: timers, long retry delays and runs left by a dead process. |
+| `start(workflow, input, { id? })` | `{ id, created }` once the run is stored. An existing ID of the same workflow gives `created: false`. |
+| `deliverEvent(id, name, payload?, { eventId? })` | `true` once the event is stored, `false` if the run has ended. |
+| `cancel(id)` | `true` once the request is stored, `false` if the run has ended. |
+| `result(id, { timeoutMs? })` | The workflow's return value. Rejects if the run failed or was cancelled. |
+| `get(id)` | A run, or `null`. |
+| `list({ status?, workflow?, limit?, cursor? })` | `{ runs, cursor? }`, newest first. `limit` is 50 by default and 1,000 at most. |
+| `inspect(id)` | The run and the rows the engine stores for it, for debugging. |
+| `close({ drainMs? })` | Resolves when running steps have finished, or after `drainMs` (default 30,000) when the rest are handed back. The store and pool stay open. |
+
+A run is `{ id, workflow, status, error?, createdAt, updatedAt, wakeAt }`. `status` is `RUNNING` (also while waiting), `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`. Times are epoch milliseconds.
+
+### `@premierdev/runtime/postgres` and `@premierdev/runtime/sqlite`
+
+| Export | What it does |
+| :--- | :--- |
+| `postgresStore(pool, { schema?, createSchema? })` | Keeps runs in PostgreSQL. `pool` is a `pg.Pool` on the primary database. `schema` defaults to `"premier"`. `createSchema` defaults to `true`, which creates the tables on first use. |
+| `postgresSchema(schema?)` | The SQL that creates the tables, for your own migration tool. |
+| `sqliteStore(path)` | Keeps runs in one SQLite file, or in memory with `":memory:"`. Has a `close()` method. |
 
 ### Cloudflare
 

@@ -10,6 +10,7 @@ Compiler diagnostics use three digits after `PREMIER_E`. Most runtime errors use
 | A file won't compile | [Compiler diagnostics](#compiler-diagnostics) or [repository checks](#repositories-and-migrations) |
 | A command refuses a deploy | [Contract checks](#contract-checks) |
 | A request failed before you got a snapshot | [RPC responses](#the-rpc-route) and [client errors](#the-client) |
+| A call on `createWorker` failed | [Worker codes](#createworker) |
 | A workflow is `FAILED` or `BLOCKED` | [Execution status](#how-an-execution-ended-or-stopped) and the snapshot's `error.cause` |
 | A call timed out after a write | [Find out whether it ran](#recovering-a-lost-response) before retrying |
 
@@ -169,11 +170,29 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 | `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | One or more undo operations exhausted retries or hit a permanent failure. Inspect the failed rows. The original failure is the `cause`. |
 | `PREMIER_E_COMPENSATION_HANDLER_MISSING` | Undo failed | Restore the handler expected by the recorded compensation. |
 | `PREMIER_E_COMPENSATION_POISONED` | Undo failed | Attempts repeatedly started without finishing. Reconcile the provider's state before retrying. |
+| `PREMIER_E_STEP_POISONED` | Step failed | The process died in this step more often than its attempts allow. Without `retry`, that is the second time. Raise `retry.maxAttempts` if deploys interrupt the step, or look for a crash inside it. |
 | `PREMIER_E_TURN_FAILED` | `FAILED` | A turn failed eight times in a row for a reason outside the workflow. The last error is the `cause`. |
 | `PREMIER_E_VERSION_MISMATCH` | `BLOCKED` | The deployed build cannot resume what an earlier build stored. Nothing ran. |
 | `PREMIER_E_WORKFLOW_NOT_REGISTERED` | `BLOCKED` | The cell has no workflow with the execution's name. Nothing ran. |
 
 For `FAILED` rollbacks, [inspect the compensations](/docs/api-reference/#cell-methods), fix the underlying issue, then retry failed undos with `premier.retryCompensations` through an authorized admin client. For `BLOCKED` runs, [restore a compatible workflow](/docs/deploy/#5-changing-a-workflow-while-executions-wait) before resuming.
+
+### `createWorker`
+
+| Code | Meaning |
+| :--- | :--- |
+| `PREMIER_E_NOT_COMPILED` | You passed the source of a workflow. Run `premier compile` and import the compiled file. |
+| `PREMIER_E_UNSUPPORTED_WORKFLOW` | The workflow needs a [cell host](/docs/where-it-runs/#what-works-where). The message names the feature. |
+| `PREMIER_E_DUPLICATE_WORKFLOW` | Two current workflows share a name. Pass the older build in `retainedWorkflows`. |
+| `PREMIER_E_WORKFLOW_NOT_REGISTERED` | `start` got a workflow that is not in this worker's `workflows`. |
+| `PREMIER_E_EXECUTION_EXISTS` | The ID belongs to a run of a different workflow. |
+| `PREMIER_E_EXECUTION_NOT_FOUND` | There is no run with this ID. |
+| `PREMIER_E_RESULT_TIMEOUT` | The run had not ended when `timeoutMs` was up. It continues. |
+| `PREMIER_E_EXECUTION_CANCELLED` | `result` was called for a cancelled run. |
+| `PREMIER_E_WORKER_CLOSED` | The worker was closed before this call. |
+| `PREMIER_E_INVALID_CURSOR` | Pass the `cursor` from an earlier `list` result. |
+
+`onError` can also report [operational codes](/docs/production-operations/#running-on-postgresql).
 
 ### Starting a cell
 

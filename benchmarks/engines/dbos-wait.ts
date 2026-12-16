@@ -5,21 +5,20 @@ import type pg from "pg";
 // alone is insufficient evidence of parking. Observe the empty queue check
 // in DBOS 5.7.0 after listener registration, before approval timing.
 // Fail if the SDK changes this query instead of timing a premature signal.
-export function observeWait(pool: pg.Pool, queued = false) {
+export function observeWait(pool: pg.Pool) {
   let pending: (PromiseWithResolvers<void> & { id: string }) | undefined;
   const query = pool.query;
   pool.query = function (...args: unknown[]) {
     const promise = Reflect.apply(query, pool, args);
     const p = pending;
     if (p && typeof args[0] === "string" && args[0].startsWith("SELECT topic FROM") &&
-        args[0].includes(".notifications") && Array.isArray(args[1]) && args[1].includes(p.id) &&
-        (!queued || args[1][0] === "release")) {
+        args[0].includes(".notifications") && Array.isArray(args[1]) && args[1].includes(p.id)) {
       promise.then((result: pg.QueryResult) => {
         if (result.rows.length === 0) setImmediate(p.resolve);
       }, p.reject);
     }
     return promise;
-  };
+  } as typeof pool.query;
   return async <T>(id: string, start: () => Promise<T>) => {
     const latch = Promise.withResolvers<void>();
     pending = { id, ...latch };

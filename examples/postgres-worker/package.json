@@ -1,0 +1,21 @@
+{
+  "name": "premier-postgres-worker",
+  "private": true,
+  "version": "0.1.8",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "premier compile src/approval.cell.ts -o src/generated/approval.compiled.ts",
+    "start": "node src/server.ts",
+    "test": "node --test server.test.ts"
+  },
+  "dependencies": {
+    "@premierdev/core": "workspace:*",
+    "@premierdev/runtime": "workspace:*",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@premierdev/cli": "workspace:*",
+    "@types/pg": "8.23.1"
+  }
+}

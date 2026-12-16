@@ -3,7 +3,7 @@ title: Cron, Rate Limits, AI and the Codec
 description: Schedule workflows, enforce rate limits, record AI calls and use the checkpoint codec, channels and streams.
 ---
 
-Use the runtime to store schedules and rate limits in a cell. The underlying time and rate calculations are also available as standalone functions.
+Use the runtime to store schedules and rate limits in a cell. These, channels and streams need a [cell host](/docs/where-it-runs/#what-works-where), so they do not work with `createWorker`. The underlying time and rate calculations are also available as standalone functions.
 
 ## Cron: next fire time
 

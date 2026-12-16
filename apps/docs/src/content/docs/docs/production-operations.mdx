@@ -1,11 +1,42 @@
 ---
 title: Production Operations
-description: Runbooks for OpenTelemetry observability, zero-downtime key rotation, tenant isolation, sharding, R2 spillover, retention pruning, dead-letter redrive, and multi-version deploys.
+description: What to watch when you run on PostgreSQL, and runbooks for cells covering OpenTelemetry observability, zero-downtime key rotation, tenant isolation, sharding, R2 spillover, retention pruning, dead-letter redrive, and multi-version deploys.
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 
-Operational runbooks for running Premier cells in production on Cloudflare Durable Objects.
+This page has two parts. If you run `createWorker` in a Node app, read the next section. The numbered sections after it are for cells, mostly on Cloudflare Durable Objects.
+
+## Running on PostgreSQL
+
+Setup, deploys and retries are covered in [Where does it run?](/docs/where-it-runs/#any-node-app-with-postgresql). This is what to watch once it is live.
+
+- **At least one process must call `worker.run()`.** If none does, runs stay `RUNNING` and their timers never fire.
+- **Send `onError` to your logs and alerts.** It reports failures that no caller is waiting for, such as a lost database connection or a missing build. The default is `console.error`.
+- **Look for failed runs.** `worker.list({ status: "FAILED" })` covers every process. Each row has the error code and message. `worker.inspect(id)` adds the stored steps and compensations.
+
+```ts
+const worker = createWorker({
+  store: postgresStore(pool),
+  workflows: [approval],
+  onError: (error, executionId) => console.error("workflow worker", executionId, error),
+});
+
+const { runs } = await worker.list({ status: "FAILED", limit: 100 });
+```
+
+| `onError` code | What to do |
+| --- | --- |
+| `PREMIER_E_BUILD_MISSING` | Runs are due but no build fits them. Deploy with the old compiled file in `retainedWorkflows`. |
+| `PREMIER_E_LEASE_LOST` | The process could not reach the database in time and stopped working on a run. Another process takes it over. Check the connection. |
+| `PREMIER_E_CELL_FENCED` | Another process had already taken the run. This one stopped and changed nothing. |
+| `PREMIER_E_IMAGE_CORRUPT` | A stored run could not be read. It is tried again with growing delays. Other runs go on. |
+
+**Back up the schema with the rest of your database.** Everything Premier stores is in that schema. If you restore an older backup, runs continue from that point and call later steps again with the same idempotency keys.
+
+**Plan for growth.** Finished runs stay in the `cells` table. There is no automatic removal yet.
+
+**Know what is missing.** A failed compensation ends the run as `FAILED` with `PREMIER_E_COMPENSATION_FAILED`. The worker has no call to run it again, so finish that undo by hand. The OpenTelemetry events below also need a cell.
 
 ## 1. Observability & OpenTelemetry
 
@@ -261,6 +292,8 @@ const snapshot = await adminClient.call("premier.retryCompensations", [
 This resets `FAILED` compensation rows back to `PENDING` (`attempts = 0`), transitions the execution back to `COMPENSATING`, and immediately drives the rollback turn. (If you construct `PremierCellRuntime` directly, you can also configure `compensationBackoffMs` for exponential retry backoff `base * 2^(attempt - 1)` capped at 60 s between automatic compensation attempts.)
 
 ## 4. Zero-Downtime Deploys & Versioning
+
+These steps are for cells. With `createWorker`, see [Deploy a new version](/docs/where-it-runs/#deploy-a-new-version).
 
 Combine CI compatibility checks with multi-version draining so you never strand waiting workflows during a deploy.
 

@@ -1,6 +1,6 @@
 ---
 title: FAQ
-description: Common questions about Premier's compiler, SQLite checkpoints, and runtime.
+description: Common questions about Premier's compiler, checkpoints, hosts and runtime.
 ---
 
 ## 1. How do I install Premier?
@@ -13,7 +13,7 @@ The CLI uses optional npm packages for Windows x64, macOS x64 and ARM64, and Lin
 
 ## 3. Can I use any npm package inside a workflow?
 
-Use packages supported by the host. A Node-only dependency that works in a local test may fail in a Worker. Put asynchronous provider calls inside a `ctx.step` callback. The workflow body supports a narrower set of TypeScript constructs and durable waits. See [Workflows](/docs/workflows/).
+Use packages supported by the host. In your own Node app, that is any package your app can use. A Node-only dependency that works in a local test may fail in a Cloudflare Worker. Put asynchronous provider calls inside a `ctx.step` callback. The workflow body supports a narrower set of TypeScript constructs and durable waits. See [Workflows](/docs/workflows/).
 
 ## 4. How is this different from a replay-based engine?
 
@@ -21,11 +21,11 @@ Premier compiles supported workflows into a `switch ($f.$pc)` state machine. It 
 
 ## 5. What happens to waiting executions when I deploy new code?
 
-Compare the checkpoint plans with `premier inspect <new> --diff <previous>`. For distinct plans with the same workflow name, register `workflows: [FlowV1, FlowV2]` to let existing runs use their stored plan while new starts use V2. If both versions share a replay hash, the latest implementation can run against old receipts. Test provider and compensation changes even when the hashes match.
+Compare the checkpoint plans with `premier inspect <new> --diff <previous>`. For distinct plans with the same workflow name, keep both builds registered. Existing runs use their stored plan while new starts use V2. On a cell, pass `workflows: [FlowV1, FlowV2]`. With `createWorker`, pass `workflows: [FlowV2], retainedWorkflows: [FlowV1]`. If both versions share a replay hash, the latest implementation can run against old receipts. Test provider and compensation changes even when the hashes match.
 
-Without a compatible plan or supported upgrade, a run can become `BLOCKED`. Keep the old compiled module and its dependencies until its runs drain. See [Deploy](/docs/deploy/) and [Production Operations](/docs/production-operations/).
+Without a compatible plan, a run on a cell can become `BLOCKED`. With `createWorker` it waits, and the worker reports `PREMIER_E_BUILD_MISSING`. Keep the old compiled module and its dependencies until its runs drain. See [Deploy a new version](/docs/where-it-runs/#deploy-a-new-version) for Node and [Deploy](/docs/deploy/) for Cloudflare.
 
-## 6. How are secrets kept out of SQLite?
+## 6. How are secrets kept out of the database?
 
 `ctx.secret("NAME")` returns a reference containing the secret name. Resolve it with `secret(ref)` inside a step or compensation. The compiler checks known secret values across waits and the checkpoint codec rejects wrapped secrets. Once you expose a string to a provider, keep it out of logs and return values. See [Secrets and security](/docs/security/).
 
@@ -35,16 +35,26 @@ You supply the provider. `durableGenerate` records completed results and account
 
 ## 8. Does each workflow get its own database?
 
-Each cell owns one SQLite database and one alarm, and can host many executions. Route requests by cell key via `createPremierWorkerHandler`. A `ctx.mutate` transaction includes the domain writes and a recoverable result. The workflow can reuse that result if the next checkpoint is interrupted.
+With `createWorker`, all runs are rows in one PostgreSQL schema or one SQLite file, and each run has its own private state. On a cell host, each cell owns one SQLite database and one alarm, and can host many executions. Route requests by cell key via `createPremierWorkerHandler`. A `ctx.mutate` transaction includes the domain writes and a recoverable result. The workflow can reuse that result if the next checkpoint is interrupted.
 
-## 9. Can I query across cells?
+## 9. Can I list every run?
 
-No. Cells are isolated single-writer SQLite databases. For cross-tenant analytics or reporting, write summaries to your external database from a `ctx.step`.
+With `createWorker`, yes. `worker.list()` covers every process on the database and filters by status and workflow. Cells are isolated single-writer SQLite databases, so there you list one cell at a time. For cross-tenant analytics or reporting, write summaries to your external database from a `ctx.step`.
 
 ## 10. Am I locked into Cloudflare?
 
-The runtime uses `DoStorageAdapter` for SQLite, key-value storage and a single alarm. You can deploy to Cloudflare Durable Objects or [run workerd yourself](/docs/hosting/). A [Node service](/docs/where-it-runs/#persistent-node-service-preview) can also own a cell in a local SQLite file. It is a preview with no automatic failover. A custom host needs single-writer routing, wake-ups and recovery testing. See [Where does it run?](/docs/where-it-runs/).
+No. `createWorker` runs the same engine inside [any Node app and keeps its state in your PostgreSQL](/docs/where-it-runs/#any-node-app-with-postgresql). You need no Cloudflare account for it.
+
+Some features need a cell: `ctx.mutate`, schedules, shared limits, channels, streams and search. A cell can run on Cloudflare Durable Objects, on [workerd that you run yourself](/docs/hosting/) or in a [Node service](/docs/where-it-runs/#persistent-node-service-preview), which is a preview with no automatic failover. [What works where](/docs/where-it-runs/#what-works-where) has the full list.
 
 ## 11. Can a payment or email happen twice?
 
-Yes. A provider may accept a request just before the worker loses its connection. Forward the step's `idempotencyKey`, keep a way to look up a receipt, and make undo calls idempotent too. An RPC idempotency key deduplicates requests to Premier within its retention window. It cannot deduplicate a separate request to your provider. [Try a lost response](/docs/migrating-a-job/).
+Yes. A provider may accept a request just before the worker loses its connection. Forward the step's `idempotencyKey`, keep a way to look up a receipt, and make undo calls idempotent too. An RPC idempotency key, an execution ID or an `eventId` deduplicates requests to Premier. It cannot deduplicate a separate request to your provider. [Try a lost response](/docs/migrating-a-job/).
+
+## 12. Can I use it with Express, Fastify, NestJS, Next.js or Hono?
+
+Yes. `createWorker` returns a plain object that you call from your own routes. See [Use it in your framework](/docs/where-it-runs/#use-it-in-your-framework). Compile your `.cell.ts` files before the app builds or starts. There is a Vite plugin, but none for Next.js, webpack or esbuild yet.
+
+## 13. Which databases work?
+
+PostgreSQL 13 or later, and SQLite files for one machine. DynamoDB and MySQL are not supported.

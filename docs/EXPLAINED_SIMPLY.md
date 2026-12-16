@@ -116,13 +116,14 @@ Because Premier owns the compiler and the Cell runtime, a whole stack of feature
 
 ---
 
-## 7. Your Laptop, Cloudflare, or Your Own Servers
+## 7. Your Laptop, Your Own Node App, Cloudflare, or Your Own Servers
 
 A common worry with batteries-included frameworks is cloud lock-in: *"What if I love this today, and two years from now a big enterprise customer demands we self-host on their own cluster?"*
 
-Premier runs the exact same TypeScript app in three places without rewriting your code:
+Premier runs the same workflows in four places without rewriting them:
 
 - **On your laptop (`premier dev`):** Full local simulator with zero cloud account required and automated tests that run in **`< 20 ms`**.
+- **Inside your own Node app (`createWorker`):** Premier is a library there and keeps its state in your PostgreSQL. Workflows that use a cell's shared database, schedules or channels still need a cell ([ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)).
 - **On Cloudflare's global edge (`premier deploy`):** Zero-ops serverless deployment using Workers, Durable Objects, and R2.
 - **On your own servers (`premier serve`):** Self-host on Kubernetes or bare metal whenever you want full control over your infrastructure.
 

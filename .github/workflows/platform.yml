@@ -97,6 +97,9 @@ jobs:
       - name: Exercise portable function clients against a persistent service
         if: matrix.suite == 'Framework'
         run: node --test examples/portable-client/contract.test.ts
+      - name: Finish a workflow in a second process on the SQLite store
+        if: matrix.suite == 'Framework'
+        run: node --test examples/postgres-worker/server.test.ts
       - name: Differential fuzzing with cold starts
         if: matrix.suite == 'Framework'
         run: node scripts/fuzz-differential.ts
@@ -192,4 +195,4 @@ jobs:
       - name: Worker conformance and kill tests
         env:
           PREMIER_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-        run: node --test packages/runtime/test/worker.test.ts packages/runtime/test/worker-kill.test.ts
+        run: node --test packages/runtime/test/worker.test.ts packages/runtime/test/worker-kill.test.ts examples/postgres-worker/server.test.ts

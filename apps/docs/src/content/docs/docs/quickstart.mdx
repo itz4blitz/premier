@@ -7,7 +7,7 @@ import { Steps, FileTree, LinkCard } from "@astrojs/starlight/components";
 
 Run a refund workflow that places a hold with a simulated provider and waits up to seven days for approval. The test restarts the worker during the wait and verifies that only one hold was placed. You don’t need a cloud account, credentials or real money.
 
-Check `node --version` first. Use **Node.js 24.22 or later in the 24.x series** or **26.12 or later in the 26.x series**. The compiler comes prebuilt. See [deployment targets](/docs/where-it-runs/#choose-the-deployment-target) for the standalone Node and Worker starters in the source checkout.
+Check `node --version` first. Use **Node.js 24.22 or later in the 24.x series** or **26.12 or later in the 26.x series**. The compiler comes prebuilt. To add workflows to a Node app you already have, see [Any Node app with PostgreSQL](/docs/where-it-runs/#any-node-app-with-postgresql).
 
 ## Run it locally
 
@@ -148,6 +148,6 @@ Run `npm test` again. The timeout is now the expected result. See [testing](/doc
 
 The starter simulates a payment provider. It derives the same demo receipt from the original request key after a restart. Before processing real payments, connect a provider that persists the transaction, deduplicates retries and lets you look up a missing receipt by that key.
 
-When you’re ready for Cloudflare, follow [Deploy](/docs/deploy/). The starter uses `npm run deploy:first` to initialize the deployment lock once, then `npm run deploy` to check it on later releases.
+The starter is set up for Cloudflare. When you’re ready, follow [Deploy](/docs/deploy/). The starter uses `npm run deploy:first` to initialize the deployment lock once, then `npm run deploy` to check it on later releases.
 
 [Migrate one background job](/docs/migrating-a-job/) to practice a lost response and a restart, or continue with [Workflows](/docs/workflows/), [How It Works](/docs/architecture/) and [Deploy](/docs/deploy/).

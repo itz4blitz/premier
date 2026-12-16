@@ -26,7 +26,7 @@ export const charge = premier.durable({ name: "charge" }, async (ctx, order: { i
 });
 ```
 
-The raw value exists only while the step runs. On Cloudflare the values come from the Durable Object's `env` plus anything in the `secrets` option of `createPremierCellClass`. Set `secretNames: ["STRIPE_KEY", ...]` on `createPremierCellClass` to restrict `ctx.secret()` to an explicit allowlist of `env` bindings. Regardless of whether `secretNames` is set, bindings named `PREMIER_RPC_KEY*` (any case) and any value equal to or containing an 8+ character key from `rpcKeyRing` (as text, base64, base64url, or hex) are never exposed to workflows via `ctx.secret()`.
+The raw value exists only while the step runs. With `createWorker`, the values come from its `secrets` option. On Cloudflare the values come from the Durable Object's `env` plus anything in the `secrets` option of `createPremierCellClass`. Set `secretNames: ["STRIPE_KEY", ...]` on `createPremierCellClass` to restrict `ctx.secret()` to an explicit allowlist of `env` bindings. Regardless of whether `secretNames` is set, bindings named `PREMIER_RPC_KEY*` (any case) and any value equal to or containing an 8+ character key from `rpcKeyRing` (as text, base64, base64url, or hex) are never exposed to workflows via `ctx.secret()`.
 
 What protects the value:
 

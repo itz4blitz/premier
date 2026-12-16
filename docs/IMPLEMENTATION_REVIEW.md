@@ -2,6 +2,17 @@
 
 The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage and upgrade requirements for schema 16. The [ADR index](adr/README.md) separates current capabilities from proposed contracts.
 
+## PostgreSQL worker on the development branch
+
+[ADR-0031](adr/ADR-0031-one-engine-postgres-store.md) runs the same engine inside any Node app and keeps each execution in PostgreSQL. It is not in npm 0.1.8.
+
+| Question | Evidence | Boundary |
+| --- | --- | --- |
+| Does the workflow language behave the same on both stores? | [One suite for SQLite and PostgreSQL](../packages/runtime/test/worker.test.ts) | The suite does not cover model calls, secrets, spillover or upgrade lenses on this host. |
+| Do executions survive worker deaths? | [Random kills with four processes](../packages/runtime/test/worker-kill.test.ts) | A provider must ignore repeated keys. A step interrupted more often than its attempts allow fails. |
+| Does a plain app work end to end? | [HTTP example](../examples/postgres-worker/server.test.ts) | It has no authentication. |
+| What is refused? | [Registration checks](../packages/runtime/test/worker.test.ts) | Cell-wide features need a cell host. Finished executions are not removed yet. |
+
 ## Framework review for 0.1.7
 
 See the [upgrade notes](releases/REL-0.1.7.md). The [compiler tests](../tests/e2e/compiler/await-positions.test.ts) compare ordered step calls across eviction, including when a caught conversion error hides a side effect. The [alarm tests](../tests/e2e/runtime/tenant-fairness.test.ts) deliver events during and immediately after a turn. The [restore tests](../tests/e2e/runtime/restore-snapshot.test.ts) retain a dead-letter pin after removing its parent execution.

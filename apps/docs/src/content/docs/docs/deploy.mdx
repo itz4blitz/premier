@@ -3,6 +3,8 @@ title: Deploy
 description: Cloudflare Durable Objects configuration, Worker entrypoint, and build-time deploy safety checks.
 ---
 
+This page is about Cloudflare. For a Node app, see [Any Node app with PostgreSQL](/docs/where-it-runs/#any-node-app-with-postgresql).
+
 ## 1. Configure the project
 
 Use Node.js 24.22+ (24.x) or 26.12+ (26.x) with the [starter](/docs/quickstart/). The Cloudflare CLI delegates the local server and Worker build to Wrangler. Keep development dependencies on the build runner (`npm ci --include=dev` with a committed npm lockfile). For an older project missing the build driver, run `npm install --save-dev wrangler@^4.172.1`. With pnpm, allow the native install scripts for `esbuild` and `workerd` as the current starter does.

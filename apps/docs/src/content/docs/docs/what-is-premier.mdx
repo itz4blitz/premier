@@ -1,11 +1,11 @@
 ---
 title: What is Premier?
-description: See how an async TypeScript function can wait for days, survive a restart and resume from a SQLite checkpoint.
+description: See how an async TypeScript function can wait for days, survive a restart and resume from a saved checkpoint.
 ---
 
 import StackBeforeAfter from "../../../components/StackBeforeAfter.astro";
 
-Premier is a TypeScript framework for work that outlives a request. Write an `async` function, mark the operations that can pause or call another service, and compile it. Premier saves the function's progress in SQLite so a new process can continue where the last one stopped.
+Premier is a TypeScript framework for work that outlives a request. Write an `async` function, mark the operations that can pause or call another service, and compile it. Premier saves the function's progress in your PostgreSQL or in SQLite, so a new process can continue where the last one stopped.
 
 [Run the local quickstart](/docs/quickstart/) to approve a refund after a cold start, or [try the live demo](https://demo.premier.dev/) without installing anything.
 
@@ -47,7 +47,7 @@ This example assumes your app supplies the two imported helpers. `sendEmail` for
 | When | What happens |
 | --- | --- |
 | Signup | The first turn sends the welcome email, records the next instruction and the user data still needed, and schedules a wake-up. |
-| While waiting | No JavaScript process needs to stay alive. The cell stores the checkpoint in SQLite. |
+| While waiting | The process that started it can go away. The checkpoint is in the database. |
 | Day 3 | The runtime resumes after the first `sleep`. It checks the customer's **current** setup status, sends a reminder if needed, then waits another eleven days. |
 | Day 14 | The runtime resumes after the second `sleep` and sends the trial email. |
 
@@ -57,13 +57,24 @@ Use [`ctx.waitEvent`](/docs/workflows/#waiting) when a person or webhook determi
 
 ## How it fits your app
 
-Your app keeps its own database, user sessions and authorization. A **cell** owns workflow storage and scheduling. An **execution** is one run inside that cell, such as `onboard:42`.
+Your app keeps its own tables, user sessions and authorization. One run of a workflow, such as `onboard:42`, is called an **execution**. There are two ways to run them.
+
+- **Inside your Node app.** A **worker** runs the workflows in your process and keeps them in your PostgreSQL.
+- **In a cell.** A **cell** is a small host with its own SQLite database and alarm, for example a Cloudflare Durable Object. Your app calls it over signed HTTP.
 
 <StackBeforeAfter />
 
-Register the compiled `onboarding` workflow in your cell. From a trusted server, use the [signed client](/docs/calling-from-your-app/) to start a run for a user who has just signed up.
+In a Node app, [create a worker](/docs/where-it-runs/#create-the-worker) with the compiled `onboarding` workflow. Then start a run for a user who has just signed up.
 
-```ts title="Server after signup"
+```ts title="Node app after signup"
+await worker.start(onboarding, { userId: user.id, email: user.email }, { id: "onboard:" + user.id });
+```
+
+The call returns once the run is stored. Read its state later with `worker.get`.
+
+With a cell, register the workflow there and use the [signed client](/docs/calling-from-your-app/) from a trusted server.
+
+```ts title="Server that calls a cell"
 const executionId = "onboard:" + user.id;
 const snapshot = await premier.call(
   "premier.start",
@@ -81,7 +92,7 @@ The normal first response is a snapshot of a running execution waiting on `Sleep
 ## What runs where?
 
 - **At build time**, [the CLI](/compiler-examples/) checks supported TypeScript and turns the workflow into a state machine. Put external calls in steps and keep values that cross a wait serializable.
-- **In production**, [the runtime](/docs/where-it-runs/) works through a storage adapter. The included Cloudflare integration uses a Durable Object with SQLite and an alarm.
+- **In production**, [the runtime](/docs/where-it-runs/) runs in your Node app with PostgreSQL, or in a cell such as a Cloudflare Durable Object.
 - **In local tests**, [the test harness](/docs/testing/) runs the compiled module on Node's `node:sqlite`. You can move time forward and replace the runtime while keeping the database.
 
 Start with the [quickstart](/docs/quickstart/) for a complete runnable example. If you're choosing between a queue, a scheduled job and a durable workflow, see [when to use Premier](/docs/why-premier/).

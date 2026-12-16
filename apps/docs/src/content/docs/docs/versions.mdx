@@ -3,6 +3,8 @@ title: Drain workflow versions
 description: Reconcile SQLite cells, block new starts on an old build, request a forward migration and verify archived modules.
 ---
 
+This page is for cells, which each have their own SQLite database. With `createWorker`, pass old builds in `retainedWorkflows` instead. See [Deploy a new version](/docs/where-it-runs/#deploy-a-new-version). The `premier versions` command does not read a `createWorker` store.
+
 Use `premier versions` to manage one or more existing Premier SQLite cells. Repeat `--db` for each database available to the operator. On a hosted Durable Object, use `VersionRegistry` inside its trusted host. Keep a shared archive available until all cells and restore points that might need it have cleared their retention gates.
 
 ## Check what still uses a build

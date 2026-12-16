@@ -22,7 +22,8 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 - **Intuition:** A Cell is a lightweight, single-threaded virtual server addressed by a stable ID (like `order:123`) with its own private SQLite database that processes messages strictly in order and sleeps at `$0` when idle.
 - **Technical (v5):** Premier's core unit of compute and state, mapped 1:1 to a Cloudflare Durable Object with embedded SQLite (`ctx.storage.sql`) or a self-hosted `celld` partition. Provides single-writer linearizability, ACID commits spanning user Drizzle repositories and 21 `_premier_*` system tables, alarm-backed timers, hibernatable WebSockets, and a `10 GiB` DO SQLite ceiling backed by transparent R2 spillover.
-- **Authoritative ADR:** [ADR-0001](adr/ADR-0001-vision-positioning-and-prior-art-boundaries.md), [ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0017](adr/ADR-0017-repository-layer-migrations-and-drizzle.md)
+- **In a Node app:** `createWorker` gives each execution a small cell of its own. It runs against an in-memory SQLite image, and PostgreSQL or a SQLite file keeps the durable copy. No state is shared between executions there.
+- **Authoritative ADR:** [ADR-0001](adr/ADR-0001-vision-positioning-and-prior-art-boundaries.md), [ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0017](adr/ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)
 
 ### `celld` (Self-Hosted Stateful Cell Daemon & S3 CAS Leases)
 

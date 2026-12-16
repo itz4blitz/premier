@@ -49,7 +49,7 @@ checkpoints  2
   1  WaitEvent  "review"  resumes at 2, keeps input, requestedAt
 ```
 
-To serve this workflow, [compile it and register the generated export](/docs/deploy/#2-the-worker-and-the-cell) with the cell.
+To serve this workflow, compile it and register the generated export with [a worker in your Node app](/docs/where-it-runs/#create-the-worker) or [a cell](/docs/deploy/#2-the-worker-and-the-cell).
 
 ### Declaration rules
 
@@ -184,6 +184,8 @@ How a step ends:
 Return new values from a step and assign them in the workflow. The compiler reports `PREMIER_E231` when a step assigns to or mutates a workflow variable. The runtime also checks for changes to the workflow frame and fails the step with `PREMIER_E221` if it detects one.
 
 ## Local data
+
+This section needs a [cell host](/docs/where-it-runs/#what-works-where). With `createWorker`, write to your own database from a step.
 
 Use `ctx.mutate` for a synchronous local write. Premier commits the write and a recoverable result together, so a crash before the next checkpoint does not repeat the write. A thrown error rolls back the transaction. Keep external requests out of the callback. For a local write and a later notification, a configured outbox lets the same transaction enqueue work for a dispatcher.
 

@@ -12,7 +12,7 @@ Local measurements of the compiler and `PremierCellRuntime`. They need Node.js 2
 | Do results survive closing and reopening Node SQLite and workerd? CI runs this on Linux. | `node benchmarks/hosts.ts --smoke` and again with `--ordinary` |
 | How long does that cold reopen take? | `node benchmarks/hosts.ts` ([method and 0.1.8 sample](./hosts.md)) |
 | What did approvals, backup and recovery measure on deployed Durable Objects? | [Hosted drill](./hosted.md), driven by `apps/demo/test/drill.ts` |
-| How does Premier compare with other engines' SDKs? | [Engine comparisons](./engines/README.md) |
+| How does the PostgreSQL worker compare with DBOS and the Workflow SDK? | `node benchmarks/engines/run.ts` ([method](./engines/README.md)) |
 
 ## The main suite
 

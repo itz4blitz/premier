@@ -1,11 +1,369 @@
 ---
 title: Where Does It Run?
-description: Run a cell with its own SQLite database on Node, Cloudflare Durable Objects or self-hosted workerd.
+description: Run workflows inside any Node app with PostgreSQL, on Cloudflare Durable Objects, or in a cell you host yourself.
 ---
 
-Compile a workflow once, then register it with a cell. The cell owns a SQLite database and a wake schedule. Your application can live elsewhere and call the cell over signed HTTP. The starter targets, Node service and HTTP adapter described here are in this checkout. They need a newer build than npm 0.1.8.
+You compile a workflow once. Then you pick where it runs and where its state is kept.
 
-## Choose the deployment target
+| You have | Use | State is kept in |
+| --- | --- | --- |
+| A Node app on any host | [`createWorker` with PostgreSQL](#any-node-app-with-postgresql) | Your own database |
+| A Cloudflare account | [Durable Objects](#cloudflare-durable-objects) | SQLite inside each Durable Object |
+| One machine, or your laptop | [`createWorker` with a SQLite file](#local-development-with-sqlite) | One file |
+| A server for cells | [The Node service or workerd](#host-a-cell-yourself) | One SQLite file per cell |
+
+If you run Node, start with PostgreSQL. If you run on Cloudflare, start with Durable Objects. Both use the same engine and the same compiled workflow. [What works where](#what-works-where) lists the differences.
+
+`createWorker`, the starter targets, the Node service and the HTTP adapter are in the source checkout. They need a newer build than npm 0.1.8.
+
+## Any Node app with PostgreSQL
+
+Premier is a library here. It runs inside your app's process and keeps its state in a few tables in your database. You do not need a queue, a separate server or a Cloudflare account.
+
+`createWorker` needs **Node.js 24.22 or later in 24.x, or 26.1 or later**. The store is written for PostgreSQL 13 or later and tested on 17.
+
+The [postgres-worker example](https://github.com/itz4blitz/premier/tree/main/examples/postgres-worker) is a complete app with a plain Node HTTP server. Its test kills the process that started an approval and finishes it in another one.
+
+### Install and compile
+
+```sh
+npm install @premierdev/core @premierdev/runtime pg
+npm install --save-dev @premierdev/cli @types/pg
+```
+
+```ts title="src/approval.cell.ts"
+import { premier } from "@premierdev/core";
+
+export const approval = premier.durable(
+  { name: "approval" },
+  async (ctx, order: { id: string }) => {
+    const requestedAt = await ctx.now();
+    const decision = await ctx.waitEvent<{ approved: boolean }>(
+      "review", "manager-approval", { timeout: "7d" },
+    );
+    return { orderId: order.id, requestedAt, approved: decision.approved };
+  },
+);
+```
+
+Your app imports the compiled file, not this one. Compile it before the app starts, and again after each edit.
+
+```sh
+npx premier compile src/approval.cell.ts -o src/generated/approval.compiled.ts
+```
+
+`-o` takes one workflow file at a time. Put the command in your `build` or `prestart` script so it cannot be forgotten. If you build with Vite, `premierVitePlugin` from `@premierdev/vite` compiles `.cell.ts` imports for you. There is no plugin for Next.js, webpack or esbuild yet, so run the command first there.
+
+### Create the worker
+
+```ts title="src/premier.ts"
+import pg from "pg";
+import { postgresStore } from "@premierdev/runtime/postgres";
+import { createWorker } from "@premierdev/runtime/worker";
+import { approval } from "./generated/approval.compiled.ts";
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+pool.on("error", console.error); // without a listener, a dropped idle connection ends the process
+
+export { approval };
+export const worker = createWorker({ store: postgresStore(pool), workflows: [approval] });
+
+export async function stop() {
+  await worker.close();
+  await pool.end();
+}
+```
+
+Call `run()` once when the app starts.
+
+```ts title="src/main.ts"
+import { stop, worker } from "./premier.ts";
+
+worker.run();
+process.once("SIGTERM", stop);
+```
+
+`run()` is what wakes sleeping workflows, ends long retry delays and picks up work from a process that died. The first query creates a schema named `premier`. Pass `postgresStore(pool, { schema: "workflows" })` to change the name.
+
+The pool is yours. Point it at the primary database, not a read replica.
+
+### Start, deliver, read, cancel and list
+
+```ts
+import { approval, worker } from "./premier.ts";
+
+await worker.start(approval, { id: "ord_42" }, { id: "ord_42" });
+await worker.deliverEvent("ord_42", "manager-approval", { approved: true }, { eventId: "decision-7" });
+
+const result = await worker.result("ord_42", { timeoutMs: 5000 });
+const run = await worker.get("ord_42");
+const { runs, cursor } = await worker.list({ workflow: "approval", status: "RUNNING", limit: 50 });
+
+await worker.cancel("ord_43");
+```
+
+Any process can make any of these calls, whichever process is running the workflow.
+
+| Call | What to know |
+| --- | --- |
+| `start` | Returns once the run is stored. Its steps continue after that. Starting again with the same `id` returns the first run with `created: false` and ignores the new input. |
+| `deliverEvent` | Returns once the event is stored. An event that comes before the wait is kept. A repeated `eventId` counts once. Returns `false` if the run has already ended. |
+| `result` | Waits for the run to end. Rejects if the run failed or was cancelled, or with `PREMIER_E_RESULT_TIMEOUT` when the time is up. Without `timeoutMs` it waits as long as it takes. |
+| `get` | Reads the status, error and times, or `null` for an unknown ID. `RUNNING` includes a run that is waiting. It does not return the result. |
+| `cancel` | Aborts the running step's `signal`, then runs `finally` blocks and compensations. Returns `false` if the run has already ended. |
+| `list` | Newest first, across every process. Pass `cursor` back for the next page. |
+
+Use your own IDs, such as an order number. Then a request that is sent twice starts one run. Check who is calling and what they may do before you call the worker.
+
+### Run several processes
+
+Start as many copies of your app as you like on one database. Give each the same workflows and call `run()` in each.
+
+- One process runs a given workflow run at a time. The others can still deliver events to it or read its status.
+- If a process dies, another one takes over its runs after the lease ends. The default is 30 seconds. Set `leaseMs` to change it.
+- A step may take longer than the lease. A live process keeps renewing it.
+- `concurrency` is how many runs one process works on at once. The default is 64. Runs that are waiting do not count.
+- `pollMs` is how often a process looks for due work. The default is one second.
+
+### Deploy a new version
+
+**Stop cleanly.** Close your HTTP server first, then call `worker.close()`. It stops taking new work and waits up to 30 seconds for running steps. Whatever is left goes to another process, which calls the step again with the same idempotency key. If your platform kills the process sooner than that, pass a shorter time, such as `worker.close({ drainMs: 10_000 })`.
+
+**Keep old builds that are still needed.** A run finishes on the build it started on. Compare the new source with the one you deployed last.
+
+```sh
+npx premier inspect src/approval.cell.ts --diff previous/approval.cell.ts
+```
+
+Exit code 0 means the new build can continue the waiting runs. Exit code 1 means they still need the old one. Keep its compiled file and pass it in `retainedWorkflows`.
+
+```ts title="src/premier.ts"
+import { approval } from "./generated/approval.compiled.ts";
+import { approval as approvalV1 } from "./generated/approval.v1.compiled.ts";
+
+export const worker = createWorker({
+  store: postgresStore(pool),
+  workflows: [approval],
+  retainedWorkflows: [approvalV1],
+});
+```
+
+New runs start on `workflows`. Remove the old build once `worker.list({ workflow: "approval", status: "RUNNING" })` shows no run from before the deploy. If you remove it too early, nothing is lost. Those runs stay where they are, and the worker reports `PREMIER_E_BUILD_MISSING` to `onError` until a process has the build again.
+
+### Retries and idempotency keys
+
+A step can be called more than once. The process may die after the provider did the work and before Premier stored the answer. Every call of that step gets the same `idempotencyKey`. Send it to a provider that ignores repeats.
+
+```ts title="src/charge.cell.ts"
+import { premier } from "@premierdev/core";
+import { createCharge } from "./payments.ts";
+
+export const charge = premier.durable({ name: "charge" }, async (ctx, order: { id: string; cents: number }) => {
+  const key = ctx.secret("PAYMENTS_KEY");
+  return await ctx.step("charge", {
+    run: ({ secret, idempotencyKey, signal }) =>
+      createCharge(secret(key).expose(), order, { idempotencyKey, signal }),
+    retry: { maxAttempts: 5, backoffMs: 1000 },
+  });
+});
+```
+
+Without `retry`, a step that throws is not tried again. It also survives only one interrupted process. If a second process dies or is cut off in the same step, the step fails with `PREMIER_E_STEP_POISONED`. Otherwise a step that crashes its process could do so forever. Set `maxAttempts` on any step that a deploy might interrupt.
+
+### Secrets
+
+Pass secrets to the worker and read them by name, as `charge` does above.
+
+```ts
+const worker = createWorker({
+  store: postgresStore(pool),
+  workflows: [charge],
+  secrets: { PAYMENTS_KEY: process.env.PAYMENTS_KEY! },
+});
+```
+
+The value is not stored. Workflow inputs, step results and event payloads are stored in your database. They are compressed, not encrypted. Keep secrets out of them, and limit who can read the schema. See [Secrets and security](/docs/security/).
+
+### Local development with SQLite
+
+`sqliteStore` keeps everything in one file and needs no database server. The rest of your code stays the same.
+
+```ts
+import { sqliteStore } from "@premierdev/runtime/sqlite";
+
+const worker = createWorker({ store: sqliteStore("dev.sqlite"), workflows: [approval] });
+```
+
+Use `":memory:"` in tests. Several processes can share the file if they run on one machine and the file is on a local disk. Do not put it on a network drive.
+
+### Use your own migration tool
+
+By default the store creates its tables on first use. If your app's database user may not do that, print the SQL, run it as a migration and turn the automatic step off.
+
+```ts title="scripts/premier-schema.ts"
+import { postgresSchema } from "@premierdev/runtime/postgres";
+
+console.log(postgresSchema());
+```
+
+```ts
+const store = postgresStore(pool, { createSchema: false });
+```
+
+The SQL is one `DO` block and is safe to run twice. Do not let a tool split it at the semicolons.
+
+### Serverless functions
+
+A function can start runs, deliver events, cancel and read results. You also need **one long-running process that calls `worker.run()`**. Without it, sleeps and timeouts never fire, longer retry delays never end, and nobody picks up work that a stopped function left behind.
+
+`start` and `deliverEvent` return once the change is stored, and then the first steps run inside the function. Many platforms pause a function after it responds. Create the worker inside the handler and close it before you respond, so that the steps finish first.
+
+```ts
+const store = postgresStore(pool);
+
+export async function POST(request: Request) {
+  const { id } = await request.json() as { id: string };
+  const worker = createWorker({ store, workflows: [approval] });
+  const started = await worker.start(approval, { id }, { id });
+  await worker.close({ drainMs: 5000 });
+  return Response.json(started, { status: 202 });
+}
+```
+
+If a function only delivers events, cancels or reads, pass `workflows: []`. It then never runs a step itself. The long-running process does.
+
+## Use it in your framework
+
+The worker is a plain object. Create it in one module, as in `src/premier.ts` above, and import it wherever you handle requests. These examples start an approval. The other calls work the same way.
+
+Compile your `.cell.ts` files before the framework builds or starts.
+
+### Express
+
+```ts
+import express from "express";
+import { approval, worker } from "./premier.ts";
+
+const app = express();
+app.post("/approvals/:id", async (req, res) => {
+  const { id } = req.params;
+  res.status(202).json(await worker.start(approval, { id }, { id }));
+});
+
+worker.run();
+app.listen(3000);
+```
+
+### Fastify
+
+```ts
+import Fastify from "fastify";
+import { approval, worker } from "./premier.ts";
+
+const app = Fastify();
+app.post<{ Params: { id: string } }>("/approvals/:id", async (request, reply) => {
+  const { id } = request.params;
+  return reply.code(202).send(await worker.start(approval, { id }, { id }));
+});
+app.addHook("onClose", () => worker.close());
+
+worker.run();
+await app.listen({ port: 3000 });
+```
+
+### NestJS
+
+```ts title="src/approvals.controller.ts"
+import { Controller, HttpCode, OnApplicationBootstrap, OnApplicationShutdown, Param, Post } from "@nestjs/common";
+import { approval, worker } from "./premier.js";
+
+@Controller("approvals")
+export class ApprovalsController implements OnApplicationBootstrap, OnApplicationShutdown {
+  onApplicationBootstrap() { worker.run(); }
+  onApplicationShutdown() { return worker.close(); } // needs app.enableShutdownHooks() in main.ts
+
+  @Post(":id") @HttpCode(202)
+  start(@Param("id") id: string) { return worker.start(approval, { id }, { id }); }
+}
+```
+
+`nest build` writes JavaScript, so import the compiled workflow in `src/premier.ts` as `./generated/approval.compiled.js`.
+
+### Next.js
+
+```ts title="src/app/approvals/[id]/route.ts"
+import { approval, worker } from "@/premier";
+
+export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  return Response.json(await worker.start(approval, { id }, { id }), { status: 202 });
+}
+```
+
+```ts title="src/instrumentation.ts"
+export async function register() {
+  if (process.env.NEXT_RUNTIME === "nodejs") (await import("./premier")).worker.run();
+}
+```
+
+Call `run()` from `instrumentation.ts`, because `next build` also loads your route modules. Next.js bundles that file and your routes separately, so a server ends up with two worker objects. That is safe, as they share one store. In `src/premier.ts`, import the compiled workflow without its extension.
+
+This is for `next start` on a server that stays up. On a serverless platform, follow [Serverless functions](#serverless-functions).
+
+### Hono
+
+```ts
+import { serve } from "@hono/node-server";
+import { Hono } from "hono";
+import { approval, worker } from "./premier.ts";
+
+const app = new Hono();
+app.post("/approvals/:id", async c => {
+  const id = c.req.param("id");
+  return c.json(await worker.start(approval, { id }, { id }), 202);
+});
+
+worker.run();
+serve({ fetch: app.fetch, port: 3000 });
+```
+
+## What works where
+
+A **worker** is `createWorker` in your Node app, on PostgreSQL or a SQLite file. It gives every run its own private state. A **cell host** is Cloudflare, workerd or the Node service. There, many runs share one SQLite database, so some features only exist there.
+
+| Feature | Worker | Cell host |
+| --- | --- | --- |
+| Steps, retries, sleeps, event waits with timeouts | Yes | Yes |
+| `try`/`catch`/`finally`, `ctx.all`, `ctx.race`, `ctx.map`, `continueAsNew` | Yes | Yes |
+| Compensations and cancellation | Yes | Yes |
+| Many processes sharing the work | Yes. On SQLite, one machine only | One owner per cell |
+| One list of every run | Yes | One cell at a time |
+| `ctx.mutate`, `ctx.mutateBatch`, `ctx.query`, `ctx.queryLive` and repositories | No. Write to your own database from `ctx.step` | Yes |
+| Schedules and shared limits | No | Yes |
+| Channels and streams | No | Cloudflare and workerd. Not the Node service |
+| `ctx.search` | No | Yes |
+| `jurisdiction` other than `global` | No | Yes |
+| Upgrade lenses (`premier.upgrade`) | No. Keep the old build registered | Yes |
+| Running failed compensations again | No | Yes |
+| AI calls (`durableGenerate`) | Accepted, but not tested there yet | Yes |
+| Moving large values to object storage | No. A step result over 1.5 MB is refused | Yes, with a bucket you configure |
+| Automatic removal of old runs | No. Finished runs stay in the table | Yes, after 30 days by default |
+| OpenTelemetry events | No. `onError` reports failures | Yes |
+| Dashboard | Not yet | Not yet |
+
+`createWorker` checks each workflow when the app starts. If one uses `ctx.mutate`, a repository query, `ctx.search` or another jurisdiction, or is a schedule or limiter, it throws `PREMIER_E_UNSUPPORTED_WORKFLOW` and says what it found. DynamoDB is not supported.
+
+## Cloudflare Durable Objects
+
+On Cloudflare, Premier runs inside SQLite Durable Objects. There is no database to set up and no process to keep alive. Each **cell** is one Durable Object with its own SQLite database and one alarm. It can hold many runs, and each cell has one writer at a time. A waiting workflow can resume after eviction, and other runs in the same cell can make progress while it waits.
+
+The [quickstart](/docs/quickstart/) starter includes a Worker entry point. Follow [Deploy](/docs/deploy/) to ship it. `createPremierCellClass` builds the Durable Object class and `createWorkerdStorageAdapter` connects it to storage.
+
+## Host a cell yourself
+
+You can also run a cell on your own server. The cell owns a SQLite file and a wake schedule, and your app calls it over signed HTTP. Choose this when you need a feature from the cell host column above and do not run on Cloudflare. Otherwise `createWorker` with PostgreSQL is simpler, as it needs no volume and any process can take over.
+
+### Choose the starter target
 
 The source checkout includes three starter targets. The npm 0.1.8 starter predates these options. Use matching builds of the generator, CLI and runtime.
 
@@ -23,7 +381,7 @@ For a new Node service run `npm run lock:node` once, review and commit `premier.
 
 When using a full cell directly, `await runtime.startAndDrive(id, workflow, input)` creates the execution and drives it to its first wait, yield or completion. Call it outside a transaction. Signed starts use it automatically. On adapters with nested savepoints and transactional alarms, the compiler can identify an immediate plain step and the runtime can commit its intent alongside creation. The callback always runs after commit. Use `startExecution` separately when execution should be deferred.
 
-## Persistent Node service (preview)
+### Persistent Node service (preview)
 
 Use Node 24+ with one long-running process per group of cells, one file per cell and a persistent local filesystem with SQLite locking. No Cloudflare account or workerd process is required. The example opens an existing cell or creates an empty one.
 
@@ -70,18 +428,16 @@ Call `alarms.refresh()` after each external operation that can change the deadli
 
 The Node adapter uses SQLite write-ahead logging with full synchronization. Keep the database and its `-wal` file together after an interruption. For a file backup, drain the process and close the connection cleanly first. Copying just the main file while the cell is live can lose committed work.
 
-### Choosing a deployment
+### Where to run the cell
 
-- **AWS** — A Node service on an EC2 instance with an [EBS volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html) can own the file. Fence the old instance before moving a cell. Lambda handlers can call a deployed service.
-- **Containers and Kubernetes** — The [deployment example](https://github.com/itz4blitz/premier/tree/main/examples/portable-host) uses one replica, a persistent volume and a readiness probe. Test disk fencing and restart on your cluster.
-- **Serverless applications** — The [client example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) adapts requests from Vercel, Lambda, Azure Functions and Google Cloud Run functions to one signed client. The cell runs on a persistent host. The examples use local request fixtures and make no claims about hosted latency.
-- **Other clouds and private infrastructure** — The same Node service needs a durable volume, correct file locking and a supervisor. Treat this as a deployment pattern until you have tested the target environment. Do not put the database on ephemeral function storage.
+- **AWS.** A Node service on an EC2 instance with an [EBS volume](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volumes.html) can own the file. Fence the old instance before moving a cell. Lambda handlers can call a deployed service.
+- **Containers and Kubernetes.** The [deployment example](https://github.com/itz4blitz/premier/tree/main/examples/portable-host) uses one replica, a persistent volume and a readiness probe. Test disk fencing and restart on your cluster.
+- **Serverless applications.** The [client example](https://github.com/itz4blitz/premier/tree/main/examples/portable-client) adapts requests from Vercel, Lambda, Azure Functions and Google Cloud Run functions to one signed client. The cell runs on a persistent host. To start runs from a function without a cell, see [Serverless functions](#serverless-functions). The examples use local request fixtures and make no claims about hosted latency.
+- **Other clouds and private infrastructure.** The same Node service needs a durable volume, correct file locking and a supervisor. Treat this as a deployment pattern until you have tested the target environment. Do not put the database on ephemeral function storage.
 
-{/* POSTGRES-WORKER */}
+## Local tests
 
-## Local tests: Node
-
-`@premierdev/testing` implements `DoStorageAdapter` on in-memory `node:sqlite` with a simulated clock. After compiling the [quickstart project](/docs/quickstart/), try this with its simulated providers. You can discard the runtime and resume against the same in-memory database without a cloud account. Closing the process loses the test database.
+`@premierdev/testing` implements `DoStorageAdapter` on in-memory `node:sqlite` with a simulated clock. It runs the same compiled workflow whichever host you pick. After compiling the [quickstart project](/docs/quickstart/), try this with its simulated providers. You can discard the runtime and resume against the same in-memory database without a cloud account. Closing the process loses the test database.
 
 ```ts title="test/local.test.ts"
 import { createTestRuntime } from "@premierdev/testing";
@@ -103,11 +459,9 @@ try {
 
 If you implement `DoStorageAdapter`, make sure `get()` returns rows from SQLite statements such as `UPDATE … RETURNING`. Premier uses the returned row to confirm that a checkpoint or event update succeeded. In Node, check `statement.columns().length` to see whether the statement returns rows. Keep the checkpoint and event updates in the same synchronous transaction.
 
-## Cloudflare Durable Objects
+## Calling a cell from your app
 
-`createWorkerdStorageAdapter` and `createPremierCellClass` run Premier inside SQLite Durable Objects. Each cell owns one SQLite database and one alarm, providing synchronous transactions, single-writer isolation per cell key, and durable wake timers out of the box. A parked workflow can resume after eviction. Other executions in the same cell can still make progress while it waits.
-
-## Calling from your app
+This applies to cell hosts. With `createWorker` you call the worker directly.
 
 Use `@premierdev/client` and the WebCrypto signing helper on your server. A start call returns a snapshot after the first turn. Reuse its cell and execution ID when you deliver the approval.
 
@@ -167,6 +521,7 @@ export interface DoStorageAdapter {
   setAlarm(tsMs: number): void;
   deleteAlarm?(): void;
   flushAlarms?(): Promise<void>;
+  flush?(): Promise<void> | undefined;
   transactionSync<T>(fn: () => T): T;
 }
 ```
@@ -179,6 +534,7 @@ The following optional capabilities let the runtime use the guarantees your host
 - Set `nestedSavepoints` only if nested `transactionSync` calls use independent savepoints. The Node adapter can commit a successful step receipt with its next checkpoint. If the checkpoint statement aborts, the receipt can still commit. A full rollback or a crash before commit can repeat the provider call with the same idempotency key. Use that key when making external changes. Leave the flag unset to commit the receipt separately.
 - Set `transactionalAlarms` only if an alarm written inside `transactionSync` commits and rolls back with the workflow rows. The Node file adapter commits a new execution and its recovery alarm together. It can also commit a consumed event, the ready checkpoint and the alarm in one transaction. Leave this flag unset for a separate scheduler.
 - On the development branch, implement `readAlarmSync()` if the host can read the deadline synchronously. Return epoch milliseconds or `null` without consuming the alarm. Include changes in the current transaction. This preserves a sleeping peer’s earlier deadline during startup, including after an outer rollback. Reconcile alarms with `syncAlarm()` on boot even when this method is available.
+- Implement `flush()` if a commit is not durable the moment `transactionSync` returns. The promise resolves once every earlier commit is durable. Return `undefined` when there is nothing to write. The runtime waits for it before each provider call and before it returns a result. If it rejects, discard the runtime and load the cell again.
 - Implement `prepare(sql)` to compile a statement without executing it. Cache SQL on the owning connection and discard it on schema changes. Every continuation must also work on a new connection.
 
 | Host | Adapter | Storage | Isolation | Timer |
