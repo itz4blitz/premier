@@ -1,6 +1,6 @@
 # Running the same cell on a VM or Kubernetes
 
-Build the Node starter from this checkout. Use the Node-only target to omit Worker tooling. See [starter commands](../../packages/create-premier/README.md) for the Docker build and volume settings. The npm 0.1.8 starter predates these targets.
+Build the Node starter with Premier 0.1.9 or later. Use the Node-only target to omit Worker tooling. See [starter commands](../../packages/create-premier/README.md) for the Docker build and volume settings.
 
 Before pushing the image, exercise it locally from the Premier checkout.
 

@@ -1,9 +1,11 @@
 ---
 title: Calling from your app
-description: Start, approve, inspect and cancel a refund from a Node server using signed requests to a Premier Worker.
+description: Call a worker in your Node app directly, or start, approve, inspect and cancel a refund with signed requests to a cell.
 ---
 
-Your server sends signed JSON requests to `POST /_premier/rpc`. A call returns a snapshot after the workflow's next turn. A seven-day approval can therefore take two short requests, one to place the hold and another to approve it days later.
+**Does your Node app use `createWorker`?** Then there is no HTTP between your app and Premier. Import the worker and call `worker.start`, `worker.deliverEvent`, `worker.get`, `worker.result`, `worker.cancel` and `worker.list`. See [the calls](/docs/where-it-runs/#start-deliver-read-cancel-and-list) and [the same code in five frameworks](/docs/where-it-runs/#use-it-in-your-framework).
+
+The rest of this page is for workflows that run in a cell, on Cloudflare or on your own server. Your server sends signed JSON requests to `POST /_premier/rpc`. A call returns a snapshot after the workflow's next turn. A seven-day approval can therefore take two short requests, one to place the hold and another to approve it days later.
 
 ## Try the refund starter
 

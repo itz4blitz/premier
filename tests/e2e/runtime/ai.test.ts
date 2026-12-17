@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { durableGenerate } from "../../../packages/ai/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
-import { crash, load } from "./helpers.ts";
+import { crash, load, STORED } from "./helpers.ts";
 
 type Rt = Awaited<ReturnType<typeof createTestRuntime>>;
 
@@ -50,7 +50,7 @@ test("F11: a model output is stored where it is produced: no second provider cal
   );
   for (const [wf, point] of [[mod.Root, "after-generate:draft"], [mod.Root, "before-step:side"], [mod.Fan, "after-step:side"]] as const) {
     T.calls = 0;
-    const rt = await createTestRuntime();
+    const rt = await createTestRuntime({ gated: STORED }); // no second call only once the output is stored
     rt.setCrashHook(point, crash);
     const h = await rt.start(wf, {});
     assert.equal(h.status()?.status, "RUNNING", `${wf.name} ${point}: the crash hook fired`);
@@ -122,7 +122,7 @@ test("F11: a provider failure is recorded: the workflow sees the same error afte
     });`,
     { durableGenerate, llm },
   );
-  const rt = await createTestRuntime();
+  const rt = await createTestRuntime({ gated: STORED }); // no second call only once the failure is stored
   rt.setCrashHook("after-generate:draft", crash);
   const h = await rt.start(mod.Failing, {});
   assert.equal(h.status()?.status, "RUNNING", "the crash hook fired");

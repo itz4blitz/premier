@@ -15,7 +15,7 @@ The smoke run checks the harness with one trial at 1 and 20 prior steps. Its tim
 
 The default run requires the compiler's pure final-step evaluator. Pass `--ordinary` to remove that evaluator on both hosts and drive the same final step through the general scheduler. The replay control is unchanged.
 
-Use `--matrix` with either driver to cover the same ten lengths as the simulated eviction benchmark. This performs hundreds of thousands of persistent step commits. Use an isolated local disk and allow substantially more time than for the default pair.
+Use `--matrix` with either driver to cover ten lengths from 1 to 10,000. This performs hundreds of thousands of persistent step commits. Use an isolated local disk and allow substantially more time than for the default pair.
 
 Both Premier hosts use the same compiled artifact and input. Each workflow accumulates checksums from completed steps, parks on an untimed event and receives the same bonus of 17. A final step records the result. The clock is fixed so timers do not contribute work. Each sample has its own database, one execution and no remote services. The harness rotates the host and engine order and alternates the order of chain lengths.
 

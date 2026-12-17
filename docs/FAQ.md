@@ -77,7 +77,9 @@ Yes - for a million-document global corpus, brute force inside a DO is the wrong
 
 Both the local loop and self-hosting run on the same open-source `workerd` runtime ([ADR-0011](adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0024](adr/ADR-0024-lsp-stateful-hmr-and-wasm-playground.md), [ADR-0025](adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)): `premier dev` delivers `<20 ms` Vitest execution on local `workerd` with Stateful HMR; `premier deploy` targets Cloudflare; and `premier serve` targets Kubernetes (`workerd` + `celld`) using S3 `If-Match` CAS leases for single-writer Cell fencing and a `<5s` 3-step `preStop` Blue/Green handoff. Crucially, `celld` is **not** in the 12-week `v0.1` slice - it ships in Stages 2-4 ([v0.1 Implementation Blueprint](specs/V0_1_IMPLEMENTATION_BLUEPRINT.md)).
 
-**Honest trade-off:** On Day 1, Premier is Cloudflare-first. Even once `celld` ships, self-hosting shifts S3 CAS lease latency, regional routing, and Kubernetes failover operations onto your team and will not match Cloudflare's global anycast DO placement automatically.
+Workflows that only use steps, waits, branches and compensations do not need `workerd` at all. They can run inside any Node app and keep their state in PostgreSQL ([ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)).
+
+**Honest trade-off:** Schedules, shared limits, channels, streams, search and `ctx.mutate` still need a cell host. Even once `celld` ships, self-hosting shifts S3 CAS lease latency, regional routing, and Kubernetes failover operations onto your team and will not match Cloudflare's global anycast DO placement automatically.
 
 ---
 

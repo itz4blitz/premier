@@ -25,9 +25,6 @@ export interface DoStorageAdapter {
   readonly nestedSavepoints?: true;
   /** True while the caller owns a transaction. A provider must only run after commit. */
   readonly inTransaction?: boolean;
-  /** Existing SQLite file with INDEXED BY and native missing-table/index errors.
-   * Allows transition store startup to resolve its schema without issuing DDL. */
-  readonly canProbeSchema?: boolean;
   /** False on managed hosts that prohibit changing SQLite foreign key enforcement. */
   readonly canToggleForeignKeys?: boolean;
   /** Compile parameterized SQL for a known continuation, if the connection caches statements.
@@ -49,6 +46,10 @@ export interface DoStorageAdapter {
   deleteAlarm?(): void;
   /** Resolves once every `setAlarm`/`deleteAlarm` issued so far has reached the platform, in order. */
   flushAlarms?(): Promise<void>;
+  /** Resolves once every transaction committed before the call is durable, or returns undefined if nothing
+   * is pending. Omit it when a commit is already durable. A rejection means this storage lost ownership: the
+   * engine must not call a provider, record a result or retry against it (ADR-0031). */
+  flush?(): Promise<void> | undefined;
   transactionSync<T>(fn: () => T): T;
 }
 

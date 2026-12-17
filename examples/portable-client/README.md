@@ -1,43 +1,6 @@
 # One application across HTTP providers
 
-## Run a workflow directly on a shared store
-
-[The approval service](./approval.ts) registers [one compiled workflow](./approval.cell.ts) with a transition worker. Hand it a SQLite, PostgreSQL or DynamoDB store, the compiled `Approval` export and an authorization function. Each host receives only the bindings it uses. A remote store lets independent functions process transitions without a separate Premier server.
-
-```ts
-import { createPostgresTransitionStore } from "@premierdev/runtime/transitions";
-import { Approval } from "./approval.compiled.js";
-import { createApprovalService } from "./approval.ts";
-import { pool, authorize } from "./application.ts";
-
-const store = await createPostgresTransitionStore(pool);
-const app = createApprovalService({ store, workflow: Approval, authorize });
-export const handler = app.lambda;
-export const scheduled = app.poll;
-```
-
-Replace the relative package imports in the example with package entrypoints when copying it. Use `@premierdev/runtime/transitions` for the worker and store and `@premierdev/runtime` for the workflow type. Initialize tables before accepting concurrent traffic. Use a dedicated namespace, give the scheduler its own internal entrypoint, run it regularly and on restart, and alert on rejected poll outcomes. On AWS, `new DynamoTransitionStore({ client, tableName })` uses the same worker. See [store setup](../../apps/docs/src/content/docs/docs/where-it-runs.mdx#choose-the-store) for its required index.
-
-The service restricts each authenticated account to four slots. Use `POST /approval/1` to start, `PUT /approval/1?units=4` to approve and `GET /approval/1` to read the status. One minute later, the scheduler can finish the quote for 500 cents. Map the endpoint to `app.lambda`, `app.azure`, `app.express` or `app.fetch`. Map the timer to `app.poll`. No timer runs automatically.
-
-A worker reused across invocations keeps a cursor inside `app.poll()`. If every invocation starts cold, use `app.pollPage()` with a continuation held by the scheduler. Otherwise unavailable workflow builds at the front of a full page can keep later alarms waiting indefinitely. Keep this continuation private to one store and routing namespace. A scheduler that can invoke overlapping consumers needs to serialize updates to its cursor.
-
-```ts
-// Run from a trusted scheduler. These functions belong to the application.
-const cursor = await loadSweep();
-const { outcomes, next } = await app.pollPage(16, cursor);
-for (const { wake, outcome } of outcomes) {
-  if (outcome.status === "rejected") reportFailedWake(wake.id, outcome.reason);
-}
-if (next) await saveSweep(next);
-else await clearSweep();
-```
-
-Persist `next` even when some deliveries fail. The original deadline stays armed until an eligible worker commits it. If page selection itself throws, retain the previous cursor. Start a new sweep when the continuation ends, and keep the old workflow version available during upgrades.
-
-The [shared contract](./conformance.ts) creates a fresh service for each call. It starts an approval through the Lambda binding, approves through the Azure binding, advances a JSON-serialized cursor beyond an incompatible build and reads the completed quote through Express and Fetch. The replacement service passes `retainedWorkflows: [previousApproval]` alongside its current `workflow` to finish the old alarm and read the original quote. Keep each previous build and its imported providers together. The [SQLite test](./contract.test.ts) closes and reopens a file, the [PostgreSQL test](../../packages/runtime/test/transition.test.ts) alternates ordinary and grouped stores on one schema, and the [DynamoDB Local check](../../packages/runtime/test/transition-ddb-check.ts) creates a disposable table. These are local storage tests with request fixtures. A fleet of serverless instances needs a shared durable store. The compact worker has a smaller feature set than a cell.
-
-## Call a full cell over signed HTTP
+## Call a cell over signed HTTP
 
 One Fetch handler authorizes each operation and uses the same signed client to submit and read quotes. The durable host owns workflow state and alarms. The stateless handlers need no database or compiler.
 
@@ -55,7 +18,7 @@ Compile and register `Quote` with a persistent Premier host. Keep the same cell 
 
 [The shared client](./routes.ts) uses relative imports so the test runs in this checkout. In a separate application, use the corresponding package entrypoints.
 
-The HTTP subpath requires a package built from this checkout. It is absent from npm 0.1.8.
+The HTTP subpath needs `@premierdev/client` 0.1.9 or later.
 
 | Checkout file | Package import |
 | --- | --- |

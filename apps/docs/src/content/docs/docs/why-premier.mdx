@@ -30,26 +30,26 @@ Two checks still matter when you ship.
 
 ## What Premier has today
 
-1. **Recoverable SQL mutations.** `ctx.mutate` commits domain writes and their recorded result together in the cell's SQLite database. If the process fails before the next checkpoint, the runtime can recover the result without applying the writes twice.
-2. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime attempts registered undo handlers newest first. It stores progress, but undo can fail and require operator action. See [Undo and rollback](/docs/sagas/).
-3. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` injects crashes at selected points and compares the final status and result or error. Assert provider effects separately. See [Testing](/docs/testing/).
-4. **A deploy check.** Run `premier inspect <new> --diff <previous>` to compare compiled plans. A compatible layout can still contain a change to pricing, provider logic or event names. Test those changes against an existing run.
-5. **A storage adapter.** The runtime uses `DoStorageAdapter`. Cloudflare Durable Objects host production cells. Local tests use Node with `node:sqlite`. See [Where does it run?](/docs/where-it-runs/).
+1. **It runs in the app you have.** `createWorker` runs workflows inside any Node app and keeps them in your PostgreSQL. The same compiled workflow also runs on Cloudflare Durable Objects. See [Where does it run?](/docs/where-it-runs/).
+2. **Recoverable SQL mutations.** On a cell host, `ctx.mutate` commits domain writes and their recorded result together in the cell's SQLite database. If the process fails before the next checkpoint, the runtime can recover the result without applying the writes twice.
+3. **Compensations.** A step can carry a `compensate` function. On failure or cancellation the runtime attempts registered undo handlers newest first. It stores progress, but undo can fail and require operator action. See [Undo and rollback](/docs/sagas/).
+4. **A test harness with a simulated clock.** `@premierdev/testing` runs the real runtime in Node. `verifyCrashSafety` injects crashes at selected points and compares the final status and result or error. Assert provider effects separately. See [Testing](/docs/testing/).
+5. **A deploy check.** Run `premier inspect <new> --diff <previous>` to compare compiled plans. A compatible layout can still contain a change to pricing, provider logic or event names. Test those changes against an existing run.
 
 ## Comparison
 
 | Decision | Queue + database | History-based engine | Premier |
 | :--- | :--- | :--- | :--- |
 | How does a cold worker find its place? | Read job data and your progress record | Reconstruct progress from recorded events | Restore a frame and jump to its saved position |
-| Who models a long wait? | Your code or the queue scheduler | The engine records a timer or event | The cell stores the wait and schedules wake-ups |
+| Who models a long wait? | Your code or the queue scheduler | The engine records a timer or event | The runtime stores the wait and its wake-up time in PostgreSQL or in the cell |
 | How do you change running code? | Version payloads and progress records | Follow the engine's replay and versioning rules | Compare plans and retain compatible builds |
-| Where can a write be atomic? | Depends on the queue and database | Depends on the engine and integration | `ctx.mutate` commits SQL and its recoverable result inside one cell |
+| Where can a write be atomic? | Depends on the queue and database | Depends on the engine and integration | On a cell host, `ctx.mutate` commits SQL and its recoverable result together. With `createWorker`, write to your database from a step and use the step key |
 
-No checkpoint can commit a third-party HTTP write in the same SQLite transaction. For any of these designs, decide how to deduplicate requests and reconcile a missing receipt.
+No checkpoint can commit a third-party HTTP write in the same database transaction. For any of these designs, decide how to deduplicate requests and reconcile a missing receipt.
 
 ## When not to use Premier
 
-- **Workflows you need to author in another language.** Premier compiles TypeScript. A service written in another language can still call it over signed HTTP.
+- **Workflows you need to author in another language.** Premier compiles TypeScript. A service written in another language can still call your Node app, or a cell over signed HTTP.
 - **Simple fire-and-forget jobs.** One webhook or image resize is simpler on a plain queue.
-- **Shared relational state across workflows.** `ctx.mutate` is scoped to a single cell's SQLite database.
+- **A shared database between workflows.** `ctx.mutate` is scoped to a single cell's SQLite database, and `createWorker` gives each run its own state. Keep shared data in your own database and reach it from a step.
 - **Long CPU-heavy work.** Offload heavy compute to a worker/container called from a `ctx.step`.

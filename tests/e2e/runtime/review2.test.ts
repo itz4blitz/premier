@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerCompiledWorkflow, type CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
-import { crash, load } from "./helpers.ts";
+import { crash, load, STORED } from "./helpers.ts";
 
 type Rt = Awaited<ReturnType<typeof createTestRuntime>>;
 
@@ -38,7 +38,7 @@ test("runtime R4: a step that ran but whose result cannot be stored still gets i
   for (kind of Object.keys(results)) {
     for (const evict of [false, true]) {
       log.length = 0;
-      const rt = await createTestRuntime();
+      const rt = await createTestRuntime({ gated: STORED }); // no second charge only once the failure is stored
       if (evict) rt.setCrashHook("after-step:charge", crash);
       const h = await rt.start(mod.Pay, {});
       if (evict) await rt.simulateEviction(h);

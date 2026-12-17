@@ -17,7 +17,7 @@ import {
 } from "../../../packages/runtime/src/index.ts";
 import { DurableOp } from "../../../packages/core/src/index.ts";
 import { durableGenerate } from "../../../packages/ai/src/index.ts";
-import { crash, isCrash, load } from "./helpers.ts";
+import { crash, isCrash, load, STORED } from "./helpers.ts";
 import { encode as cdeEncode, Tagged } from "../../../packages/cde/src/index.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -291,7 +291,7 @@ test("continueAsNew keeps events not yet consumed, and the AI budget spans gener
   rt2.close();
 });
 
-test("a step body that keeps killing the process is failed after one recovery instead of re-run forever", async () => {
+test("a step body that keeps killing the process is failed after ten interrupted runs instead of re-run forever", async () => {
   let runs = 0;
   const mod = await load(
     `export const Poison = premier.durable({ name: "poison" }, async (ctx) => {
@@ -307,10 +307,13 @@ test("a step body that keeps killing the process is failed after one recovery in
   );
   const rt = await createTestRuntime();
   const h = await rt.start(mod.Poison, {});
-  await ignoreCrash(rt.simulateEviction(h)); // one crash is recovered from: the body runs again
-  assert.equal(runs, 2);
+  for (let i = 2; i <= 10; i++) {
+    await ignoreCrash(rt.simulateEviction(h)); // a crash is recovered from: the body runs again
+    assert.equal(runs, i);
+    assert.equal(h.status()?.status, "RUNNING");
+  }
   await ignoreCrash(rt.simulateEviction(h));
-  assert.equal(runs, 2, "not started a third time");
+  assert.equal(runs, 10, "not started an eleventh time");
   assert.deepEqual([h.status()?.status, h.status()?.error?.code], ["FAILED", "PREMIER_E_STEP_POISONED"]);
   rt.close();
 });
@@ -624,7 +627,7 @@ test("workerd adapter: a setAlarm or deleteAlarm that throws synchronously is lo
 
 test("a nested race's loser left PENDING by a crash is undone on replay of the outer race, not kept as a winner", async () => {
   const undone: unknown[] = [];
-  const rt = await createTestRuntime({ handlers: { undo: (arg) => void undone.push(arg) } });
+  const rt = await createTestRuntime({ gated: STORED, handlers: { undo: (arg) => void undone.push(arg) } }); // the test edits the stored row by hand after the crash
   const wf = hand("nested-race", "hash-nested-race", (f, ctx) => {
     if (f.$pc === 0) {
       f.$pc = 1;
@@ -697,8 +700,10 @@ test("a cold start undoes a LOSER left on a COMPLETED execution", async () => {
   rt.close();
 });
 
-test("a compensation that keeps killing the process ends FAILED with attempts = maxCompensationAttempts", async () => {
-  const rt = await createTestRuntime({ handlers: { refund: () => crash() } });
+test("a compensation that keeps killing the process is spaced out, and FAILED for an operator after ten runs", async () => {
+  let runs = 0;
+  const rt = await createTestRuntime({ handlers: { refund: () => { runs++; crash(); } } });
+  const start = rt.clock.now();
   const wf = hand("poison-comp", "hash-poison-comp", (f, ctx) => {
     if (f.$pc === 0) {
       f.$pc = 1;
@@ -707,10 +712,14 @@ test("a compensation that keeps killing the process ends FAILED with attempts = 
     throw new Error("no stock");
   });
   await ignoreCrash(rt.start(wf, {}, { executionId: "pc" }));
-  for (let i = 0; i < 5 && rt.runtime.getExecutionState("pc")?.status === "RUNNING"; i++) await ignoreCrash(rt.simulateEviction());
+  await ignoreCrash(rt.simulateEviction());
+  assert.equal(runs, 2, "a first interruption is retried at once or after its wait, never counted as a refusal");
+  for (let i = 0; i < 20 && rt.runtime.getExecutionState("pc")?.status === "RUNNING"; i++) await ignoreCrash(rt.clock.advance("1h"));
   assert.equal(rt.runtime.getExecutionState("pc")?.status, "FAILED");
   const row = rt.storage.get(`SELECT status, attempts FROM _premier_compensations`);
-  assert.deepEqual([row?.status, Number(row?.attempts)], ["FAILED", rt.runtime.maxCompensationAttempts]);
+  assert.deepEqual([row?.status, Number(row?.attempts), runs], ["FAILED", 0, 10], "an interruption is not an attempt that failed");
+  assert.ok(rt.clock.now() - start > 3 * 3_600_000, "a crash loop of the host does not use up the runs");
+  assert.match(String(rt.runtime.getExecutionState("pc")?.error?.message), /compensat/i);
   rt.close();
 });
 

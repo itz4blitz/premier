@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Keep full cells, the preview worker and native replay on the exact same fixture.
+// Keep Premier and native replay on the exact same fixture.
 import { harnessImport } from "../tests/e2e/compiler/harness.ts";
 
 export const source = `

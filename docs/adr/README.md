@@ -2,7 +2,7 @@
 
 This index tracks the 0.1.7 source. See the [release notes](../releases/REL-0.1.7.md) for event scheduling, computed keys and restore inventory changes. Each row links to an implementation or test and names the remaining limits. **Partial** flags decisions where important behavior still depends on an application or host. Each document opens with the current boundary. Its body preserves the proposed architecture and performance targets. See the [implementation review](../IMPLEMENTATION_REVIEW.md) for verification and upgrade notes.
 
-## All 30 decisions
+## All 31 decisions
 
 | Decision | Area | Local support | What remains |
 | --- | --- | --- | --- |
@@ -36,6 +36,7 @@ This index tracks the 0.1.7 source. See the [release notes](../releases/REL-0.1.
 | [ADR-0028](ADR-0028-static-assets-uploads-and-media-pipelines.md) | Assets and uploads | [Staged uploads](../../packages/runtime/test/uploads.test.ts) and [R2 promotion](../../packages/runtime/test/uploads-r2.test.ts) | Supply scoped bucket credentials, scanning, lifecycle and media processing. Live conditional completion needs provider validation. |
 | [ADR-0029](ADR-0029-per-tenant-fts5-and-hybrid-rag.md) | Search | [Static index diagnostics](../../tests/e2e/compiler/search.test.ts) and [hybrid search](../../packages/runtime/test/search.test.ts) | Dynamic parameters require runtime checks. Hosts still supply external providers and recovery policies. |
 | [ADR-0030](ADR-0030-composable-auth-rbac-and-sso.md) | Authentication | Partial · [Identity and revocation](../../packages/runtime/test/auth.test.ts) | Hosts route the control cells and wire cancellation, channel and schedule callbacks. There is no measured revocation deadline. |
+| [ADR-0031](ADR-0031-one-engine-postgres-store.md) | One engine | In progress · [Storage flush contract](../../packages/runtime/src/schema.ts) | The PostgreSQL host is not released. One cell holds one execution there. Schedules, shared limits, channels and streams stay on the cell hosts. |
 
 ---
 

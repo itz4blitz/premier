@@ -6,7 +6,7 @@ description: Emitted state machines, the DoStorageAdapter boundary, checkpoint t
 import CompilerPipeline from "../../../components/CompilerPipeline.astro";
 import ThreePhaseTurn from "../../../components/ThreePhaseTurn.astro";
 
-The compiler turns a supported TypeScript workflow into a state machine. The runtime stores its position and live variables in the cell. For a refund waiting on a manager, the next turn needs the stored hold receipt and the approval event. It can skip the code that placed the hold.
+The compiler turns a supported TypeScript workflow into a state machine. The runtime stores its position and live variables in its database. For a refund waiting on a manager, the next turn needs the stored hold receipt and the approval event. It can skip the code that placed the hold.
 
 ## 1. What the compiler emits
 
@@ -46,7 +46,7 @@ The [compiler examples](/compiler-examples/) show a full compiled module.
 
 ## 2. One turn
 
-A turn is one run of the state machine from where it was to its next wait or its end. A turn starts when an RPC call arrives (`premier.start`, `premier.deliverEvent`) or when the cell's alarm fires.
+A turn is one run of the state machine from where it was to its next wait or its end. A turn starts when a run is started, when an event arrives or when a timer is due.
 
 Use the simulation to compare a normal step with a crash during the provider call.
 
@@ -59,6 +59,8 @@ Use the simulation to compare a normal step with a crash during the provider cal
 ## 3. What is stored
 
 `PremierCellRuntime` talks to storage through `DoStorageAdapter` (SQLite `exec`/`run`/`get`/`all`, KV, `transactionSync`, and `setAlarm`). `createWorkerdStorageAdapter` connects Cloudflare Durable Objects. `@premierdev/testing` backs the same interface with `node:sqlite`.
+
+`createWorker` uses the same runtime with an in-memory SQLite image for each execution. PostgreSQL, or a SQLite file, holds the durable copy. The runtime waits for that copy to be written before it calls a provider or returns a result. [ADR-0031](https://github.com/itz4blitz/premier/blob/main/docs/adr/ADR-0031-one-engine-postgres-store.md) explains the design.
 
 The runtime stores workflow state in SQLite, schema watermarks in KV and optional large values in object storage. Premier 0.1.2 uses **schema 16**, up from 15 in 0.1.1. The [bootstrap schema](https://github.com/itz4blitz/premier/blob/main/packages/runtime/src/bootstrap-schema.ts) describes a fresh database. [Migrations](https://github.com/itz4blitz/premier/blob/main/packages/runtime/src/schema.ts) upgrade existing cells and preserve the external keys of older executions.
 

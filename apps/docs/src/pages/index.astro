@@ -3,12 +3,6 @@
 import SiteShell from "../components/SiteShell.astro";
 import CopyButton from "../components/CopyButton.astro";
 import RefundWalkthrough from "../components/RefundWalkthrough.astro";
-import ResumeChart from "../components/ResumeChart.astro";
-import results from "../../../../benchmarks/results.json";
-
-const samples = results.benchmarks.coldEvictionResumeLatency.rows;
-const first = samples[0];
-const last = samples[samples.length - 1];
 
 const guides = [
   {
@@ -32,7 +26,7 @@ const guides = [
 ];
 ---
 <SiteShell home title="Premier — Durable workflows in TypeScript"
-  description="Write long-running workflows as async TypeScript. Premier compiles them into SQLite-backed state machines that resume from a checkpoint without replaying completed steps.">
+  description="Write long-running workflows as async TypeScript. Run them in your Node app with PostgreSQL or on Cloudflare. They resume from a checkpoint without replaying completed steps.">
   <section class="hero">
     <p class="eyebrow">
       <svg width="37" height="12" viewBox="0 0 37 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -41,7 +35,7 @@ const guides = [
       Replay-free durable workflows
     </p>
     <h1>Async TypeScript that <span>never loses its place.</span></h1>
-    <p class="lead">Write a multi-day workflow as one async function. Premier saves progress in SQLite and resumes at the last checkpoint, even after a restart.</p>
+    <p class="lead">Write a multi-day workflow as one async function. Premier saves progress in your PostgreSQL or on Cloudflare and resumes at the last checkpoint, even after a restart.</p>
     <div class="actions">
       <a class="button" href="/docs/quickstart/">Get started <span aria-hidden="true">→</span></a>
       <CopyButton command="npx create-premier my-app" label="Copy create-premier command" />
@@ -65,23 +59,13 @@ const guides = [
       ))}
     </div>
   </section>
-  <section class="measure">
-    <div>
-      <p class="eyebrow">After a worker restart</p>
-      <h2>How long does it take to resume?</h2>
-      <p>Premier loads a checkpoint. The local replay script reads a result for every completed step. This test keeps the SQLite connection open across a runtime restart, so Premier can reuse prepared statements and finish a simple calculation in one transaction.</p>
-      <p>After {first.steps} steps, Premier took {first.premier.p50Ms.toFixed(3)} ms to resume and replay took {first.replayBaseline.p50Ms.toFixed(3)} ms. After {last.steps} steps, Premier took {last.premier.p50Ms.toFixed(3)} ms and replay took {last.replayBaseline.p50Ms.toFixed(3)} ms.</p>
-      <a class="more" href="/docs/benchmarks/">See the data and methodology <span aria-hidden="true">→</span></a>
-    </div>
-    <ResumeChart />
-  </section>
   <section class="start">
     <div>
       <h2>Keep your app where it runs.</h2>
-      <p>Call workflows from your server over signed HTTP. Test with Node’s built-in SQLite, then deploy to Cloudflare Durable Objects or bring your own storage adapter.</p>
+      <p>Run workflows inside your Express, Fastify, NestJS, Next.js or Hono app and keep them in your PostgreSQL. Or run them on Cloudflare Durable Objects and call them over signed HTTP.</p>
     </div>
     <div class="links">
-      <a class="button" href="/docs/calling-from-your-app/">Connect your app <span aria-hidden="true">→</span></a>
+      <a class="button" href="/docs/where-it-runs/#any-node-app-with-postgresql">Add it to your Node app <span aria-hidden="true">→</span></a>
       <a class="more" href="/docs/where-it-runs/">Explore runtime options <span aria-hidden="true">→</span></a>
     </div>
   </section>
@@ -96,7 +80,7 @@ const guides = [
   .actions { display: flex; gap: .85rem; flex-wrap: wrap; margin-top: 2rem; }
   .requirements { margin-top: 1rem; color: #adafbe; font-size: .815rem; }
   .requirements span { margin-inline: .35em; }
-  .guides, .measure, .start { margin-top: clamp(4rem, 8vw, 7.5rem); }
+  .guides, .start { margin-top: clamp(4rem, 8vw, 7.5rem); }
   .eyebrow + h2 { margin-top: .9rem; }
   .columns { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(1.5rem, 4vw, 4rem); margin-top: 2.75rem; }
   .guide { display: flex; align-items: flex-start; flex-direction: column; padding-top: 1.6rem; border-top: 1px solid var(--border); }
@@ -106,13 +90,11 @@ const guides = [
   h3 { font-size: clamp(1.15rem, 1.6vw, 1.35rem); margin-block: 1.25rem .6rem; font-weight: 550; letter-spacing: -.028em; }
   .guide p { flex: 1; font-size: .97rem; }
   .more { margin-top: 1.4rem; }
-  .measure, .start { display: grid; grid-template-columns: 1fr 1.22fr; gap: 7%; align-items: center; }
   h2 ~ p { margin-top: 1.1rem; max-width: 37rem; }
-  .start { grid-template-columns: 1fr auto; padding: clamp(1.6rem, 4vw, 3.65rem); border: 1px solid var(--border); border-radius: 1rem; background: linear-gradient(120deg, #1d1a34, #0d101b 85%); }
+  .start { display: grid; grid-template-columns: 1fr auto; gap: 7%; align-items: center; padding: clamp(1.6rem, 4vw, 3.65rem); border: 1px solid var(--border); border-radius: 1rem; background: linear-gradient(120deg, #1d1a34, #0d101b 85%); }
   .links .more { margin: 1.1rem auto 0; }
   @media (max-width: 960px) {
     .hero { padding-block: 4rem 5rem; }
-    .measure { grid-template-columns: 1fr 1fr; gap: 2rem; }
   }
   @media (max-width: 760px) {
     .hero {
@@ -137,7 +119,7 @@ const guides = [
     .lead { max-width: 32rem; font-size: 1rem; }
     .actions { margin-top: 1.45rem; gap: .7rem; }
     .requirements { font-size: .76rem; margin-top: .8rem; }
-    .columns, .measure, .start { grid-template-columns: 1fr; gap: 2rem; }
+    .columns, .start { grid-template-columns: 1fr; gap: 2rem; }
     .links { width: fit-content; }
     .columns { margin-top: 1.6rem; }
     h3 { margin-top: .85rem; }

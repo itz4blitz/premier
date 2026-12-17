@@ -12,7 +12,7 @@
 
 **Premier is a TypeScript framework for workflows that outlive a request.** A refund can wait a week for approval. A trial can send a reminder on day three. Write the sequence as one async function, even when a different worker will finish it.
 
-The compiler turns supported TypeScript into a state machine. Each checkpoint in SQLite holds the next instruction and the variables the workflow still needs. A fresh worker resumes there without replaying the function from the top. [Choose a host](https://premier.dev/docs/where-it-runs/) for the cell that owns those checkpoints.
+The compiler turns supported TypeScript into a state machine. Each checkpoint holds the next instruction and the variables the workflow still needs. A fresh process resumes there without replaying the function from the top. Run it [inside any Node app and keep the state in your PostgreSQL](#run-it-in-your-node-app), or on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/).
 
 ## Run a refund locally
 
@@ -108,32 +108,67 @@ The assertion checks that the timestamp still belongs to the original request, t
 | --- | --- | --- |
 | `ctx.sleep` or `ctx.waitEvent` | The resume position, live variables and wake condition | Choose a deadline and decide what happens on timeout. |
 | `ctx.step` | A recorded result, or the original key for a retry | Send the key to a provider that deduplicates writes. |
-| `ctx.mutate` | SQLite writes and a recoverable result committed together in one cell | Keep network calls outside the transaction. |
+| `ctx.mutate` (cell hosts only) | SQLite writes and a recoverable result committed together in one cell | Keep network calls outside the transaction. |
 | `compensate` | Registered undo handlers and their progress | Make each undo safe to retry and reconcile failed reversals. |
 
 **A lost response can mean a successful write.** A provider may place a hold just before the worker loses the receipt. Save the hold’s idempotency key so you can look it up later. Give the release operation its own key. [Reproduce a lost response](https://premier.dev/docs/migrating-a-job/) or [walk through rollback](https://premier.dev/docs/sagas/).
 
-## Connect your app
+## Run it in your Node app
 
-**Portable worker preview in this checkout.** Run the same compiled workflow against SQLite, PostgreSQL or DynamoDB using [one asynchronous store interface](apps/docs/src/content/docs/docs/where-it-runs.mdx#one-worker-across-stores-preview). Choose the store at startup and poll its durable deadlines. The worker supports steps with optional bounded retries, untimed event waits, sleeps and returns. Keep existing executions and workflows that need cancellation, compensation, upgrades or secret resolution on the full cell runtime. The preview uses a separate state format and is absent from npm 0.1.8.
+Premier can run as a library inside your app, on any host that runs Node and can reach PostgreSQL. You need no queue, no extra server and no cloud account. This needs Node.js 24.22+ (24.x) or 26.1+.
 
-Your application can run anywhere. Its server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to a **cell**, which owns one SQLite database and one alarm. A cell can host many workflow executions.
+```bash
+npm install @premierdev/core @premierdev/runtime pg
+npm install --save-dev @premierdev/cli @types/pg
+npx premier compile src/approval.cell.ts -o src/generated/approval.compiled.ts
+```
+
+```ts
+import pg from "pg";
+import { postgresStore } from "@premierdev/runtime/postgres";
+import { createWorker } from "@premierdev/runtime/worker";
+import { approval } from "./generated/approval.compiled.ts";
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+pool.on("error", console.error);
+const worker = createWorker({ store: postgresStore(pool), workflows: [approval] });
+worker.run(); // wakes sleeping workflows and takes over from processes that died
+
+await worker.start(approval, { id: "ord_42" }, { id: "ord_42" });
+await worker.deliverEvent("ord_42", "manager-approval", { approved: true });
+console.log(await worker.result("ord_42"));
+```
+
+Call the same `worker` from [Express, Fastify, NestJS, Next.js or Hono](https://premier.dev/docs/where-it-runs/#use-it-in-your-framework). Run as many processes as you like on one database. If one dies, another finishes its work. For local development, `sqliteStore("dev.sqlite")` needs no database server.
+
+- **Compile first.** Your app imports the compiled file. Run `premier compile` before it builds or starts, or use the [Vite plugin](packages/vite). There is no plugin for Next.js, webpack or esbuild yet.
+- **Keep one process running.** A serverless function can start runs and deliver events. Timers, long retry delays and recovery need a process that has called `worker.run()`.
+- **Some features need a cell.** `ctx.mutate`, repositories, schedules, shared limits, channels, streams and search do not work here. There is no dashboard and no automatic removal of old runs yet. [What works where](https://premier.dev/docs/where-it-runs/#what-works-where).
+
+The [postgres-worker example](examples/postgres-worker) is a complete app with a plain Node HTTP server. The guide covers [deploys, retries, secrets and migrations](https://premier.dev/docs/where-it-runs/#any-node-app-with-postgresql).
+
+## Run it in a cell
+
+A **cell** is a small host with its own SQLite database and one alarm. It can hold many workflow executions, and it has the features that need a shared database. Your server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to the cell.
+
+- **Cloudflare** runs cells as [Durable Objects](https://premier.dev/docs/deploy/). There is no database to set up and no process to keep alive. The starter includes a Worker entry point. You can run the same Worker yourself on [workerd](https://premier.dev/docs/hosting/).
+- **Node.js 24+** can also run a single-owner cell backed by a SQLite file. The [Node starter](packages/create-premier/README.md) includes signed HTTP, alarm recovery, a Dockerfile and an independent deployment lock. Choose `--target node`, `--target cloudflare` or `--target both`.
+- **VMs and Kubernetes** can host the [same container](examples/portable-host/) with a persistent volume. [One HTTP adapter](examples/portable-client/) covers Fetch, AWS Lambda, Azure Functions and Express-style requests, with examples for Vercel, Netlify, Google Cloud Run functions and other hosts. The example delegates durable work to the cell.
+- **Other hosts** can implement [`CellStorageAdapter`](https://premier.dev/docs/where-it-runs/). The host must commit SQLite and key-value changes together, route each cell to one owner and deliver alarms after a restart.
+
+Two things are the same on every host.
 
 - **Local tests** use [`@premierdev/testing`](packages/testing) with Node’s built-in SQLite, a simulated clock and crash injection.
-- **Node.js 24+** can run a single-owner cell backed by a SQLite file. The [Node starter](packages/create-premier/README.md) in this checkout includes signed HTTP, alarm recovery, a Dockerfile and an independent deployment lock. Choose `--target node`, `--target cloudflare` or `--target both`. The published 0.1.8 starter predates this selection.
-- **VMs and Kubernetes** can host the [same container](examples/portable-host/) with a persistent volume. [One HTTP adapter](examples/portable-client/) covers Fetch, AWS Lambda, Azure Functions and Express-style requests, with examples for Vercel, Netlify, Google Cloud Run functions and other hosts. The example delegates durable work to the cell.
-- **Worker deployments** run on [Cloudflare Durable Objects](https://premier.dev/docs/deploy/) or [self-hosted workerd](https://premier.dev/docs/hosting/). The starter includes a Worker entry point.
-- **Other hosts** can implement [`CellStorageAdapter`](https://premier.dev/docs/where-it-runs/). The host must commit SQLite and key-value changes together, route each cell to one owner and deliver alarms after a restart.
 - **Upgrades** need a compatible checkpoint layout. The starter’s [deployment lock](https://premier.dev/docs/deploy/#4-run-and-deploy) records the reviewed build. Check changes against that baseline and keep older builds available until [all references have drained](https://premier.dev/docs/production-operations/#step-3-verify-drain-and-remove-the-old-version).
 
 ## Explore Premier
 
 | I want to… | Start here |
 | --- | --- |
-| Decide between a queue and a workflow | [Why Premier?](https://premier.dev/docs/why-premier/) · [Local benchmarks and methodology](https://premier.dev/docs/benchmarks/) |
+| Decide between a queue and a workflow | [Why Premier?](https://premier.dev/docs/why-premier/) · [Benchmarks](https://premier.dev/docs/benchmarks/) |
 | Build onboarding, billing or approval flows | [Recipes](https://premier.dev/docs/recipes/) · [Workflow syntax](https://premier.dev/docs/workflows/) · [AI approval example](examples/ai-approval-agent) |
 | Understand a compiler decision | [Generated code](https://premier.dev/compiler-examples/) · [Checkpoint internals](https://premier.dev/docs/architecture/) · [Error codes](https://premier.dev/docs/errors/) |
-| Operate a running cell | [Secrets and security](https://premier.dev/docs/security/) · [Monitoring, recovery and retention](https://premier.dev/docs/production-operations/) |
+| Operate it in production | [Secrets and security](https://premier.dev/docs/security/) · [Monitoring, recovery and retention](https://premier.dev/docs/production-operations/) |
 | Check release status and limitations | [Releases](https://github.com/itz4blitz/premier/releases) · [Implementation review](docs/IMPLEMENTATION_REVIEW.md) · [Architecture decisions and open work](docs/adr/README.md) |
 
 <details>
@@ -144,7 +179,7 @@ Your application can run anywhere. Its server authenticates the user and [signs 
 | [`create-premier`](packages/create-premier) | Generate a project with a workflow, tests and a Worker entry point. |
 | [`@premierdev/core`](packages/core) | Define workflows and durable operations. |
 | [`@premierdev/cli`](packages/cli) | Check, inspect and compile workflows and verify deployment locks. |
-| [`@premierdev/runtime`](packages/runtime) | Run cells, schedule wake-ups and sign requests. |
+| [`@premierdev/runtime`](packages/runtime) | Run workflows in your Node app or in a cell, and sign requests. |
 | [`@premierdev/client`](packages/client) | Call cells over HTTP, use [query and SSR adapters](https://premier.dev/docs/adapters/) or add [Cap’n Web batches and WebSockets](https://premier.dev/docs/capnweb/). |
 | [`@premierdev/testing`](packages/testing) | Advance time, simulate evictions and inject crashes. |
 | [`@premierdev/ai`](packages/ai) | Record model results and account for per-execution costs. |

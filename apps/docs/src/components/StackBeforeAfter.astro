@@ -53,8 +53,8 @@
       <div class="pm-ba-step">
         <span class="pm-ba-num">1</span>
         <div>
-          <strong>Your existing app triggers it over HTTP</strong>
-          <span><code>client.call("premier.start", [&#123; executionId, workflow, input &#125;])</code> as a signed request from your server.</span>
+          <strong>Your existing app starts it</strong>
+          <span><code>worker.start(onboarding, input, &#123; id &#125;)</code> in your Node app, or a signed request to a cell.</span>
         </div>
       </div>
       <div class="pm-ba-step">
@@ -68,7 +68,7 @@
         <span class="pm-ba-num">3</span>
         <div>
           <strong>State is stored at each checkpoint</strong>
-          <span>The cell's SQLite database holds the frame. A test advances a simulated clock through the 14 days.</span>
+          <span>Your PostgreSQL, or the cell's SQLite database, holds the frame. A test advances a simulated clock through the 14 days.</span>
         </div>
       </div>
     </div>

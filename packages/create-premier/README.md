@@ -2,7 +2,7 @@
 
 Create a durable TypeScript workflow, its tests and the hosts you want to run. Use Node.js 24.22+ in the 24.x series or 26.12+ in the 26.x series. The compiler comes prebuilt.
 
-The target flags below require the generator, runtime and CLI from this checkout. The published 0.1.8 starter only includes the Worker entrypoint.
+The target flags below need Premier 0.1.9 or later. Earlier starters only include the Worker entry point.
 
 ```sh
 npm create premier@latest orders

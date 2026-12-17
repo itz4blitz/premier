@@ -1,6 +1,6 @@
 ---
 title: Premier documentation
-description: Build a durable TypeScript workflow, test it across a restart and deploy it to a SQLite-backed cell.
+description: Build a durable TypeScript workflow, test it across a restart and run it in your Node app or on Cloudflare.
 tableOfContents: false
 ---
 
@@ -18,13 +18,13 @@ import DocsIntro from "../../../components/DocsIntro.astro";
 
 1. [Follow an example](/docs/what-is-premier/) to see what gets stored between steps. [Compare the approach](/docs/why-premier/) with a job queue or replay engine.
 2. [Move an existing job](/docs/migrating-a-job/) or [choose a recipe](/docs/recipes/). Put external writes in named steps and pass the step key to your provider.
-3. [Send a signed request](/docs/calling-from-your-app/#try-the-refund-starter) to start a refund, deliver an approval and check the result.
+3. [Run it in your Node app with PostgreSQL](/docs/where-it-runs/#any-node-app-with-postgresql), or [send a signed request](/docs/calling-from-your-app/#try-the-refund-starter) to a cell.
 4. [Simulate a restart](/docs/testing/) and [test rollback](/docs/sagas/). Count the external writes as well as checking the final result.
 
 ## Get ready to deploy
 
 <CardGrid>
-  <LinkCard title="Choose a host" href="/docs/where-it-runs/" description="Compare the Node test harness, Cloudflare Durable Objects and custom storage adapters." />
+  <LinkCard title="Choose a host" href="/docs/where-it-runs/" description="Run in any Node app with PostgreSQL, on Cloudflare Durable Objects or in a cell you host." />
   <LinkCard title="Protect a cell" href="/docs/security/" description="Keep credentials out of checkpoints and verify requests at the boundary." />
   <LinkCard title="Deploy a change" href="/docs/deploy/" description="Check whether the new build can resume executions that are already waiting." />
   <LinkCard title="Operate in production" href="/docs/production-operations/" description="Inspect blocked executions, manage retention and plan a recovery." />

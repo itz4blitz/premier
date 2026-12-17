@@ -1,6 +1,6 @@
 {
   "name": "@premierdev/runtime",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "SQLite runtime for durable TypeScript workflows on Node.js, workerd and Cloudflare Durable Objects.",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -28,12 +28,10 @@
     "./uploads": "./src/uploads.ts",
     "./router": "./src/router.ts",
     "./node-sqlite": "./src/node-sqlite.ts",
+    "./worker": "./src/worker.ts",
+    "./postgres": "./src/postgres.ts",
+    "./sqlite": "./src/sqlite.ts",
     "./host": "./src/host.ts",
-    "./transitions": "./src/transitions.ts",
-    "./transition-waits": "./src/transition-waits.ts",
-    "./transition-scheduler": "./src/transition-scheduler.ts",
-    "./sqlite-group": "./src/sqlite-group.ts",
-    "./postgres-group": "./src/postgres-group.ts",
     "./node-host": "./src/node-host.ts",
     "./uploads/r2": "./src/uploads-r2.ts",
     "./webhooks": "./src/webhooks.ts",
@@ -109,25 +107,17 @@
         "types": "./dist/node-sqlite.d.ts",
         "default": "./dist/node-sqlite.js"
       },
-      "./transitions": {
-        "types": "./dist/transitions.d.ts",
-        "default": "./dist/transitions.js"
+      "./worker": {
+        "types": "./dist/worker.d.ts",
+        "default": "./dist/worker.js"
       },
-      "./transition-waits": {
-        "types": "./dist/transition-waits.d.ts",
-        "default": "./dist/transition-waits.js"
+      "./postgres": {
+        "types": "./dist/postgres.d.ts",
+        "default": "./dist/postgres.js"
       },
-      "./transition-scheduler": {
-        "types": "./dist/transition-scheduler.d.ts",
-        "default": "./dist/transition-scheduler.js"
-      },
-      "./sqlite-group": {
-        "types": "./dist/sqlite-group.d.ts",
-        "default": "./dist/sqlite-group.js"
-      },
-      "./postgres-group": {
-        "types": "./dist/postgres-group.d.ts",
-        "default": "./dist/postgres-group.js"
+      "./sqlite": {
+        "types": "./dist/sqlite.d.ts",
+        "default": "./dist/sqlite.js"
       },
       "./host": {
         "types": "./dist/host.d.ts",

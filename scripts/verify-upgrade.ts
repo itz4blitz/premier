@@ -106,7 +106,7 @@ async function verifyWorkerUpgrade(dir: string, version: string) {
   }
 }
 
-const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"];
+const previousReleases = ["0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"];
 const versions = process.argv.length > 2 ? process.argv.slice(2) : previousReleases;
 const packages = ["cli", "core", "runtime", "testing"];
 for (const version of versions) {
@@ -183,7 +183,7 @@ for (const version of versions) {
       }
     }
 
-    if (["0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"].includes(version)) {
+    if (["0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"].includes(version)) {
       // Both compilers see the same source. The new continuation must be able to
       // finish an old checkpoint without registering the original workflow.
       writeFileSync(file("terminal.ts"), terminalWorkflow);

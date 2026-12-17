@@ -3,7 +3,7 @@ title: Tenant search and agent memory
 description: Index text and embeddings in a cell, retrieve ranked documents and resynchronize an external vector provider after a restore.
 ---
 
-Use `@premierdev/runtime/search` in the host that owns the cell. A search index lives beside your application table in the same SQLite database. An agent can use the returned documents as context or save them in a step result. Generate embeddings in your application and pass them to the host as `Float32Array` values.
+Use `@premierdev/runtime/search` in the host that owns the cell. It does not work with `createWorker`. A search index lives beside your application table in the same SQLite database. An agent can use the returned documents as context or save them in a step result. Generate embeddings in your application and pass them to the host as `Float32Array` values.
 
 ## Checkpoint a search in a workflow
 

@@ -9,23 +9,6 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { startNodeHost } from "../../packages/runtime/src/node-host.ts";
 import { compileSource, harnessImport } from "../../tests/e2e/compiler/harness.ts";
 import { createQuoteRoutes } from "./routes.ts";
-import { approvalConformance } from "./conformance.ts";
-import { openNodeSqliteStorage } from "../../packages/runtime/src/node-sqlite.ts";
-import { createSqliteTransitionStore } from "../../packages/runtime/src/transition-driver.ts";
-
-test("a function can execute directly on a shared store across four independent host bindings", async t => {
-  const dir = mkdtempSync(join(tmpdir(), "premier-approval-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  await approvalConformance(async () => {
-    const storage = openNodeSqliteStorage(join(dir, "approval.sqlite"));
-    try {
-      return { store: createSqliteTransitionStore(storage), close: () => storage.close() };
-    } catch (error) {
-      storage.close();
-      throw error;
-    }
-  });
-});
 
 // Compile the actual example. The compiler harness copies it into a temporary directory.
 const source = readFileSync(new URL("./quote.cell.ts", import.meta.url), "utf8");

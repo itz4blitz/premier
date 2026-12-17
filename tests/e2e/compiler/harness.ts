@@ -88,7 +88,8 @@ export async function runCompiled(workflow: CompiledWorkflow, input: unknown, op
   const steps: string[] = [];
   const events = opts.events ?? {};
   const evictNow = () => (typeof opts.evict === "function" ? opts.evict() : !!opts.evict);
-  const rt = await createTestRuntime();
+  // Evictions here come right after a step whose receipt is stored: the step log must match native, with no body run twice.
+  const rt = await createTestRuntime({ gated: process.env.PREMIER_TEST_GATED ? "landed" : undefined });
   const crash = () => {
     throw Object.assign(new Error("harness eviction"), { code: "INJECTED_CRASH" });
   };

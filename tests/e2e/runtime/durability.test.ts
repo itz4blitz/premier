@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { premier } from "../../../packages/core/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
-import { crash, isCrash, load } from "./helpers.ts";
+import { crash, isCrash, load, STORED } from "./helpers.ts";
 
 test("F1: an event payload survives a crash anywhere between the waitEvent resume and the next checkpoint", async () => {
   const log: string[] = [];
@@ -22,7 +22,7 @@ test("F1: an event payload survives a crash anywhere between the waitEvent resum
   );
   for (const point of ["after-wake:await-mgr", "before-step:capture", "after-step:capture"]) {
     log.length = 0;
-    const rt = await createTestRuntime();
+    const rt = await createTestRuntime({ gated: STORED }); // the last crash point is about a stored receipt
     const h = await rt.start(mod.Refund, {});
     rt.setCrashHook(point, crash);
     await rt.deliverEvent(h, "approval", { approved: true });
@@ -130,7 +130,7 @@ test("a step that failed for good is recorded: after an eviction the workflow se
     { T },
   );
 
-  const rt = await createTestRuntime();
+  const rt = await createTestRuntime({ gated: STORED }); // no second run only once the failure is stored
   rt.setCrashHook("after-step:charge", crash);
   const h = await rt.start(mod.Caught, {});
   assert.equal(h.status()?.status, "RUNNING", "the crash hook fired");
@@ -140,7 +140,7 @@ test("a step that failed for good is recorded: after an eviction the workflow se
   rt.close();
 
   T.calls = 0;
-  const rt2 = await createTestRuntime();
+  const rt2 = await createTestRuntime({ gated: STORED }); // the same
   rt2.setCrashHook("after-step:charge", crash);
   const h2 = await rt2.start(mod.Uncaught, {});
   await rt2.simulateEviction(h2);

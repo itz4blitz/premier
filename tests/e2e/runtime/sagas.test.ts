@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import type { CompiledWorkflow } from "../../../packages/runtime/src/index.ts";
 import { assertRefused } from "../compiler/harness.ts";
-import { crash, isCrash, load } from "./helpers.ts";
+import { crash, isCrash, load, STORED } from "./helpers.ts";
 
 type Rt = Awaited<ReturnType<typeof createTestRuntime>>;
 const comps = (rt: Rt) => rt.storage.all(`SELECT label, status FROM _premier_compensations ORDER BY comp_seq`).map((r) => `${r.label}=${r.status}`);
@@ -154,7 +154,7 @@ test("F2 (probe C): a crash after each compensation resumes the rollback; nothin
     });`,
     { log, api },
   );
-  const rt = await createTestRuntime();
+  const rt = await createTestRuntime({ gated: STORED }); // an undo that is stored as done never runs twice
   rt.setCrashHook("after-comp:compensate:B", crash);
   const h = await rt.start(mod.Saga, {});
   assert.deepEqual(log, ["run:A", "run:B", "run:C#1", "compensate:B"]);
@@ -184,7 +184,7 @@ test("F2: a rollback that a wait timeout started is not undone by an eviction an
   );
   // Handlers registered by name when the runtime is built are there after a cold start too.
   const handlers = { undoA: () => void log.push("undo:A"), undoB: () => void log.push("undo:B") };
-  const rt = await createTestRuntime({ handlers });
+  const rt = await createTestRuntime({ gated: STORED, handlers }); // an undo that is stored as done never runs twice
   const h = await rt.start(mod.Hold, {});
   rt.setCrashHook("after-comp:compensate:B", crash);
   await assert.rejects(() => rt.clock.advance("1h"), isCrash);
@@ -263,7 +263,7 @@ test("F6 (probe F): compensations of ctx.all branches are stored when each step 
     });`,
     { log, delay },
   );
-  const rt = await createTestRuntime();
+  const rt = await createTestRuntime({ gated: STORED }); // the compensation is stored with the result: both are there
   rt.setCrashHook("after-step:a", crash);
   const h = await rt.start(mod.Fan, {});
   await delay(20); // the test's "dead" isolate still finishes b; a real crash may or may not
@@ -311,7 +311,7 @@ test("F6: a ctx.race loser that finishes anyway is compensated at once, also whe
   );
   for (const crashPoint of [null, "after-step:slow", "after-comp:compensate:slow"]) {
     log.length = 0;
-    const rt = await createTestRuntime();
+    const rt = await createTestRuntime({ gated: STORED }); // the loser's result is stored before the crash
     if (crashPoint) rt.setCrashHook(crashPoint, crash);
     const h = await rt.start(mod.Race, {});
     await delay(30);
@@ -380,7 +380,7 @@ test("M5: a sleep inside finally parks during an unwind, survives a cold start, 
   );
   for (const evict of [false, true]) {
     log.length = 0;
-    const rt = await createTestRuntime();
+    const rt = await createTestRuntime({ gated: STORED }); // the cleanup step is stored before the crash
     const h = await rt.start(mod.Cool, {});
     assert.equal(h.status()?.status, "RUNNING", `evict=${evict}`);
     assert.equal(h.status()?.waitKind, "Sleep");

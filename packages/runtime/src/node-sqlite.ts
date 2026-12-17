@@ -22,19 +22,18 @@ export interface NodeSqliteStorage extends DoStorageAdapter {
   close(): void;
 }
 
-class FileStorage extends SqliteStatements implements NodeSqliteStorage {
+/** @internal Shared with cell-image.ts, which runs the same adapter over an in-memory copy. */
+export class FileStorage extends SqliteStatements implements NodeSqliteStorage {
   readonly transactionalAlarms = true as const;
   readonly nestedSavepoints = true as const;
   #depth = 0;
   #closed = false;
   #ready: boolean;
 
-  constructor(db: DatabaseSync, ready: boolean) {
-    super(db);
+  constructor(db: DatabaseSync, ready: boolean, onQuery?: (sql: string) => void) {
+    super(db, onQuery);
     this.#ready = ready;
   }
-
-  get canProbeSchema(): boolean { return this.#ready; }
 
   // KV, schema watermarks, alarms and workflow rows share a single transaction.
   readonly kv = {

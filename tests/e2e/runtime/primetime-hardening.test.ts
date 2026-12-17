@@ -629,7 +629,7 @@ test("7. SQLite sqlite_sequence blocked, branch secret leak & onRollback blocked
   const aiRow = c.storage.get(`SELECT status, settled_nanos FROM _premier_ai_ledger WHERE execution_id = 'ai-abort'`);
   assert.deepEqual([aiRow?.status, String(aiRow?.settled_nanos)], ["AMBIGUOUS_ESTIMATE", "500"]);
 
-  // durableGenerate: crash-loop poison-pill cap trips PREMIER_E_STEP_POISONED on 3rd attempt
+  // durableGenerate: a call that keeps killing the process is given up after ten interrupted runs, with at most two reservations
   let aiCrashes = 0;
   const crashErr = () => Object.assign(new Error("crash"), { code: "INJECTED_CRASH" });
   const poisonAiWf = hand("poison-ai", (f, ctx) => {
@@ -649,10 +649,10 @@ test("7. SQLite sqlite_sequence blocked, branch secret leak & onRollback blocked
     return { kind: "RETURN", value: "ok" };
   });
   rt.startExecution("ai-poison", poisonAiWf, {});
-  await assert.rejects(() => rt.driveTurn("ai-poison"), { code: "INJECTED_CRASH" });
-  await assert.rejects(() => rt.driveTurn("ai-poison"), { code: "INJECTED_CRASH" });
+  for (let i = 0; i < 10; i++) await assert.rejects(() => rt.driveTurn("ai-poison"), { code: "INJECTED_CRASH" });
   const poisoned = await rt.driveTurn("ai-poison");
-  assert.equal(aiCrashes, 2);
+  assert.equal(aiCrashes, 10);
+  assert.equal(c.storage.get(`SELECT COUNT(*) n FROM _premier_ai_ledger WHERE execution_id = 'ai-poison'`)?.n, 2);
   assert.equal(poisoned?.status, "FAILED");
   assert.equal(poisoned?.error?.code, "PREMIER_E_STEP_POISONED");
 

@@ -24,6 +24,12 @@ export async function load(src: string, bindings: Record<string, unknown> = {}):
   return mod!;
 }
 
+/**
+ * `createTestRuntime({ gated: STORED })`: what was committed before the crash reached the database, in both gated runs.
+ * For the few tests about what happens once a row is there. Every other test may lose whatever no flush covered.
+ */
+export const STORED = process.env.PREMIER_TEST_GATED ? "landed" : undefined;
+
 /** What a crash hook throws: the process dies here, and nothing after it runs. */
 export function crash(): never {
   throw Object.assign(new Error("injected crash"), { code: "INJECTED_CRASH" });

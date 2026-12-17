@@ -49,7 +49,7 @@ checkpoints  2
   1  WaitEvent  "review"  resumes at 2, keeps input, requestedAt
 ```
 
-To serve this workflow, [compile it and register the generated export](/docs/deploy/#2-the-worker-and-the-cell) with the cell.
+To serve this workflow, compile it and register the generated export with [a worker in your Node app](/docs/where-it-runs/#create-the-worker) or [a cell](/docs/deploy/#2-the-worker-and-the-cell).
 
 ### Declaration rules
 
@@ -185,6 +185,8 @@ Return new values from a step and assign them in the workflow. The compiler repo
 
 ## Local data
 
+This section needs a [cell host](/docs/where-it-runs/#what-works-where). With `createWorker`, write to your own database from a step.
+
 Use `ctx.mutate` for a synchronous local write. Premier commits the write and a recoverable result together, so a crash before the next checkpoint does not repeat the write. A thrown error rolls back the transaction. Keep external requests out of the callback. For a local write and a later notification, a configured outbox lets the same transaction enqueue work for a dispatcher.
 
 If the cell uses application migrations or repositories, put SQL in a repository. Define the schema with `premier.migrations.define` and the methods with `premier.repo(name, { queries, mutations })`. Register `migrations` and `repositories` on the cell and in [tests](/docs/testing/#createtestruntimeoptions).
@@ -279,7 +281,7 @@ const quote = await ctx.any([
 ]);
 ```
 
-The runtime stores each branch's sleep, event wait or step backoff. On restart it reuses completed results and resumes pending work. A winning `race` or `any` cancels the other branches. A losing wait leaves its event available. In-flight calls can still finish after cancellation, so attach [compensations](/docs/sagas/) to effects that need undoing.
+The runtime stores each branch's sleep, event wait or step backoff. On restart it reuses completed results and resumes pending work. A winning `race` or `any` cancels the other branches. A losing wait leaves its event available. In-flight calls can still finish after cancellation, so attach [compensations](/docs/sagas/) to effects that need undoing. A durable function in a cancelled branch runs its `finally` blocks first, and the group ends when they have.
 
 **Bound concurrency with `ctx.map`.** The default is four active branches. The default `onError: "fail-fast"` stops scheduling work on failure. Use `"collect"` for a settled result per item.
 

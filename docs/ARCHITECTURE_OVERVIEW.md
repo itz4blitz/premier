@@ -4,7 +4,7 @@
 
 **Premier (`premier.dev`)** is a 100% MIT/Apache-2.0 distributed compiler and actor runtime written in **Rust** (`Oxc 0.160.x`, `Rolldown`, `tsrs_api`/`tsgo`, `sqlparser 0.64.0`) and **TypeScript**. You write one standard TypeScript codebase - with zero framework directives (`"use server"`, `"use client"`) and zero runtime decorators - and Premier statically compiles it across four execution tiers: Browser (`client`), Edge (`worker`), Stateful Durable Actor (`cell`), and Heavy Compute (`container`).
 
-The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers + Durable Objects (SQLite) + R2 + Containers (`premier deploy`), or on self-hosted Kubernetes running `workerd` + `celld` (`premier serve`). This document is a 10-minute visual tour covering both the mental model for engineers new to Premier and the formal invariants across Premier's **30 ADRs (`ADR-0001`-`ADR-0030`)**, **12 design specifications**, and **20-gate conformance suite**.
+The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers + Durable Objects (SQLite) + R2 + Containers (`premier deploy`), or on self-hosted Kubernetes running `workerd` + `celld` (`premier serve`). This document is a 10-minute visual tour covering both the mental model for engineers new to Premier and the formal invariants across Premier's **31 ADRs (`ADR-0001`-`ADR-0031`)**, **12 design specifications**, and **20-gate conformance suite**.
 
 | Dimension | Premier Architecture (v5) |
 | :--- | :--- |
@@ -229,7 +229,7 @@ flowchart LR
 
 ## 6. Reading Guide by Role
 
-All architectural decisions live in the **30 ADRs (`ADR-0001`-`ADR-0030`)** under [`docs/adr/`](adr/README.md) and the **12 design specs/artifacts** under `docs/specs/`.
+All architectural decisions live in the **31 ADRs (`ADR-0001`-`ADR-0031`)** under [`docs/adr/`](adr/README.md) and the **12 design specs/artifacts** under `docs/specs/`.
 
 | Role | Recommended Starting Path | Primary Reference Artifacts |
 | :--- | :--- | :--- |
