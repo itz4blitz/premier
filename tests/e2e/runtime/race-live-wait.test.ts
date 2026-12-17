@@ -222,6 +222,88 @@ test("a call that answers after its race was lost to a sleep is compensated", as
   assert.equal(rt.storage.get("SELECT status FROM _premier_compensations")?.status, "EXECUTED");
 });
 
+const PAY = `ctx.step("pay", { run: () => pay(), compensate: (id) => refund(id) })`;
+const QUICK = `ctx.step("quick", () => "quick")`;
+// Nobody waits for "pay" any more when it answers, and no turn will run its undo.
+const LATE: Record<string, { body: string; status: string; result?: unknown; big?: boolean }> = {
+  "its race ended": { body: `return await ctx.race([${PAY}, ${QUICK}]);`, status: "COMPLETED", result: "quick" },
+  "its race ended and a sibling is still out": {
+    body: `return await ctx.race([ctx.all([${PAY}, ctx.step("stuck", () => new Promise(() => {}))]), ${QUICK}]);`, status: "COMPLETED", result: "quick" },
+  "the run continued as new": {
+    body: `if (input) return "second"; await ctx.race([${PAY}, ${QUICK}]); await ctx.continueAsNew(true);`, status: "COMPLETED", result: "second" },
+  "its race ended, with the blob store down": {
+    body: `return await ctx.race([${PAY}, ${QUICK}]);`, status: "COMPLETED", result: "quick", big: true },
+  "a sibling's value failed the run": { body: `await ctx.all([${PAY}, huge(ctx)]);`, status: "FAILED" },
+};
+for (const gated of [false, true, "landed"] as const) {
+  for (const [when, { body, status, result, big }] of Object.entries(LATE)) {
+    test(`a call that answers after ${when} is undone (gated: ${gated})`, { timeout: 10_000 }, async (t) => {
+      const answer = Promise.withResolvers<string>();
+      const refunds: unknown[] = [];
+      const { Job } = await load(`
+        const huge = premier.durable.fn("huge", async (ctx) => {
+          const part = await ctx.step("part", () => "x".repeat(1_000_000));
+          return Array.from({ length: 40 }, (_, i) => part + i);
+        });
+        export const fns = [huge];
+        export const Job = premier.durable({ name: "job" }, async (ctx, input) => { ${body} });`,
+        { pay: () => answer.promise, refund: (id: unknown) => refunds.push(id) });
+      const blobStore = {
+        put: () => Promise.reject(new Error("the blob store is down")),
+        get: async () => null,
+        delete: async () => {},
+      };
+      const rt = await createTestRuntime({ gated, ...(big && { blobStore, spilloverThresholdBytes: 8192 }) });
+      t.after(() => rt.close());
+      const job = await rt.start(Job, null, { executionId: "job" });
+      assert.equal(job.status()?.status, status);
+      for (let i = 0; i < 20; i++) await tick();
+      // What a host goes by that wants to let go of the run.
+      assert.deepEqual([rt.runtime.undoable(), rt.runtime.isDriving("job")], [true, false]);
+      answer.resolve(big ? "x".repeat(40_000) : "ch_1");
+      while (rt.runtime.undoable()) await (big ? tick() : undefined); // an upload needs the event loop
+      if (!big) assert.ok(rt.runtime.isDriving("job"), "the undo is queued in the moment the call is over");
+      while (rt.runtime.isDriving("job")) await tick();
+      assert.deepEqual(refunds, [big ? undefined : "ch_1"]);
+      assert.equal(rt.storage.get("SELECT status FROM _premier_compensations")?.status, "EXECUTED");
+      if (result !== undefined) assert.deepEqual(job.status()?.result, result);
+      await rt.simulateEviction();
+      await rt.clock.advance("1h");
+      assert.equal(refunds.length, 1);
+    });
+  }
+
+  test(`a race whose winner could not be stored has the same branches to choose from next time (gated: ${gated})`, async (t) => {
+    const blobs = new Map<string, Uint8Array>();
+    let uploads = 0;
+    const blobStore = {
+      async put(key: string, value: Uint8Array) {
+        // The step's own result is stored, the race's is not.
+        if (++uploads === 2) throw new Error("the blob store is down");
+        blobs.set(key, value.slice());
+      },
+      get: async (key: string) => blobs.get(key) ?? null,
+      delete: async (key: string) => void blobs.delete(key),
+    };
+    const { Job } = await load(`
+      export const Job = premier.durable({ name: "job" }, async (ctx) => {
+        const won = await ctx.race([
+          ctx.step("slow", ({ signal }) => slow(signal)),
+          ctx.step("quick", () => "x".repeat(40_000)),
+        ]);
+        return won.length;
+      });`, {
+      slow: (signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")))),
+    });
+    const rt = await createTestRuntime({ gated, blobStore, spilloverThresholdBytes: 8192 });
+    t.after(() => rt.close());
+    await assert.rejects(rt.start(Job, {}, { executionId: "job" }), /the blob store is down/);
+    await rt.clock.advance("5m");
+    const ended = rt.runtime.getExecutionState("job");
+    assert.deepEqual([ended?.status, ended?.result], ["COMPLETED", 40_000]);
+  });
+}
+
 test("cancelling while a branch waits beside a call in flight ends in one turn", { timeout: 5_000 }, async (t) => {
   const slow = slowCall();
   const { Job } = await load(`

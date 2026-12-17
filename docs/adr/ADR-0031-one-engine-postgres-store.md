@@ -70,7 +70,8 @@ These hold on every host, not only on PostgreSQL:
 
 - A cut-off run is not a failed attempt. Only errors use attempts. Ten cut-off runs in a row end the step or the undo.
 - The winner of `ctx.race` is stored before the losers are aborted, so a crash cannot change it.
-- A call that a crash cut off in a group that is already over is made again with its idempotency key, because its answer says what to undo.
+- A call that a crash cut off in a group that is already over, or in a run that is cancelled before it resumes, is made again with its idempotency key, because its answer says what to undo. This is for steps with a compensation. The call is aborted after 30 seconds. The duration limit of a run waits for such a call too.
+- A group stores how it ended after the `finally` blocks of the functions it stopped, because storing it drops their fibers.
 - `ctx.all` reports the first failure by time, not by position.
 
 Known gap: if the process dies while a race loser is still on its very first call, after the race has already returned, only a compensation with `compensateOnAmbiguousTimeout` covers that call.

@@ -122,7 +122,7 @@ Start as many copies of your app as you like on one database. Give each the same
 - One process runs a given workflow run at a time. The others can still deliver events to it or read its status.
 - If a process dies, another one takes over its runs after the lease ends. The default is 30 seconds. Set `leaseMs` to change it.
 - A step may take longer than the lease. A live process keeps renewing it.
-- `concurrency` is how many runs one process works on at once. The default is 64. Runs that are waiting do not count.
+- `concurrency` is how many runs one process works on at once. The default is 64. Runs that are waiting do not count. A losing `race` or `any` branch with a compensation keeps its slot until its call and its undo have returned, so give those calls a timeout: one that never returns keeps the slot until the process closes.
 - `pollMs` is how often a process looks for due work. The default is one second.
 
 ### Deploy a new version

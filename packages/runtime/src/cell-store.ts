@@ -51,6 +51,11 @@ export interface CellWrite {
    * one was applied, the store finds the token and repeats its answer instead of applying anything.
    */
   token: string;
+  /**
+   * The epoch this commit follows. For a new row that is the worker's time in milliseconds, not 0: once a finished run
+   * has been deleted, its ID can start again, and an image of the old run that some worker still keeps must not fit the
+   * new row. Claims add one each, so a later run always starts above every epoch an earlier one reached.
+   */
   epoch: number;
   seq: number;
   meta: CellMeta;
@@ -95,7 +100,7 @@ export interface CellQuery {
 export interface CellStore {
   getTemplate(hash: string): Promise<Uint8Array | undefined>;
   putTemplate(hash: string, image: Uint8Array): Promise<void>;
-  /** Create the row at epoch 1 and sequence 1. Null when another write has the ID. */
+  /** Create the row at the epoch after `write.epoch` and at sequence 1. Null when another write has the ID. */
   insert(write: CellWrite): Promise<CellWritten | null>;
   /** Null when another worker has moved the cell on. */
   write(write: CellWrite): Promise<CellWritten | null>;

@@ -281,7 +281,7 @@ const quote = await ctx.any([
 ]);
 ```
 
-The runtime stores each branch's sleep, event wait or step backoff. On restart it reuses completed results and resumes pending work. A winning `race` or `any` cancels the other branches. A losing wait leaves its event available. In-flight calls can still finish after cancellation, so attach [compensations](/docs/sagas/) to effects that need undoing.
+The runtime stores each branch's sleep, event wait or step backoff. On restart it reuses completed results and resumes pending work. A winning `race` or `any` cancels the other branches. A losing wait leaves its event available. In-flight calls can still finish after cancellation, so attach [compensations](/docs/sagas/) to effects that need undoing. A durable function in a cancelled branch runs its `finally` blocks first, and the group ends when they have.
 
 **Bound concurrency with `ctx.map`.** The default is four active branches. The default `onError: "fail-fast"` stops scheduling work on failure. Use `"collect"` for a settled result per item.
 

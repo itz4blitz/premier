@@ -46,6 +46,7 @@ export interface WorkflowRun {
   build: string;
   /** RUNNING (also while waiting), COMPLETED, FAILED, CANCELLED or BLOCKED. */
   status: string;
+  /** Why it failed. On a COMPLETED or CANCELLED run: the undo of a losing branch gave up (PREMIER_E_COMPENSATION_FAILED). */
   error?: { code: string; message: string };
   createdAt: number;
   updatedAt: number;
@@ -273,7 +274,7 @@ export class PremierWorker {
         break;
       }
       const cell = new Cell(this.#owner, id, base, base.image,
-        { epoch: 0, seq: 0, baseSeq: 1, baseBytes: 0, logBytes: 0, mail: 0, mailDone: 0, owner: "", held: false });
+        { epoch: Date.now(), seq: 0, baseSeq: 1, baseBytes: 0, logBytes: 0, mail: 0, mailDone: 0, owner: "", held: false });
       cell.deferred = this.#room() <= 0;
       if (!cell.deferred) this.#active.set(id, cell);
       try {
@@ -292,7 +293,12 @@ export class PremierWorker {
     const row = await this.#store.get(id).catch((error: Error) => { failure ??= error; });
     if (row && row.workflow !== wf.name) throw coded("PREMIER_E_EXECUTION_EXISTS", `execution "${id}" already exists and runs "${row.workflow}"`);
     if (row) return { id, created: options.id === undefined }; // nobody else can know an ID made here
-    if (!failure) throw notFound(id);
+    if (!failure) {
+      const stale = this.#idle.get(id);
+      if (!stale) throw notFound(id);
+      void stale.lose(notFound(id), false); // its row was deleted, so the ID is free again
+      return this.start(workflow, input, options);
+    }
     throw coded("PREMIER_E_START_UNCONFIRMED", `the store did not confirm execution "${id}", which may exist. Start it again under the same id. ${failure.message}`, { id, cause: failure });
   }
 
@@ -315,20 +321,38 @@ export class PremierWorker {
   /**
    * Run the compensations of a failed execution again after they gave up, once you have fixed what stopped them.
    * Resolves as soon as that is durable, with how many there are: 0 when none failed or the execution has not ended.
+   * Rejects with PREMIER_E_CELL_FENCED while another worker still finishes a losing branch of the ended execution.
    */
   async retryCompensations(id: string): Promise<number> {
     assertValidExecutionId(id);
     checkText(id, "id", "PREMIER_E_INVALID_EXECUTION_ID");
-    while (this.#loading.has(id)) await this.#loading.get(id);
-    this.#assertOpen();
-    const here = this.#active.get(id);
-    if (here) return here.retryCompensations();
+    for (let tries = 1; ; tries++) {
+      while (this.#loading.has(id)) await this.#loading.get(id);
+      this.#assertOpen();
+      const cell = this.#active.get(id) ?? await this.#reopen(id);
+      if (!cell) return 0;
+      try {
+        const failed = await cell.retryCompensations();
+        if (failed && cell.deferred) this.#crowd();
+        return failed;
+      } catch (error) {
+        // Someone was faster, most likely with the same request. The row says what is left to do.
+        if (codeOf(error) !== "PREMIER_E_CELL_FENCED" || tries === 3) throw error;
+      }
+    }
+  }
+
+  /** An ended execution without its lease, or nothing while it runs. */
+  #reopen(id: string): Promise<Cell | null> {
     const loading = (async () => {
       const row = await this.#store.get(id);
       if (!row) throw notFound(id);
       if (!isEnded(row.status)) return null;
       if (!this.#claim.builds.includes(row.build)) throw coded("PREMIER_E_BUILD_MISSING", `execution "${id}" needs the build "${row.build}". Pass that build in retainedWorkflows`);
-      const { cell: c, template: base, image } = await this.#image((await this.#store.load(id))!);
+      const stored = await this.#store.load(id);
+      if (!stored) throw notFound(id);
+      const { cell: c, template: base, image } = await this.#image(stored);
+      this.#assertRunning();
       // Nobody owns an ended execution, so its first write takes the lease, or fails if someone was faster.
       const cell = new Cell(this.#owner, id, base, image, {
         epoch: c.epoch, seq: c.seq, baseSeq: c.baseSeq, baseBytes: c.base.length, logBytes: c.log.length,
@@ -339,10 +363,7 @@ export class PremierWorker {
       return cell;
     })();
     this.#loading.set(id, loading.catch(() => {}).finally(() => { this.#loading.delete(id); this.#freed(); }));
-    const cell = await loading;
-    const failed = cell ? await cell.retryCompensations() : 0;
-    if (failed && cell!.deferred) this.#crowd();
-    return failed;
+    return loading;
   }
 
   async get(id: string): Promise<WorkflowRun | null> {
@@ -360,9 +381,15 @@ export class PremierWorker {
   /** Wait for the execution to end, whichever process runs it. Rejects if it failed or was cancelled. */
   async result(id: string, options: { timeoutMs?: number } = {}): Promise<unknown> {
     const until = options.timeoutMs === undefined ? Infinity : performance.now() + options.timeoutMs;
-    let state: ReturnType<PremierCellRuntime["getExecutionState"]> = null, wake = () => {};
+    let state = null as ReturnType<PremierCellRuntime["getExecutionState"]>, wake = () => {};
+    // A run that had ended can be running its undos again by the time it is read.
+    const read = (runtime: PremierCellRuntime) => {
+      const now = runtime.getExecutionState(id);
+      if (isEnded(now?.status)) state = now;
+      return now?.status;
+    };
     const told = (cell?: Cell) => {
-      if (cell) state = cell.runtime.getExecutionState(id);
+      if (cell) read(cell.runtime);
       wake();
     };
     const waiting = this.#waiters.get(id) ?? new Set();
@@ -373,10 +400,10 @@ export class PremierWorker {
         if (here?.done) told(here); // a losing branch can keep a finished execution here
         if (state) break;
         if (!here) { // an execution that runs here needs no question: this process hears first
-          const row = await this.#store.get(id);
-          if (!row) throw notFound(id);
-          if (isEnded(row.status)) break;
-          if (left <= 0) throw coded("PREMIER_E_RESULT_TIMEOUT", `execution "${id}" is still ${row.status} after ${options.timeoutMs} ms`);
+          let status: string | null | undefined = (await this.#store.get(id))?.status;
+          if (isEnded(status) && !state) status = await this.#view(id, read);
+          if (!status && !state) throw notFound(id);
+          if (!state && left <= 0) throw coded("PREMIER_E_RESULT_TIMEOUT", `execution "${id}" is still ${status} after ${options.timeoutMs} ms`);
         }
         if (state) break;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -387,8 +414,6 @@ export class PremierWorker {
       waiting.delete(told);
       if (!waiting.size && this.#waiters.get(id) === waiting) this.#waiters.delete(id);
     }
-    state ??= await this.#view(id, runtime => runtime.getExecutionState(id));
-    if (!state) throw notFound(id);
     if (state.status === "COMPLETED") return state.result;
     if (state.status === "CANCELLED") throw coded("PREMIER_E_EXECUTION_CANCELLED", `execution "${id}" was cancelled`);
     const { name = "Error", message = "", code, cause } = state.error ?? {};
@@ -447,7 +472,11 @@ export class PremierWorker {
     clearTimeout(this.#timer);
     clearInterval(this.#renewal);
     const closed = coded("PREMIER_E_WORKER_CLOSED", "the worker closed before this turn ended");
-    const handedBack = Promise.all([...this.#active.values()].map(cell => cell.lose(closed, true, false)));
+    const handedBack = (async () => {
+      await Promise.all([...this.#active.values()].map(cell => cell.lose(closed, true, false)));
+      await this.#polling; // a claim still on its way comes back through #loading
+      while (this.#loading.size) await Promise.all(this.#loading.values());
+    })();
     // An unreachable store cannot be told. Its leases run out by themselves.
     await Promise.race([handedBack, new Promise<void>(resolve => { timer = setTimeout(resolve, HAND_BACK_MS); })]);
     clearTimeout(timer);
@@ -508,9 +537,17 @@ export class PremierWorker {
     }
   }
 
+  /** Nothing may begin once `close()` hands back what is left. */
+  #assertRunning(): void {
+    if (this.#closed) throw coded("PREMIER_E_WORKER_CLOSED", "the worker closed before this turn started");
+  }
+
+  /** Run what a claim returned, or give it back if this worker closed in the meantime. */
   async #open(claimed: StoredCell, owner: string, sent: number): Promise<Cell> {
     try {
+      this.#assertRunning();
       const { cell: c, template: base, image } = await this.#image(claimed);
+      this.#assertRunning();
       const cell = new Cell(this.#owner, c.id, base, image, {
         epoch: c.epoch, seq: c.seq, baseSeq: c.baseSeq, baseBytes: c.base.length, logBytes: c.log.length,
         mail: c.mail, mailDone: c.mailDone, owner, held: true,
@@ -526,8 +563,9 @@ export class PremierWorker {
       cell.resume();
       return cell;
     } catch (error) {
-      this.#report(error, claimed.id);
-      await this.#store.abandon(claimed.id, owner, this.#clock.now(), true).catch(() => {});
+      const closed = codeOf(error) === "PREMIER_E_WORKER_CLOSED";
+      if (!closed) this.#report(error, claimed.id);
+      await this.#store.abandon(claimed.id, owner, this.#clock.now(), !closed).catch(() => {});
       throw error;
     }
   }
@@ -590,9 +628,7 @@ export class PremierWorker {
     for (const cell of cells) cell.schedule();
   }
 
-  /** Run what a claim returned, or give it back if this worker closed in the meantime. */
   #take(claimed: StoredCell, owner: string, sent: number): void {
-    if (this.#closed) return void this.#store.abandon(claimed.id, owner, this.#clock.now(), false).catch(() => {});
     this.#loading.set(claimed.id, this.#open(claimed, owner, sent).catch(() => {}).finally(() => { this.#loading.delete(claimed.id); this.#freed(); }));
   }
 
@@ -685,7 +721,8 @@ export class PremierWorker {
           if (!this.#pollFailures && this.#running) {
             if (this.#more && this.#room() > 0) next = 0;
             // One poll can stand in front of several timers, so look at all that are known here.
-            for (const { wakeAt } of this.#idle.values()) if (wakeAt !== null && wakeAt > this.#polledAt) next = Math.min(next, Math.max(0, wakeAt - this.#clock.now()) + 2);
+            // A worker without a free slot cannot claim them, and looks again as soon as it has one.
+            if (this.#room() > 0) for (const { wakeAt } of this.#idle.values()) if (wakeAt !== null && wakeAt > this.#polledAt) next = Math.min(next, Math.max(0, wakeAt - this.#clock.now()) + 2);
           }
           this.#pollIn(next);
         }

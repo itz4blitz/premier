@@ -161,7 +161,7 @@ The browser authenticates to your app. Authorize each operation and validate its
 | `workflows` | required | The current compiled build of each workflow. New runs start on these. |
 | `retainedWorkflows` | none | Earlier builds that unfinished runs still need. |
 | `secrets` | none | Values for `ctx.secret(name)`. |
-| `concurrency` | `64` | Runs this process works on at once. Waiting runs do not count. |
+| `concurrency` | `64` | Runs this process works on at once. Waiting runs do not count, unless a losing `race` or `any` branch with a compensation is still in its provider call. |
 | `leaseMs` | `30000` | How long a dead process keeps its runs. Live processes renew, so a step may take longer. |
 | `pollMs` | `1000` | How often to look for due work and for requests from other processes. |
 | `clock` | `Date` | `{ now() }` for workflow time and wake times. |
@@ -173,14 +173,14 @@ The browser authenticates to your app. Authorize each operation and validate its
 | `start(workflow, input, { id? })` | `{ id, created }` once the run is stored. An existing ID of the same workflow gives `created: false`. |
 | `deliverEvent(id, name, payload?, { eventId? })` | `true` once the event is stored, `false` if the run has ended. |
 | `cancel(id)` | `true` once the request is stored, `false` if the run has ended. |
-| `retryCompensations(id)` | How many failed undos run again, once that is stored. `0` if none failed or the run has not ended. [Check the failure first](/docs/sagas/#failure-during-a-rollback). |
+| `retryCompensations(id)` | How many failed undos run again, once that is stored. `0` if none failed or the run has not ended. Rejects with `PREMIER_E_CELL_FENCED` while another process still works on a losing branch of the ended run. [Check the failure first](/docs/sagas/#failure-during-a-rollback). |
 | `result(id, { timeoutMs? })` | The workflow's return value. Rejects if the run failed or was cancelled. |
 | `get(id)` | A run, or `null`. |
 | `list({ status?, workflow?, limit?, cursor? })` | `{ runs, cursor? }`, newest first. `limit` is 50 by default and 1,000 at most. |
 | `inspect(id)` | The run and the rows the engine stores for it, for debugging. |
 | `close({ drainMs? })` | Resolves when running steps have finished, or after `drainMs` (default 20,000) when the rest are handed back, which can take up to 5 more seconds. The store and pool stay open. |
 
-A run is `{ id, workflow, status, error?, createdAt, updatedAt, wakeAt }`. `status` is `RUNNING` (also while waiting), `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`. Times are epoch milliseconds.
+A run is `{ id, workflow, status, error?, createdAt, updatedAt, wakeAt }`. `status` is `RUNNING` (also while waiting), `COMPLETED`, `FAILED`, `CANCELLED` or `BLOCKED`. A `COMPLETED` or `CANCELLED` run whose `error.code` is `PREMIER_E_COMPENSATION_FAILED` has a [failed undo](/docs/production-operations/#retry-a-failed-undo). Times are epoch milliseconds.
 
 ### `@premierdev/runtime/postgres` and `@premierdev/runtime/sqlite`
 

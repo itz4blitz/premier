@@ -42,8 +42,9 @@ const GATES: Gate[] = [
   { name: "@premierdev/ai/agent", dir: "ai", entry: "src/agent.ts", platform: "browser", maxGzipBytes: 2_800, forbid: NO_EVAL },
   // 0.1.4 adds atomic terminal event delivery and the SQLite statement cache (~139.7 kB).
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
-  // ADR-0031 adds the output gate and the waits a race settles inside an open turn (145948 B).
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 147_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
+  // ADR-0031 adds the output gate and the waits a race settles inside an open turn (145948 B), then the undo and the
+  // cleanup of what a crash or a cancel cuts off (147487 B).
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 148_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 2_050, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
   // ADR-0031: the PostgreSQL host (worker 109254, postgres 3524, sqlite 2474). A store holds SQL only, so importing one never pulls in the engine.

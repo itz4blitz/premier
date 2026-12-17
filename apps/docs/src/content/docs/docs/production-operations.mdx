@@ -31,6 +31,7 @@ const { runs } = await worker.list({ status: "FAILED", limit: 100 });
 | `PREMIER_E_LEASE_LOST` | The process could not reach the database in time and stopped working on a run. Another process takes it over. Check the connection. |
 | `PREMIER_E_CELL_FENCED` | Another process had already taken the run. This one stopped and changed nothing. |
 | `PREMIER_E_IMAGE_CORRUPT` | A stored run could not be read. It is tried again with growing delays. Other runs go on. |
+| `PREMIER_E_COMPENSATION_FAILED` | The undo of a losing `ctx.race` or `ctx.any` branch gave up after the workflow had moved on. Fix what stopped it. Once the run has ended, [retry the undo](#retry-a-failed-undo). |
 
 **Back up the schema with the rest of your database.** Everything Premier stores is in that schema. If you restore an older backup, runs continue from that point and call later steps again with the same idempotency keys.
 
@@ -39,14 +40,27 @@ const { runs } = await worker.list({ status: "FAILED", limit: 100 });
 ```sql
 DELETE FROM premier.cells
 WHERE status IN ('COMPLETED', 'CANCELLED') AND lease_until IS NULL AND wake_at IS NULL
+  AND error_code IS DISTINCT FROM 'PREMIER_E_COMPENSATION_FAILED'
   AND updated_at < extract(epoch FROM now() - interval '30 days') * 1000;
 ```
 
-After that, `start` with the same ID begins a new run. Keep runs for longer than a caller might repeat a request. Failed runs are left out on purpose, because their undo may still need you.
+After that, `start` with the same ID begins a new run. Keep runs for longer than a caller might repeat a request. Failed runs are left out on purpose, because their undo may still need you. So are completed and cancelled runs with a failed undo.
 
-**Retry a failed undo.** If a compensation gives up, the run ends as `FAILED` with `PREMIER_E_COMPENSATION_FAILED`. Fix what stopped it, then call `worker.retryCompensations(id)`. It uses the same idempotency key.
+### Retry a failed undo
 
-**Know what is missing.** The OpenTelemetry events below need a cell.
+If a compensation gives up while a run is being rolled back, the run ends as `FAILED` with `PREMIER_E_COMPENSATION_FAILED`.
+
+The undo of a losing `ctx.race` or `ctx.any` branch can also give up after the workflow has moved on. The run then ends as it would have, for example as `COMPLETED`. `onError` reports the undo once, and once the run has ended `get()` and `list()` show `PREMIER_E_COMPENSATION_FAILED` as its `error`. A run that failed for another reason keeps the error it failed with, so there only `onError` tells you. This finds the others:
+
+```sql
+SELECT id, status, error_message FROM premier.cells WHERE error_code = 'PREMIER_E_COMPENSATION_FAILED';
+```
+
+Fix what stopped the undo, then call `worker.retryCompensations(id)`. It uses the same idempotency key. When the undo of a losing branch has worked, its error is gone from the run. If `retryCompensations` rejects with `PREMIER_E_CELL_FENCED`, another process is still working on another losing branch of that run. Try again when it has finished.
+
+### What is missing
+
+The OpenTelemetry events below need a cell.
 
 ## 1. Observability & OpenTelemetry
 
@@ -299,7 +313,7 @@ const snapshot = await adminClient.call("premier.retryCompensations", [
 ]);
 ```
 
-This resets `FAILED` compensation rows back to `PENDING` (`attempts = 0`), transitions the execution back to `COMPENSATING`, and immediately drives the rollback turn. (If you construct `PremierCellRuntime` directly, you can also configure `compensationBackoffMs` for exponential retry backoff `base * 2^(attempt - 1)` capped at 60 s between automatic compensation attempts.)
+This resets the `FAILED` compensation rows (`attempts = 0`) and runs them at once. An execution whose rollback failed goes back to `COMPENSATING`. So does one that was force-cancelled while its rollback was blocked, and the compensations the rollback had not reached run too. If only the undo of a losing `ctx.race` or `ctx.any` branch failed, that undo runs and the execution keeps its status. (If you construct `PremierCellRuntime` directly, you can also configure `compensationBackoffMs` for exponential retry backoff `base * 2^(attempt - 1)` capped at 60 s between automatic compensation attempts.)
 
 ## 4. Zero-Downtime Deploys & Versioning
 

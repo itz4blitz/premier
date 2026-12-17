@@ -86,9 +86,9 @@ export function sqliteStore(path: string): CellStore & { close(): void } {
       const m = w.meta, image = w.image!;
       const created = run(`INSERT INTO cells (id, workflow, build, engine, status, error_code, error_message, created_at, updated_at,
           wake_at, owner, written, epoch, lease_until, seq, base_seq, template, checksum, base)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
         w.id, m.workflow, m.build, m.engine, m.status, m.errorCode, m.errorMessage, m.createdAt, m.updatedAt,
-        w.release ? w.wakeAt : null, w.release ? null : w.token, w.token, w.release ? null : Date.now() + w.leaseMs,
+        w.release ? w.wakeAt : null, w.release ? null : w.token, w.token, w.epoch + 1, w.release ? null : Date.now() + w.leaseMs,
         image.template, image.checksum, image.base);
       return created ? { released: w.release, mail: 0 } : landed(w);
     },

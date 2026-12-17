@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Random workflows on the gated store, killed at every flush: once before the flush lands and once right after it, with
 // its acknowledgement lost. Time is virtual and a restart takes none, so the outcome has to be that of a run nobody killed.
+// A second round sends a cancel while the process is down. Then no outcome is fixed, but nothing may be left behind.
 //
 // PREMIER_CRASH_CASES=500 PREMIER_CRASH_SEED=7 node --test tests/e2e/runtime/crash-boundaries.test.ts
 // PREMIER_CRASH_ONLY=<program> runs one program of the seed and prints its source.
 import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
 import test, { mock } from "node:test";
+import { PremierCellRuntime } from "../../../packages/runtime/src/index.ts";
 import { createTestRuntime } from "../../../packages/testing/src/index.ts";
 import { crash, isCrash, load } from "./helpers.ts";
 
@@ -25,12 +27,14 @@ function random(seed: number): () => number {
 
 /** `held`: in a group that ends only when each of its branches has. */
 interface Effect { ms: number; failures: number; undo: boolean; held: boolean }
-interface Program { name: string; source: string; effects: Record<string, Effect>; events: Record<string, number> }
+/** `releases`: the steps in a `finally` block, by the step in the `try` block they release. */
+interface Program { name: string; source: string; effects: Record<string, Effect>; events: Record<string, number>; releases: Record<string, string> }
 
 /** Two nested groups in a row, each in a try block, then a step, and for most programs a failure that rolls back. */
 function generate(name: string, r: () => number): Program {
   const effects: Program["effects"] = {};
   const events: Program["events"] = {};
+  const releases: Program["releases"] = {};
   const used = new Set<number>();
   let n = 0;
   let holding = 0;
@@ -57,9 +61,20 @@ function generate(name: string, r: () => number): Program {
     if (r() < 0.7) events[event] = ms(3000);
     return `ctx.waitEvent("${event}", "${event}"${events[event] && r() < 0.5 ? "" : `, { timeout: ${ms(6000)} }`})`;
   };
+  const guard = (): string => {
+    holding++;
+    try {
+      const label = effect(r() < 0.2 ? 9 : 0, true);
+      releases[label] = effect(0, false, 800);
+      const [before, cool] = [r() < 0.3 ? 0 : ms(2000), r() < 0.5 ? 0 : ms(3000)];
+      return `guard(ctx, "${name}", "${label}", ${before}, ${ms(2500)}, "${releases[label]}", ${cool})`;
+    } finally {
+      holding--;
+    }
+  };
   const group = (depth: number): string => {
     const kind = ["race", "race", "any", "all", "allSettled", "map", "retry", "call"][Math.floor(r() * 8)]!;
-    const child = () => (depth === 0 || r() < 0.3 ? leaf() : group(depth - 1));
+    const child = () => (r() < 0.2 ? guard() : depth === 0 || r() < 0.3 ? leaf() : group(depth - 1));
     if (kind === "race" || kind === "any") return `ctx.${kind}([${Array.from({ length: 2 + Math.floor(r() * 2) }, child).join(", ")}])`;
     holding++;
     try {
@@ -86,18 +101,24 @@ function generate(name: string, r: () => number): Program {
   await ctx.step("fail", () => { throw new Error("failed after " + JSON.stringify([a, b])); });` : ""}
   return [a, b];
 });`;
-  return { name, source, effects, events };
+  return { name, source, effects, events, releases };
 }
 
-interface Kill { at: number; landed: boolean }
+/** `cancel`: the first thing the next process hears is that the run is cancelled. */
+interface Kill { at: number; landed: boolean; cancel?: boolean }
 type Step = { idempotencyKey: string; attempt: number; signal: AbortSignal };
-interface World { work(label: string, s: Step): Promise<string>; undo(label: string, c: { idempotencyKey: string }): void }
+interface World {
+  work(label: string, s: Step): Promise<string>;
+  undo(label: string, c: { idempotencyKey: string }): void;
+  /** A `try` block came to its end. `cool`: its `finally` waits that long before it releases. */
+  leaving(release: string, cool: number): void;
+}
 const worlds = new Map<string, World>();
 
 /** Run `p` to its end and return what a caller can see of it. Each kill is at the n-th flush. */
 async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTestRuntime>>["start"]>[0], gated: boolean, kills: Kill[]) {
   // The 50 ms that a race gives its losers pass when nothing else is left to happen.
-  mock.timers.reset();
+  mock.reset();
   mock.timers.enable({ apis: ["setTimeout"] });
   const rt = await createTestRuntime({ gated, clockStartMs: 0 });
   const problems: string[] = [];
@@ -122,6 +143,7 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
   const calls = new Map<string, { label: string; due: number; fails: boolean; stopped: boolean }>();
   const undone = new Set<string>();
   const receipts = new Set<string>();
+  const left = new Map<string, number>();
   const hash = (key: string) => key.slice(key.lastIndexOf(":") + 1);
   worlds.set(p.name, {
     work(label, { idempotencyKey, attempt, signal }) {
@@ -145,6 +167,7 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
       });
     },
     undo: (_label, { idempotencyKey }) => void undone.add(hash(idempotencyKey)),
+    leaving: (release, cool) => void left.set(release, cool),
   });
 
   // ---- the process
@@ -160,11 +183,22 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
     if (rt.runtime.getExecutionState(p.name)?.status === "RUNNING") background(rt.runtime.dispatchAndDrive(p.name, event, `${event} sent`));
   };
   const begin = () => background(rt.start(wf, {}, job));
-  const restart = () => {
+  const cancelFirst = () => {
+    const entries = (["alarm", "driveTurn"] as const).map((entry) => {
+      const enter = PremierCellRuntime.prototype[entry] as (...args: unknown[]) => Promise<unknown>;
+      return mock.method(PremierCellRuntime.prototype, entry, function (this: PremierCellRuntime, ...args: unknown[]) {
+        for (const replaced of entries) replaced.mock.restore();
+        this.requestCancel(p.name);
+        return enter.apply(this, args);
+      });
+    });
+  };
+  const restart = (cancel = false) => {
     life++;
     process_.clear();
     pending.length = 0; // a dead process waits for its provider forever
     ringing = dying = false;
+    if (cancel) cancelFirst();
     background(rt.simulateEviction());
     for (const { k } of rt.storage.all("SELECT idempotency_key AS k FROM _premier_steps WHERE status = 'COMPLETED'")) receipts.add(String(k));
     // Whoever got no answer asks again.
@@ -174,9 +208,9 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
   if (gated) {
     const flush = rt.storage.flush!;
     const landing = new WeakMap<Promise<unknown>, Promise<undefined>>();
-    const die = () => {
+    const die = (kill: Kill) => {
       dying = true;
-      setImmediate(restart);
+      setImmediate(restart, kill.cancel);
     };
     rt.storage.flush = () => {
       if (dying) return Promise.reject(Object.assign(new Error("dying"), { code: "INJECTED_CRASH" }));
@@ -186,8 +220,8 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
       if (known) return known;
       flushes++;
       const kill = kills.find((k) => k.at === flushes);
-      if (kill && !kill.landed) die(); // before the flush: its own turn of the event loop comes later
-      const result = kill ? wait.then(() => (die(), crash())) : wait;
+      if (kill && !kill.landed) die(kill); // before the flush: its own turn of the event loop comes later
+      const result = kill ? wait.then(() => (die(kill), crash())) : wait;
       result.catch(() => {});
       landing.set(wait, result);
       return kill && !kill.landed ? Promise.reject(Object.assign(new Error("dying"), { code: "INJECTED_CRASH" })) : result;
@@ -234,7 +268,8 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
   // ---- what is left behind
   const state = rt.runtime.getExecutionState(p.name);
   const ended = state?.status === "COMPLETED";
-  if (!ended && state?.status !== "FAILED") problems.push(`ended ${state?.status}`);
+  const cancelled = kills.some((k) => k.cancel) && state?.status === "CANCELLED";
+  if (!ended && !cancelled && state?.status !== "FAILED") problems.push(`ended ${state?.status}`);
   const compensations = new Map(rt.storage.all("SELECT comp_key, status FROM _premier_compensations").map((c) => [String(c.comp_key), String(c.status)]));
   for (const [key, status] of compensations) if (status !== "EXECUTED" && !(ended && status === "PENDING")) problems.push(`undo ${key} left ${status}`);
   const steps = new Map(rt.storage.all("SELECT idempotency_key, step_key, status FROM _premier_steps").map((s) => [String(s.idempotency_key), s]));
@@ -245,9 +280,16 @@ async function run(p: Program, wf: Parameters<Awaited<ReturnType<typeof createTe
     // It took effect, so it is undone, or the workflow has its receipt and it lost no race.
     if (!undone.has(hash(key)) && !(ended && step?.status === "COMPLETED" && compensations.get(String(step.step_key)) === "PENDING")) problems.push(`${label} took effect and was not undone`);
   }
+  // A label runs again in the next attempt of a retry, so its receipts are counted.
+  const count = (label: string, status: string) => [...steps.values()].filter((s) => s.status === status && String(s.step_key).endsWith(`:${label}`)).length;
+  for (const [label, release] of Object.entries(p.releases)) {
+    // A cancel, or the end of the group, stops what it finds running, and that includes a `finally` that runs on its own.
+    const stoppedThere = left.get(release) || (left.has(release) && count(release, "FAILED"));
+    if (!stoppedThere && count(release, "COMPLETED") < count(label, "COMPLETED")) problems.push(`${label} was not released by ${release}`);
+  }
   const consumed = rt.storage.all("SELECT event_key FROM _premier_events WHERE consumed = 1 ORDER BY event_key").map((e) => String(e.event_key));
   rt.close();
-  mock.timers.reset();
+  mock.reset();
   const plain = (value: unknown) => JSON.stringify(value, (_, v) => (v instanceof Error ? v.message : v));
   const labels = (stopped: boolean) => new Set([...calls.values()].filter((c) => c.stopped === stopped).map((c) => c.label));
   return { flushes, problems, stopped: labels(true), finished: labels(false), outcome: { status: state?.status, result: plain(state?.result), error: state?.error?.message, consumed } };
@@ -261,10 +303,23 @@ test("a workflow killed at any flush ends as if it had not been, and leaves no e
   await ctx.sleep("later", later);
   return value;
 });
-export const fns = [call];
+const guard = premier.durable.fn("guard", async (ctx, job, label, before, later, release, cool) => {
+  try {
+    if (before) await ctx.sleep("before", before);
+    const value = await ctx.step(label, { run: (s) => work(job, label, s), compensate: (_, c) => undo(job, label, c) });
+    await ctx.sleep("later", later);
+    leaving(job, release, cool);
+    return value;
+  } finally {
+    if (cool) await ctx.sleep("cool", cool);
+    await ctx.step(release, (s) => work(job, release, s));
+  }
+});
+export const fns = [call, guard];
 ${programs.map((p) => p.source).join("\n")}`, {
     work: (job: string, label: string, s: Step) => worlds.get(job)!.work(label, s),
     undo: (job: string, label: string, c: { idempotencyKey: string }) => worlds.get(job)!.undo(label, c),
+    leaving: (job: string, release: string, cool: number) => worlds.get(job)!.leaving(release, cool),
   });
   let runs = 0;
   let late = 0;
@@ -281,13 +336,14 @@ ${programs.map((p) => p.source).join("\n")}`, {
         plans.push([{ at, landed }]);
         if (r() < 0.3) plans.push([{ at, landed }, { at: at + 1 + Math.floor(r() * 4), landed: r() < 0.5 }]); // and again soon after
       }
+      plans.push([{ at, landed: r() < 0.5, cancel: true }]);
     }
     for (const kills of plans) {
       const { problems, outcome, finished } = await once(true, ...kills);
       // An `all` that is over waits for a call that the kill cut off and that it would have stopped otherwise. What comes
       // after the group is later then, and may meet another event or deadline.
       const waited = [...golden.stopped].some((label) => p.effects[label]!.undo && p.effects[label]!.held && finished.has(label));
-      if (JSON.stringify(outcome) === JSON.stringify(golden.outcome)) {}
+      if (kills.some((k) => k.cancel) || JSON.stringify(outcome) === JSON.stringify(golden.outcome)) {}
       else if (waited) late++;
       else problems.push(`ended as ${JSON.stringify(outcome)}\n      and not as ${JSON.stringify(golden.outcome)}`);
       problems.push(...(kills.length ? [] : golden.problems));

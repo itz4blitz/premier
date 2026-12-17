@@ -27,7 +27,7 @@ const call = async (name: string, ctx: { idempotencyKey: string; attempt: number
   return providers.has(name) ? await providers.get(name)!(entry) : name;
 };
 
-const { approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, grow, naps, large } = await load(`
+const { approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, late, pair, adrift, grow, naps, large } = await load(`
   export const approval = premier.durable({ name: "approval" }, async (ctx, order: { id: string }) => {
     const requestedAt = await ctx.now();
     const decision = await ctx.waitEvent<{ approved: boolean }>("review", "manager-approval", { timeout: "7d" });
@@ -94,6 +94,27 @@ const { approval, language, saga, retrying, counter, early, steps, gated, due, b
     ]);
     return "moved on";
   });
+  export const late = premier.durable({ name: "late" }, async (ctx, input: { tag: string; wait?: boolean }) => {
+    await ctx.race([
+      ctx.step("hold", { run: (s) => call(input.tag + ":hold", s), compensate: (_r, c) => call(input.tag + ":release", c) }),
+      ctx.sleep("cutoff", 30),
+    ]);
+    if (input.wait) await ctx.waitEvent("go", "go");
+    return "moved on";
+  });
+  export const pair = premier.durable({ name: "pair" }, async (ctx, tag: string) => {
+    await ctx.race([
+      ctx.step("hold", { run: (s) => call(tag + ":hold", s), compensate: (_r, c) => call(tag + ":release", c) }),
+      ctx.step("other", { run: (s) => call(tag + ":other", s), compensate: (_r, c) => call(tag + ":undo-other", c) }),
+      ctx.sleep("cutoff", 30),
+    ]);
+    return "moved on";
+  });
+  export const adrift = premier.durable({ name: "adrift" }, async (ctx, input: { tag: string; wait?: boolean }) => {
+    await ctx.race([ctx.step("look", (s) => call(input.tag + ":look", s)), ctx.sleep("cutoff", 30)]);
+    if (input.wait) await ctx.waitEvent("go", "go");
+    return "moved on";
+  });
   export const grow = premier.durable({ name: "grow" }, async (ctx, tag: string) => {
     await ctx.step("big", (s) => call(tag + ":big", s));
     const kept: unknown[] = [];
@@ -109,7 +130,7 @@ const { approval, language, saga, retrying, counter, early, steps, gated, due, b
     return await ctx.step("big", () => "x".repeat(input.size));
   });
 `, { call });
-const all = [approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, grow, naps, large];
+const all = [approval, language, saga, retrying, counter, early, steps, gated, due, beside, loser, late, pair, adrift, grow, naps, large];
 
 let tags = 0;
 const tag = () => `t${++tags}`;
@@ -240,6 +261,150 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.equal((await a.get(x))?.status, "COMPLETED");
   });
 
+  test("a losing branch's undo that gives up is reported once and shown on the run until it has worked", { timeout: 60_000 }, async t => {
+    const { db, worker, errors } = await fixture(t), a = worker(), b = worker();
+    // The documented cleanup, without the age.
+    const removable = async (id: string) => (await db.sql(`SELECT id FROM cells WHERE id = $1 AND status IN ('COMPLETED', 'CANCELLED')
+      AND lease_until IS NULL AND wake_at IS NULL AND error_code IS DISTINCT FROM 'PREMIER_E_COMPENSATION_FAILED'`, id)).length;
+    for (const cancelled of [false, true]) {
+      const x = tag(), hold = Promise.withResolvers<string>();
+      let down = true;
+      providers.set(x + ":hold", () => hold.promise);
+      providers.set(x + ":release", () => { if (down) throw new Error("the bank is closed"); return "released"; });
+      await a.start(late, { tag: x, wait: cancelled }, { id: x });
+      if (cancelled) {
+        await until(async () => JSON.stringify((await b.inspect(x))!.detail.fiber).includes('"go"'), "the run to wait");
+        await a.cancel(x);
+      }
+      await a.result(x, { timeoutMs: 10_000 }).then(value => assert.equal(value, "moved on"), error => assert.equal(error.code, "PREMIER_E_EXECUTION_CANCELLED"));
+      const status = cancelled ? "CANCELLED" : "COMPLETED", failed = async () => (await b.get(x))?.error;
+      const usual = await failed();
+      assert.notEqual(usual?.code, "PREMIER_E_COMPENSATION_FAILED");
+
+      for (const [round, w] of [a, b].entries()) { // the bank is still closed the second time
+        if (round) assert.equal(await w.retryCompensations(x), 1);
+        else hold.resolve("held");
+        await until(() => errors.length > round, "the report");
+        const { error, id } = errors[round];
+        assert.deepEqual([id, error.code], [x, "PREMIER_E_COMPENSATION_FAILED"]);
+        assert.match(error.message, /1 compensation\(s\) did not run: compensate:hold \(the bank is closed\)/);
+        assert.deepEqual(await failed(), { code: error.code, message: error.message });
+      }
+      assert.deepEqual((await b.list({ status })).runs.map(r => [r.id, r.error?.code]), [[x, "PREMIER_E_COMPENSATION_FAILED"]]);
+
+      await until(async () => (await db.sql("SELECT 1 FROM cells WHERE id = $1 AND lease_until IS NULL", x)).length, "the lease to come back");
+      assert.equal(await removable(x), 0);
+
+      down = false;
+      assert.equal(await a.retryCompensations(x), 1);
+      await until(async () => JSON.stringify((await b.inspect(x))!.detail.compensations).includes('"EXECUTED"'), "the undo to be recorded");
+      const run = await b.get(x);
+      assert.deepEqual([run?.status, run?.error], [status, usual]);
+      assert.equal(await b.retryCompensations(x), 0);
+      await until(() => removable(x), "the run to be done with");
+      assert.equal(errors.splice(0).length, 2);
+    }
+  });
+
+  test("an undo that gives up while the run goes on is reported once, and shown when it has ended", async t => {
+    const { worker, errors } = await fixture(t), a = worker(), b = worker(), x = tag(), hold = Promise.withResolvers<string>();
+    providers.set(x + ":hold", () => hold.promise);
+    providers.set(x + ":release", () => { throw new Error("the bank is closed"); });
+    await a.start(late, { tag: x, wait: true }, { id: x });
+    await until(async () => JSON.stringify((await b.inspect(x))!.detail.fiber).includes('"go"'), "the run to wait");
+    hold.resolve("held");
+    await until(() => errors.length, "the report");
+    assert.equal((await b.get(x))?.status, "RUNNING");
+    assert.equal((await b.get(x))?.error, undefined);
+    assert.equal(await b.deliverEvent(x, "go"), true); // opens the image on another worker
+    assert.equal(await b.result(x, { timeoutMs: 5000 }), "moved on");
+    assert.equal((await a.get(x))?.error?.code, "PREMIER_E_COMPENSATION_FAILED");
+    assert.deepEqual(errors.map(e => [e.id, e.error.code]), [[x, "PREMIER_E_COMPENSATION_FAILED"]]);
+  });
+
+  test("retryCompensations() answers from the row when another worker was faster", { timeout: 60_000 }, async t => {
+    const { db, worker, errors } = await fixture(t), a = worker(), x = tag(), undo = Promise.withResolvers<string>();
+    let down = true, raced = false;
+    const b = worker({ wrap: s => tap(s, { load: next => async id => {
+      const image = await next(id);
+      if (id === x && !raced) raced = await a.retryCompensations(x) === 1;
+      return image;
+    } }) });
+    providers.set(x + ":charge", () => { throw new Error("card declined"); });
+    providers.set(x + ":undo-hotel", () => { if (down) throw new Error("hotel is closed"); return undo.promise; });
+    await a.start(saga, x, { id: x });
+    await assert.rejects(a.result(x, { timeoutMs: 30_000 }), { code: "PREMIER_E_COMPENSATION_FAILED" });
+    down = false;
+    assert.equal(await b.retryCompensations(x), 0, "the run is not ended any more");
+    assert.equal(raced, true);
+    undo.resolve("undone");
+    await assert.rejects(b.result(x, { timeoutMs: 30_000 }), /card declined/);
+    assert.deepEqual(errors, []);
+
+    // Here the run stays ended, and its owner is busy with the other losing branch.
+    const y = tag(), hold = Promise.withResolvers<string>(), other = Promise.withResolvers<string>();
+    providers.set(y + ":release", () => { throw new Error("the bank is closed"); });
+    providers.set(y + ":hold", () => hold.promise);
+    providers.set(y + ":other", () => other.promise);
+    await a.start(pair, y, { id: y });
+    assert.equal(await a.result(y, { timeoutMs: 5000 }), "moved on");
+    hold.resolve("held");
+    await until(() => errors.length, "the undo to give up");
+    await assert.rejects(b.retryCompensations(y), { code: "PREMIER_E_CELL_FENCED" });
+    other.resolve("late");
+    await until(async () => named(y + ":undo-other").length && (await db.sql("SELECT 1 FROM cells WHERE id = $1 AND lease_until IS NULL", y)).length, "the other undo");
+    providers.delete(y + ":release");
+    assert.equal(await b.retryCompensations(y), 1);
+    await until(async () => !(await a.get(y))?.error, "the undo to be recorded");
+    assert.equal(errors.length, 1);
+  });
+
+  test("result() waits out an undo that is being run again", { timeout: 60_000 }, async t => {
+    const { worker, errors } = await fixture(t);
+    const broken = () => {
+      const x = tag(), undo = Promise.withResolvers<string>(), state = { down: true };
+      providers.set(x + ":charge", () => { throw new Error("card declined"); });
+      providers.set(x + ":undo-hotel", () => { if (state.down) throw new Error("hotel is closed"); return undo.promise; });
+      return { x, undo, state };
+    };
+    // Reopened after the row was seen and before its image was read.
+    const one = broken(), a = worker();
+    await a.start(saga, one.x, { id: one.x });
+    await assert.rejects(a.result(one.x, { timeoutMs: 30_000 }), { code: "PREMIER_E_COMPENSATION_FAILED" });
+    const b = worker({ wrap: s => tap(s, { get: next => async id => {
+      const row = await next(id);
+      if (one.state.down) {
+        one.state.down = false;
+        assert.equal(await a.retryCompensations(one.x), 1);
+      }
+      return row;
+    } }) });
+    await assert.rejects(b.result(one.x, { timeoutMs: 100 }), { code: "PREMIER_E_RESULT_TIMEOUT" });
+    one.undo.resolve("undone");
+    await assert.rejects(b.result(one.x, { timeoutMs: 30_000 }), /card declined/);
+
+    // Reopened while the write that ended it was on its way.
+    const two = broken();
+    let again: Promise<number> | undefined;
+    const c = worker({ wrap: s => tap(s, { write: next => async w => {
+      const written = await next(w);
+      if (w.meta.status === "FAILED" && !again) {
+        two.state.down = false;
+        again = c.retryCompensations(two.x);
+        await delay(20);
+      }
+      return written;
+    } }) });
+    await c.start(saga, two.x, { id: two.x });
+    const result = c.result(two.x, { timeoutMs: 30_000 });
+    result.catch(() => {});
+    await until(() => again, "the run to end");
+    assert.equal(await again, 1);
+    two.undo.resolve("undone");
+    await assert.rejects(result, /card declined/);
+    assert.deepEqual(errors, []);
+  });
+
   test("a retry keeps its key, counts attempts and waits out its backoff", async t => {
     const { worker } = await fixture(t), w = worker(), x = tag();
     providers.set(x + ":flaky", c => { if (c.attempt < 4) throw new Error("try again"); return "ok"; });
@@ -283,6 +448,32 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.ok(performance.now() - asked < 2000);
     assert.equal(named(x + ":undo-flight").length, 1);
     assert.equal(await b.cancel(x), false);
+    assert.deepEqual(errors, []);
+  });
+
+  test("cancel() and deliverEvent() call a run ended only once that is stored", async t => {
+    const stored = Promise.withResolvers<void>(), x = tag();
+    let ending = false, looked = 0;
+    const { worker, errors } = await fixture(t), w = worker({ wrap: s => tap(s, {
+      write: next => async write => {
+        if (write.meta.status === "COMPLETED") {
+          ending = true;
+          await stored.promise;
+        }
+        return next(write);
+      },
+      mail: next => async ids => next(ids).finally(() => { looked++; }),
+    }) });
+    await w.start(steps, x, { id: x });
+    await until(() => ending, "the last write");
+    const from = looked, answers: boolean[] = [];
+    const asked = [w.cancel(x), w.deliverEvent(x, "go")].map(answer => answer.then(value => { answers.push(value); }));
+    await until(() => looked >= from + 2, "both to look for earlier requests");
+    await delay(30);
+    assert.deepEqual(answers, []);
+    stored.resolve();
+    await Promise.all(asked);
+    assert.deepEqual(answers, [false, false]);
     assert.deepEqual(errors, []);
   });
 
@@ -366,9 +557,11 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     // Applied but never acknowledged on one run, lost before it was applied on the other.
     for (const applied of [true, false]) {
       const id = `${x}-${applied}`, tried = new Set<string>();
+      let created = 0;
       const lossy = (next: (w: CellWrite) => ReturnType<CellStore["write"]>) => async (w: CellWrite) => {
         if (tried.has(w.token)) return next(w);
         tried.add(w.token);
+        if (!w.seq) created = w.epoch + 1;
         if (applied) await next(w);
         throw new Error("connection reset");
       };
@@ -378,7 +571,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
       assert.deepEqual(await w.result(id, { timeoutMs: 10_000 }), [id + ":one", id + ":two"]);
       for (const step of ["one", "two"]) assert.equal(named(`${id}:${step}`).length, 1);
       assert.equal(tried.size, 3);
-      assert.equal(Number((await db.sql("SELECT epoch FROM cells WHERE id = $1", id))[0].epoch), 1, "nobody had to take the cell over");
+      assert.equal(Number((await db.sql("SELECT epoch FROM cells WHERE id = $1", id))[0].epoch), created, "nobody had to take the cell over");
     }
     assert.equal(errors.length, 6, "each lost write is reported once");
   });
@@ -522,6 +715,27 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.deepEqual(await w.result(x, { timeoutMs: 5000 }), [x + ":one", x + ":two"]);
     assert.ok(performance.now() - from < 1000, `waited ${performance.now() - from} ms`);
     for (const n of [1, 2]) assert.equal(await w.result(`${x}-nap${n}`, { timeoutMs: 20_000 }), 100);
+    assert.deepEqual(errors, []);
+  });
+
+  test("a worker without a free slot does not keep asking for timers it cannot take", async t => {
+    const { worker, errors } = await fixture(t), x = tag(), y = tag(), slot = Promise.withResolvers<string>();
+    let now = 1_800_000_000_000, polls = 0;
+    const w = worker({ concurrency: 1, pollMs: 60_000, clock: { now: () => now }, wrap: s => tap(s, {
+      mail: next => ids => { polls++; return next(ids); },
+    }) });
+    await w.start(due, x, { id: x });
+    await delay(20); // until it has given its slot back
+    providers.set(y + ":one", () => slot.promise);
+    await w.start(steps, y, { id: y });
+    await until(() => named(y + ":one").length, "the slot to be taken");
+    now += 2 * 3_600_000;
+    w.run();
+    await until(() => polls, "the first poll");
+    await delay(300);
+    assert.equal(polls, 1);
+    slot.resolve("done");
+    assert.equal(await w.result(x, { timeoutMs: 10_000 }), x, "and takes them as soon as it has one");
     assert.deepEqual(errors, []);
   });
 
@@ -781,6 +995,90 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.deepEqual(errors, []);
   });
 
+  test("the lease stays from a losing call to the end of its undo", async t => {
+    const { db, worker, errors } = await fixture(t), a = worker(), b = worker();
+    const row = async (id: string) => (await db.sql("SELECT epoch, lease_until FROM cells WHERE id = $1", id))[0];
+    for (const [workflow, wait] of [[loser, false], [late, false], [late, true]] as const) {
+      const x = tag(), hold = Promise.withResolvers<string>(), undo = Promise.withResolvers<string>();
+      providers.set(x + ":hold", () => hold.promise); // ignores its signal
+      providers.set(x + ":release", () => undo.promise);
+      await a.start(workflow, workflow === late ? { tag: x, wait } : x, { id: x });
+      if (wait) await until(async () => JSON.stringify((await b.inspect(x))!.detail.fiber).includes('"go"'), "the run to wait");
+      else assert.equal(await b.result(x, { timeoutMs: 5000 }), "moved on");
+      const { epoch, lease_until: calling } = await row(x);
+      assert.notEqual(calling, null, "while the provider still works on the losing call");
+      hold.resolve("held");
+      await until(() => named(x + ":release").length, "the undo");
+      assert.notEqual((await row(x)).lease_until, null, "while the undo runs");
+      undo.resolve("released");
+      await until(async () => (await row(x)).lease_until === null, "the lease to come back");
+      assert.equal((await row(x)).epoch, epoch, "nobody took the run over");
+      if (wait) {
+        assert.equal(await b.deliverEvent(x, "go"), true);
+        assert.equal(await b.result(x, { timeoutMs: 5000 }), "moved on");
+      }
+      assert.deepEqual([named(x + ":hold").length, named(x + ":release").length], [1, 1]);
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test("close() waits for the undo of a losing call, then hands it back", async t => {
+    const { db, worker } = await fixture(t), x = tag(), y = tag(), hold = Promise.withResolvers<string>();
+    const a = worker();
+    providers.set(x + ":hold", () => hold.promise);
+    await a.start(late, { tag: x }, { id: x });
+    await a.result(x, { timeoutMs: 5000 });
+    const closing = a.close();
+    hold.resolve("held");
+    await closing;
+    assert.equal(named(x + ":release").length, 1);
+
+    const b = worker();
+    providers.set(y + ":hold", () => new Promise(() => {}));
+    await b.start(late, { tag: y }, { id: y });
+    await b.result(y, { timeoutMs: 5000 });
+    await b.close({ drainMs: 20 });
+    for (const id of [x, y]) assert.equal((await db.sql("SELECT lease_until FROM cells WHERE id = $1", id))[0].lease_until, null);
+  });
+
+  test("a losing call that nobody has to undo takes no slot", async t => {
+    const { db, worker, errors } = await fixture(t), w = worker({ concurrency: 1 });
+    for (const wait of [false, true]) {
+      const x = tag(), y = tag(), look = Promise.withResolvers<string>();
+      providers.set(x + ":look", () => look.promise); // ignores its signal
+      await w.start(adrift, { tag: x, wait }, { id: x });
+      if (!wait) await w.result(x, { timeoutMs: 5000 });
+      await until(async () => (await db.sql("SELECT 1 FROM cells WHERE id = $1 AND lease_until IS NULL AND wake_at IS NULL", x)).length, "the lease to come back");
+      await w.start(steps, y, { id: y });
+      assert.deepEqual(await w.result(y, { timeoutMs: 5000 }), [y + ":one", y + ":two"]);
+      look.resolve("late");
+      if (wait) assert.equal(await w.deliverEvent(x, "go"), true);
+      assert.equal(await w.result(x, { timeoutMs: 5000 }), "moved on");
+    }
+    assert.deepEqual(errors, []);
+  });
+
+  test("an ID whose finished run was deleted starts afresh, whatever a worker still remembers", async t => {
+    const { db, worker, errors } = await fixture(t), a = worker(), b = worker(), x = tag(), y = tag();
+    for (const id of [x, y]) {
+      await a.start(gated, id, { id }); // parks, and `a` keeps the image
+      await b.deliverEvent(id, "go");
+      assert.equal(await b.result(id, { timeoutMs: 5000 }), id + ":one");
+      await delay(5);
+      await db.sql("DELETE FROM cells WHERE id = $1 RETURNING id", id);
+    }
+    assert.deepEqual(await a.start(gated, x + "-new", { id: x }), { id: x, created: true });
+    assert.equal(await a.deliverEvent(x, "go"), true);
+    assert.equal(await a.result(x, { timeoutMs: 5000 }), x + "-new:one");
+
+    // The new run is as far as the old image, which must not be taken for it.
+    assert.deepEqual(await b.start(gated, y + "-new", { id: y }), { id: y, created: true });
+    assert.equal(await a.deliverEvent(y, "go"), true);
+    assert.equal(await a.result(y, { timeoutMs: 5000 }), y + "-new:one");
+    assert.equal(named(y + ":one").length, 1);
+    assert.deepEqual(errors, []);
+  });
+
   test("an image kept warm while another worker moved on is never acted upon", async t => {
     const { worker, errors } = await fixture(t), a = worker(), b = worker(), x = tag();
     await a.start(early, x, { id: x });
@@ -860,6 +1158,38 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     assert.deepEqual(await b.result(y, { timeoutMs: 5000 }), ["again", y + ":two"]);
   });
 
+  test("close() returns every lease it was still being given", async t => {
+    const { db, worker } = await fixture(t), past = worker({ clock: { now: () => Date.now() - 3_600_000 } });
+    for (const method of ["insert", "send", "claimDue"] as const) {
+      const x = tag(), answer = Promise.withResolvers<void>();
+      let asked = false, given = false;
+      const slow = (next: (...args: never[]) => Promise<unknown>) => async (...args: never[]) => {
+        if (asked) return next(...args);
+        asked = true;
+        // A new row is still on its way when the worker gives it up. A claim has already been made.
+        const value = method === "insert" ? undefined : await next(...args);
+        given = true;
+        await answer.promise;
+        return value ?? next(...args);
+      };
+      const w = worker({ wrap: s => tap(s, { [method]: slow }) });
+      if (method !== "insert") await past.start(method === "send" ? gated : due, x, { id: x });
+      const outcomes = Promise.allSettled([method === "insert" ? w.start(steps, x, { id: x }) : method === "send" ? w.deliverEvent(x, "go") : w.run()]);
+      await until(() => given, "the claim");
+      const closing = w.close({ drainMs: 0 });
+      await delay(50);
+      answer.resolve();
+      await closing;
+      const [row] = await db.sql("SELECT lease_until, failures FROM cells WHERE id = $1", x);
+      assert.deepEqual([row.lease_until, row.failures], [null, 0], method);
+      const [outcome] = await outcomes;
+      if (method === "send") assert.equal((outcome as PromiseRejectedResult).reason?.code, "PREMIER_E_WORKER_CLOSED");
+      await delay(20);
+      assert.equal(named(x + ":one").length, 0, "nothing began after the close");
+      await db.sql("DELETE FROM cells WHERE id = $1 RETURNING id", x); // or the next worker would claim it
+    }
+  });
+
   test("close() hands back well within the 30 seconds Kubernetes gives it", { timeout: 20_000 }, async t => {
     const { db, worker } = await fixture(t), w = worker(), x = tag();
     providers.set(x + ":one", () => new Promise(() => {}));
@@ -921,12 +1251,13 @@ describe("worker on PostgreSQL", { skip: postgresUrl ? false : "set PREMIER_TEST
     const w = createWorker({ store: postgresStore(slow, { schema: db.target }), workflows: all, onError: e => { errors.push(e); } });
     t.after(() => w.close());
     await w.start(steps, x, { id: x });
+    const read = async () => (await db.sql("SELECT epoch, seq FROM cells WHERE id = $1", x))[0], { epoch } = await read();
     assert.deepEqual(await w.result(x, { timeoutMs: 5000 }), [x + ":one", x + ":two"]);
     await first;
     assert.equal(named(x + ":one").length, 1);
     assert.equal(errors.length, 1);
-    const [row] = await db.sql("SELECT epoch, seq FROM cells WHERE id = $1", x);
-    assert.deepEqual([Number(row.epoch), Number(row.seq)], [1, 3]);
+    const row = await read();
+    assert.deepEqual([row.epoch, Number(row.seq)], [epoch, 3]);
   });
 
   test("a pool with another isolation level is refused before it can do harm", async t => {

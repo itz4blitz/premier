@@ -326,3 +326,161 @@ test("the gated host closes gracefully without a crash, and after one sends an u
   await other.simulateEviction();
   assert.equal(state(other)?.result, 8);
 });
+
+// The same steps as in flight when a cancel arrives, but the process that ran them is gone by then.
+const RETRIED = `ctx.step("pay", { run: (s) => pay(s), compensate: (id) => refund(id), retry: { maxAttempts: 3, backoffMs: 1000 } })`;
+const CUT_OFF: Record<string, string> = {
+  "a step": PAY,
+  "a step in a function": `payLater(ctx)`,
+  all: `ctx.all([${PAY}, ctx.sleep("parcel", "1h")])`,
+  allSettled: `ctx.allSettled([${PAY}, ctx.sleep("parcel", "1h")])`,
+  race: `ctx.race([${PAY}, ctx.sleep("deadline", "1h")])`,
+  any: `ctx.any([${PAY}, ctx.sleep("deadline", "1h")])`,
+  map: `ctx.map([0, 1], (i) => i ? ctx.sleep("parcel", "1h") : ${PAY})`,
+  retry: `ctx.retry({ maxAttempts: 2, backoffMs: 10 }, () => ctx.all([${PAY}, ctx.sleep("parcel", "1h")]))`,
+  "a function in all": `ctx.all([payLater(ctx), ctx.sleep("parcel", "1h")])`,
+  "a later attempt in all": `ctx.all([${RETRIED}, ctx.sleep("parcel", "1h")])`,
+  "a later attempt of retry": `ctx.retry({ maxAttempts: 2, backoffMs: 1000 }, () => ctx.all([${PAY}, ctx.sleep("parcel", "1h")]))`,
+};
+
+for (const gated of MODES) {
+  for (const [name, op] of Object.entries(CUT_OFF)) {
+    test(`a charge cut off in ${name} is refunded when the run is cancelled before it resumes (gated: ${gated})`, async (t) => {
+      const provider = bank();
+      const log: string[] = [];
+      let busy = name.startsWith("a later attempt");
+      const { Job } = await load(`
+        const payLater = premier.durable.fn("payLater", async (ctx) => {
+          try { const id = await ${PAY}; await ctx.sleep("cooling off", "1h"); return id; }
+          finally { await ctx.step("release", () => note("release")); }
+        });
+        export const fns = [payLater];
+        export const Job = premier.durable({ name: "job" }, async (ctx) => {
+          try { await ${op}; await ctx.step("ship", () => note("ship")); }
+          finally { await ctx.step("close", () => note("close")); }
+        });`, {
+        refund: provider.refund,
+        note: (value: string) => log.push(value),
+        pay: (s: { idempotencyKey: string; signal: AbortSignal }) => {
+          if (busy) throw (busy = false, new Error("busy"));
+          return provider.pay(s);
+        },
+      });
+      const rt = await open(t, { gated });
+      rt.setCrashHook("after-run:pay", crash);
+      await rt.start(Job, {}, { executionId: "job" });
+      if (name.startsWith("a later attempt")) await rt.clock.advance("1s").catch((error) => assert.ok(isCrash(error)));
+      assert.equal(provider.open.size, 1);
+      // The cancel is the first thing that reaches the run afterwards.
+      rt.runtime.requestCancel("job");
+      await rt.runtime.flushAlarms();
+      await rt.simulateEviction();
+      await rt.clock.advance("2m");
+      assert.equal(state(rt)?.status, "CANCELLED");
+      assert.deepEqual([...provider.open.values()], [], "no charge is left behind");
+      assert.deepEqual([provider.keys.length, new Set(provider.keys).size], [2, 1], "asked once more, with the same key");
+      assert.deepEqual(log, /function/.test(name) ? ["release", "close"] : ["close"]);
+    });
+  }
+}
+
+test("a cancel after two crashes asks about the charge of the last attempt, not about a call an earlier one left behind", async (t) => {
+  const provider = bank();
+  let busy = true;
+  let checks = 0;
+  const { Job } = await load(`export const Job = premier.durable({ name: "job" }, async (ctx) => {
+    await ctx.retry({ maxAttempts: 3, backoffMs: 1000 }, () => ctx.all([${PAY}, ctx.step("check", ({ signal }) => check(signal))]));
+  });`, {
+    refund: provider.refund,
+    // The first one does not listen, so the process dies while its group still waits for it.
+    check: (signal: AbortSignal) => new Promise((_, reject) => checks++ && signal.addEventListener("abort", () => reject(signal.reason))),
+    pay: (s: { idempotencyKey: string; signal: AbortSignal }) => {
+      if (busy) throw (busy = false, new Error("busy"));
+      return provider.pay(s);
+    },
+  });
+  const rt = await open(t);
+  void rt.start(Job, {}, { executionId: "job" });
+  while (busy) await delay(1);
+  await delay(5);
+  rt.setCrashHook("after-run:pay", crash);
+  await rt.simulateEviction();
+  await rt.clock.advance("1s").catch((error) => assert.ok(isCrash(error)));
+  assert.equal(provider.open.size, 1);
+  rt.runtime.requestCancel("job");
+  await rt.runtime.flushAlarms();
+  await rt.simulateEviction();
+  await rt.clock.advance("2m");
+  assert.equal(state(rt)?.status, "CANCELLED");
+  assert.deepEqual([...provider.open.values()], []);
+});
+
+test("a charge cut off before the run exceeds its duration limit is refunded", async (t) => {
+  const provider = bank();
+  const { Job } = await load(`export const Job = premier.durable({ name: "job" }, async (ctx) => { await ${PAY}; await ctx.sleep("parcel", "1h"); });`, {
+    refund: provider.refund,
+    pay: provider.pay,
+  });
+  const rt = await open(t, { maxExecutionDurationMs: 1000 });
+  rt.setCrashHook("after-run:pay", crash);
+  await rt.start(Job, {}, { executionId: "job" });
+  await rt.clock.advance("5m");
+  assert.match(String(state(rt)?.error?.message), /CIRCUIT_BREAKER_DURATION/);
+  assert.deepEqual([[...provider.open.values()], new Set(provider.keys).size], [[], 1]);
+});
+
+test("a cancel after a crash calls nothing again that has no undo, and does not wait for good for what has one", async (t) => {
+  for (const [op, calls, refunds] of [
+    [`ctx.step("pay", (s) => pay(s))`, 1, []],
+    [`ctx.all([ctx.step("pay", (s) => pay(s)), ctx.sleep("parcel", "1h")])`, 1, []],
+    [PAY, 2, [undefined]],
+  ] as const) {
+    const refunded: unknown[] = [];
+    let called = 0;
+    const { Job } = await load(`export const Job = premier.durable({ name: "job" }, async (ctx) => { await ${op}; });`, {
+      refund: (id: unknown) => refunded.push(id),
+      pay: ({ signal }: { signal: AbortSignal }) => {
+        if (++called === 1) return "ch_1";
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      },
+    });
+    const rt = await open(t, { gated: "landed" });
+    rt.setCrashHook("after-run:pay", crash);
+    await rt.start(Job, {}, { executionId: "job" });
+    rt.runtime.requestCancel("job");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const turn = rt.simulateEviction();
+    for (let passed = 0; state(rt)?.status === "RUNNING" && passed < 60_000; passed += 10_000) {
+      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+      t.mock.timers.tick(10_000);
+    }
+    await turn;
+    t.mock.timers.reset();
+    assert.deepEqual([state(rt)?.status, called, refunded], ["CANCELLED", calls, refunds]);
+  }
+});
+
+test("a retried undo of a rollback that was cancelled while it was blocked takes the undos behind it along", async (t) => {
+  const undone: string[] = [];
+  let down = true;
+  const { Job } = await load(`
+    export const Job = premier.durable({ name: "job" }, async (ctx) => {
+      await ctx.step("a", { run: () => "a", compensate: () => undo("a") });
+      await ctx.step("b", { run: () => "b", compensate: () => undo("b") });
+      throw new Error("out of stock");
+    });`, { undo: (label: string) => { if (down) throw new Error("bank down"); undone.push(label); } });
+  const rt = await open(t, { compensationBackoffMs: 1000, maxCompensationAttempts: 2 });
+  await rt.start(Job, {}, { executionId: "job" });
+  await rt.clock.advance("1500ms"); // "b" has given up, "a" waits for its second attempt
+  const plan = rt.storage.get("SELECT replay_plan_hash AS hash FROM _premier_executions")!.hash;
+  rt.storage.run("UPDATE _premier_executions SET replay_plan_hash = 'another build'");
+  await rt.runtime.driveTurn("job");
+  rt.runtime.requestCancel("job", { force: true });
+  assert.equal(state(rt)?.status, "CANCELLED");
+  rt.storage.run("UPDATE _premier_executions SET replay_plan_hash = ?", [plan]);
+  down = false;
+  assert.equal(rt.runtime.retryFailedCompensations("job"), 1);
+  await rt.runtime.driveTurn("job");
+  assert.deepEqual(undone, ["b", "a"]);
+  assert.equal(rt.runtime.retryFailedCompensations("job"), 0);
+});

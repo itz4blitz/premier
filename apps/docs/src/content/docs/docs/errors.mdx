@@ -167,7 +167,7 @@ These are thrown into the workflow, or end it. They appear as `error.code` on th
 
 | Code | Status | Meaning |
 | :--- | :--- | :--- |
-| `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | One or more undo operations exhausted retries or hit a permanent failure. Inspect the failed rows. The original failure is the `cause`. |
+| `PREMIER_E_COMPENSATION_FAILED` | `FAILED` | One or more undo operations exhausted retries or hit a permanent failure. Inspect the failed rows. The original failure is the `cause`. On a worker, a `COMPLETED` or `CANCELLED` run shows this code when [the undo of a losing branch gave up](/docs/production-operations/#retry-a-failed-undo). |
 | `PREMIER_E_COMPENSATION_HANDLER_MISSING` | Undo failed | Restore the handler expected by the recorded compensation. |
 | `PREMIER_E_COMPENSATION_POISONED` | Undo failed | The process died in this undo 10 times in a row. Check what the provider did, then [retry the undo](/docs/sagas/#failure-during-a-rollback). |
 | `PREMIER_E_STEP_POISONED` | Step failed | The process died in this step 10 times in a row. Deploys rarely do that, so look for a crash inside the step, such as running out of memory. |
@@ -193,7 +193,8 @@ For `FAILED` rollbacks, [inspect the compensations](/docs/api-reference/#cell-me
 | `PREMIER_E_STORE_TIMEOUT` | The store did not answer within a quarter of `leaseMs`. Runs are not affected. Try the call again. |
 | `PREMIER_E_ISOLATION_LEVEL` | The PostgreSQL pool does not run at `read committed`. Set `default_transaction_isolation` for this pool, role or database. |
 | `PREMIER_E_INVALID_EXECUTION_ID` | The ID is empty, too long or not plain text. |
-| `PREMIER_E_WORKER_CLOSED` | The worker was closed before this call. |
+| `PREMIER_E_WORKER_CLOSED` | The worker was closed before this call, or before it could finish it. |
+| `PREMIER_E_CELL_FENCED` | `retryCompensations` was called while another process still works on a losing branch of the ended run. Try again when it has finished. |
 | `PREMIER_E_INVALID_CURSOR` | Pass the `cursor` from an earlier `list` result. |
 
 `onError` can also report [operational codes](/docs/production-operations/#running-on-postgresql).

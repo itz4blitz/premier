@@ -127,7 +127,7 @@ export function postgresStore(pool: PostgresPool, options: PostgresStoreOptions 
            wake_at, owner, written, epoch, lease_until, seq, base_seq, template, checksum, base)
          VALUES (${$(w.id, "text")}, ${$(m.workflow, "text")}, ${$(m.build, "text")}, ${$(m.engine, "integer")}, ${$(m.status, "text")},
            ${$(m.errorCode, "text")}, ${$(m.errorMessage, "text")}, ${$(m.createdAt, "bigint")}, ${$(m.updatedAt, "bigint")},
-           ${$(w.release ? w.wakeAt : null, "bigint")}, ${$(w.release ? null : w.token, "text")}, ${$(w.token, "text")}, 1,
+           ${$(w.release ? w.wakeAt : null, "bigint")}, ${$(w.release ? null : w.token, "text")}, ${$(w.token, "text")}, ${$(w.epoch + 1, "bigint")},
            ${w.release ? "NULL" : `${NOW} + ${$(w.leaseMs, "bigint")}`}, 1, 1,
            ${$(image.template, "text")}, ${$(image.checksum, "bigint")}, ${$(image.base, "bytea")})
          ON CONFLICT (id) DO NOTHING RETURNING mail, lease_until IS NULL AS released`, values);
