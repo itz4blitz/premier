@@ -1,0 +1,72 @@
+import { premier } from "@premierdev/core";
+
+export interface ApprovalRequest {
+  orderId: string;
+  amountCents: number;
+  cooldownMs?: number;
+}
+
+export interface ApprovalResult {
+  orderId: string;
+  holdId: string;
+  receiptId: string;
+  requestedAt: number;
+  approved: true;
+}
+
+// Stateless demo provider. Replace with your payment gateway or external API in production.
+export const payments = {
+  async reserve(orderId: string, amountCents: number, idempotencyKey: string) {
+    return { holdId: `hold_${orderId}_${idempotencyKey.slice(-8)}`, amountCents };
+  },
+  async release(holdId: string, idempotencyKey: string) {
+    return { holdId, idempotencyKey, status: "released" as const };
+  },
+  async capture(orderId: string, holdId: string, idempotencyKey: string) {
+    return { receiptId: `cap_${orderId}_${idempotencyKey.slice(-8)}`, holdId, status: "captured" as const };
+  },
+};
+
+export const approval = premier.durable(
+  { name: "approval" },
+  async (ctx, req: ApprovalRequest): Promise<ApprovalResult> => {
+    const requestedAt = await ctx.now();
+    const hold = await ctx.step("reserve-funds", {
+      retry: { maxAttempts: 3 },
+      run: async ({ idempotencyKey }) => payments.reserve(req.orderId, req.amountCents, idempotencyKey),
+    });
+
+    // Undo handler runs automatically if the approval is declined, times out, or fails later.
+    ctx.onRollback(
+      "release-funds",
+      async (held, { idempotencyKey }) => {
+        await payments.release(held.holdId, idempotencyKey);
+      },
+      hold,
+    );
+
+    const decision = await ctx.waitEvent<{ approved: boolean; reason?: string }>(
+      "review",
+      "manager-approval",
+      { timeout: "7d" },
+    );
+    if (!decision.approved) {
+      throw new Error(decision.reason ?? "Approval declined");
+    }
+
+    // Durable timer before capture (defaults to 0ms so local tests finish immediately).
+    await ctx.sleep("settle-delay", req.cooldownMs ?? 0);
+
+    const receipt = await ctx.step("capture-funds", async ({ idempotencyKey }) =>
+      payments.capture(req.orderId, hold.holdId, idempotencyKey),
+    );
+
+    return {
+      orderId: req.orderId,
+      holdId: hold.holdId,
+      receiptId: receipt.receiptId,
+      requestedAt,
+      approved: true,
+    };
+  },
+);

@@ -18,8 +18,9 @@ Choose an empty directory. Both hosts use the same refund workflow and tests. Th
 | Both (default) | `npm create premier@latest orders` | Both entry points, a Node container recipe and Worker tooling |
 | Node | `npm create premier@latest orders -- --target node` | Persistent SQLite service and a Dockerfile for a server or cloud VM |
 | Cloudflare | `npm create premier@latest orders -- --target cloudflare` | Worker, Durable Object and Cloudflare CLI |
+| PostgreSQL | `npm create premier@latest orders -- --target postgres` | Node worker backed by PostgreSQL (`postgresStore`) with local `sqliteStore` fallback |
 
-The JavaScript API accepts the same targets through `scaffoldProject(directory, { target: "node" })`.
+The JavaScript API accepts the same targets through `scaffoldProject(directory, { target: "postgres" })`.
 
 ## Node service
 
@@ -43,5 +44,11 @@ Set `PREMIER_RPC_KEY` and `STRIPE_KEY` in `.dev.vars` for local use and run `npm
 After `npm run build`, run `npx cf build` to bundle the Worker locally. The starter includes Wrangler as the Cloudflare CLI's build driver. Keep development dependencies installed on your build runner.
 
 For a new app, `npm run deploy:first` creates the reviewed deployment baseline before calling Cloudflare. Commit `premier.deployment.lock.json`. Later `npm run deploy` commands stop if that baseline is missing or changed. Use `npx premier build --deployment-lock candidate` to review an upgrade and test old executions before promoting a new baseline.
+
+## PostgreSQL worker
+
+Scaffold a `createWorker` app backed by PostgreSQL with `npm create premier@latest orders -- --target postgres`. Run `npm test` right away without an external database — tests run against `sqliteStore` and verify restart/eviction recovery and `onRollback` compensation.
+
+Run `npm run dev` to compile `src/approval.cell.ts` and start the HTTP server locally using `dev.sqlite` (override with `SQLITE_FILE`). Set `DATABASE_URL` (and optionally `PREMIER_SCHEMA`, default `premier`) to run against PostgreSQL. The default address is `http://127.0.0.1:3000/approvals` (override with `HOST` and `PORT`), with `GET /healthz`, `POST /approvals`, `GET /approvals/:id`, and `POST /approvals/:id/decision`.
 
 Part of [Premier](https://github.com/itz4blitz/premier). Licensed under MIT OR Apache-2.0.

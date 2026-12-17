@@ -527,3 +527,452 @@ fn value(expr: &Expression<'_>, depth: u8, projection: bool) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn emit_for(src: &str) -> String {
+        let module = premier_ir::build_cfg_module("terminal_test.ts", src);
+        assert!(
+            module.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            module.diagnostics
+        );
+        let mut out = String::new();
+        emit(&module.functions[0], &mut out);
+        out
+    }
+
+    #[test]
+    fn emits_terminal_and_dispatch_for_pure_wait_then_step() {
+        let out = emit_for(
+            r#"
+export const Approve = premier.durable({ name: "approve" }, async (ctx, input: { base: number }) => {
+  const ev = await ctx.waitEvent<{ delta: number; ok: boolean }>("go");
+  return await ctx.step("finish", () => ({
+    sum: input.base + ev.delta,
+    status: ev.ok === true ? "yes" : "no",
+  }));
+});
+"#,
+        );
+        assert!(out.contains("terminalSteps: Object.freeze({"), "{out}");
+        assert!(out.contains("dispatchSteps: Object.freeze({"), "{out}");
+        assert!(
+            out.contains("isOriginalStep(step: unknown): boolean"),
+            "{out}"
+        );
+        assert!(
+            out.contains("ordinaryTailV1(fn: unknown, pc: number): boolean"),
+            "{out}"
+        );
+        // Bit 1 (zero-arg arrow) | Bit 2 (pure evaluator) == 3.
+        assert!(
+            out.contains("pureTailCapturesV1(fn: unknown, pc: number): number"),
+            "{out}"
+        );
+        assert!(out.contains("? 3 : 0"), "{out}");
+        assert!(
+            out.contains("function read(o: any, k: string, leaf = true)"),
+            "{out}"
+        );
+        assert!(!out.contains("firstStep:"), "{out}");
+        assert!(!out.contains("guardedDispatchSteps:"), "{out}");
+    }
+
+    #[test]
+    fn emits_terminal_for_block_body_single_return_and_constant_evaluator() {
+        let out = emit_for(
+            r#"
+export const BlockBody = premier.durable({ name: "blockBody" }, async (ctx) => {
+  const ev = await ctx.waitEvent<{ code: string }>("go");
+  return await ctx.step("done", () => { return ev.code; });
+});
+"#,
+        );
+        assert!(out.contains("terminalSteps: Object.freeze({"), "{out}");
+        assert!(
+            out.contains(r#"return read(read(s, "ev", false), "code");"#),
+            "{out}"
+        );
+
+        // Direct unit check on `evaluator` for a constant block-body arrow (no frame reads).
+        let alloc = Allocator::default();
+        let cb = Parser::new(&alloc, r#"() => { return "ok"; }"#, SourceType::ts())
+            .parse_expression()
+            .unwrap();
+        assert_eq!(evaluator(&cb).as_deref(), Some(r#""ok""#));
+
+        // Directives or multiple statements inside the block body disqualify `evaluator`.
+        let multi = Parser::new(
+            &alloc,
+            r#"() => { const x = 1; return x; }"#,
+            SourceType::ts(),
+        )
+        .parse_expression()
+        .unwrap();
+        assert_eq!(evaluator(&multi), None);
+    }
+
+    #[test]
+    fn skips_emission_for_helpers_compensations_try_catch_and_loop_cells() {
+        // 1. Durable helper (`argument_slots.is_some()`).
+        let helper = emit_for(
+            r#"
+const H = premier.durable.fn("h", async (ctx, x: number) => await ctx.step("s", () => x));
+"#,
+        );
+        assert!(helper.is_empty(), "helper must emit nothing:\n{helper}");
+
+        // 2. Compensation handler (`!compensations.is_empty()`).
+        let comp = emit_for(
+            r#"
+declare function undo(v: unknown): void;
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("s", { run: () => ev, compensate: (v) => undo(v) });
+});
+"#,
+        );
+        assert!(
+            comp.is_empty(),
+            "workflow with compensations must emit nothing:\n{comp}"
+        );
+
+        // 3. `try`/`catch` (`!ex_table.is_empty()`).
+        let try_catch = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  try {
+    const ev = await ctx.waitEvent<number>("go");
+    return await ctx.step("s", () => ev);
+  } catch {
+    return 0;
+  }
+});
+"#,
+        );
+        assert!(
+            try_catch.is_empty(),
+            "workflow with ex_table must emit nothing:\n{try_catch}"
+        );
+
+        // 4. Loop cell slot (`!cell_slots.is_empty()`): loop-local mutable binding captured by a closure.
+        let loop_cell_src = r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  let sum = 0;
+  for (let i = 0; i < 2; i++) {
+    let cur = i;
+    cur = cur + 1;
+    sum += await ctx.step("iter", () => cur);
+  }
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("s", () => ev + sum);
+});
+"#;
+        let loop_mod = premier_ir::build_cfg_module("loop_cell.ts", loop_cell_src);
+        assert!(
+            loop_mod.diagnostics.is_empty(),
+            "{:?}",
+            loop_mod.diagnostics
+        );
+        assert!(
+            !loop_mod.functions[0].cell_slots.is_empty(),
+            "test setup must produce at least one cell_slot"
+        );
+        let mut loop_cell = String::new();
+        emit(&loop_mod.functions[0], &mut loop_cell);
+        assert!(
+            loop_cell.is_empty(),
+            "workflow with cell_slots must emit nothing:\n{loop_cell}"
+        );
+    }
+
+    #[test]
+    fn first_step_eligibility_and_retry_options() {
+        let direct = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx, n: number) => {
+  return await ctx.step("first", () => n + 1);
+});
+"#,
+        );
+        assert!(
+            direct.contains(r#"firstStep: Object.freeze({ label: "first", pc:"#),
+            "{direct}"
+        );
+        assert!(direct.contains("isOriginalStep("), "{direct}");
+
+        let retry = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx, n: number) => {
+  return await ctx.step("first", { run: () => n + 1, retry: { maxAttempts: 3, backoffMs: 100 } });
+});
+"#,
+        );
+        assert!(
+            retry.contains(r#"firstStep: Object.freeze({ label: "first", pc:"#),
+            "{retry}"
+        );
+
+        // Pre-step work disqualifies `firstStep`.
+        let with_work = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx, n: number) => {
+  const doubled = n * 2;
+  return await ctx.step("first", () => doubled);
+});
+"#,
+        );
+        assert!(!with_work.contains("firstStep:"), "{with_work}");
+
+        // Dynamic template label disqualifies `firstStep`.
+        let dynamic_label = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx, n: number) => {
+  return await ctx.step(`step-${n}`, () => n);
+});
+"#,
+        );
+        assert!(!dynamic_label.contains("firstStep:"), "{dynamic_label}");
+    }
+
+    #[test]
+    fn dispatch_only_when_prior_is_step_or_retry_or_non_terminal_or_effect_only() {
+        // Step -> Step -> Return: eligible for `firstStep` and `dispatchSteps`, not `terminalSteps`.
+        let step_then_step = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx, n: number) => {
+  const a = await ctx.step("s1", () => n + 1);
+  return await ctx.step("s2", () => a + 1);
+});
+"#,
+        );
+        assert!(step_then_step.contains("firstStep:"), "{step_then_step}");
+        assert!(
+            step_then_step.contains("dispatchSteps:"),
+            "{step_then_step}"
+        );
+        assert!(
+            !step_then_step.contains("terminalSteps:"),
+            "{step_then_step}"
+        );
+
+        // WaitEvent -> Retry Step -> Return: eligible for `dispatchSteps`, not `terminalSteps`.
+        let wait_then_retry = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("s", { run: () => ev, retry: { maxAttempts: 2 } });
+});
+"#,
+        );
+        assert!(
+            wait_then_retry.contains("dispatchSteps:"),
+            "{wait_then_retry}"
+        );
+        assert!(
+            !wait_then_retry.contains("terminalSteps:"),
+            "{wait_then_retry}"
+        );
+
+        // WaitEvent -> Step -> another Step -> Return: middle step is not terminal.
+        let multi_await = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  const a = await ctx.step("mid", () => ev + 1);
+  return await ctx.step("last", () => a + 1);
+});
+"#,
+        );
+        assert!(multi_await.contains("dispatchSteps:"), "{multi_await}");
+        assert!(!multi_await.contains("terminalSteps:"), "{multi_await}");
+
+        // Effect-only step (result discarded) keeps `resultSlot: null` in `dispatchSteps`, no `terminalSteps`.
+        let effect_only = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  await ctx.waitEvent("go");
+  await ctx.step("ping", () => 1);
+  return true;
+});
+"#,
+        );
+        assert!(
+            effect_only.contains("eventSlot: null, resultSlot: null"),
+            "{effect_only}"
+        );
+        assert!(!effect_only.contains("terminalSteps:"), "{effect_only}");
+    }
+
+    #[test]
+    fn impure_context_dependent_async_and_forbidden_keys_disqualify_terminal_evaluator() {
+        // Impure zero-arg arrow independent of `ctx`: gets `ordinaryTailV1` + flag `1` (not `3`), no `terminalSteps`.
+        let impure = emit_for(
+            r#"
+declare function externalFn(x: number): number;
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("call", () => externalFn(ev));
+});
+"#,
+        );
+        assert!(!impure.contains("terminalSteps:"), "{impure}");
+        assert!(impure.contains("ordinaryTailV1("), "{impure}");
+        assert!(impure.contains("? 1 : 0"), "{impure}");
+
+        // Async callback: gets `ordinaryTailV1`, neither `terminalSteps` nor `pureTailCapturesV1`.
+        let async_cb = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("async", async () => ev);
+});
+"#,
+        );
+        assert!(!async_cb.contains("terminalSteps:"), "{async_cb}");
+        assert!(async_cb.contains("ordinaryTailV1("), "{async_cb}");
+        assert!(!async_cb.contains("pureTailCapturesV1("), "{async_cb}");
+
+        // Callback referencing `ctx` (even shadowed) or `this`: disqualifies `ordinaryTailV1`, `pureTailCapturesV1`, and `terminalSteps`.
+        let uses_ctx = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("ctxref", () => {
+    const f = (ctx: number) => ctx + ev;
+    return f(1);
+  });
+});
+"#,
+        );
+        assert!(!uses_ctx.contains("terminalSteps:"), "{uses_ctx}");
+        assert!(!uses_ctx.contains("ordinaryTailV1("), "{uses_ctx}");
+        assert!(!uses_ctx.contains("pureTailCapturesV1("), "{uses_ctx}");
+
+        // Forbidden thenable/prototype property read disqualifies `terminalSteps`.
+        let forbidden = emit_for(
+            r#"
+export const W = premier.durable({ name: "w" }, async (ctx) => {
+  const ev = await ctx.waitEvent<{ then: string }>("go");
+  return await ctx.step("proto", () => ev.then);
+});
+"#,
+        );
+        assert!(!forbidden.contains("terminalSteps:"), "{forbidden}");
+        for bad in ["__proto__", "prototype", "constructor", "then"] {
+            assert_eq!(key(bad), None, "key({bad:?}) must be rejected");
+        }
+        assert_eq!(key("ok").as_deref(), Some(r#""ok""#));
+    }
+
+    #[test]
+    fn guarded_dispatch_for_single_numeric_accumulator_update() {
+        let guarded = emit_for(
+            r#"
+export const Acc = premier.durable({ name: "acc" }, async (ctx, input: number) => {
+  let total = input;
+  const ev = await ctx.waitEvent<{ amount: number }>("add");
+  total = total + ev.amount;
+  return await ctx.step("save", () => total);
+});
+"#,
+        );
+        assert!(
+            guarded.contains("guardedDispatchSteps: Object.freeze({"),
+            "{guarded}"
+        );
+        assert!(guarded.contains(r#"label: "save""#), "{guarded}");
+        assert!(
+            guarded.contains(r#"finite(target.value + value)"#),
+            "{guarded}"
+        );
+        assert!(
+            guarded.contains("isOriginalStep(step: unknown): boolean"),
+            "{guarded}"
+        );
+        assert!(!guarded.contains("dispatchSteps:"), "{guarded}");
+        assert!(!guarded.contains("terminalSteps:"), "{guarded}");
+
+        // Non-addition update (e.g. multiplication) is not eligible for `guardedDispatchSteps`.
+        let mul = emit_for(
+            r#"
+export const Mul = premier.durable({ name: "mul" }, async (ctx, input: number) => {
+  let total = input;
+  const ev = await ctx.waitEvent<{ amount: number }>("mul");
+  total = total * ev.amount;
+  return await ctx.step("save", () => total);
+});
+"#,
+        );
+        assert!(!mul.contains("guardedDispatchSteps:"), "{mul}");
+
+        // Forbidden property name (`then`) is not eligible for `guardedDispatchSteps`.
+        let then_prop = emit_for(
+            r#"
+export const ThenProp = premier.durable({ name: "thenProp" }, async (ctx, input: number) => {
+  let total = input;
+  const ev = await ctx.waitEvent<{ then: number }>("add");
+  total = total + ev.then;
+  return await ctx.step("save", () => total);
+});
+"#,
+        );
+        assert!(!then_prop.contains("guardedDispatchSteps:"), "{then_prop}");
+    }
+
+    #[test]
+    fn avoids_parameter_shadowing_when_export_is_named_step_fn_or_pc() {
+        let step_named = emit_for(
+            r#"
+export const step = premier.durable({ name: "step" }, async (ctx, n: number) => {
+  return await ctx.step("a", () => n);
+});
+"#,
+        );
+        assert!(
+            step_named.contains(
+                "isOriginalStep($step: unknown): boolean { return $step === step.step; }"
+            ),
+            "{step_named}"
+        );
+
+        let fn_named = emit_for(
+            r#"
+export const fn = premier.durable({ name: "fn" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("a", () => ev + 1);
+});
+"#,
+        );
+        assert!(
+            fn_named.contains(
+                "ordinaryTailV1($fn: unknown, pc: number): boolean { return $fn === fn.step"
+            ),
+            "{fn_named}"
+        );
+        assert!(
+            fn_named.contains(
+                "pureTailCapturesV1($fn: unknown, pc: number): number { return $fn === fn.step"
+            ),
+            "{fn_named}"
+        );
+
+        let pc_named = emit_for(
+            r#"
+export const pc = premier.durable({ name: "pc" }, async (ctx) => {
+  const ev = await ctx.waitEvent<number>("go");
+  return await ctx.step("a", () => ev + 1);
+});
+"#,
+        );
+        assert!(
+            pc_named.contains(
+                "ordinaryTailV1(fn: unknown, $pc: number): boolean { return fn === pc.step"
+            ),
+            "{pc_named}"
+        );
+    }
+}

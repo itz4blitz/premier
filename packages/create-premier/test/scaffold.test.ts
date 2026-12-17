@@ -311,3 +311,123 @@ test("the project it writes compiles, passes its own test, and its Worker entry 
     await mf.dispose();
   }
 });
+
+test("PostgreSQL starter compiles, typechecks, passes its own restart test, and serves HTTP approvals on SQLite fallback", { timeout: 60_000 }, async (t) => {
+  const app = path.join(TMP, "pg-app");
+  const created = run(TMP, BIN, "pg-app", "--target", "postgres");
+  assert.equal(created.status, 0, created.stderr);
+  assert.match(created.stdout, /DATABASE_URL/);
+  assert.doesNotMatch(created.stdout, /Cloudflare/);
+
+  assert.deepEqual(listFiles(app), [
+    ".gitignore",
+    "package.json",
+    "src/approval.cell.ts",
+    "src/premier.ts",
+    "src/server.ts",
+    "test/approval.test.ts",
+    "tsconfig.json",
+  ]);
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")) as {
+    name: string;
+    scripts: Record<string, string>;
+    dependencies: Record<string, string>;
+    devDependencies: Record<string, string>;
+  };
+  assert.equal(pkg.name, "pg-app");
+  for (const script of ["check", "compile", "build", "dev", "start", "test", "typecheck"]) {
+    assert.ok(script in pkg.scripts, `missing script "${script}"`);
+  }
+  assert.ok("pg" in pkg.dependencies && "@premierdev/core" in pkg.dependencies && "@premierdev/runtime" in pkg.dependencies);
+  assert.ok("@premierdev/cli" in pkg.devDependencies && "@types/pg" in pkg.devDependencies && "@types/node" in pkg.devDependencies && "typescript" in pkg.devDependencies);
+
+  const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGES, "create-premier", "package.json"), "utf8")) as { version: string };
+  const declared = { ...pkg.dependencies, ...pkg.devDependencies };
+  for (const file of listFiles(app).filter((f) => f.endsWith(".ts"))) {
+    for (const m of fs.readFileSync(path.join(app, file), "utf8").matchAll(/from "([^."][^"]*)"/g)) {
+      if (m[1].startsWith("node:")) continue;
+      const name = m[1].startsWith("@") ? m[1].split("/").slice(0, 2).join("/") : m[1].split("/")[0];
+      assert.ok(name in declared, `${m[1]} is imported in ${file}, so ${name} must be declared`);
+    }
+  }
+  for (const [name, range] of Object.entries(declared)) {
+    if (name.startsWith("@premierdev/")) assert.equal(range, `^${version}`);
+  }
+
+  linkPremier(app, declared);
+  const ROOT_MODULES = path.resolve(PACKAGES, "..", "node_modules");
+  const PG_EXAMPLE_MODULES = path.resolve(PACKAGES, "..", "examples", "postgres-worker", "node_modules");
+  fs.mkdirSync(path.join(app, "node_modules", "@types"), { recursive: true });
+  fs.symlinkSync(path.join(ROOT_MODULES, "@types", "node"), path.join(app, "node_modules", "@types", "node"), "junction");
+  fs.symlinkSync(fs.realpathSync(path.join(PG_EXAMPLE_MODULES, "pg")), path.join(app, "node_modules", "pg"), "junction");
+  fs.symlinkSync(fs.realpathSync(path.join(PG_EXAMPLE_MODULES, "@types", "pg")), path.join(app, "node_modules", "@types", "pg"), "junction");
+
+  const cli = path.join(PACKAGES, "cli", "src", "cli.ts");
+  for (const script of ["check", "compile"]) {
+    const res = run(app, cli, ...pkg.scripts[script].split(" ").slice(1));
+    assert.equal(res.status, 0, `${script} failed:\n${res.stdout}\n${res.stderr}`);
+  }
+  assert.ok(fs.existsSync(path.join(app, "src", "generated", "approval.compiled.ts")));
+
+  const typed = run(app, path.join(ROOT_MODULES, "typescript", "bin", "tsc"), "--noEmit");
+  assert.equal(typed.status, 0, typed.stdout + typed.stderr);
+
+  const tested = spawnSync(process.execPath, pkg.scripts.test.split(" && ")[1].split(" ").slice(1), {
+    cwd: app,
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(tested.status, 0, tested.stdout + tested.stderr);
+  assert.match(tested.stdout, /pass [1-9]/);
+  assert.match(tested.stdout, /fail 0/);
+
+  // Boot the scaffolded HTTP server with SQLite fallback and complete an approval end-to-end.
+  const child = spawn(process.execPath, pkg.scripts.start.split(" ").slice(1), {
+    cwd: app,
+    env: { ...env, DATABASE_URL: "", HOST: "127.0.0.1", PORT: "0", SQLITE_FILE: path.join(app, "http.sqlite") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    child.kill();
+    await closed;
+  });
+  let errors = "";
+  child.stderr.on("data", (chunk) => { errors += chunk; });
+  const [line] = await Promise.race([
+    once(child.stdout, "data"),
+    closed.then(() => assert.fail(errors || "Postgres worker HTTP server exited before startup")),
+  ]);
+  const approvalsUrl = String(line).trim();
+  assert.match(approvalsUrl, /^http:\/\/127\.0\.0\.1:\d+\/approvals$/);
+  const baseUrl = approvalsUrl.replace(/\/approvals$/, "");
+
+  const health = await fetch(`${baseUrl}/healthz`);
+  assert.equal(health.status, 200);
+
+  const started = await fetch(approvalsUrl, {
+    method: "POST",
+    body: JSON.stringify({ orderId: "ord_http_1", amountCents: 1500 }),
+  });
+  assert.equal(started.status, 202);
+  assert.deepEqual(await started.json(), { id: "ord_http_1", created: true });
+
+  const decided = await fetch(`${approvalsUrl}/ord_http_1/decision`, {
+    method: "POST",
+    body: JSON.stringify({ approved: true }),
+  });
+  assert.equal(decided.status, 202);
+
+  let state: { status: string; result?: { orderId: string; approved: boolean } } = { status: "RUNNING" };
+  const deadline = Date.now() + 10_000;
+  while (state.status === "RUNNING" && Date.now() < deadline) {
+    const res = await fetch(`${approvalsUrl}/ord_http_1`);
+    assert.equal(res.status, 200);
+    state = (await res.json()) as typeof state;
+    if (state.status === "RUNNING") await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(state.status, "COMPLETED");
+  assert.equal(state.result?.orderId, "ord_http_1");
+  assert.equal(state.result?.approved, true);
+});

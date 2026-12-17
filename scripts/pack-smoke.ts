@@ -132,7 +132,7 @@ for (const { name, version, exports: sourceExports } of manifests) {
   if (name === "create-premier") {
     expected.push("templates");
     assert.deepEqual(fs.readdirSync(path.join(installedDir, "templates")).sort(),
-      ["Dockerfile", "dockerignore", "lib.ts", "refund.cell.ts", "refund.test.ts", "server.ts", "worker.ts"].map(f => f + ".tmpl"));
+      ["Dockerfile", "dockerignore", "lib.ts", "postgres-approval.cell.ts", "postgres-approval.test.ts", "postgres-premier.ts", "postgres-server.ts", "refund.cell.ts", "refund.test.ts", "server.ts", "worker.ts"].map(f => f + ".tmpl"));
   }
   assert.deepEqual(fs.readdirSync(installedDir).filter((f) => f !== "node_modules").sort(), expected, `${name}: files`);
   // Catch both a subpath omitted from publishConfig and a published subpath pointing at a missing build artifact.

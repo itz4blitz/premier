@@ -25,11 +25,11 @@ const CLOUDFLARE_CONFIG = `// Edit premier.config.ts and run premier build. Set 
 export { default } from "./.premier/generated/cloudflare.config.ts";
 `;
 
-export type ScaffoldTarget = "both" | "node" | "cloudflare";
+export type ScaffoldTarget = "both" | "node" | "cloudflare" | "postgres";
 
 export function parseTarget(value: string): ScaffoldTarget {
-  if (value === "both" || value === "node" || value === "cloudflare") return value;
-  throw new Error("Expected --target node, cloudflare or both");
+  if (value === "both" || value === "node" || value === "cloudflare" || value === "postgres") return value;
+  throw new Error("Expected --target node, cloudflare, both or postgres");
 }
 
 /** Write the project into `targetDir`, which must be missing or empty. Returns the files it wrote. */
@@ -46,6 +46,66 @@ export function scaffoldProject(
   }
   if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
     throw new Error(`${targetDir} is not empty`);
+  }
+
+  if (target === "postgres") {
+    const compile = "premier compile src/approval.cell.ts -o src/generated/approval.compiled.ts";
+    const pkg = {
+      name: projectName,
+      private: true,
+      version: "0.0.0",
+      type: "module",
+      engines: { node: engines.node },
+      scripts: {
+        check: "premier check src/approval.cell.ts",
+        compile,
+        build: compile,
+        dev: `${compile} && node src/server.ts`,
+        start: "node src/server.ts",
+        test: `${compile} && node --test test/approval.test.ts`,
+        typecheck: `${compile} && tsc --noEmit`,
+      },
+      dependencies: {
+        "@premierdev/core": `^${version}`,
+        "@premierdev/runtime": `^${version}`,
+        pg: "^8.23.1",
+      },
+      devDependencies: {
+        "@premierdev/cli": `^${version}`,
+        "@types/node": "^24.0.0",
+        "@types/pg": "^8.23.1",
+        typescript: "^5.9.3",
+      },
+    };
+    const tsconfig = {
+      compilerOptions: {
+        target: "ES2024",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        strict: true,
+        noEmit: true,
+        allowImportingTsExtensions: true,
+        erasableSyntaxOnly: true,
+        verbatimModuleSyntax: true,
+        skipLibCheck: true,
+        types: ["node"],
+      },
+      include: ["src", "test"],
+    };
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify(pkg, null, 2) + "\n",
+      ".gitignore": "node_modules/\nsrc/generated/\n.env\n*.sqlite*\n",
+      "tsconfig.json": JSON.stringify(tsconfig, null, 2) + "\n",
+      "src/approval.cell.ts": template("postgres-approval.cell.ts"),
+      "src/premier.ts": template("postgres-premier.ts"),
+      "src/server.ts": template("postgres-server.ts"),
+      "test/approval.test.ts": template("postgres-approval.test.ts"),
+    };
+    for (const [rel, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(targetDir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(targetDir, rel), content);
+    }
+    return { targetDir, files: Object.keys(files) };
   }
 
   const build = "premier build";

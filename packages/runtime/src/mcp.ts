@@ -3,7 +3,7 @@
 // RFC 9728 OAuth Protected Resource discovery, step-up scopes, attenuated SealedRef, and Auto Code Mode (ADR-0020 §1).
 // Pure Web APIs only so it runs identically in Cloudflare workerd and Node.
 
-import { toBase64Url, fromBase64Url as decodeBase64Url } from "./base64url.ts";
+import { toBase64Url, fromBase64Url } from "./base64url.ts";
 import {
   SealedRef,
   type McpServerDefinition,
@@ -406,11 +406,6 @@ export function searchMcpCatalog(
     });
 }
 
-function fromBase64Url(s: string): Uint8Array<ArrayBuffer> {
-  if (!s) throw new Error("invalid base64url");
-  return decodeBase64Url(s);
-}
-
 function constantTimeEq(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
   let diff = 0;
@@ -451,7 +446,7 @@ async function verifyStatelessSessionId(
   nowMs: number,
 ): Promise<StatelessSessionClaims | null> {
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
   try {
     const kid = TD.decode(fromBase64Url(parts[0]));
     const secret = Object.hasOwn(keyRing.keys, kid) ? keyRing.keys[kid] : undefined;

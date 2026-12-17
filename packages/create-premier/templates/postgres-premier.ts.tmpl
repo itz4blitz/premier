@@ -1,0 +1,22 @@
+import pg from "pg";
+import { postgresStore } from "@premierdev/runtime/postgres";
+import { sqliteStore } from "@premierdev/runtime/sqlite";
+import { createWorker } from "@premierdev/runtime/worker";
+import { approval } from "./generated/approval.compiled.ts";
+
+const { DATABASE_URL, PREMIER_SCHEMA, SQLITE_FILE = "dev.sqlite" } = process.env;
+const pool = DATABASE_URL ? new pg.Pool({ connectionString: DATABASE_URL }) : undefined;
+pool?.on("error", console.error); // without a listener, a dropped idle connection ends the process
+const localStore = pool ? undefined : sqliteStore(SQLITE_FILE);
+
+export { approval };
+export const worker = createWorker({
+  store: pool ? postgresStore(pool, { schema: PREMIER_SCHEMA }) : localStore!,
+  workflows: [approval],
+});
+
+export async function stop(): Promise<void> {
+  await worker.close();
+  localStore?.close();
+  await pool?.end();
+}

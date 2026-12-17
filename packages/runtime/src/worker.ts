@@ -130,7 +130,12 @@ function checkWorkflow(wf: WorkerWorkflow): CompiledWorkflow {
   // Metadata lists every function of the module. Only those this workflow can reach matter. A set grows while it is walked.
   const reached = new Set<CompiledWorkflow>([compiled]), functions = compiled.functions ?? [];
   for (const fn of reached) {
-    const checkpoints = (fn.meta as { checkpoints?: { kind: string; label?: string; branch_ops?: string[] }[] } | undefined)?.checkpoints ?? [];
+    const meta = fn.meta as {
+      checkpoints?: { kind: string; label?: string; branch_ops?: string[] }[];
+      usesSearch?: boolean;
+      bareOnRollback?: readonly string[];
+    } | undefined;
+    const checkpoints = meta?.checkpoints ?? [];
     for (const point of checkpoints) {
       if (SHARED_CELL.has(point.kind)) refuse(`ctx.${point.kind[0].toLowerCase()}${point.kind.slice(1)}("${point.label ?? ""}")`);
       const branch = point.branch_ops?.find(op => BRANCH_OP.test(op));
@@ -140,13 +145,23 @@ function checkWorkflow(wf: WorkerWorkflow): CompiledWorkflow {
       if (point.kind === "Call" && !callee.length || point.branch_ops?.some(op => op.startsWith("call("))) callee.push(...functions);
       for (const f of callee) reached.add(f);
     }
-    // These two leave no checkpoint of their own. The emitted function takes the context as its second parameter.
-    const source = String(fn.step), ctx = /\(\s*[\w$]+\s*,\s*([\w$]+)/.exec(source)?.[1].replaceAll("$", "\\$");
-    if (ctx && new RegExp(`(?<![\\w$.])${ctx}\\.search\\(`).test(source)) refuse("ctx.search");
-    // shortcut: finds only a lone argument that is a plain string or has no comma or parenthesis. An undo passed as
-    // `undefined`, or a template or call as the label, still fails at rollback. Upgrade when the compiler reports onRollback.
-    const undo = ctx && new RegExp(`(?<![\\w$.])${ctx}\\.onRollback\\(\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^(),]+?)\\s*\\)`).exec(source);
-    if (undo) throw coded("PREMIER_E_UNSUPPORTED_WORKFLOW", `workflow "${name}" calls ctx.onRollback(${undo[1]}) without a function. Pass the undo as the second argument`);
+    // Compiler metadata reports ctx.search and bare ctx.onRollback directly. Fall back to the legacy
+    // step-source scan only for bundles compiled by <= 0.1.9 that do not emit these fields.
+    const hasSearchMeta = typeof meta?.usesSearch === "boolean";
+    const hasRollbackMeta = Array.isArray(meta?.bareOnRollback);
+    if (meta?.usesSearch) refuse("ctx.search");
+    if (hasRollbackMeta && meta.bareOnRollback!.length > 0) {
+      throw coded("PREMIER_E_UNSUPPORTED_WORKFLOW", `workflow "${name}" calls ctx.onRollback(${meta.bareOnRollback![0]}) without a function. Pass the undo as the second argument`);
+    }
+    if (!hasSearchMeta || !hasRollbackMeta) {
+      // Legacy fallback: the emitted function takes the context as its second parameter.
+      const source = String(fn.step), ctx = /\(\s*[\w$]+\s*,\s*([\w$]+)/.exec(source)?.[1].replaceAll("$", "\\$");
+      if (!hasSearchMeta && ctx && new RegExp(`(?<![\\w$.])${ctx}\\.search\\(`).test(source)) refuse("ctx.search");
+      if (!hasRollbackMeta) {
+        const undo = ctx && new RegExp(`(?<![\\w$.])${ctx}\\.onRollback\\(\\s*("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|[^(),]+?)\\s*\\)`).exec(source);
+        if (undo) throw coded("PREMIER_E_UNSUPPORTED_WORKFLOW", `workflow "${name}" calls ctx.onRollback(${undo[1]}) without a function. Pass the undo as the second argument`);
+      }
+    }
   }
   return compiled;
 }

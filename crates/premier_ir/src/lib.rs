@@ -241,6 +241,13 @@ pub struct CfgFunction {
     /// type-only `$io` member; `None` when they cannot be named outside the handler.
     #[serde(default)]
     pub io_types: Option<(String, String)>,
+    /// Whether the durable function calls `<ctx>.search(...)` anywhere in its body.
+    #[serde(default)]
+    pub uses_search: bool,
+    /// Source text of the label argument for `<ctx>.onRollback(...)` calls missing a handler
+    /// function (0/1-arg calls or explicit `undefined`/`null`/`void` second argument).
+    #[serde(default)]
+    pub bare_on_rollback: Vec<String>,
     pub bundle_hash: String,
     pub replay_plan_hash: String,
 }
@@ -2269,6 +2276,97 @@ impl<'a> Visit<'a> for CompSiteFinder<'_> {
     }
 }
 
+/// Returns the method name if `callee` accesses a method on the handler's `ctx` parameter
+/// (`ctx.foo`, `ctx["foo"]`, `ctx[`foo`]`, or optional/parenthesized/TS-cast forms).
+fn ctx_method_name<'a>(callee: &'a Expression<'a>, ctx: OpCtx<'_>) -> Option<&'a str> {
+    match callee.get_inner_expression() {
+        Expression::StaticMemberExpression(m) => ctx
+            .is_ctx_expr(m.object.get_inner_expression())
+            .then_some(m.property.name.as_str()),
+        Expression::ComputedMemberExpression(m) => {
+            if !ctx.is_ctx_expr(m.object.get_inner_expression()) {
+                return None;
+            }
+            match m.expression.get_inner_expression() {
+                Expression::StringLiteral(s) => s.value.as_str(),
+                Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                    t.quasis.first()?.value.cooked.as_ref()?.as_str()
+                }
+                _ => None,
+            }
+        }
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::StaticMemberExpression(m) => ctx
+                .is_ctx_expr(m.object.get_inner_expression())
+                .then_some(m.property.name.as_str()),
+            ChainElement::ComputedMemberExpression(m) => {
+                if !ctx.is_ctx_expr(m.object.get_inner_expression()) {
+                    return None;
+                }
+                match m.expression.get_inner_expression() {
+                    Expression::StringLiteral(s) => s.value.as_str(),
+                    Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                        t.quasis.first()?.value.cooked.as_ref()?.as_str()
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `expr` is explicitly missing/nullish (`undefined`, `null`, or `void ...`).
+fn is_missing_handler(expr: &Expression<'_>) -> bool {
+    match expr.get_inner_expression() {
+        Expression::NullLiteral(_) => true,
+        Expression::Identifier(id) if id.name == "undefined" => true,
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::Void => true,
+        _ => false,
+    }
+}
+
+/// Detects non-checkpoint context calls that `createWorker` must reject at registration:
+/// - `<ctx>.search(...)`
+/// - `<ctx>.onRollback(...)` without a handler function (missing 2nd arg or explicit
+///   `undefined` / `null` / `void ...` 2nd arg).
+struct NonCheckpointOpFinder<'s> {
+    source: &'s str,
+    ctx: OpCtx<'s>,
+    uses_search: bool,
+    bare_on_rollback: Vec<String>,
+}
+
+impl<'a> Visit<'a> for NonCheckpointOpFinder<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Some(method) = ctx_method_name(&call.callee, self.ctx) {
+            match method {
+                "search" => {
+                    self.uses_search = true;
+                }
+                "onRollback" => {
+                    let is_bare = match call.arguments.as_slice() {
+                        [] => true,
+                        [arg0] => !matches!(arg0, Argument::SpreadElement(_)),
+                        [_, arg1, ..] => arg1.as_expression().is_some_and(is_missing_handler),
+                    };
+                    if is_bare {
+                        let label = call
+                            .arguments
+                            .first()
+                            .map(|arg| arg.span().source_text(self.source).trim().to_owned())
+                            .unwrap_or_default();
+                        self.bare_on_rollback.push(label);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
 /// The label an operation's argument writes: a string, or a template's fixed text (`` `charge` ``
 /// is a plain label; `` `charge-${i}` `` keeps `charge-`, so renaming it is a change of
 /// checkpoint like renaming a string label).
@@ -2974,6 +3072,8 @@ struct CfgBuilder<'a> {
     /// (name, source text, is an interface).
     local_types: Vec<(String, String, bool)>,
     captured: FxHashSet<String>,
+    uses_search: bool,
+    bare_on_rollback: Vec<String>,
     current_pc: usize,
     current_terminated: bool,
 }
@@ -3122,6 +3222,8 @@ impl<'a> CfgBuilder<'a> {
             loops: LoopBindings::default(),
             local_types: Vec::new(),
             captured: FxHashSet::default(),
+            uses_search: false,
+            bare_on_rollback: Vec::new(),
             current_pc: 0,
             current_terminated: false,
         }
@@ -3738,14 +3840,23 @@ impl<'a> CfgBuilder<'a> {
             quiet: false,
             found: Vec::new(),
         };
+        let mut non_cp = NonCheckpointOpFinder {
+            source: self.source,
+            ctx,
+            uses_search: false,
+            bare_on_rollback: Vec::new(),
+        };
         names.visit_formal_parameters(params);
+        non_cp.visit_formal_parameters(params);
         match body {
             Ok(body) => {
                 names.visit_function_body(body);
                 ops.visit_function_body(body);
+                non_cp.visit_function_body(body);
             }
             Err(expr) => {
                 names.visit_expression(expr);
+                non_cp.visit_expression(expr);
                 // `async (ctx) => ctx.step(...)` returns the operation, like `return ctx.step(...)`.
                 if durable_op_name_loose(expr, ctx).is_some() {
                     ops.consumed
@@ -3754,6 +3865,8 @@ impl<'a> CfgBuilder<'a> {
                 ops.visit_expression(expr);
             }
         }
+        self.uses_search = non_cp.uses_search;
+        self.bare_on_rollback = non_cp.bare_on_rollback;
         for (span, name) in names.found {
             let (message, fix) = if name == "arguments" {
                 (
@@ -6593,6 +6706,8 @@ impl<'a> CfgBuilder<'a> {
             local_types,
             config_fields: Vec::new(),
             io_types: None,
+            uses_search: self.uses_search,
+            bare_on_rollback: self.bare_on_rollback,
             bundle_hash,
             replay_plan_hash,
         };
@@ -8089,5 +8204,87 @@ export const W = premier.durable({ name: "w" }, async (ctx) => {
                 m.diagnostics
             );
         }
+    }
+
+    #[test]
+    fn tracks_uses_search_and_bare_on_rollback_metadata() {
+        let src = r#"
+declare const index: { search(q: string): number };
+declare function getLabel(): string;
+
+export const clean = premier.durable({ name: "clean" }, async (ctx, n: number) => {
+  ctx.onRollback("ok", () => {});
+  return await ctx.step("a", () => index.search("q") + n);
+});
+
+export const shadowedCtx = premier.durable({ name: "shadowedCtx" }, async (ctx, n: number) => {
+  return await ctx.step("a", () => {
+    const helper = (ctx: { search(q: string): number; onRollback(s: string): void }) => {
+      ctx.onRollback("inner");
+      return ctx.search("q");
+    };
+    return helper({ search: () => n, onRollback: () => {} });
+  });
+});
+
+export const directSearch = premier.durable({ name: "directSearch" }, async (ctx, q: string) =>
+  ctx.search("find", { index: "docs", query: q, limit: 3 }),
+);
+
+export const renamedCtxSearch = premier.durable({ name: "renamedCtxSearch" }, async (c, q: string) => {
+  return await c.search("find", { index: "docs", query: q, limit: 5 });
+});
+
+const searchHelper = premier.durable.fn("searchHelper", async (ctx, q: string) =>
+  ctx.search("find", { index: "docs", query: q, limit: 3 }),
+);
+
+export const bareRollbacks = premier.durable({ name: "bareRollbacks" }, async (ctx, x: string) => {
+  ctx.onRollback("plain");
+  ctx.onRollback(`tmpl-${x}`);
+  ctx.onRollback(getLabel());
+  ctx.onRollback("undef", undefined);
+  ctx.onRollback("nul", null as any);
+  ctx.onRollback("has-fn", () => {});
+  return await ctx.step("a", () => x);
+});
+"#;
+        let m = build_cfg_module("meta_ops.ts", src);
+        assert!(
+            m.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            m.diagnostics
+        );
+        let by_name = |name: &str| {
+            m.functions
+                .iter()
+                .find(|f| f.durable_name == name)
+                .unwrap_or_else(|| panic!("missing function {name}"))
+        };
+
+        let clean = by_name("clean");
+        assert!(!clean.uses_search);
+        assert!(clean.bare_on_rollback.is_empty());
+
+        let shadowed = by_name("shadowedCtx");
+        assert!(!shadowed.uses_search);
+        assert!(shadowed.bare_on_rollback.is_empty());
+
+        assert!(by_name("directSearch").uses_search);
+        assert!(by_name("renamedCtxSearch").uses_search);
+        assert!(by_name("searchHelper").uses_search);
+
+        let bare = by_name("bareRollbacks");
+        assert!(!bare.uses_search);
+        assert_eq!(
+            bare.bare_on_rollback,
+            vec![
+                "\"plain\"",
+                "`tmpl-${x}`",
+                "getLabel()",
+                "\"undef\"",
+                "\"nul\"",
+            ]
+        );
     }
 }

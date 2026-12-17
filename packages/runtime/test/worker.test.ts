@@ -1335,19 +1335,35 @@ describe("registration", () => {
   const register = (workflows: unknown[]) => () => createWorker({ store, workflows: workflows as CompiledWorkflow[] });
 
   test("refuses what cannot mean what the author expects", async () => {
-    const { mutates, branches, searches, helper, eu, undo, undoComma, undoParen, undone, lookalike } = await load(`
+    const {
+      mutates, branches, searches, helper, helperSearch, eu,
+      undo, undoComma, undoParen, undoTmpl, undoCall, undoUndef, undoNull,
+      undone, lookalike, shadowed,
+    } = await load(`
       export const mutates = premier.durable({ name: "mutates" }, async (ctx, n: number) => { await ctx.mutate("stock", (db) => { db.run("SELECT 1"); }); return n; });
       export const branches = premier.durable({ name: "branches" }, async (c, n: number) => c.all([c.step("a", () => n), c.mutate("stock", (db) => { db.run("SELECT 1"); })]));
       export const searches = premier.durable({ name: "searches" }, async (ctx, q: string) => ctx.search("find", { index: "docs", query: q, limit: 3 }));
       const inner = premier.durable.fn("inner", async (ctx, n: number) => { await ctx.mutate("deep", (db) => { db.run("SELECT 1"); }); return n; });
       export const helper = premier.durable({ name: "helper" }, async (ctx, n: number) => await inner(ctx, n));
+      const innerSearch = premier.durable.fn("innerSearch", async (ctx, q: string) => ctx.search("find", { index: "docs", query: q, limit: 3 }));
+      export const helperSearch = premier.durable({ name: "helperSearch" }, async (ctx, q: string) => await innerSearch(ctx, q));
       export const eu = premier.durable({ name: "eu", jurisdiction: "eu" }, async (ctx, n: number) => ctx.step("a", () => n));
       export const undo = premier.durable({ name: "undo" }, async (ctx, n: number) => { ctx.onRollback("release"); return await ctx.step("a", () => n); });
       export const undoComma = premier.durable({ name: "undoComma" }, async (ctx, n: number) => { ctx.onRollback("release hold, then refund"); return await ctx.step("a", () => n); });
       export const undoParen = premier.durable({ name: "undoParen" }, async (ctx, n: number) => { ctx.onRollback("release (card)"); return await ctx.step("a", () => n); });
+      export const undoTmpl = premier.durable({ name: "undoTmpl" }, async (ctx, n: number) => { ctx.onRollback(\`tmpl-\${n}\`); return await ctx.step("a", () => n); });
+      export const undoCall = premier.durable({ name: "undoCall" }, async (ctx, n: number) => { ctx.onRollback(label()); return await ctx.step("a", () => n); });
+      export const undoUndef = premier.durable({ name: "undoUndef" }, async (ctx, n: number) => { ctx.onRollback("a", undefined); return await ctx.step("a", () => n); });
+      export const undoNull = premier.durable({ name: "undoNull" }, async (ctx, n: number) => { ctx.onRollback("a", null as any); return await ctx.step("a", () => n); });
       export const undone = premier.durable({ name: "undone" }, async (ctx, n: number) => { ctx.onRollback("release (card), then refund", () => {}); return await ctx.step("a", () => n); });
       export const lookalike = premier.durable({ name: "lookalike" }, async (ctx, n: number) => ctx.step("a", () => index.search("query") + n));
-    `, { index: { search: () => 1 } });
+      export const shadowed = premier.durable({ name: "shadowed" }, async (ctx, n: number) =>
+        ctx.step("a", () => {
+          const innerFn = (ctx: { search(q: string): number; onRollback(s: string): void }) => { ctx.onRollback("local"); return ctx.search("q"); };
+          return innerFn({ search: () => n, onRollback: () => {} });
+        }),
+      );
+    `, { index: { search: () => 1 }, label: () => "dyn" });
     const refused = (wf: unknown, pattern: RegExp) => assert.throws(register([wf]), (e: Error & { code?: string }) => {
       assert.equal(e.code, "PREMIER_E_UNSUPPORTED_WORKFLOW");
       assert.match(e.message, pattern);
@@ -1357,16 +1373,28 @@ describe("registration", () => {
     refused(branches, /"branches" uses ctx\.mutate\("stock"\)/);
     refused(searches, /"searches" uses ctx\.search/);
     refused(helper, /"helper" uses ctx\.mutate\("deep"\)/);
+    refused(helperSearch, /"helperSearch" uses ctx\.search/);
     refused(eu, /"eu" requires jurisdiction "eu"/);
     refused(undo, /"undo" calls ctx\.onRollback\("release"\) without a function/);
     refused(undoComma, /"undoComma" calls ctx\.onRollback\("release hold, then refund"\) without a function/);
     refused(undoParen, /"undoParen" calls ctx\.onRollback\("release \(card\)"\) without a function/);
+    refused(undoTmpl, /"undoTmpl" calls ctx\.onRollback\(`tmpl-\$\{n\}`\) without a function/);
+    refused(undoCall, /"undoCall" calls ctx\.onRollback\(label\(\)\) without a function/);
+    refused(undoUndef, /"undoUndef" calls ctx\.onRollback\("a"\) without a function/);
+    refused(undoNull, /"undoNull" calls ctx\.onRollback\("a"\) without a function/);
+    // Legacy 0.1.8/0.1.9 bundles without usesSearch/bareOnRollback in meta still fall back to step-source scanning.
+    const stripWorkerMeta = (wf: CompiledWorkflow): CompiledWorkflow => {
+      const { usesSearch: _s, bareOnRollback: _r, ...legacyMeta } = wf.meta as Record<string, unknown>;
+      return { ...wf, meta: legacyMeta };
+    };
+    refused(stripWorkerMeta(searches), /"searches" uses ctx\.search/);
+    refused(stripWorkerMeta(undo), /"undo" calls ctx\.onRollback\("release"\) without a function/);
     refused({ $kind: "premier.schedule", config: { name: "nightly" } }, /premier\.schedule/);
     refused(undefined, /received undefined/);
     assert.throws(register([{ $kind: "premier.durable", config: { name: "raw" }, handler: async () => {} }]),
       { code: "PREMIER_E_NOT_COMPILED", message: /"raw" is not compiled.*premier compile/ });
     assert.throws(register([steps, steps]), { code: "PREMIER_E_DUPLICATE_WORKFLOW" });
-    assert.doesNotThrow(register([lookalike, undone, ...all]));
+    assert.doesNotThrow(register([lookalike, undone, shadowed, ...all]));
     await assert.rejects(createWorker({ store, workflows: [steps] }).start(saga, "x"), { code: "PREMIER_E_WORKFLOW_NOT_REGISTERED" });
   });
 });
