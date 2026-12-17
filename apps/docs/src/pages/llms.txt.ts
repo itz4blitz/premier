@@ -14,7 +14,7 @@ export async function GET() {
     "",
     "- Site build for Premier " + version + ". Check the installed version before using release-specific APIs.",
     "- Use Node.js 24.22+ (24.x) or 26.12+ (26.x). Run `npx create-premier my-app`, then `cd my-app`, `npm install` and `npm test`.",
-    "- Use @premierdev/testing for local Node SQLite tests. In any Node app, use createWorker from @premierdev/runtime/worker with postgresStore. It is not in npm 0.1.8. On Cloudflare, use Durable Object cells. ctx.mutate, repositories, schedules, shared limits, channels, streams and search need a cell.",
+    "- Use @premierdev/testing for local Node SQLite tests. In any Node app, use createWorker from @premierdev/runtime/worker with postgresStore. It needs Premier 0.1.9 or later. On Cloudflare, use Durable Object cells. ctx.mutate, repositories, schedules, shared limits, channels, streams and search need a cell.",
     "- [Overview](https://premier.dev/docs/)",
     "- [Complete documentation in one file](https://premier.dev/llms-full.txt)",
     "- [Live playground](https://demo.premier.dev/)",

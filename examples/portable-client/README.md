@@ -18,7 +18,7 @@ Compile and register `Quote` with a persistent Premier host. Keep the same cell 
 
 [The shared client](./routes.ts) uses relative imports so the test runs in this checkout. In a separate application, use the corresponding package entrypoints.
 
-The HTTP subpath requires a package built from this checkout. It is absent from npm 0.1.8.
+The HTTP subpath needs `@premierdev/client` 0.1.9 or later.
 
 | Checkout file | Package import |
 | --- | --- |

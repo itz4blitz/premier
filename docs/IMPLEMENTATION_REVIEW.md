@@ -2,9 +2,9 @@
 
 The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage and upgrade requirements for schema 16. The [ADR index](adr/README.md) separates current capabilities from proposed contracts.
 
-## PostgreSQL worker on the development branch
+## PostgreSQL worker
 
-[ADR-0031](adr/ADR-0031-one-engine-postgres-store.md) runs the same engine inside any Node app and keeps each execution in PostgreSQL. It is not in npm 0.1.8.
+[ADR-0031](adr/ADR-0031-one-engine-postgres-store.md) runs the same engine inside any Node app and keeps each execution in PostgreSQL. It ships in 0.1.9.
 
 | Question | Evidence | Boundary |
 | --- | --- | --- |

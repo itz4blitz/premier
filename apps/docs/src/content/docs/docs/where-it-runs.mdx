@@ -14,7 +14,7 @@ You compile a workflow once. Then you pick where it runs and where its state is 
 
 If you run Node, start with PostgreSQL. If you run on Cloudflare, start with Durable Objects. Both use the same engine and the same compiled workflow. [What works where](#what-works-where) lists the differences.
 
-`createWorker`, the starter targets, the Node service and the HTTP adapter are in the source checkout. They need a newer build than npm 0.1.8.
+`createWorker`, the starter targets, the Node service and the HTTP adapter need Premier 0.1.9 or later.
 
 ## Any Node app with PostgreSQL
 
@@ -365,7 +365,7 @@ You can also run a cell on your own server. The cell owns a SQLite file and a wa
 
 ### Choose the starter target
 
-The source checkout includes three starter targets. The npm 0.1.8 starter predates these options. Use matching builds of the generator, CLI and runtime.
+The starter has three targets. Use the same version of the generator, CLI and runtime.
 
 | Target | Build | Local service |
 | --- | --- | --- |

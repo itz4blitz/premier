@@ -115,7 +115,7 @@ The assertion checks that the timestamp still belongs to the original request, t
 
 ## Run it in your Node app
 
-Premier can run as a library inside your app, on any host that runs Node and can reach PostgreSQL. You need no queue, no extra server and no cloud account. This needs Node.js 24.22+ (24.x) or 26.1+. It is in this checkout and needs a newer build than npm 0.1.8.
+Premier can run as a library inside your app, on any host that runs Node and can reach PostgreSQL. You need no queue, no extra server and no cloud account. This needs Node.js 24.22+ (24.x) or 26.1+.
 
 ```bash
 npm install @premierdev/core @premierdev/runtime pg
@@ -152,7 +152,7 @@ The [postgres-worker example](examples/postgres-worker) is a complete app with a
 A **cell** is a small host with its own SQLite database and one alarm. It can hold many workflow executions, and it has the features that need a shared database. Your server authenticates the user and [signs requests](https://premier.dev/docs/calling-from-your-app/) to the cell.
 
 - **Cloudflare** runs cells as [Durable Objects](https://premier.dev/docs/deploy/). There is no database to set up and no process to keep alive. The starter includes a Worker entry point. You can run the same Worker yourself on [workerd](https://premier.dev/docs/hosting/).
-- **Node.js 24+** can also run a single-owner cell backed by a SQLite file. The [Node starter](packages/create-premier/README.md) in this checkout includes signed HTTP, alarm recovery, a Dockerfile and an independent deployment lock. Choose `--target node`, `--target cloudflare` or `--target both`. The published 0.1.8 starter predates this selection.
+- **Node.js 24+** can also run a single-owner cell backed by a SQLite file. The [Node starter](packages/create-premier/README.md) includes signed HTTP, alarm recovery, a Dockerfile and an independent deployment lock. Choose `--target node`, `--target cloudflare` or `--target both`.
 - **VMs and Kubernetes** can host the [same container](examples/portable-host/) with a persistent volume. [One HTTP adapter](examples/portable-client/) covers Fetch, AWS Lambda, Azure Functions and Express-style requests, with examples for Vercel, Netlify, Google Cloud Run functions and other hosts. The example delegates durable work to the cell.
 - **Other hosts** can implement [`CellStorageAdapter`](https://premier.dev/docs/where-it-runs/). The host must commit SQLite and key-value changes together, route each cell to one owner and deliver alarms after a restart.
 
