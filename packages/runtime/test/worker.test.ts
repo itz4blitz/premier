@@ -1218,7 +1218,8 @@ describe("worker on PostgreSQL", { skip: postgresUrl ? false : "set PREMIER_TEST
   suite(openPostgres);
 
   test("an uncontended operation costs as few statements as the contract says", async t => {
-    const db = await openPostgres(t), [a, b] = [0, 1].map(() => createWorker({ store: db.store(), workflows: all }));
+    // Keep the background inbox poll well outside this ~1s measurement so an unrelated cell_inbox poll never races with it.
+    const db = await openPostgres(t), [a, b] = [0, 1].map(() => createWorker({ store: db.store(), workflows: all, pollMs: 60_000 }));
     t.after(() => Promise.all([a.close(), b.close()]));
     for (const w of [a, b]) await w.result((await w.start(steps, "warm-up")).id);
     const cost = async (run: () => Promise<unknown>) => {
