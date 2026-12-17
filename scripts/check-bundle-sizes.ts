@@ -44,7 +44,8 @@ const GATES: Gate[] = [
   // 0.1.8 adds schema 17, channel identity and portable alarm delivery.
   // ADR-0031 adds the output gate and the waits a race settles inside an open turn (145948 B), then the undo and the
   // cleanup of what a crash or a cancel cuts off (147487 B).
-  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 148_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
+  // Splitting runtime/src/index.ts into runtime-{shared,suspend,compensation}.ts shifts gzip window alignment (148774 B).
+  { name: "@premierdev/runtime", dir: "runtime", platform: "node", maxGzipBytes: 150_000, forbid: ["PRAGMA user_version", ...NO_EVAL], forbidInputs: ["runtime/src/node-sqlite.ts"] },
   { name: "@premierdev/runtime/node-sqlite", dir: "runtime", entry: "src/node-sqlite.ts", platform: "node", maxGzipBytes: 2_050, forbid: NO_EVAL },
   { name: "@premierdev/runtime/node-host", dir: "runtime", entry: "src/node-host.ts", platform: "node", maxGzipBytes: 150_000, forbid: NO_EVAL },
   // ADR-0031: the PostgreSQL host (worker 109254, postgres 3524, sqlite 2474). A store holds SQL only, so importing one never pulls in the engine.
@@ -64,8 +65,8 @@ const GATES: Gate[] = [
   { name: "@premierdev/runtime/dr", dir: "runtime", entry: "src/dr.ts", platform: "browser", maxGzipBytes: 16_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
   { name: "@premierdev/runtime/security", dir: "runtime", entry: "src/security.ts", platform: "browser", maxGzipBytes: 14_000, forbid: NO_EVAL },
   { name: "@premierdev/runtime/metering", dir: "runtime", entry: "src/metering.ts", platform: "browser", maxGzipBytes: 10_000, forbid: ["PRAGMA user_version", ...NO_EVAL] },
-  // Testing includes the runtime, SQLite adapter and fault-aware dispatch (~102.6 kB).
-  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 107_000, forbid: ["PRAGMA user_version"] },
+  // Testing includes the runtime, SQLite adapter and fault-aware dispatch (108333 B after runtime module split).
+  { name: "@premierdev/testing", dir: "testing", platform: "node", maxGzipBytes: 110_000, forbid: ["PRAGMA user_version"] },
   { name: "@premierdev/cli", dir: "cli", platform: "node", maxGzipBytes: 15_000, forbid: NO_EVAL },
   { name: "@premierdev/vite", dir: "vite", platform: "node", maxGzipBytes: 2_400, forbid: NO_EVAL },
   { name: "@premierdev/vite/app", dir: "vite", entry: "src/app.ts", platform: "node", maxGzipBytes: 8_000, forbid: NO_EVAL },

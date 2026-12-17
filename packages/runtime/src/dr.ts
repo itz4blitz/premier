@@ -4,7 +4,7 @@
 // 4-step fenced physical scrub, and ML-DSA-65 (NIST FIPS 204) signed RFC 8785 JCS Erasure Certificates.
 // Pure Web APIs only (runs identically on Cloudflare Workers / workerd and Node 24+).
 
-import { toBase64Url, fromBase64Url as decodeBase64Url } from "./base64url.ts";
+import { toBase64Url, fromBase64Url } from "./base64url.ts";
 import type { DoStorageAdapter } from "./schema.ts";
 import { beginPurge, count, incomplete, purgeInventory, PURGE_DDL } from "./dr-purge.ts";
 export { RestoreCoordinator, type RestoreProvider, type RestoreReview, type RecoveryOptions } from "./dr-recovery.ts";
@@ -50,11 +50,6 @@ function uint32Be(n: number): Uint8Array<ArrayBuffer> {
   const buf = new ArrayBuffer(4);
   new DataView(buf).setUint32(0, n >>> 0, false);
   return new Uint8Array(buf);
-}
-
-function fromBase64Url(s: string): Uint8Array<ArrayBuffer> {
-  try { return decodeBase64Url(s); }
-  catch { throw drErr("PREMIER_E_DR_FORMAT", "Invalid base64url encoding"); }
 }
 
 function assertNonEmptyId(val: unknown, label: string): string {
@@ -228,8 +223,14 @@ export async function decryptPiiFrame(
   if (envelope.subjectId !== opts.subjectId) {
     throw drErr("PREMIER_E_PII_AAD_MISMATCH", "PII envelope subjectId mismatch");
   }
-  const iv = fromBase64Url(envelope.ivB64u);
-  const ct = fromBase64Url(envelope.ctB64u);
+  let iv: Uint8Array<ArrayBuffer>;
+  let ct: Uint8Array<ArrayBuffer>;
+  try {
+    iv = fromBase64Url(envelope.ivB64u);
+    ct = fromBase64Url(envelope.ctB64u);
+  } catch {
+    throw drErr("PREMIER_E_DR_FORMAT", "Invalid base64url encoding");
+  }
   if (iv.byteLength !== 12 || ct.byteLength < 16) {
     throw drErr("PREMIER_E_PII_ENVELOPE", "Invalid AES-GCM IV or ciphertext length");
   }

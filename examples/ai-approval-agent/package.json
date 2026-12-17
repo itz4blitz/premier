@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@premierdev/ai": "workspace:*",
-    "@premierdev/core": "workspace:*"
+    "@premierdev/core": "workspace:*",
+    "@premierdev/runtime": "workspace:*"
   },
   "devDependencies": {
     "cf": "1.0.0",

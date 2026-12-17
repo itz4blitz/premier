@@ -20,6 +20,7 @@
     "time:loop": "node scripts/time-local-loop.ts",
     "check:sizes": "node scripts/check-bundle-sizes.ts",
     "check:invariants": "node scripts/check-invariants.ts",
+    "check:licenses": "node scripts/check-js-licenses.ts",
     "test:spec-sims": "node spec-simulations/run_all.ts",
     "test": "pnpm test:rust && pnpm typecheck && pnpm test:ts && pnpm test:fuzz && pnpm smoke:pack && pnpm check:sizes && pnpm check:invariants && pnpm test:spec-sims"
   },
@@ -27,9 +28,11 @@
   "devDependencies": {
     "@types/js-yaml": "4.0.9",
     "@types/node": "^26.6.11",
+    "@types/pg": "8.23.1",
     "esbuild": "0.28.2",
     "js-yaml": "4.3.3",
     "miniflare": "5.20261207.1",
+    "pg": "8.23.1",
     "typescript": "catalog:"
   }
 }

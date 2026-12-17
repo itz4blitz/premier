@@ -1,6 +1,6 @@
 # Premier Engineering FAQ: Hard Questions & Honest Trade-offs
 
-> **Design questions.** Treat latency and cost figures as targets. The [developer FAQ](../apps/docs/src/content/docs/docs/faq.md) covers the available framework. See the [implementation review](IMPLEMENTATION_REVIEW.md) for release limits.
+> **Design questions.** Treat latency and cost figures as targets. For `0.1.9` runtime behavior, hosts and day-to-day usage, see the [developer FAQ](../apps/docs/src/content/docs/docs/faq.md) and [implementation review](IMPLEMENTATION_REVIEW.md).
 
 **Premier (`premier.dev`)** (MIT / Apache-2.0) compiles a single standard TypeScript codebase into a 4-tier durable runtime (`client`, `worker`, `cell`, `container`) without framework directives, runtime decorators, or event-sourcing replay. Below are the 10 hardest systems questions we expect from production engineers - with concrete numbers, verified ADR citations, and explicit trade-offs.
 
@@ -16,7 +16,7 @@ Premier does **not** try to compile arbitrary dynamic JavaScript - it compiles a
 
 ### 2. Why build a custom Rust compiler instead of using Temporal, Restate, or Cloudflare Workflows?
 
-Event-sourced replay runtimes pay a permanent architectural tax: every wake-up replays history from step 0, forcing developers to obey invisible determinism rules (`Date.now()`, `Math.random()`, non-deterministic iteration, code edits mid-flight) that fail only at runtime in production. Premier moves those invariants to compile time using `Oxc 0.160.x`, `Rolldown`, `Vite 8`, `TypeOracle` (`tsrs_api`/`tsgo`), and `sqlparser 0.64.0` ([ADR-0002](adr/ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0003](adr/ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md), [ADR-0018](adr/ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md)). One codebase emits all 4 tiers - keeping `@premierdev/client <= 15 kB` min+gzip (framework adapters `<= 4 kB`, [ADR-0016](adr/ADR-0016-public-api-frontend-testing-and-adoption.md)) with zero `"use server"`/`"use client"` directives - while durable loops support true `O(1)` `continueAsNew` with zero bulk `UPDATE` on `_premier_events` (verified SQLite `SEARCH` index plan, zero temp B-tree, [ADR-0020](adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)).
+Event-sourced replay runtimes pay a permanent architectural tax: every wake-up replays history from step 0, forcing developers to obey invisible determinism rules (`Date.now()`, `Math.random()`, non-deterministic iteration, code edits mid-flight) that fail only at runtime in production. Premier moves those invariants to compile time using `Oxc 0.162.0`, `Rolldown`, `Vite 8`, `TypeOracle` (`tsrs_api`/`tsgo`), and `sqlparser 0.64.0` ([ADR-0002](adr/ADR-0002-compiler-frontend-oxc-rolldown-vite8.md), [ADR-0003](adr/ADR-0003-type-oracle-tsrs-tsgo-and-companion-lsp.md), [ADR-0018](adr/ADR-0018-rust-compiler-ir-stir-subtyping-and-ffi.md)). One codebase emits all 4 tiers - keeping `@premierdev/client <= 15 kB` min+gzip (framework adapters `<= 4 kB`, [ADR-0016](adr/ADR-0016-public-api-frontend-testing-and-adoption.md)) with zero `"use server"`/`"use client"` directives - while durable loops support true `O(1)` `continueAsNew` with zero bulk `UPDATE` on `_premier_events` (verified SQLite `SEARCH` index plan, zero temp B-tree, [ADR-0020](adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md)).
 
 **Honest trade-off:** Premier is unapologetically TypeScript-first. If your backend is polyglot (Go, Java, Python services sharing workflows directly), Temporal or Restate is the better fit (see [Competitive Prior-Art Matrix](specs/COMPETITIVE_PRIOR_ART_MATRIX.md)).
 
@@ -35,9 +35,11 @@ Premier consolidates state into a single primitive - **21 DO SQLite tables** (13
 
 ### 4. How do I run cross-tenant joins, BI dashboards, or OLAP queries if every tenant lives in its own DO SQLite?
 
-You don't run ad-hoc cross-tenant SQL `JOIN`s against live Cells. Premier optimizes for per-tenant transactional isolation: zero cross-tenant noisy neighbors, sub-millisecond local reads, and per-tenant FTS5/vector retrieval ([ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0029](adr/ADR-0029-per-tenant-fts5-and-hybrid-rag.md)). Global reporting, telemetry, and cross-tenant analytics are exported asynchronously via Workers Analytics Engine and CDC pipelines into analytical storage (Parquet/Iceberg on R2, ClickHouse, or DuckDB, [ADR-0026](adr/ADR-0026-observability-cost-attribution-and-doctor.md)).
+You don't run ad-hoc cross-tenant SQL `JOIN`s against live Cells. Premier optimizes Cells for per-tenant transactional isolation: zero cross-tenant noisy neighbors, sub-millisecond local reads, and per-tenant FTS5/vector retrieval ([ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0029](adr/ADR-0029-per-tenant-fts5-and-hybrid-rag.md)). Global reporting, telemetry, and cross-tenant analytics are exported asynchronously via Workers Analytics Engine and CDC pipelines into analytical storage (Parquet/Iceberg on R2, ClickHouse, or DuckDB, [ADR-0026](adr/ADR-0026-observability-cost-attribution-and-doctor.md)).
 
-**Honest trade-off:** Premier loses decisively to monolithic Postgres (RDS/Neon/Supabase) when you want a single SQL database you can point Metabase, `psql`, or ad-hoc cross-tenant `JOIN`s at directly.
+If your workflows do not need cell-local SQLite repositories (`ctx.mutate` / `ctx.query`), `0.1.9` lets you run `createWorker` with `postgresStore` ([ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)): all executions live as rows in one PostgreSQL schema (with cross-process `worker.list()`), while your application tables stay in the same PostgreSQL database.
+
+**Honest trade-off:** Isolated Cells lose to monolithic Postgres when you want a single SQL database you can point Metabase, `psql`, or ad-hoc cross-tenant `JOIN`s at directly. Using `createWorker` + `postgresStore` keeps executions in Postgres, while leaving cell-wide primitives (`ctx.mutate`, schedules, shared limits, channels, streams, search) on cell hosts.
 
 ---
 
@@ -75,11 +77,13 @@ Yes - for a million-document global corpus, brute force inside a DO is the wrong
 
 ### 8. Is `premier serve` real Cloudflare exit insurance, or a README checkbox?
 
-Both the local loop and self-hosting run on the same open-source `workerd` runtime ([ADR-0011](adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0024](adr/ADR-0024-lsp-stateful-hmr-and-wasm-playground.md), [ADR-0025](adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)): `premier dev` delivers `<20 ms` Vitest execution on local `workerd` with Stateful HMR; `premier deploy` targets Cloudflare; and `premier serve` targets Kubernetes (`workerd` + `celld`) using S3 `If-Match` CAS leases for single-writer Cell fencing and a `<5s` 3-step `preStop` Blue/Green handoff. Crucially, `celld` is **not** in the 12-week `v0.1` slice - it ships in Stages 2-4 ([v0.1 Implementation Blueprint](specs/V0_1_IMPLEMENTATION_BLUEPRINT.md)).
+Both the local loop and self-hosting run on the same open-source `workerd` runtime ([ADR-0011](adr/ADR-0011-self-hosting-workerd-cluster-and-replay-hook.md), [ADR-0024](adr/ADR-0024-lsp-stateful-hmr-and-wasm-playground.md), [ADR-0025](adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)): `premier dev` delivers `<20 ms` Vitest execution on local `workerd` with Stateful HMR; `premier deploy` targets Cloudflare; and `premier serve` targets Kubernetes (`workerd` + `celld`) using S3 `If-Match` CAS leases for single-writer Cell fencing and a `<5s` 3-step `preStop` Blue/Green handoff. Crucially, `celld` is **not** in the `v0.1` slice - full cluster orchestration ships in Stages 2-4 ([v0.1 Implementation Blueprint](specs/V0_1_IMPLEMENTATION_BLUEPRINT.md)).
 
-Workflows that only use steps, waits, branches and compensations do not need `workerd` at all. They can run inside any Node app and keep their state in PostgreSQL ([ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)).
+Without Cloudflare or `workerd`, `0.1.8` and `0.1.9` provide two Node 24+ paths (see the [developer FAQ](../apps/docs/src/content/docs/docs/faq.md)):
+- **`createWorker` with `postgresStore` or `sqliteStore` (`0.1.9`, [ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)):** Runs workflows using steps, waits, branches and compensations inside any Node app (Express, Fastify, Hono, etc.) across multiple processes backed by PostgreSQL 13+ or a single-machine SQLite file.
+- **Persistent Node SQLite cells (`0.1.8`):** Runs a full single-owner cell on a local SQLite file via `@premierdev/runtime/node-sqlite` / `@premierdev/runtime/node-host` (preview, no automatic distributed failover).
 
-**Honest trade-off:** Schedules, shared limits, channels, streams, search and `ctx.mutate` still need a cell host. Even once `celld` ships, self-hosting shifts S3 CAS lease latency, regional routing, and Kubernetes failover operations onto your team and will not match Cloudflare's global anycast DO placement automatically.
+**Honest trade-off:** `ctx.mutate`, `ctx.query`, repositories, schedules, shared limits, channels, streams and search still need a cell host (Cloudflare DO, self-hosted `workerd`, or a single-owner Node SQLite cell). Even once `celld` ships, self-hosting shifts S3 CAS lease latency, regional routing, and Kubernetes failover operations onto your team and will not match Cloudflare's global anycast DO placement automatically.
 
 ---
 
@@ -94,8 +98,8 @@ Agent spend is enforced inside the Cell via a **2-phase atomic Reserve→Settle 
 
 ---
 
-### 10. 30 ADRs, custom Rust compiler, vector search, self-hosted `celld`, FedRAMP - isn't this classic "boiling the ocean" vaporware?
+### 10. 31 ADRs, custom Rust compiler, vector search, self-hosted `celld`, FedRAMP - isn't this classic "boiling the ocean" vaporware?
 
-It would be if we tried to ship all 30 ADRs at once. We aren't ([v0.1 Implementation Blueprint](specs/V0_1_IMPLEMENTATION_BLUEPRINT.md)). The 12-week `v0.1` release is strictly fenced to the minimal vertical slice: **9 Cargo crates, 4 core primitives, a 60-second TTFD Day-1 starter, and conformance milestones `VS-01`-`VS-10`**. FTS5/RAG, self-hosted `celld`, MCP v2, and FedRAMP are explicitly deferred to Stages 2-4 so the compiler, replay-free runtime, and `types.lock` evolution engine prove themselves in production first.
+It would be if we tried to ship all 31 ADRs at once. We aren't ([v0.1 Implementation Blueprint](specs/V0_1_IMPLEMENTATION_BLUEPRINT.md)). The `v0.1` line (currently `0.1.9`, **10 Cargo crates** in `Cargo.toml`) ships the core compiler, replay-free runtime, `types.lock` evolution engine, Cloudflare Durable Objects, persistent Node 24+ SQLite cells (`0.1.8`), and `createWorker` with `postgresStore`/`sqliteStore` (`0.1.9`), verified by conformance milestones `VS-01`-`VS-10` and the differential fuzzer. Hosted multi-region `celld` orchestration, MCP Code Mode v2 (`PREMIER_UNTRUSTED_EXECUTOR`), and full FedRAMP automation remain explicitly deferred to later stages. See the [implementation review](IMPLEMENTATION_REVIEW.md) and [developer FAQ](../apps/docs/src/content/docs/docs/faq.md) for exact boundaries.
 
-**Honest trade-off:** If you need production self-hosted `celld`, FedRAMP, or built-in RAG *today* in `v0.1`, wait for Stages 2-4. Judge `v0.1` strictly on the core durable TypeScript runtime and 60-second developer experience.
+**Honest trade-off:** If you need production hosted `celld` failover or FedRAMP automation *today* in `v0.1`, wait for Stages 2-4. Judge `0.1.9` on the shipped compiler, replay-free runtime, Node/PostgreSQL worker, and Cloudflare Durable Object host.

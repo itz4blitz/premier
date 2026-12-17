@@ -27,8 +27,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 // ============================================================================
 // Narrow Read-Only 3-Method `TypeOracle` Trait (ADR-0003 §2.1)
@@ -1145,8 +1145,12 @@ impl ProjectTypeOracle {
         }
     }
 
+    fn lock_inner(&self) -> MutexGuard<'_, OracleInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn mode(&self) -> OracleMode {
-        self.inner.lock().unwrap().mode
+        self.lock_inner().mode
     }
 
     /// Disk-backed command-line builds may opt in to the project's native TypeScript checker.
@@ -1165,7 +1169,7 @@ impl ProjectTypeOracle {
         file: &Path,
         span: Span,
     ) -> Result<Option<SymbolDecl>, OracleError> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         match inner.semantic.as_ref() {
             Some(semantic) => semantic.symbol_decl(file, span),
             None => Ok(None),
@@ -1174,7 +1178,7 @@ impl ProjectTypeOracle {
 
     /// Surface errors even for queries made by speculative or best-effort analysis passes.
     pub fn semantic_diagnostics(&self, file: &Path) -> Result<Vec<serde_json::Value>, OracleError> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         let Some(oracle) = &inner.semantic else {
             return Ok(Vec::new());
         };
@@ -1189,7 +1193,7 @@ impl ProjectTypeOracle {
     /// Bumps the monotonic `snapshot_id` and invalidates stale cached modules.
     pub fn set_overlay(&self, path: impl AsRef<Path>, source: impl Into<String>) -> u64 {
         let key = normalize_path(path.as_ref());
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         inner.overlays.insert(key, source.into());
         inner.modules.clear();
         inner.module_scopes.clear();
@@ -1201,7 +1205,7 @@ impl ProjectTypeOracle {
 
     pub fn remove_overlay(&self, path: impl AsRef<Path>) -> u64 {
         let key = normalize_path(path.as_ref());
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         inner.overlays.remove(&key);
         inner.modules.clear();
         inner.module_scopes.clear();
@@ -1219,7 +1223,7 @@ impl ProjectTypeOracle {
     /// oracle per compilation. Index even if no durable expression needed a type query.
     pub fn indexed_dependencies(&self, file: &Path) -> Result<Vec<PathBuf>, OracleError> {
         let entry = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         ensure_module_loaded(&mut inner, &entry, &mut HashSet::new())?;
         let mut paths: Vec<_> = inner
             .modules
@@ -1233,7 +1237,7 @@ impl ProjectTypeOracle {
 
     /// Execute a closure with read access to the underlying `TypeIrArena` after ensuring `file` is indexed.
     pub fn with_arena<R>(&self, f: impl FnOnce(&TypeIrArena) -> R) -> R {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         f(&inner.arena)
     }
 
@@ -1246,7 +1250,7 @@ impl ProjectTypeOracle {
         strict_unknown: bool,
     ) -> Result<Result<(), String>, OracleError> {
         let tid = self.type_of_span(file, span)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         let target = match inner.arena.get(tid) {
             PremierTypeIR::WireOpaque(WireOpaqueKind::Promise(inner_tid)) => *inner_tid,
             _ => tid,
@@ -1267,7 +1271,7 @@ impl ProjectTypeOracle {
         strict_unknown: bool,
     ) -> Result<Result<(), String>, OracleError> {
         let tid = self.type_of_span(file, span)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         Ok(check_storable_ir(
             tid,
             &inner.arena,
@@ -1284,7 +1288,7 @@ impl ProjectTypeOracle {
         strict_unknown: bool,
     ) -> Result<Result<(), String>, OracleError> {
         let tid = self.type_of_span(file, span)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         Ok(check_wire_safe_ir(tid, &inner.arena, strict_unknown))
     }
 
@@ -1296,14 +1300,14 @@ impl ProjectTypeOracle {
         strict_unknown: bool,
     ) -> Result<Option<String>, OracleError> {
         let tid = self.type_of_span(file, span)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         Ok(non_array_iterable_reason(tid, &inner.arena, strict_unknown))
     }
 
     /// Convenience helper: return `true` if `(file, span)` resolves to `DurablePromise<T>`.
     pub fn is_span_durable_promise(&self, file: &Path, span: Span) -> Result<bool, OracleError> {
         let tid = self.type_of_span(file, span)?;
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         Ok(is_durable_promise_ir(tid, &inner.arena))
     }
 
@@ -1315,7 +1319,7 @@ impl ProjectTypeOracle {
         strict_unknown: bool,
     ) -> Result<Result<(), String>, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         let snippet = format!("type __WireCheck = {type_text};");
@@ -1359,7 +1363,7 @@ impl ProjectTypeOracle {
         type_text: &str,
     ) -> Result<serde_json::Value, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         let snippet = format!("type __SchemaTarget = {type_text};");
@@ -1405,7 +1409,7 @@ impl ProjectTypeOracle {
     /// Resolve a top-level or imported binding name in `file` to its `SymbolDecl`.
     pub fn resolve_name(&self, file: &Path, name: &str) -> Result<Option<SymbolDecl>, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         Ok(inner
@@ -1423,7 +1427,7 @@ impl ProjectTypeOracle {
         member: &str,
     ) -> Result<Option<SymbolDecl>, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         let target = inner.modules.get(&key).and_then(|m| {
@@ -1450,7 +1454,7 @@ impl ProjectTypeOracle {
 impl TypeOracle for ProjectTypeOracle {
     fn type_of_span(&self, file: &Path, span: Span) -> Result<PremierTypeId, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         let inferred = if let Some(m) = inner.modules.get(&key) {
@@ -1490,7 +1494,7 @@ impl TypeOracle for ProjectTypeOracle {
 
     fn symbol_decl(&self, file: &Path, span: Span) -> Result<Option<SymbolDecl>, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         Ok(inner
@@ -1502,7 +1506,7 @@ impl TypeOracle for ProjectTypeOracle {
 
     fn module_exports(&self, file: &Path) -> Result<Vec<ExportedSymbol>, OracleError> {
         let key = normalize_path(file);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.lock_inner();
         let mut loading = HashSet::new();
         ensure_module_loaded(&mut inner, &key, &mut loading)?;
         Ok(inner
@@ -1513,7 +1517,7 @@ impl TypeOracle for ProjectTypeOracle {
     }
 
     fn get_type(&self, id: PremierTypeId) -> PremierTypeIR {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.lock_inner();
         inner.arena.get(id).clone()
     }
 }
@@ -5165,12 +5169,24 @@ impl CorsaIpcOracle {
         Self::new(std::env::var_os("PREMIER_TSGO_BIN").unwrap_or_default())
     }
 
+    fn lock_failure(&self) -> MutexGuard<'_, Option<OracleError>> {
+        self.failure.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_session(&self) -> MutexGuard<'_, Option<CorsaSession>> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_arena(&self) -> MutexGuard<'_, TypeIrArena> {
+        self.arena.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn send_request(
         &self,
         method: &str,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, OracleError> {
-        let mut failure = self.failure.lock().unwrap();
+        let mut failure = self.lock_failure();
         if let Some(error) = failure.as_ref() {
             return Err(error.clone());
         }
@@ -5186,7 +5202,7 @@ impl CorsaIpcOracle {
         method: &str,
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, OracleError> {
-        let mut guard = self.session.lock().unwrap();
+        let mut guard = self.lock_session();
         if guard.is_none() {
             let config = std::env::var_os("PREMIER_TSGO_PROJECT").ok_or_else(|| {
                 OracleError::BackendUnavailable("missing TypeScript project".into())
@@ -5339,7 +5355,7 @@ impl Drop for CorsaIpcOracle {
 impl TypeOracle for CorsaIpcOracle {
     fn type_of_span(&self, file: &Path, span: Span) -> Result<PremierTypeId, OracleError> {
         let kind = self.type_string(file, span)?;
-        let mut arena = self.arena.lock().unwrap();
+        let mut arena = self.lock_arena();
         Ok(normalize_tsgo_type_string(&kind, &mut arena))
     }
 
@@ -5372,7 +5388,7 @@ impl TypeOracle for CorsaIpcOracle {
             .get("typeString")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown");
-        let mut arena = self.arena.lock().unwrap();
+        let mut arena = self.lock_arena();
         let ty = normalize_tsgo_type_string(ty_str, &mut arena);
         Ok(Some(SymbolDecl {
             file: PathBuf::from(decl_file),
@@ -5396,7 +5412,7 @@ impl TypeOracle for CorsaIpcOracle {
         let Some(arr) = resp.get(3).and_then(serde_json::Value::as_array) else {
             return Ok(Vec::new());
         };
-        let mut arena = self.arena.lock().unwrap();
+        let mut arena = self.lock_arena();
         let mut out = Vec::new();
         for item in arr {
             let name = item
@@ -5431,7 +5447,7 @@ impl TypeOracle for CorsaIpcOracle {
     }
 
     fn get_type(&self, id: PremierTypeId) -> PremierTypeIR {
-        self.arena.lock().unwrap().get(id).clone()
+        self.lock_arena().get(id).clone()
     }
 }
 
@@ -5472,4 +5488,199 @@ fn normalize_tsgo_type_string(ts_type_str: &str, arena: &mut TypeIrArena) -> Pre
         return ctx.lower_ts_type(&a.type_annotation);
     }
     arena.unknown_wire("tsgo-parse-fallback")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Barrier};
+
+    fn span_of(source: &str, needle: &str) -> Span {
+        let start = source
+            .find(needle)
+            .unwrap_or_else(|| panic!("needle `{needle}` not found in source"));
+        Span::new(start as u32, (start + needle.len()) as u32)
+    }
+
+    #[test]
+    fn resolves_local_and_imported_types_via_overlays() {
+        let oracle = ProjectTypeOracle::new(OracleMode::Strict);
+        let shared = Path::new("/virtual/shared.ts");
+        let entry = Path::new("/virtual/entry.ts");
+
+        oracle.set_overlay(
+            shared,
+            r#"
+            export type UserId = string;
+            export interface Order { id: UserId; total: number; }
+            export const defaultOrder: Order = { id: "o1", total: 42 };
+            export type ApiSecret = Secret<string>;
+            "#,
+        );
+        let entry_src = r#"
+            import { defaultOrder, type Order, type ApiSecret } from "./shared";
+            import * as Shared from "./shared";
+            export const current: Order = defaultOrder;
+            export const token: ApiSecret = undefined as unknown as ApiSecret;
+            export const handler: () => void = () => {};
+        "#;
+        oracle.set_overlay(entry, entry_src);
+
+        // Cross-file binding and namespace resolution
+        let resolved = oracle
+            .resolve_name(entry, "defaultOrder")
+            .unwrap()
+            .expect("imported value must resolve");
+        assert_eq!(resolved.name, "defaultOrder");
+
+        let ns_member = oracle
+            .resolve_namespace_member(entry, "Shared", "defaultOrder")
+            .unwrap()
+            .expect("namespace member must resolve");
+        assert_eq!(ns_member.name, "defaultOrder");
+        assert!(ns_member.is_exported);
+
+        // Indexed dependency tracking excludes entry and includes imported overlay
+        let deps = oracle.indexed_dependencies(entry).unwrap();
+        assert_eq!(deps, vec![normalize_path(shared)]);
+
+        // Module exports
+        let exports = oracle.module_exports(shared).unwrap();
+        assert!(exports.iter().any(|e| e.name == "defaultOrder"));
+
+        // Storable vs non-Storable and Wire checks
+        let current_span = span_of(entry_src, "current");
+        assert!(
+            oracle
+                .check_span_storable(entry, current_span, true)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            oracle
+                .check_span_wire(entry, current_span, true)
+                .unwrap()
+                .is_ok()
+        );
+
+        let token_span = span_of(entry_src, "token");
+        assert!(
+            oracle
+                .check_span_storable(entry, token_span, true)
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            oracle
+                .check_span_wire(entry, token_span, true)
+                .unwrap()
+                .is_err()
+        );
+
+        let handler_span = span_of(entry_src, "handler");
+        assert!(
+            oracle
+                .check_span_storable(entry, handler_span, true)
+                .unwrap()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn overlay_updates_and_removal_bump_snapshot_and_refresh_types() {
+        let oracle = ProjectTypeOracle::new(OracleMode::Strict);
+        let file = Path::new("/virtual/bump.ts");
+
+        let v1 = "export const greeting: string = 'ok';";
+        let s1 = oracle.set_overlay(file, v1);
+        assert_eq!(oracle.snapshot_id(), s1);
+        let g1 = span_of(v1, "greeting");
+        assert!(oracle.check_span_storable(file, g1, true).unwrap().is_ok());
+
+        let v2 = "export const greeting: Secret<string> = undefined as any;";
+        let s2 = oracle.set_overlay(file, v2);
+        assert!(s2 > s1);
+        let g2 = span_of(v2, "greeting");
+        assert!(oracle.check_span_storable(file, g2, true).unwrap().is_err());
+
+        let s3 = oracle.remove_overlay(file);
+        assert!(s3 > s2);
+    }
+
+    #[test]
+    fn type_text_wire_and_schema_lowering_work_in_module_scope() {
+        let oracle = ProjectTypeOracle::new(OracleMode::Strict);
+        let file = Path::new("/virtual/schema.ts");
+        oracle.set_overlay(
+            file,
+            "export interface Payload { id: string; count: number; }",
+        );
+
+        assert!(
+            oracle
+                .check_type_text_wire(file, "Payload", true)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            oracle
+                .check_type_text_wire(file, "Secret<string>", true)
+                .unwrap()
+                .is_err()
+        );
+
+        let schema = oracle
+            .lower_type_text_to_schema_json(file, "Payload")
+            .expect("valid interface should lower to schema JSON");
+        assert_eq!(schema["k"], "object");
+
+        assert!(
+            oracle
+                .lower_type_text_to_schema_json(file, "not a valid <<< type")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn recovers_from_poisoned_mutex_and_supports_concurrent_queries() {
+        let oracle = Arc::new(ProjectTypeOracle::new(OracleMode::Strict));
+        let file = Path::new("/virtual/concurrent.ts");
+        let src = "export const value: number = 123;";
+        oracle.set_overlay(file, src);
+
+        // Intentionally poison `inner` from a panicking thread
+        let poisoned = Arc::clone(&oracle);
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoned.inner.lock().unwrap();
+            panic!("simulated crash while holding oracle lock");
+        });
+        assert!(handle.join().is_err());
+        assert!(oracle.inner.is_poisoned());
+
+        // Subsequent queries across multiple threads must recover cleanly without panicking
+        let barrier = Arc::new(Barrier::new(4));
+        let value_span = span_of(src, "value");
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    let o = Arc::clone(&oracle);
+                    let b = Arc::clone(&barrier);
+                    scope.spawn(move || {
+                        b.wait();
+                        assert_eq!(o.mode(), OracleMode::Strict);
+                        assert!(
+                            o.check_span_storable(file, value_span, true)
+                                .unwrap()
+                                .is_ok()
+                        );
+                        let tid = o.type_of_span(file, value_span).unwrap();
+                        assert_eq!(o.get_type(tid), PremierTypeIR::Number);
+                    })
+                })
+                .collect();
+            for w in workers {
+                w.join().expect("worker should not panic on poisoned lock");
+            }
+        });
+    }
 }

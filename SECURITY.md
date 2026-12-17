@@ -27,11 +27,15 @@ This is a small project. There is no committed response time. Reports are read a
 
 Reports against code that exists in this repository:
 
-- **RPC ingress & manifest signing** (`packages/runtime/src/cloudflare.ts`, `packages/runtime/src/crypto.ts`): request signing and verification, replay protection, the rule that a cell rejects unsigned requests unless `dangerouslyAllowUnauthenticatedRpc` is set, and `ML-DSA-65` (NIST FIPS 204) manifest signing and verification.
+- **RPC ingress & manifest signing** (`packages/runtime/src/cloudflare.ts`, `packages/runtime/src/host.ts`, `packages/runtime/src/node-host.ts`, `packages/runtime/src/crypto.ts`): request signing and verification, replay protection, the rule that a cell rejects unsigned requests unless `dangerouslyAllowUnauthenticatedRpc` is set, and `ML-DSA-65` (NIST FIPS 204) manifest signing and verification.
 - **The checkpoint codec** (`packages/cde`): decoding untrusted bytes under the `WIRE_EXTERNAL` and `WIRE_SANDBOX` profiles, including depth and size limits.
 - **Secrets** (`Secret`, `SecretRef`, `SealedRef` in `packages/core` and `packages/runtime`): a secret value reaching a checkpoint, a stored step result, a stored error or a log; forging or replaying a `SealedRef` token.
 - **The compiler** (`crates/`): input that makes it emit code that does something other than what the source says, or that crashes it.
-- **The runtime** (`packages/runtime`): a caller who can sign requests for one cell affecting another, corrupting stored executions, or bypassing the AI budget.
+- **The runtime & cell isolation** (`packages/runtime`): a caller who can sign requests for one cell affecting another, corrupting stored executions, or bypassing the AI budget.
+- **Worker & external stores** (`packages/runtime/src/worker.ts`, `packages/runtime/src/postgres.ts`, `packages/runtime/src/sqlite.ts`, `packages/runtime/src/cell-image.ts`, `packages/runtime/src/cell.ts`): lease fencing or stale-owner commits, bypassing the flush output gate before provider calls or returns, schema/identifier injection, or corrupt/tampered SQLite image handling.
+- **Spillover, disaster recovery & key shredding** (`packages/runtime/src/spillover.ts`, `packages/runtime/src/dr.ts`, `packages/runtime/src/dr-purge.ts`, `packages/runtime/src/dr-recovery.ts`): encryption/AAD handling, blob reference-counting corruption, bypassing `RESTORED_PAUSED` quarantine or registry fencing, and key-shredding/erasure flaws in shipped DR code.
+- **Webhooks, uploads & outbound guards** (`packages/runtime/src/webhooks.ts`, `packages/runtime/src/webhooks-inbound.ts`, `packages/runtime/src/webhooks-outbound.ts`, `packages/runtime/src/webhooks-shared.ts`, `packages/runtime/src/uploads.ts`, `packages/runtime/src/uploads-r2.ts`, `packages/runtime/src/security.ts`): signature or replay-window bypasses, SSRF/egress guard bypasses, MIME/size/grant bypasses on staged uploads.
+- **Authentication & session cells** (`packages/runtime/src/auth.ts`, `packages/runtime/src/auth-cells.ts`, `packages/runtime/src/auth-tokens.ts`): token/session forgery, revocation bypasses, or privilege escalation in shipped auth helpers and control cells.
 - **The lock file check** (`crates/premier_lock`, `premier lock-verify`): accepting a tampered file.
 
 Three known limits are documented and are not vulnerabilities on their own:
@@ -42,7 +46,7 @@ Three known limits are documented and are not vulnerabilities on their own:
 
 ## What is out of scope
 
-- Features that exist only in the design documents under `docs/`: the sandbox for untrusted code, object-storage spillover and its encryption, key shredding, webhooks, uploads, authentication and access control. There is no code to attack. [`docs/specs/SECURITY_VERIFICATION_MATRIX.md`](docs/specs/SECURITY_VERIFICATION_MATRIX.md) is a design document, not a list of tests that run.
+- Features that exist only in the design documents under `docs/` and have not been implemented in code (for example, the untrusted-code / MCP Code Mode sandbox executor `PREMIER_UNTRUSTED_EXECUTOR` and unshipped hosted `celld` control-plane services). [`docs/specs/SECURITY_VERIFICATION_MATRIX.md`](docs/specs/SECURITY_VERIFICATION_MATRIX.md) is a design document, not a list of tests that run.
 - Denial of service that needs more traffic than the target can be expected to absorb, without amplification.
 - Social engineering, physical attacks, or a compromised developer machine.
 - Vulnerabilities in third-party dependencies or in Cloudflare that cannot be triggered through Premier.

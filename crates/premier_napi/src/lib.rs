@@ -89,6 +89,11 @@ fn compile(source: &str, file: &str, strict: bool) -> Compilation {
     }
 }
 
+fn verify_lockfile_bytes(bytes: &[u8]) -> Result<String, String> {
+    let doc = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
+    premier_lock::verify_lockfile_integrity(&doc).map_err(|err| err.to_string())
+}
+
 #[napi]
 #[derive(Default)]
 pub struct PremierCompilerSession {
@@ -114,7 +119,7 @@ impl PremierCompilerSession {
         // Hold the map guard only for lookup. Recursive imports and invalidation must never
         // wait on a guard that a compiler thread already holds.
         let slot = {
-            let mut modules = self.modules.lock().unwrap();
+            let mut modules = self.modules.lock().unwrap_or_else(|e| e.into_inner());
             if !modules.contains_key(&key) {
                 modules.retain(|other, _| other.file != file || other.strict != strict);
                 if modules.len() >= 256 {
@@ -177,15 +182,12 @@ impl PremierCompilerSession {
 
     #[napi]
     pub fn verify_lockfile(&self, bytes: BufferSlice<'_>) -> napi::Result<String> {
-        let doc = serde_json::from_slice(&bytes)
-            .map_err(|err| napi::Error::from_reason(err.to_string()))?;
-        premier_lock::verify_lockfile_integrity(&doc)
-            .map_err(|err| napi::Error::from_reason(err.to_string()))
+        verify_lockfile_bytes(&bytes).map_err(napi::Error::from_reason)
     }
 
     #[napi]
     pub fn invalidate(&self, files: Option<Vec<String>>) {
-        let mut modules = self.modules.lock().unwrap();
+        let mut modules = self.modules.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(files) = files {
             let dirty: HashSet<_> = files.into_iter().map(PathBuf::from).collect();
@@ -243,5 +245,107 @@ mod tests {
         s.invalidate(Some(vec!["fixture.cell.ts".into()]));
         s.get("fixture.cell.ts".into(), source, false).unwrap();
         assert_eq!(s.stats().compilations, 2);
+    }
+
+    #[test]
+    fn verify_lockfile_bytes_accepts_valid_and_rejects_invalid_documents() {
+        let mut doc = json!({
+            "schemaVersion": "1.0",
+            "modules": {
+                "app.cell.ts": {
+                    "exports": {}
+                }
+            }
+        });
+        let expected_hash =
+            premier_lock::compute_lock_hash(&doc).expect("lock hash computation should succeed");
+        doc["integrity"] = json!(expected_hash);
+
+        let valid_bytes = serde_json::to_vec(&doc).unwrap();
+        let verified = verify_lockfile_bytes(&valid_bytes).expect("valid lockfile must verify");
+        assert_eq!(verified, expected_hash);
+
+        // Tamper with payload after signing -> integrity mismatch
+        let mut tampered = doc.clone();
+        tampered["schemaVersion"] = json!("2.0");
+        let tampered_bytes = serde_json::to_vec(&tampered).unwrap();
+        assert!(verify_lockfile_bytes(&tampered_bytes).is_err());
+
+        // Missing integrity field -> error
+        let missing = json!({ "schemaVersion": "1.0" });
+        assert!(verify_lockfile_bytes(&serde_json::to_vec(&missing).unwrap()).is_err());
+
+        // Malformed JSON -> error
+        assert!(verify_lockfile_bytes(b"{not valid json").is_err());
+    }
+
+    #[test]
+    fn compile_and_session_handle_parse_diagnostic_and_utf8_errors() {
+        let s = PremierCompilerSession::new();
+
+        // Invalid UTF-8 bytes fail cleanly before compilation
+        assert!(s.get("bad_utf8.ts".into(), &[0xff, 0xfe], false).is_err());
+
+        // Syntax / parse error produces ok=false, exitCode=1, empty code & dependencies
+        let syntax_err = b"export const broken = ( ;;;";
+        let slot = s.get("broken.ts".into(), syntax_err, false).unwrap();
+        let compiled = slot.get().unwrap();
+        assert!(compiled.code.is_empty());
+        assert!(compiled.dependencies.is_empty());
+        let meta: serde_json::Value = serde_json::from_slice(&compiled.metadata).unwrap();
+        assert_eq!(meta["ok"], json!(false));
+        assert_eq!(meta["exitCode"], json!(1));
+        assert!(
+            meta["diagnostics"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+        );
+
+        // Analyzer diagnostic error (E101 raw Promise await) produces ok=false with diagnostic code
+        let e101_src = br#"
+            declare function rawFetch(): Promise<string>;
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                return await rawFetch();
+            });
+        "#;
+        let slot = s.get("e101.cell.ts".into(), e101_src, false).unwrap();
+        let compiled = slot.get().unwrap();
+        assert!(compiled.code.is_empty());
+        let meta: serde_json::Value = serde_json::from_slice(&compiled.metadata).unwrap();
+        assert_eq!(meta["ok"], json!(false));
+        assert_eq!(meta["exitCode"], json!(1));
+        let codes: Vec<_> = meta["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["code"].as_str())
+            .collect();
+        assert!(
+            codes.contains(&"PREMIER_E101"),
+            "got diagnostics: {codes:?}"
+        );
+
+        // Full invalidation clears cache and increments generation
+        let gen_before = s.stats().generation;
+        s.invalidate(None);
+        assert_eq!(s.stats().generation, gen_before + 1);
+    }
+
+    #[test]
+    fn session_recovers_after_modules_mutex_poison() {
+        let s = Arc::new(PremierCompilerSession::new());
+        let poisoned = Arc::clone(&s);
+        let handle = std::thread::spawn(move || {
+            let _guard = poisoned.modules.lock().unwrap();
+            panic!("simulated panic holding session map lock");
+        });
+        assert!(handle.join().is_err());
+        assert!(s.modules.is_poisoned());
+
+        let source = br#"export const x = 1;"#;
+        let slot = s.get("recovered.ts".into(), source, false).unwrap();
+        assert!(slot.get().is_some());
+        s.invalidate(None);
+        assert_eq!(s.stats().generation, 1);
     }
 }

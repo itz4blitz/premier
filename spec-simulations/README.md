@@ -19,7 +19,7 @@ pnpm test:spec-sims                   # node spec-simulations/run_all.ts
 The last line reads like this:
 
 ```text
-Documentation checks: passed. Checks of shipped code: 7 of 7 passed. Simulations of a design, no shipped code: 10 of 10 passed.
+Documentation checks: passed. Checks of shipped code: 8 of 8 passed. Simulations of a design, no shipped code: 10 of 10 passed.
 ```
 
 ## Checks of shipped code

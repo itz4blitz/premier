@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { sqliteStore } from "@premierdev/runtime/sqlite";
+import { createWorker } from "@premierdev/runtime/worker";
+import { approval, payments } from "../src/generated/approval.compiled.ts";
+
+async function waitUntil(check: () => boolean | Promise<boolean>, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await delay(15);
+  }
+  assert.fail("timed out waiting for workflow progress");
+}
+
+test("approval survives worker restart/eviction and captures once", async (t) => {
+  const reserve = t.mock.method(payments, "reserve");
+  const release = t.mock.method(payments, "release");
+  const capture = t.mock.method(payments, "capture");
+
+  const dir = mkdtempSync(join(tmpdir(), "premier-pg-starter-"));
+  const dbPath = join(dir, "dev.sqlite");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Worker 1 starts the workflow, reserves funds, and parks on waitEvent.
+  const store1 = sqliteStore(dbPath);
+  const worker1 = createWorker({ store: store1, workflows: [approval], pollMs: 15 });
+  worker1.run();
+  try {
+    const started = await worker1.start(approval, { orderId: "ord_1", amountCents: 2500 }, { id: "ord_1" });
+    assert.deepEqual(started, { id: "ord_1", created: true });
+    await waitUntil(() => reserve.mock.callCount() === 1);
+    assert.equal(capture.mock.callCount(), 0);
+  } finally {
+    await worker1.close();
+    store1.close();
+  }
+
+  // Worker 2 boots against the same store (simulating a full process restart / eviction).
+  const store2 = sqliteStore(dbPath);
+  const worker2 = createWorker({ store: store2, workflows: [approval], pollMs: 15 });
+  worker2.run();
+  try {
+    const accepted = await worker2.deliverEvent("ord_1", "manager-approval", { approved: true }, { eventId: "decision" });
+    assert.equal(accepted, true);
+    const result = (await worker2.result("ord_1", { timeoutMs: 5000 })) as {
+      orderId: string;
+      holdId: string;
+      receiptId: string;
+      requestedAt: number;
+      approved: boolean;
+    };
+    assert.equal(result.orderId, "ord_1");
+    assert.equal(result.approved, true);
+    assert.match(result.holdId, /^hold_ord_1_/);
+    assert.match(result.receiptId, /^cap_ord_1_/);
+    assert.equal(reserve.mock.callCount(), 1, "reserve-funds must not re-run after restart");
+    assert.equal(capture.mock.callCount(), 1);
+    assert.equal(capture.mock.calls[0].arguments[1], result.holdId);
+    assert.equal(release.mock.callCount(), 0);
+  } finally {
+    await worker2.close();
+    store2.close();
+  }
+});
+
+test("declined approval runs onRollback and skips capture", async (t) => {
+  const reserve = t.mock.method(payments, "reserve");
+  const release = t.mock.method(payments, "release");
+  const capture = t.mock.method(payments, "capture");
+
+  const dir = mkdtempSync(join(tmpdir(), "premier-pg-starter-"));
+  const dbPath = join(dir, "dev.sqlite");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const store = sqliteStore(dbPath);
+  const worker = createWorker({ store, workflows: [approval], pollMs: 15 });
+  worker.run();
+  try {
+    await worker.start(approval, { orderId: "ord_2", amountCents: 9900 }, { id: "ord_2" });
+    await waitUntil(() => reserve.mock.callCount() === 1);
+    await worker.deliverEvent("ord_2", "manager-approval", { approved: false, reason: "Over limit" }, { eventId: "decision" });
+    await assert.rejects(worker.result("ord_2", { timeoutMs: 5000 }), /Over limit/);
+    assert.equal(capture.mock.callCount(), 0);
+    assert.equal(release.mock.callCount(), 1);
+    assert.match(release.mock.calls[0].arguments[0], /^hold_ord_2_/);
+  } finally {
+    await worker.close();
+    store.close();
+  }
+});

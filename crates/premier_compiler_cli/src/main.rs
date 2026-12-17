@@ -177,7 +177,9 @@ fn run() -> ExitCode {
     let start = Instant::now();
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        eprintln!("Usage: premier-compile <check|compile|inspect|lock-verify> <file> [options]");
+        eprintln!(
+            "Usage: premier-compile <check|compile|inspect|lock-gen|lock-diff|lock-fix|lock-verify> <file> [options]"
+        );
         return ExitCode::from(2);
     }
 

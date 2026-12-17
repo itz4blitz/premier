@@ -1,10 +1,10 @@
 # Premier Glossary
 
-> **Design vocabulary.** This glossary includes proposed transports, hosts and services. The public API covers a subset of these terms. See the [implementation review](IMPLEMENTATION_REVIEW.md) for release limits.
+> **Design vocabulary.** This glossary covers the architecture specifications alongside `0.1.9` runtime concepts. For the concise developer-facing terms used in the public docs, see the [developer glossary](../apps/docs/src/content/docs/docs/glossary.md) and [implementation review](IMPLEMENTATION_REVIEW.md).
 
-A plain-English + technically exact reference for every core concept, protocol, wire format, and runtime invariant in **Premier (`premier.dev`) v5.3** (**30 ADRs**, **21 DO SQLite system tables**). Every entry starts with a 1-2 sentence intuition before giving the exact v5.3 specification and authoritative ADR link.
+A plain-English + technically exact reference for every core concept, protocol, wire format, and runtime invariant in **Premier (`premier.dev`) v5.3** (**31 ADRs**, **21 DO SQLite system tables**). Every entry starts with a 1-2 sentence intuition before giving the exact specification and authoritative ADR link.
 
-**A-Z Index:** [A](#a) · [C](#c) · [D](#d) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [M](#m) · [O](#o) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [Quick Reference](#quick-reference-tags-tables--budgets)
+**A-Z Index:** [A](#a) · [C](#c) · [D](#d) · [F](#f) · [G](#g) · [H](#h) · [I](#i) · [J](#j) · [L](#l) · [M](#m) · [O](#o) · [P](#p) · [R](#r) · [S](#s) · [T](#t) · [U](#u) · [W](#w) · [Quick Reference](#quick-reference-tags-tables--budgets)
 
 ---
 
@@ -22,7 +22,7 @@ A plain-English + technically exact reference for every core concept, protocol, 
 
 - **Intuition:** A Cell is a lightweight, single-threaded virtual server addressed by a stable ID (like `order:123`) with its own private SQLite database that processes messages strictly in order and sleeps at `$0` when idle.
 - **Technical (v5):** Premier's core unit of compute and state, mapped 1:1 to a Cloudflare Durable Object with embedded SQLite (`ctx.storage.sql`) or a self-hosted `celld` partition. Provides single-writer linearizability, ACID commits spanning user Drizzle repositories and 21 `_premier_*` system tables, alarm-backed timers, hibernatable WebSockets, and a `10 GiB` DO SQLite ceiling backed by transparent R2 spillover.
-- **In a Node app:** `createWorker` gives each execution a small cell of its own. It runs against an in-memory SQLite image, and PostgreSQL or a SQLite file keeps the durable copy. No state is shared between executions there.
+- **In a Node app (0.1.8 / 0.1.9):** You can run either a persistent single-owner Node 24+ SQLite cell (`openNodeSqliteStorage` from `@premierdev/runtime/node-sqlite`, `@premierdev/runtime/node-host`) or `createWorker` (`@premierdev/runtime/worker`), which gives each execution its own gated in-memory SQLite image persisted in PostgreSQL (`postgresStore`) or a SQLite file (`sqliteStore`) with no state shared across executions.
 - **Authoritative ADR:** [ADR-0001](adr/ADR-0001-vision-positioning-and-prior-art-boundaries.md), [ADR-0010](adr/ADR-0010-cotransactional-sqlite-outbox-facets-and-containers.md), [ADR-0017](adr/ADR-0017-repository-layer-migrations-and-drizzle.md), [ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)
 
 ### `celld` (Self-Hosted Stateful Cell Daemon & S3 CAS Leases)
@@ -108,6 +108,14 @@ A plain-English + technically exact reference for every core concept, protocol, 
 - **Intuition:** For EU GDPR or US FedRAMP customers, data and compute must never leave their legal region; Premier enforces this fail-closed so a misconfiguration fails safely instead of silently leaking across borders.
 - **Technical (v5):** Pins DO namespaces (`jurisdiction: "eu" | "fedramp"`), regional R2 buckets (`PREMIER_BLOBS_EU`/`FEDRAMP`, `PREMIER_BUNDLES_EU`/`FEDRAMP`), regional Tier B LRU caches, `SealedRef` (`Tag 40964`) jurisdiction tags, and regional per-tenant `TenantKeyRegistry` cold-boot RPCs (failing closed with `503` on outage). Mandates `placement: { mode: "off" }` on multi-jurisdiction Edge Ingress Workers to prevent cross-region Smart Placement detours.
 - **Authoritative ADR:** [ADR-0021](adr/ADR-0021-jurisdictions-sagas-and-memory-budgets.md), [ADR-0025](adr/ADR-0025-disaster-recovery-pitr-gdpr-and-celld-ops.md)
+
+## L
+
+### `Lease` (Worker Execution Ownership)
+
+- **Intuition:** A lease is a time-limited claim a Node worker holds on a running execution so two processes do not drive the same run at once; if the worker dies, the lease expires and another worker takes over.
+- **Technical (0.1.9):** Claimed via `FOR UPDATE SKIP LOCKED` on `<schema>.cells` by advancing monotonic `epoch` and setting DB-clock `lease_until`. Active workers renew leases in batches on a timer (so steps can outlive a single lease duration); every write checks `epoch` and `seq`, and a lost lease aborts the step signal and discards the in-memory SQLite image.
+- **Authoritative ADR:** [ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)
 
 ## M
 
@@ -203,6 +211,12 @@ A plain-English + technically exact reference for every core concept, protocol, 
 - **Technical (v5):** Compile-time value-kind classification enforced by `premier_analyzer`: **`Storable`** values serialize deterministically via `Premier-CDE` (`PC\x01`) and may cross durable suspension points; **`Wire`** values (`RpcStub`, `stream`, `channel`, raw callbacks) cross RPC boundaries via Cap'n Web but trigger `PREMIER_E301` if live across a suspension point.
 - **Authoritative ADR:** [ADR-0004](adr/ADR-0004-effect-lattice-value-kinds-and-shadow-stack-guard.md), [ADR-0006](adr/ADR-0006-wire-rpc-capnweb-and-standard-schema.md)
 
+### `Store` (`postgresStore` / `sqliteStore`)
+
+- **Intuition:** A Store is where `createWorker` keeps durable workflow executions — `postgresStore` stores them in your PostgreSQL database across multiple processes, and `sqliteStore` stores them in a single local SQLite file.
+- **Technical (0.1.9):** Implements the conditional-write and ordered-wake `CellStore` contract behind `@premierdev/runtime/postgres` (PostgreSQL 13+, requiring `read committed` isolation on the pool) and `@premierdev/runtime/sqlite` (single-machine SQLite file). Stores page-diffed, compressed SQLite images (`DatabaseSync.serialize()`/`deserialize()`), write-idempotency tokens, and indexed visibility columns (`workflow`, `status`, `wake_at`, `lease_until`).
+- **Authoritative ADR:** [ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)
+
 ## T
 
 ### `Tier A / Tier B / Tier C Dynamic Workers` (Bounded Multiplexer, Regional LRU, Split Executors)
@@ -230,6 +244,14 @@ A plain-English + technically exact reference for every core concept, protocol, 
 - **Intuition:** Floating-point decimals cause rounding bugs on sub-cent AI token bills; `usd_nanos` tracks every LLM call and tenant cost in whole billionths of a US dollar (`10^-9 USD`).
 - **Technical (v5):** Exact 64-bit integer (`INTEGER` in SQLite, max `$9.2B`) used in `_premier_ai_ledger`'s 2-phase **Reserve → Settle** budget accounting (preventing parallel overspend and sub-micro truncation on ultra-cheap models) and in real-time per-tenant COGS attribution exported via `_premier_outbox`.
 - **Authoritative ADR:** [ADR-0020](adr/ADR-0020-ai-agents-mcp-continue-as-new-and-replay.md), [ADR-0026](adr/ADR-0026-observability-cost-attribution-and-doctor.md)
+
+## W
+
+### `Worker` (`createWorker` from `@premierdev/runtime/worker`)
+
+- **Intuition:** A Worker is a plain JavaScript object you create inside your own Node app (Express, Fastify, Hono, Next.js, etc.) to start, resume, list, and inspect durable workflows backed by PostgreSQL or SQLite — distinct from a Cloudflare Worker.
+- **Technical (0.1.9):** Runs `PremierCellRuntime` per execution against an in-memory SQLite image gated by `DoStorageAdapter.flush` before every external provider call or async return. Supports steps, retries, waits, `try`/`catch`/`finally`, compensations, `ctx.all`, `ctx.race`, `ctx.any`, `ctx.map`, `list`, `get`, `inspect`, and `retryCompensations`. Refuses cell-only features (`ctx.mutate`, `ctx.query`, repositories, schedules, shared limits, channels, streams, search) at registration time; enforces a 1.5 MiB per-value cap.
+- **Authoritative ADR:** [ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)
 
 ---
 

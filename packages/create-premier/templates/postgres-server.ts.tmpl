@@ -1,0 +1,86 @@
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import { approval, stop, worker } from "./premier.ts";
+
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown> | null> {
+  let text = "";
+  for await (const chunk of request.setEncoding("utf8")) {
+    if ((text += chunk).length > 10_000) return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// Anyone who can reach this server can start or approve runs. Add authentication before exposing publicly.
+async function route(request: IncomingMessage): Promise<[status: number, body: unknown]> {
+  const url = request.url ?? "/";
+  if (url === "/healthz" && request.method === "GET") return [200, { ok: true }];
+
+  const match = /^\/approvals(?:\/([\w-]{1,64})(\/decision)?)?$/.exec(url);
+  if (!match) return [404, { error: "not found" }];
+  const [, id, decision] = match;
+  const { method } = request;
+
+  if (!id && method === "GET") return [200, await worker.list({ workflow: "approval", limit: 20 })];
+  if (!id && method === "POST") {
+    const body = await readJson(request);
+    const orderId = body?.orderId;
+    const amountCents = typeof body?.amountCents === "number" && Number.isFinite(body.amountCents) ? body.amountCents : 1000;
+    if (typeof orderId !== "string" || !/^[\w-]{1,64}$/.test(orderId)) {
+      return [400, { error: "orderId must be letters, digits, _ or -" }];
+    }
+    // Using orderId as the execution ID makes POST idempotent.
+    return [202, await worker.start(approval, { orderId, amountCents }, { id: orderId })];
+  }
+
+  const run = id ? await worker.get(id) : null;
+  if (id && !run) return [404, { error: "not found" }];
+  if (run && !decision && method === "GET") {
+    return [200, run.status === "COMPLETED" ? { ...run, result: await worker.result(run.id) } : run];
+  }
+  if (run && decision && method === "POST") {
+    const body = await readJson(request);
+    const approved = body?.approved;
+    if (typeof approved !== "boolean") return [400, { error: "approved must be true or false" }];
+    const reason = typeof body?.reason === "string" ? body.reason : undefined;
+    const accepted = await worker.deliverEvent(
+      run.id,
+      "manager-approval",
+      { approved, ...(reason ? { reason } : {}) },
+      { eventId: "decision" },
+    );
+    return accepted ? [202, { accepted }] : [409, { error: "already decided" }];
+  }
+  return [405, { error: "method not allowed" }];
+}
+
+const server = createServer(async (request, response) => {
+  const [status, body] = await route(request).catch((error: unknown) => {
+    console.error(error);
+    return [500, { error: "internal error" }] as const;
+  });
+  response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+});
+
+worker.run();
+server.listen(Number(process.env.PORT ?? 3000), process.env.HOST ?? "127.0.0.1", () => {
+  const addr = server.address() as AddressInfo;
+  console.log(`http://${addr.address}:${addr.port}/approvals`);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    server.close(() => {
+      stop().catch((err: unknown) => {
+        console.error(err);
+        process.exitCode = 1;
+      });
+    });
+  });
+}

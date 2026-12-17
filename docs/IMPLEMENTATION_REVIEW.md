@@ -13,6 +13,12 @@ The [0.1.2 release review](releases/REL-0.1.2.md) records regression coverage an
 | Does a plain app work end to end? | [HTTP example](../examples/postgres-worker/server.test.ts) | It has no authentication. |
 | What is refused? | [Registration checks](../packages/runtime/test/worker.test.ts) | Cell-wide features need a cell host. Finished executions are not removed yet. |
 
+## Framework review for 0.1.8
+
+See the [0.1.8 release notes](releases/REL-0.1.8.md). This release adds a persistent single-owner Node 24+ SQLite cell host (`openNodeSqliteStorage` from `@premierdev/runtime/node-sqlite`, `startCellAlarms`, and the `CellStorageAdapter` alias) and advances the runtime schema from 16 to 17. Custom `workerd` hosts without native KV move application-owned keys out of `_premier_meta` into `_premier_app_kv` during upgrade.
+
+On the compiler and runtime side, unsafe method lookups across awaited arguments now fail compilation with `PREMIER_E105`, replacing a named timer updates its identity and payload together with timer-generation checks on delivery and acknowledgement, and eligible ordinary waits commit the event and ready frame together. The [cold restart harness](../benchmarks/hosts.md) exercises persistent Node SQLite and local `workerd` across restarts; the Node cell host has no distributed failover and relies on the operator for persistent storage, routing, backups and process supervision.
+
 ## Framework review for 0.1.7
 
 See the [upgrade notes](releases/REL-0.1.7.md). The [compiler tests](../tests/e2e/compiler/await-positions.test.ts) compare ordered step calls across eviction, including when a caught conversion error hides a side effect. The [alarm tests](../tests/e2e/runtime/tenant-fairness.test.ts) deliver events during and immediately after a turn. The [restore tests](../tests/e2e/runtime/restore-snapshot.test.ts) retain a dead-letter pin after removing its parent execution.

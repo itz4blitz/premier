@@ -579,6 +579,8 @@ fn emit_function(f: &CfgFunction, helpers: &str, out: &mut String, marks: &mut V
     }
     let label_to_pc_json = serde_json::Value::Object(label_to_pc).to_string();
     let target_label_to_pc_json = serde_json::Value::Object(target_label_to_pc).to_string();
+    let uses_search_json = serde_json::to_string(&f.uses_search).unwrap();
+    let bare_on_rollback_json = serde_json::to_string(&f.bare_on_rollback).unwrap();
 
     let export = if f.exported { "export " } else { "" };
     // Handler-local types must be visible to `compensations` as well as `step`, so they are
@@ -677,7 +679,7 @@ fn emit_function(f: &CfgFunction, helpers: &str, out: &mut String, marks: &mut V
     }
     let _ = writeln!(
         out,
-        "  meta: {{ checkpoints: {cp_json}, pcMap: {pc_map_json}, slots: {slots_json}, labelToPc: {label_to_pc_json}, targetLabelToPc: {target_label_to_pc_json} }},"
+        "  meta: {{ checkpoints: {cp_json}, pcMap: {pc_map_json}, slots: {slots_json}, labelToPc: {label_to_pc_json}, targetLabelToPc: {target_label_to_pc_json}, usesSearch: {uses_search_json}, bareOnRollback: {bare_on_rollback_json} }},"
     );
     // The output is TypeScript, so it is typed: a consumer's strict tsc reads it. Slots have no static type.
     let _ = writeln!(
@@ -1840,6 +1842,48 @@ export const W = premier.durable({ ...BASE, name: \"w\", jurisdiction: \"eu\" },
             !plain.js_code.contains("config:") && !plain.js_code.contains("$io:"),
             "{}",
             plain.js_code
+        );
+    }
+
+    #[test]
+    fn emits_uses_search_and_bare_on_rollback_in_runtime_meta() {
+        let clean = lower(r#"export const W = premier.durable({ name: "w" }, async (ctx) => 1);"#);
+        assert!(
+            clean
+                .js_code
+                .contains("usesSearch: false, bareOnRollback: []"),
+            "{}",
+            clean.js_code
+        );
+
+        let search = lower(
+            r#"export const S = premier.durable({ name: "s" }, async (ctx, q: string) => ctx.search("find", { index: "docs", query: q, limit: 3 }));"#,
+        );
+        assert!(
+            search
+                .js_code
+                .contains("usesSearch: true, bareOnRollback: []"),
+            "{}",
+            search.js_code
+        );
+
+        let bare = lower(
+            r#"
+declare function label(): string;
+export const U = premier.durable({ name: "u" }, async (ctx, x: string) => {
+  ctx.onRollback(`tmpl-${x}`);
+  ctx.onRollback(label());
+  ctx.onRollback("explicit", undefined);
+  return await ctx.step("a", () => x);
+});
+"#,
+        );
+        assert!(
+            bare.js_code.contains(
+                r#"usesSearch: false, bareOnRollback: ["`tmpl-${x}`","label()","\"explicit\""]"#
+            ),
+            "{}",
+            bare.js_code
         );
     }
 }
