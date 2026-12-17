@@ -679,7 +679,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
   });
 
   test("events arrive in the order their sends were acknowledged, through whichever process", async t => {
-    const { worker, errors } = await fixture(t), a = worker({ pollMs: 60_000 }), b = worker({ pollMs: 60_000 });
+    const { db, worker, errors } = await fixture(t), a = worker({ pollMs: 60_000 }), b = worker({ pollMs: 60_000 });
     // While one process runs a step, the other stores the first event.
     const ids = Array.from({ length: 10 }, () => tag());
     await Promise.all(ids.map(async id => {
@@ -693,7 +693,8 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     // The first event finds every slot taken and is stored. The second finds a slot, and an image that has not seen it.
     const one = worker({ concurrency: 1, pollMs: 60_000 }), x = tag(), busy = tag(), step = Promise.withResolvers<void>();
     await one.start(early, x, { id: x });
-    await until(async () => (await one.inspect(x))?.detail.events !== undefined && named(x + ":first").length, "the first step");
+    // Without its slot back, this worker would store the next run for one that called run(), and there is none.
+    await until(async () => named(x + ":first").length && (await db.sql("SELECT lease_until FROM cells WHERE id = $1", x))[0].lease_until === null, "the wait");
     await delay(50);
     providers.set(busy + ":one", () => step.promise);
     await one.start(steps, busy, { id: busy });
@@ -707,14 +708,18 @@ function suite(open: (t: TestContext) => Promise<Database>) {
   });
 
   test("executions that only nap let go of their slots when others wait", async t => {
-    const { worker, errors } = await fixture(t), w = worker({ concurrency: 2, pollMs: 1000 }), x = tag();
-    w.run();
-    for (const n of [1, 2]) await w.start(naps, 100, { id: `${x}-nap${n}` }); // three seconds each
-    const from = performance.now();
-    await w.start(steps, x, { id: x });
-    assert.deepEqual(await w.result(x, { timeoutMs: 5000 }), [x + ":one", x + ":two"]);
-    assert.ok(performance.now() - from < 1000, `waited ${performance.now() - from} ms`);
-    for (const n of [1, 2]) assert.equal(await w.result(`${x}-nap${n}`, { timeoutMs: 20_000 }), 100);
+    const { worker, errors } = await fixture(t);
+    // A nap can also be over before the write that gives its slot back.
+    for (const [writeMs, count] of [[0, 100], [60, 40]]) {
+      const x = tag(), w = worker({ concurrency: 2, pollMs: 1000, wrap: s => tap(s, { write: next => async w => { if (writeMs) await delay(writeMs); return next(w); } }) });
+      w.run();
+      for (const n of [1, 2]) await w.start(naps, count, { id: `${x}-nap${n}` }); // three seconds each, or more
+      await w.start(steps, x, { id: x });
+      assert.deepEqual(await w.result(x, { timeoutMs: 10_000 }), [x + ":one", x + ":two"]);
+      for (const n of [1, 2]) assert.equal((await w.get(`${x}-nap${n}`))?.status, "RUNNING", "it waited for a nap to finish");
+      for (const n of [1, 2]) assert.equal(await w.result(`${x}-nap${n}`, { timeoutMs: 30_000 }), count);
+      await w.close();
+    }
     assert.deepEqual(errors, []);
   });
 
@@ -807,7 +812,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     const { worker, errors } = await fixture(t), x = tag(), b = worker({ pollMs: 60_000 });
     for (const before of [true, false]) {
       const id = `${x}-${before}`;
-      let raced = false;
+      let raced = false, sent = false;
       const a = worker({ pollMs: 60_000, wrap: s => tap(s, { write: next => async w => {
         if (!w.release || raced) return next(w);
         raced = true;
@@ -815,10 +820,11 @@ function suite(open: (t: TestContext) => Promise<Database>) {
         if (before) assert.equal(await b.deliverEvent(id, "value", 1), true);
         const result = await next(w);
         if (!before) assert.equal(await b.deliverEvent(id, "value", 1), true);
+        sent = true;
         return result;
       } }) });
       await a.start(early, id, { id });
-      await until(() => raced, "the release");
+      await until(() => sent, "the release and the first event");
       await b.deliverEvent(id, "value", 2);
       assert.deepEqual(await b.result(id, { timeoutMs: 4000 }), [1, 2]);
       assert.equal(named(id + ":first").length, 1);

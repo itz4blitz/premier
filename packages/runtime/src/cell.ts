@@ -112,6 +112,8 @@ export class Cell {
   #undoing = false;
   /** How many undos had given up at the last write. */
   #gaveUp = 0;
+  /** A write that gives the lease back is on its way. A timer that fired now would take the slot again, past everyone who waits for it. */
+  #releasing = false;
   /** Settles when no write is on its way any more. */
   #sent?: Promise<void>;
   #inbox: Promise<unknown> = Promise.resolve();
@@ -139,7 +141,7 @@ export class Cell {
     if (image !== template.image) this.#gaveUp = Number(this.#image.storage.get(STATE)?.gave_up ?? 0);
     this.#alarms = startCellAlarms({
       getAlarm: () => {
-        const at = this.position.held && !this.lost ? this.#image.storage.getAlarm() : null;
+        const at = this.position.held && !this.lost && !this.#releasing ? this.#image.storage.getAlarm() : null;
         return at === null ? null : at - owner.clock.now() + Date.now();
       },
       deliver: () => this.#track(this.runtime.alarm()),
@@ -356,6 +358,10 @@ export class Cell {
     // An undo that gave up in a rollback is part of the error the run ends with. Nobody would hear of any other.
     const gaveUp = Number(s.gave_up), unheard = gaveUp > this.#gaveUp && (parked || isEnded(s.status)) && s.fiber !== "COMPENSATING"
       && !(s.status === "FAILED" && write.meta.errorCode === UNDO_FAILED) ? this.#undoError() : undefined;
+    if (release) {
+      this.#releasing = true;
+      this.#alarms.refresh();
+    }
     const sent = performance.now();
     this.#sent = this.#store(write, sent + owner.leaseMs * LEASE_SHARE).then(result => {
       if (this.lost) {
@@ -368,6 +374,7 @@ export class Cell {
         return void this.lose(error, false);
       }
       this.#writing = undefined;
+      this.#releasing = false;
       if (claim) at.epoch++;
       at.held = !result.released;
       at.mail = result.mail;
