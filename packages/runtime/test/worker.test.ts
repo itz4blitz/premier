@@ -695,7 +695,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
     await one.start(early, x, { id: x });
     // Without its slot back, this worker would store the next run for one that called run(), and there is none.
     await until(async () => named(x + ":first").length && (await db.sql("SELECT lease_until FROM cells WHERE id = $1", x))[0].lease_until === null, "the wait");
-    await delay(50);
+    await delay(250); // the worker hears of it a moment after the row shows it
     providers.set(busy + ":one", () => step.promise);
     await one.start(steps, busy, { id: busy });
     await one.deliverEvent(x, "value", 1);
@@ -710,7 +710,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
   test("executions that only nap let go of their slots when others wait", async t => {
     const { worker, errors } = await fixture(t);
     // A nap can also be over before the write that gives its slot back.
-    for (const [writeMs, count] of [[0, 100], [60, 40]]) {
+    for (const [writeMs, count] of [[0, 100], [60, 30], [150, 15]]) {
       const x = tag(), w = worker({ concurrency: 2, pollMs: 1000, wrap: s => tap(s, { write: next => async w => { if (writeMs) await delay(writeMs); return next(w); } }) });
       w.run();
       for (const n of [1, 2]) await w.start(naps, count, { id: `${x}-nap${n}` }); // three seconds each, or more
@@ -1049,6 +1049,7 @@ function suite(open: (t: TestContext) => Promise<Database>) {
 
   test("a losing call that nobody has to undo takes no slot", async t => {
     const { db, worker, errors } = await fixture(t), w = worker({ concurrency: 1 });
+    w.run(); // the row shows the release a moment before the worker hears of it, and a start in between is left for a poll
     for (const wait of [false, true]) {
       const x = tag(), y = tag(), look = Promise.withResolvers<string>();
       providers.set(x + ":look", () => look.promise); // ignores its signal

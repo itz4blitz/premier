@@ -233,6 +233,7 @@ export class PremierWorker {
         if (this.#idle.get(cell.id) === cell) this.#idle.delete(cell.id);
         if (this.#active.get(cell.id) === cell) this.#active.delete(cell.id);
         this.#tell(cell.id);
+        if (cell.napping && this.#running) this.#pollIn(0); // its timer is due
         this.#freed();
       },
       ended: cell => {
