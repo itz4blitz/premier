@@ -1,9 +1,9 @@
 ---
 title: Benchmarks
-description: See how saved state and resume work behave as a workflow grows, how hosted approvals performed under load and what the deploy check catches.
+description: See how Premier compares with DBOS and Workflow SDK on PostgreSQL, what a long workflow costs to resume, how hosted approvals performed and what the deploy check catches.
 ---
 
-These are the measurements we have. They answer three questions. Does a workflow cost more to resume as it gets longer? How did it behave on a real host? Can you catch a deploy that breaks waiting work?
+These are the measurements we have. They answer four questions. Does a workflow cost more to resume as it gets longer? How fast is it next to other TypeScript engines? How did it behave on a real host? Can you catch a deploy that breaks waiting work?
 
 A real workflow also waits on your providers, your database and the network. Test with your own before you plan capacity.
 
@@ -27,7 +27,27 @@ Know the limits.
 - **Disk use still grows.** Premier keeps step results for recovery. Plan [retention](/docs/production-operations/) for them.
 - **Short workflows gain little.** With a handful of small steps there is not much history to avoid.
 
-{/* ENGINE-COMPARISON */}
+## How fast is it next to other engines?
+
+On 2026-12-16 we ran the same workflows on Premier's [PostgreSQL worker](/docs/where-it-runs/#any-node-app-with-postgresql), DBOS 5.7.0 and the self-hosted Workflow SDK 5.10.1, each through its own SDK. They shared one machine and one local PostgreSQL 17 with durable commits. Each engine ran alone, and six rounds covered every order.
+
+| Median (p95) | Premier | DBOS | Workflow SDK |
+| --- | ---: | ---: | ---: |
+| Ten steps, start to result | **22 ms** (31) | 62 ms (69) | 216 ms (247) |
+| Approval sent to result, while the worker is up | **6 ms** (8) | 19 ms (23) | 62 ms (67) |
+| The same approval after 16 earlier steps | **6 ms** (7) | 19 ms (22) | 63 ms (84) |
+| Approval in a new process after a crash: start the process | **230 ms** (251) | 1,349 ms (1,385) | 1,304 ms (1,721) |
+| then send the approval and get the result | 37 ms (47) | **29 ms** (36) | 220 ms (302) |
+| One-step workflows per second, 32 at a time | 804 | **858** | 76 |
+
+Premier had the lowest delay while the worker was up, and the shortest total time after a crash. DBOS finished about 7% more short workflows per second. Its call after a restart was also quicker, because it loads waiting work while it starts and Premier loads it on the first call.
+
+Read these with care.
+
+- **The database was on the same machine.** Over a network, every statement takes longer. Premier sent about 1 statement per extra step, DBOS 7 and Workflow SDK 24.
+- **The steps did no real work.** If yours call an API or a model, that call will take most of the time with any engine.
+- **DBOS looks for waiting work once a second by default.** Much of its start time is that pause.
+- **This is one Windows desktop,** with a Ryzen 9 5900X and Node.js 24. We wrote the test, and we make Premier. The [runner, settings and every sample](https://github.com/itz4blitz/premier/tree/main/benchmarks/engines) are public, so run it yourself.
 
 ## How did it perform on a real host?
 

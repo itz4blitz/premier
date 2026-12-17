@@ -10,7 +10,7 @@ node benchmarks/engines/run.ts --smoke   # under a minute, checks that everythin
 node benchmarks/engines/run.ts           # about 20 minutes, on an idle machine
 ```
 
-Run from the checkout root with Node 24.22 or later, workspace dependencies installed and the compiler built. Unset any `WORKFLOW_*` and `DBOS_*` variables. The database is a disposable container on a loopback port. Each run writes every sample to one `target/benchmarks/engines-*.json`.
+Run from the checkout root with Node 24.22 or later, workspace dependencies installed and the compiler built. Unset any `WORKFLOW_*` and `DBOS_*` variables. The database is a disposable container on a loopback port. Each run writes every sample to one `target/benchmarks/engines-*.json`. `results.json` is the run of 2026-12-16 that the [benchmarks page](https://premier.dev/docs/benchmarks/) quotes.
 
 ## What it measures
 

@@ -16,6 +16,8 @@ A worker process runs each execution against an **in-memory SQLite image**. Post
 
 Measured on the design prototype with 1,024-byte pages: an empty image is 92 KB in memory, a parked execution stores about 1 KB, finding and compressing a change takes about 0.2 ms, and a cold boot through completion takes about 1.5 ms before database time.
 
+Measured on the finished worker with a local PostgreSQL 17 (`benchmarks/engines/results.json`): an approval resumes in 6 ms at the median, ten steps take 22 ms, and 804 one-step workflows finish per second at a concurrency of 32. DBOS 5.7.0 on the same machine needs 19 ms and 62 ms, and finishes 858 per second.
+
 ## 3. Contract
 
 ### 3.1 The gate (`DoStorageAdapter.flush`)
