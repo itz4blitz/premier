@@ -79,12 +79,12 @@ test("only a tag push can mint an npm token and the publisher never checks out o
 
 test("only checked main builds can deploy either prebuilt Worker with environment secrets", () => {
   for (const job of [ci.docs, ci.demo]) {
-    assert.deepEqual(job.needs, ["audit", "ci"]);
+    assert.deepEqual(job.needs, ["audit", "js-audit", "ci"]);
     assert.equal(job.uses, "./.github/workflows/cloudflare.yml");
     assert.deepEqual(Object.keys(job.secrets ?? {}).sort(), ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]);
     assert.match(job.if ?? "", /github.ref == 'refs\/heads\/main'/);
   }
-  assert.doesNotMatch(JSON.stringify([ci.ci, ci.audit, platform]), /secrets\.|id-token/);
+  assert.doesNotMatch(JSON.stringify([ci.ci, ci.audit, ci["js-audit"], platform]), /secrets\.|id-token/);
   assert.equal(deploy.environment, "cloudflare-production");
   assert.match(deploy.if ?? "", /github.ref == 'refs\/heads\/main'/);
   assert.match(deploy.if ?? "", /github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'/);

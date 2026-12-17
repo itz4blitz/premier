@@ -1741,3 +1741,214 @@ impl<'a> Visit<'a> for ModuleEffectVisitor<'a> {
         walk::walk_call_expression(self, call);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analyze_typescript_source, analyze_typescript_source_with_options};
+    use oxc_allocator::Allocator;
+    use oxc_parser::Parser;
+    use oxc_semantic::SemanticBuilder;
+    use oxc_span::SourceType;
+
+    fn diag_codes(source: &str) -> Vec<String> {
+        analyze_typescript_source("effect_test.ts", source)
+            .diagnostics
+            .into_iter()
+            .map(|d| d.code)
+            .collect()
+    }
+
+    #[test]
+    fn e101_rejects_raw_promise_await_but_allows_durable_promise() {
+        let bad = r#"
+            declare function rawFetch(): Promise<string>;
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                const body = await rawFetch();
+                return body;
+            });
+        "#;
+        assert!(
+            diag_codes(bad).contains(&"PREMIER_E101".to_owned()),
+            "expected PREMIER_E101 for raw Promise await, got {:?}",
+            diag_codes(bad)
+        );
+
+        let good = r#"
+            const helper = premier.durable.fn("helper", async (ctx) => {
+                await ctx.sleep("s", "1s");
+                return "ok";
+            });
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                const body = await helper(ctx);
+                return body;
+            });
+        "#;
+        assert!(
+            !diag_codes(good).contains(&"PREMIER_E101".to_owned()),
+            "unexpected PREMIER_E101 for durable.fn await: {:?}",
+            diag_codes(good)
+        );
+    }
+
+    #[test]
+    fn e102_rejects_calling_durable_fn_from_step_or_async_fn() {
+        let src = r#"
+            const sub = premier.durable.fn("sub", async (ctx, x: number) => {
+                await ctx.sleep("t", "1s");
+                return x + 1;
+            });
+            export async function plainAsync(ctx: any) {
+                return await sub(ctx, 1);
+            }
+        "#;
+        assert!(
+            diag_codes(src).contains(&"PREMIER_E102".to_owned()),
+            "expected PREMIER_E102, got {:?}",
+            diag_codes(src)
+        );
+    }
+
+    #[test]
+    fn e203_rejects_durable_context_escape() {
+        let src = r#"
+            declare function external(x: unknown): void;
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                external(ctx);
+                return "done";
+            });
+        "#;
+        assert!(
+            diag_codes(src).contains(&"PREMIER_E203".to_owned()),
+            "expected PREMIER_E203 for ctx escape, got {:?}",
+            diag_codes(src)
+        );
+    }
+
+    #[test]
+    fn e210_rejects_suspending_for_of_over_set() {
+        let src = r#"
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                const items: Set<string> = new Set(["a", "b"]);
+                for (const item of items) {
+                    await ctx.sleep("s", "1s");
+                }
+            });
+        "#;
+        assert!(
+            diag_codes(src).contains(&"PREMIER_E210".to_owned()),
+            "expected PREMIER_E210 for Set iteration across suspension, got {:?}",
+            diag_codes(src)
+        );
+    }
+
+    #[test]
+    fn e220_rejects_shared_mutable_binding_in_concurrent_combinator() {
+        let src = r#"
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                let count = 0;
+                await ctx.all([
+                    async () => { count += 1; },
+                    async () => { count += 2; },
+                ]);
+                return count;
+            });
+        "#;
+        assert!(
+            diag_codes(src).contains(&"PREMIER_E220".to_owned()),
+            "expected PREMIER_E220 for shared mutation in ctx.all, got {:?}",
+            diag_codes(src)
+        );
+    }
+
+    #[test]
+    fn e301_rejects_secret_returned_from_step_and_flags_non_storable_bindings() {
+        let step_secret = r#"
+            declare function readSecret(): Secret<string>;
+            export const wf = premier.durable({ name: "wf" }, async (ctx) => {
+                const s = await ctx.step("load", async () => {
+                    return readSecret();
+                });
+                return s;
+            });
+        "#;
+        assert!(
+            diag_codes(step_secret).contains(&"PREMIER_E301".to_owned()),
+            "expected PREMIER_E301 for Secret<T> returned from ctx.step, got {:?}",
+            diag_codes(step_secret)
+        );
+
+        // Directly verify `oracle_non_storable_bindings` classifies `Secret<string>` and `() => void`
+        let binding_src = r#"
+            export const wf = premier.durable({ name: "wf" }, async (ctx, apiKey: Secret<string>) => {
+                const okVal: string = "storable";
+                const cb: () => void = () => {};
+                return okVal;
+            });
+        "#;
+        let oracle = ProjectTypeOracle::new(crate::OracleMode::Strict);
+        let file = Path::new("bindings_test.ts");
+        oracle.set_overlay(file, binding_src);
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, binding_src, SourceType::ts()).parse();
+        let sem = SemanticBuilder::new().build(&ret.program);
+        let scoping = sem.semantic.scoping();
+
+        // Find the arrow handler inside `premier.durable(...)`
+        let mut found = None;
+        for stmt in &ret.program.body {
+            if let Statement::ExportDeclaration(exp) = stmt
+                && let oxc_ast::ast::Declaration::VariableDeclaration(vd) = &exp.declaration
+                && let Some(decl) = vd.declarations.first()
+                && let Some(Expression::CallExpression(call)) = &decl.init
+                && let Some(Argument::ArrowFunctionExpression(arrow)) = call.arguments.get(1)
+            {
+                let ctx_op = durable_ctx(call, Some(scoping)).expect("durable ctx");
+                let body = match &arrow.body {
+                    ArrowFunctionBody::FunctionBody(b) => Ok(b.as_ref()),
+                    other => Err(other.as_expression().expect("arrow expression body")),
+                };
+                let map = oracle_non_storable_bindings(
+                    file,
+                    &oracle,
+                    Some(&arrow.params),
+                    body,
+                    ctx_op,
+                    true,
+                );
+                let names: Vec<String> = map
+                    .keys()
+                    .map(|sym| scoping.symbol_name(*sym).to_owned())
+                    .collect();
+                found = Some(names);
+            }
+        }
+        let non_storable_names = found.expect("durable handler should be found");
+        assert!(non_storable_names.contains(&"apiKey".to_owned()));
+        assert!(non_storable_names.contains(&"cb".to_owned()));
+        assert!(!non_storable_names.contains(&"okVal".to_owned()));
+    }
+
+    #[test]
+    fn e306_rejects_secret_exposed_on_rpc_wire_boundary() {
+        let src = r#"
+            class SecretService extends RpcTarget {
+                getToken(): Secret<string> {
+                    return undefined as unknown as Secret<string>;
+                }
+            }
+        "#;
+        let report = analyze_typescript_source_with_options(
+            "rpc_secret.ts",
+            src,
+            EffectCheckOptions {
+                strict_unknown: true,
+            },
+        );
+        let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert!(
+            codes.contains(&"PREMIER_E306"),
+            "expected PREMIER_E306 for Secret<T> on RPC wire boundary, got {codes:?}"
+        );
+    }
+}
