@@ -7,7 +7,7 @@ import {
   createPremierWorkerHandler,
   type CloudflareDoStateLike,
   type KeyRing,
-} from "../../../packages/runtime/src/index.ts";
+} from "@premierdev/runtime";
 import { RefundAgent } from "./generated/refund.compiled.ts";
 import { demoLog } from "./lib.ts";
 

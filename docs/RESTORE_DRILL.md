@@ -24,3 +24,25 @@ The [hosted approval drill](../benchmarks/hosted.md) separately proves a narrow 
 6. Retry recovery after a lost snapshot reply and again after activation. Check the durable resume receipt, alarm progress, exactly one invoice delivery and a completed waiting workflow. Export `restoreAudit()` before another rewind. Record the elapsed time to verified service and the difference between the last durable pre-failure event and the last recovered event. Compare both with the deployment's recovery objectives.
 
 Keep the scratch cell isolated on any mismatch. Preserve both backups, provider receipts and registry history for reconciliation. Never rewind the registry to clear a failed recovery. Retire scratch resources after verifying the evidence.
+
+## PostgreSQL (`createWorker`) PITR and restore drill
+
+For workflows running on `createWorker` + `postgresStore` ([ADR-0031](adr/ADR-0031-one-engine-postgres-store.md)), everything Premier stores lives in the configured PostgreSQL schema (`premier` by default). Unlike Cell PITR backed by an independent `TenantKeyRegistry`, `createWorker` does **not** enter a `RESTORED_PAUSED` quarantine on rewind: once workers connect to a restored database, due executions continue from the restored checkpoint and re-invoke any steps that ran after the restore point using their original step `idempotencyKey`.
+
+Always rehearse this drill against a **scratch PostgreSQL database or database branch** with synthetic data and a recording provider before touching production. Never point a restore drill at a live provider or share a rewind boundary with production.
+
+1. **Seed a pre-rewind baseline and post-rewind provider receipt.** On the scratch database, start a multi-step workflow with a side-effecting step (forwarding `idempotencyKey` to the recording provider) followed by a wait or second step. Record a PostgreSQL PITR target timestamp/LSN *before* the side-effecting step commits, let the step execute and record the external provider receipt outside PostgreSQL, then capture the current `<schema>.cells` state and an independent fallback backup.
+2. **Fence and stop all active workers before restoring.** Stop every process calling `worker.run()` (graceful `worker.stop()` / scale worker replicas to `0`) and drain or terminate active PostgreSQL pool sessions (`pg_stat_activity`) for the worker role. Confirm zero active writers before rewinding so stale leases cannot commit, renew, or emit external calls during cutover.
+3. **Rewind PostgreSQL to the target point in time.** Restore the scratch branch/instance to the recorded PITR timestamp while leaving the external recording provider untouched (so the provider still holds the post-rewind receipt). Verify the restored database still runs at `read committed` isolation (`SHOW default_transaction_isolation`) and contains the expected pre-step checkpoint in `<schema>.cells`.
+4. **Clear or expire in-flight leases before restarting workers.** A backup taken mid-turn can contain rows with a non-null `owner` and `lease_until` in `<schema>.cells`. After confirming every pre-restore worker process is stopped, either wait until all restored `lease_until` timestamps pass on the database clock or explicitly clear stale leases and advance `epoch` so no stale owner can ever commit:
+   ```sql
+   UPDATE premier.cells
+   SET epoch = epoch + 1, owner = NULL, lease_until = NULL
+   WHERE lease_until IS NOT NULL;
+   ```
+   (Substitute your configured schema name for `premier`.)
+5. **Start workers with all retained builds and verify idempotent reconciliation.** Boot workers against the restored scratch database with every build referenced by restored runs registered in `workflows` / `retainedWorkflows` (watch `onError` for `PREMIER_E_BUILD_MISSING`). Confirm:
+   - the resumed execution re-calls the post-rewind step with the **same** `idempotencyKey`,
+   - the recording provider returns the existing receipt rather than double-charging (exactly one external charge recorded),
+   - `worker.list()` and `worker.inspect(id)` show the expected terminal status, step receipts, and compensations, and any failed rollback is reconciled via `worker.retryCompensations(id)`.
+6. **Record evidence and tear down scratch resources.** Log elapsed recovery time (RTO), the gap between the last pre-failure durable step and the restored checkpoint (RPO), and any provider calls that lacked idempotency lookup keys. Keep the scratch database isolated on any discrepancy; destroy scratch instances only after verification passes.

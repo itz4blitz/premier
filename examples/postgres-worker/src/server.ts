@@ -3,10 +3,13 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { approval, stop, worker } from "./premier.ts";
 
-async function readJson(request: IncomingMessage): Promise<any> {
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown> | null> {
   let text = "";
   for await (const chunk of request.setEncoding("utf8")) if ((text += chunk).length > 10_000) return null;
-  try { return JSON.parse(text); } catch { return null; }
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch { return null; }
 }
 
 // Anyone who can reach this server can approve an order. Check who is calling before you deploy something like it.

@@ -2,13 +2,13 @@
 
 > **Architecture proposal.** The current Worker and SQLite path includes compilation, checkpoint storage, upgrades and RPC. The broader placement and hosting model is a proposal. See the [implementation review](IMPLEMENTATION_REVIEW.md) for release limits.
 
-**Premier (`premier.dev`)** is a 100% MIT/Apache-2.0 distributed compiler and actor runtime written in **Rust** (`Oxc 0.160.x`, `Rolldown`, `tsrs_api`/`tsgo`, `sqlparser 0.64.0`) and **TypeScript**. You write one standard TypeScript codebase - with zero framework directives (`"use server"`, `"use client"`) and zero runtime decorators - and Premier statically compiles it across four execution tiers: Browser (`client`), Edge (`worker`), Stateful Durable Actor (`cell`), and Heavy Compute (`container`).
+**Premier (`premier.dev`)** is a 100% MIT/Apache-2.0 distributed compiler and actor runtime written in **Rust** (`Oxc 0.162.0`, `Rolldown`, `tsrs_api`/`tsgo`, `sqlparser 0.64.0`) and **TypeScript**. You write one standard TypeScript codebase - with zero framework directives (`"use server"`, `"use client"`) and zero runtime decorators - and Premier statically compiles it across four execution tiers: Browser (`client`), Edge (`worker`), Stateful Durable Actor (`cell`), and Heavy Compute (`container`).
 
 The same compiled artifacts run locally (`premier dev`), on Cloudflare Workers + Durable Objects (SQLite) + R2 + Containers (`premier deploy`), or on self-hosted Kubernetes running `workerd` + `celld` (`premier serve`). This document is a 10-minute visual tour covering both the mental model for engineers new to Premier and the formal invariants across Premier's **31 ADRs (`ADR-0001`-`ADR-0031`)**, **12 design specifications**, and **20-gate conformance suite**.
 
 | Dimension | Premier Architecture (v5) |
 | :--- | :--- |
-| **Compiler Toolchain** | Rust: `Oxc 0.160.x` + `TypeOracle` (`tsrs_api`/`tsgo`) + Effect/Kind Analyzer + `sqlparser 0.64.0` + CFG Lowerer + `Rolldown` |
+| **Compiler Toolchain** | Rust: `Oxc 0.162.0` + `TypeOracle` (`tsrs_api`/`tsgo`) + Effect/Kind Analyzer + `sqlparser 0.64.0` + CFG Lowerer + `Rolldown` |
 | **Client Footprint** | `@premierdev/client <= 15 kB` min+gzip (native `capnweb` JSON); framework adapters `<= 4 kB` (`@premierdev/astro`, `@premierdev/react`, `@premierdev/tanstack`) |
 | **Cell Storage Engine** | **21 DO SQLite tables** (13 Core + 8 Subsystem), **17 partial indexes**, **0 KV**, **0 Queues**, **0 `PRAGMA user_version`** |
 | **CBOR Semantic Tags** | `Tag 40964 = SealedRef`, `Tag 40965 = SecretRef`, `Tag 40966 = R2SpilloverPointer`, `Tag 40967 = DurableFnRef` |
@@ -25,7 +25,7 @@ flowchart LR
     TS["Standard TypeScript (Zero Directives / Zero Decorators)"]
 
     subgraph Compiler["Rust Compiler Pipeline (MIT / Apache-2.0)"]
-        OXC["Oxc 0.160.x (Parse & Semantic Graph)"]
+        OXC["Oxc 0.162.0 (Parse & Semantic Graph)"]
         TO["TypeOracle (tsrs_api / tsgo)"]
         EFF["Effect & Kind Analyzer + sqlparser 0.64.0"]
         CFG["CFG Lowerer (Replay-Free State Machines)"]
@@ -224,6 +224,14 @@ flowchart LR
 | **GDPR Art. 17 crypto-shredding (`<2s` / `<60s`)** | Tenant keys derive through a revocable `tenant_salt` in jurisdiction-pinned `TenantKeyRegistry` (plus optional per-subject sub-salt on `Redacted<T>`). Destroying `tenant_salt` across `v1..vN` achieves NIST SP 800-88 cryptographic erasure in **`<2s`** and full physical purge + `ML-DSA-65` (FIPS 204) erasure certificate in **`<60s`** (`ADR-0025`). |
 | **Fail-closed jurisdictions (`eu` / `fedramp`)** | Multi-jurisdiction Edge Ingress Workers set `placement: { mode: "off" }`; regional `TenantKeyRegistry` cold-boot RPC fails closed (`503`) on outage; regional R2 buckets and Tier B LRU prevent any silent fallback to global infrastructure (`ADR-0021`, `ADR-0025`). |
 | **Zero-lock-in parity (`workerd` + `celld`)** | `premier dev` runs real local `workerd` with Class A/B/C stateful HMR and `<20 ms` Vitest runs (`ADR-0024`); `premier serve` pairs open-source `workerd` with `celld` and S3 `If-Match` CAS leases supporting `<5s` Blue/Green cutover plus standard OCI containers (`ADR-0011`, `ADR-0025`). |
+
+### One Engine in Node with PostgreSQL or SQLite (`ADR-0031`)
+
+Shipped in `0.1.9`, [`ADR-0031`](adr/ADR-0031-one-engine-postgres-store.md) runs the same `PremierCellRuntime` engine inside any Node 24.22+ / 26.1+ application via `createWorker` (`@premierdev/runtime/worker`) backed by `postgresStore` (`@premierdev/runtime/postgres`, PostgreSQL 13+ at `read committed`) or `sqliteStore` (`@premierdev/runtime/sqlite`):
+
+- **Gated in-memory SQLite image:** Each execution runs against a private in-memory SQLite image serialized by page diff (`DatabaseSync.serialize()`/`deserialize()`). The engine awaits `DoStorageAdapter.flush` before every external provider call and before every public async return, preserving the Durable Object output gate without requiring `workerd`.
+- **Multi-process lease ownership:** Workers claim due rows with `FOR UPDATE SKIP LOCKED`, advance monotonic `epoch` + DB-clock `lease_until`, renew leases in batch while long steps run, and abort/discard the image on lost leases or fencing conflicts.
+- **Documented cell-only boundary:** On the worker host, one cell holds one execution (1.5 MiB per-value cap; finished executions stay until pruned by the operator). Cell-wide primitives — `ctx.mutate`, `ctx.query`, repositories, schedules, shared limits, channels, streams, and search — remain on cell hosts (Cloudflare Durable Objects, `workerd`, or persistent single-owner Node 24+ SQLite cells) and are rejected at worker registration time.
 
 ---
 

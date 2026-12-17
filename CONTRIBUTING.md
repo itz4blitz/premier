@@ -8,7 +8,7 @@ The public API may change. Read the [implementation review](docs/IMPLEMENTATION_
 
 ### Rust workspace (`crates/`)
 
-Eight crates are listed in the root `Cargo.toml`. They use edition 2024. The locked Oxc dependencies require Rust 1.98 or newer. None is published to crates.io.
+Ten crates are listed in the root `Cargo.toml`. They use edition 2024. The locked Oxc dependencies require Rust 1.98 or newer. None is published to crates.io.
 
 | Crate | What it does |
 | --- | --- |
@@ -20,6 +20,8 @@ Eight crates are listed in the root `Cargo.toml`. They use edition 2024. The loc
 | `premier_lock` | Generates and verifies canonical contract locks, compares releases, and classifies database, security and frame changes. |
 | `premier_lsp` | The `premier-lsp` binary: a small language server that reports the compiler's diagnostics and offers quick-fixes. |
 | `premier_compiler_cli` | The native `premier-compile` binary handles analysis, compilation, inspection and lockfile commands. `@premierdev/cli` adds project builds and diagnostics. |
+| `premier_wasm` | WebAssembly bindings for the compiler used by the browser playground. |
+| `premier_napi` | Node-API native addon providing persistent compiler sessions to `@premierdev/cli` and `@premierdev/vite`. |
 
 ### TypeScript packages (`packages/`)
 
@@ -29,7 +31,7 @@ Workspace package versions must agree at release time.
 | --- | --- |
 | `@premierdev/core` | The authoring API and types: `premier.durable`, the durable context, `Secret`. |
 | `@premierdev/cde` | The checkpoint codec: encodes and decodes workflow state. |
-| `@premierdev/runtime` | Runs compiled workflows on Cloudflare Durable Objects with SQLite storage. Also holds the cron and rate-limit functions and the signing helpers. |
+| `@premierdev/runtime` | Runs compiled workflows on Cloudflare Durable Objects, persistent Node 24+ SQLite cells (`@premierdev/runtime/node-sqlite`, `@premierdev/runtime/node-host`), and in-process Node workers backed by PostgreSQL or SQLite (`createWorker`, `postgresStore`, `sqliteStore`). Also holds the cron, rate-limit, DR, webhook, upload, search, auth and signing helpers. |
 | `@premierdev/client` | A small RPC client for cells, with no dependencies. |
 | `@premierdev/ai` | `durableGenerate`: a model call that is stored as a step and charged to a cost ledger. |
 | `@premierdev/testing` | An in-memory test runtime: virtual clock, eviction and crash injection. |
@@ -43,7 +45,10 @@ Workspace package versions must agree at release time.
 | Path | What it is |
 | --- | --- |
 | `apps/docs` | The documentation site (Astro and Starlight). `apps/docs/scripts/generate-playground.ts` regenerates the compiler examples shown on the site. |
-| `examples/ai-approval-agent` | A worked example with its compiled output committed. |
+| `examples/ai-approval-agent` | A worked Cloudflare Worker / Durable Object approval example with its compiled output committed. |
+| `examples/postgres-worker` | A Node HTTP service running compiled workflows with `createWorker` against PostgreSQL or SQLite. |
+| `examples/portable-host` | A containerized persistent Node SQLite cell host serving signed RPC over HTTP. |
+| `examples/portable-client` | Portable signed HTTP client adapters (Fetch, Vercel, AWS Lambda, Azure Functions, Google Cloud Run) talking to a persistent cell host. |
 | `tests/e2e` | End-to-end tests: compiler, runtime, Cloudflare layer (including real `workerd` tests), deploy safety, hardening. |
 | `spec-simulations` | Executable simulations of design documents. `shipped_*.ts` scripts check shipped code; `sim_*.ts` scripts model a design and run no shipped code. See its README. |
 | `scripts` | The repository checks described below. |
@@ -110,7 +115,7 @@ pnpm --filter @premierdev/docs build   # if you touched apps/docs
 - a `.mjs`, `.cjs` or `.py` file exists (the repository is Rust and TypeScript only);
 - a `.rs` or `.ts` file outside `docs/` does not start with `// SPDX-License-Identifier: MIT OR Apache-2.0`;
 - a file under `packages/` contains `PRAGMA user_version` (Durable Object SQLite does not allow it);
-- the crates in `crates/` differ from the eight Cargo workspace members.
+- the crates in `crates/` differ from the ten Cargo workspace members.
 
 Other things to keep true:
 
